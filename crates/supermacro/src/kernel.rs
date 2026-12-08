@@ -878,6 +878,83 @@ impl<'a> Kernel<'a> {
         Ok(self.push_syntax(SyntaxState { tree, node }))
     }
 
+    /// Parses one fragment from the cursor without moving it.
+    ///
+    /// The cursor advances only after the parse succeeds, so a failure leaves
+    /// the position where the caller left it. The returned source is the
+    /// flattened token sequence the construct consumed, ready for the syntax
+    /// tree builder.
+    fn parse_cursor_fragment(
+        &mut self,
+        op: &'static str,
+        cursor_value: &HostValue,
+        kind: FragmentKind,
+    ) -> Result<(usize, usize, usize, Vec<Token>), HostError> {
+        let (remaining, start) = {
+            let cursor = self.cursor(op, cursor_value)?;
+            (cursor.handles[cursor.position..].to_vec(), cursor.position)
+        };
+        let mut flat = Vec::new();
+        self.flat_handles(op, &remaining, 0, &mut flat)?;
+        let tokens: Vec<Token> = flat.into_iter().map(|(token, _origin)| token).collect();
+        let consumed = match seal_parser::try_parse_fragment(
+            kind,
+            &tokens,
+            seal_parser::StopSet::new(),
+            self.interner,
+        ) {
+            Ok(fragment) => fragment.consumed,
+            Err(error) => {
+                return Err(HostError::Parse {
+                    span: error.span,
+                    message: error.message,
+                });
+            }
+        };
+        if consumed > tokens.len() {
+            return Err(HostError::Invalid {
+                op,
+                detail: "a parse that consumed more tokens than the stream holds",
+            });
+        }
+        let mut widths = Vec::new();
+        let mut used = 0;
+        for handle in &remaining {
+            if used >= consumed {
+                break;
+            }
+            let width = self.token_width(op, *handle, 0)?;
+            used += width;
+            widths.push(width);
+        }
+        let taken = top_level_taken(widths, consumed).ok_or(HostError::Invalid {
+            op,
+            detail: "a parse that stopped inside a group",
+        })?;
+        Ok((start, taken, consumed, tokens[..consumed].to_vec()))
+    }
+
+    /// Parses one fragment from a cursor and builds its syntax tree.
+    fn parse_syntax_cursor(
+        &mut self,
+        op: &'static str,
+        kind: FragmentKind,
+        cursor_value: &HostValue,
+    ) -> Result<HostValue, HostError> {
+        let (start, taken, _consumed, tokens) =
+            self.parse_cursor_fragment(op, cursor_value, kind)?;
+        self.stats.parses += 1;
+        let tree = Tree::build(kind, &tokens, self.interner).map_err(|error| HostError::Parse {
+            span: error.span,
+            message: error.message,
+        })?;
+        self.stats.trees += 1;
+        let tree = Arc::new(tree);
+        let node = tree.roots().first().copied().unwrap_or(NodeId::from_u32(0));
+        self.cursor_mut(op, cursor_value)?.position = start + taken;
+        Ok(self.push_syntax(SyntaxState { tree, node }))
+    }
+
     /// Opens a cursor before the first token of `stream`.
     ///
     /// The typed-input binding opens the cursor itself, so the parse leaves its
@@ -1554,6 +1631,10 @@ impl<'a> Kernel<'a> {
                 let kind = syntax_grammar(self.integer(spec.name, &args[0])?)?;
                 self.parse_syntax(spec.name, kind, &args[1], false)
             }
+            "syntax.parse_cursor" => {
+                let kind = syntax_grammar(self.integer(spec.name, &args[0])?)?;
+                self.parse_syntax_cursor(spec.name, kind, &args[1])
+            }
             "syntax.parse_lossy" => {
                 let kind = syntax_grammar(self.integer(spec.name, &args[0])?)?;
                 self.parse_syntax(spec.name, kind, &args[1], true)
@@ -1992,42 +2073,8 @@ impl<'a> Kernel<'a> {
             }
             "parse.cursor" => {
                 let kind = parse_kind(self.integer(spec.name, &args[1])?)?;
-                let (remaining, start) = {
-                    let cursor = self.cursor(spec.name, &args[0])?;
-                    (cursor.handles[cursor.position..].to_vec(), cursor.position)
-                };
-                let mut flat = Vec::new();
-                self.flat_handles(spec.name, &remaining, 0, &mut flat)?;
-                let tokens: Vec<Token> = flat.into_iter().map(|(token, _origin)| token).collect();
-                let consumed = match seal_parser::try_parse_fragment(
-                    kind,
-                    &tokens,
-                    seal_parser::StopSet::new(),
-                    self.interner,
-                ) {
-                    Ok(fragment) => fragment.consumed,
-                    Err(error) => {
-                        return Err(HostError::Parse {
-                            span: error.span,
-                            message: error.message,
-                        });
-                    }
-                };
-                let mut used = 0;
-                let mut taken = 0;
-                for handle in &remaining {
-                    if used >= consumed {
-                        break;
-                    }
-                    used += self.token_width(spec.name, *handle, 0)?;
-                    taken += 1;
-                }
-                if used != consumed {
-                    return Err(HostError::Invalid {
-                        op: spec.name,
-                        detail: "a parse that stopped inside a group",
-                    });
-                }
+                let (start, taken, consumed, _tokens) =
+                    self.parse_cursor_fragment(spec.name, &args[0], kind)?;
                 self.cursor_mut(spec.name, &args[0])?.position = start + taken;
                 Ok(HostValue::Usize(consumed as u64))
             }
@@ -4039,38 +4086,67 @@ fn view_matches(tag: u64, kind: NodeKind) -> bool {
 ///
 /// The tags are part of the host contract: `1` expression, `2` type, `3`
 /// pattern, `4` item, `5` statement, `6` block, `7` path, `8` identifier, `9`
-/// literal, `10` token tree. A tag outside the range is a boundary error, not a
-/// parse failure.
+/// literal, `10` token tree, `11` field, `12` variant, `13` parameter, `14`
+/// generic parameter, `15` where clause, `16` attribute. A tag outside the range
+/// is a boundary error, not a parse failure.
 fn parse_kind(tag: u64) -> Result<seal_parser::FragmentKind, HostError> {
     use seal_ast::CaptureKind;
     use seal_parser::FragmentKind;
 
-    let kind = match tag {
-        1 => CaptureKind::Expr,
-        2 => CaptureKind::Ty,
-        3 => CaptureKind::Pat,
-        4 => CaptureKind::Item,
-        5 => CaptureKind::Stmt,
-        6 => CaptureKind::Block,
-        7 => CaptureKind::Path,
-        8 => CaptureKind::Ident,
-        9 => CaptureKind::Literal,
-        10 => CaptureKind::Tt,
+    Ok(match tag {
+        1 => FragmentKind::Capture(CaptureKind::Expr),
+        2 => FragmentKind::Capture(CaptureKind::Ty),
+        3 => FragmentKind::Capture(CaptureKind::Pat),
+        4 => FragmentKind::Capture(CaptureKind::Item),
+        5 => FragmentKind::Capture(CaptureKind::Stmt),
+        6 => FragmentKind::Capture(CaptureKind::Block),
+        7 => FragmentKind::Capture(CaptureKind::Path),
+        8 => FragmentKind::Capture(CaptureKind::Ident),
+        9 => FragmentKind::Capture(CaptureKind::Literal),
+        10 => FragmentKind::Capture(CaptureKind::Tt),
+        11 => FragmentKind::Field,
+        12 => FragmentKind::Variant,
+        13 => FragmentKind::Param,
+        14 => FragmentKind::GenericParam,
+        15 => FragmentKind::WhereClause,
+        16 => FragmentKind::Attribute,
         _ => {
             return Err(HostError::Invalid {
                 op: "parse.fragment",
                 detail: "an unknown fragment kind",
             });
         }
-    };
-    Ok(FragmentKind::Capture(kind))
+    })
+}
+
+/// Returns how many top-level tokens cover `consumed` flat tokens.
+///
+/// A parse must end on a top-level boundary. A group is one position but many
+/// flat tokens, so a count that ends inside one has no answer and is refused
+/// instead of advancing the cursor by a guess.
+pub(crate) fn top_level_taken(
+    widths: impl IntoIterator<Item = usize>,
+    consumed: usize,
+) -> Option<usize> {
+    let mut used = 0;
+    let mut taken = 0;
+    for width in widths {
+        if used >= consumed {
+            break;
+        }
+        used = used.checked_add(width)?;
+        taken += 1;
+    }
+    (used == consumed).then_some(taken)
 }
 
 /// Maps the stable tag of `syntax.parse` to a fragment grammar.
 ///
 /// The tags are the host contract: `1` item, `2` items, `3` type, `4`
-/// expression, `5` pattern, `6` statement, `7` block, `8` path. A tag outside
-/// the range is a boundary error, not a parse failure.
+/// expression, `5` pattern, `6` statement, `7` block, `8` path, `9` field,
+/// `10` variant, `11` parameter, `12` generic parameter, `13` where clause,
+/// `14` attribute. A tag outside the range is a boundary error, not a parse
+/// failure.
 fn syntax_grammar(tag: u64) -> Result<FragmentKind, HostError> {
     use seal_ast::CaptureKind;
 
@@ -4083,6 +4159,12 @@ fn syntax_grammar(tag: u64) -> Result<FragmentKind, HostError> {
         6 => FragmentKind::Capture(CaptureKind::Stmt),
         7 => FragmentKind::Capture(CaptureKind::Block),
         8 => FragmentKind::Capture(CaptureKind::Path),
+        9 => FragmentKind::Field,
+        10 => FragmentKind::Variant,
+        11 => FragmentKind::Param,
+        12 => FragmentKind::GenericParam,
+        13 => FragmentKind::WhereClause,
+        14 => FragmentKind::Attribute,
         _ => {
             return Err(HostError::Invalid {
                 op: "syntax.parse",

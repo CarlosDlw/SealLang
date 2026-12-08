@@ -1070,6 +1070,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Emit,
     },
     OpSpec {
+        name: "syntax.parse_cursor",
+        args: &[ArgKind::Usize, ArgKind::Cursor],
+        ret: ArgKind::Syntax,
+        capability: Capability::Emit,
+    },
+    OpSpec {
         name: "syntax.parse_lossy",
         args: &[ArgKind::Usize, ArgKind::Stream],
         ret: ArgKind::Syntax,

@@ -711,6 +711,60 @@ func main() -> i32 {
     }
 
     #[test]
+    fn parse_cursor_returns_the_node_and_advances_the_cursor() {
+        let source = "\
+use std::supermacro::{failed, ok, Cursor, Expansion, Expr, Node, Outcome, TokenStream};
+
+@supermacro
+func fields(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  let first = Node::parse_cursor(9, &cursor);
+  if first.kind().tag() != 21 {
+    failed(\"the first field is not a field\")
+  } else if !cursor.eat(39) {
+    failed(\"the comma did not follow the field\")
+  } else {
+    let second = Node::parse_cursor(9, &cursor);
+    if second.kind().tag() == 21 && cursor.is_eof() {
+      ok(Expansion::of(quote_text(\"42\")))
+    } else {
+      failed(\"the second field did not parse\")
+    }
+  }
+}
+
+func main() -> i32 {
+  fields!(x: i32, y: bool) as i32
+}
+";
+        assert_eq!(runs("supermacro-parse-cursor", source), 42);
+    }
+
+    #[test]
+    fn parse_cursor_reports_a_parse_failure_as_e2312() {
+        let source = "\
+use std::supermacro::{Cursor, Expansion, Expr, Node, Outcome, TokenStream};
+
+@supermacro
+func field(input: TokenStream) -> Outcome<Expr> {
+  let cursor = Cursor::new(input);
+  let _field = Node::parse_cursor(9, &cursor);
+  Outcome::Ok(Expansion::of(quote_text(\"42\")))
+}
+
+func main() -> i32 {
+  field!(x:) as i32
+}
+";
+        reject(
+            "supermacro-parse-cursor-failure",
+            source,
+            "E2312",
+            "expected a type",
+        );
+    }
+
+    #[test]
     fn a_parse_failure_is_e2312_at_the_invocation() {
         let source = "\
 use std::supermacro::{parse_expr, Cursor, Expansion, Expr, Outcome, TokenStream};

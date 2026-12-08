@@ -227,6 +227,7 @@ public use supermacro::raw::diag_emit;
 public use supermacro::raw::syntax_decl;
 public use supermacro::raw::syntax_decl_lossy;
 public use supermacro::raw::syntax_parse;
+public use supermacro::raw::syntax_parse_cursor;
 public use supermacro::raw::syntax_parse_lossy;
 public use supermacro::raw::syntax_kind;
 public use supermacro::raw::syntax_detail;

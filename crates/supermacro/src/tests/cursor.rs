@@ -284,6 +284,17 @@ fn parse_cursor_counts_a_group_as_one_position() {
 }
 
 #[test]
+fn parse_cursor_rejects_a_construct_that_stops_inside_a_group() {
+    use crate::kernel::top_level_taken;
+
+    // The one group stands for five flat tokens; a parse that stops after three
+    // of them cannot be moved past as a whole position.
+    assert_eq!(top_level_taken([5, 1], 3), None);
+    assert_eq!(top_level_taken([3, 1], 3), Some(1));
+    assert_eq!(top_level_taken([5], 5), Some(1));
+}
+
+#[test]
 fn a_failed_parse_leaves_the_cursor_alone() {
     let fixture = Fixture::new();
     let mut kernel = fixture.kernel();

@@ -457,6 +457,16 @@ spelling. `Node::tokens` returns the same range as a stream, and `Decl` adds
 `to_tokens` for the common case. This is what lets a macro inspect one part of
 a declaration and re-emit the rest unchanged.
 
+`Node::parse_cursor(kind, &cursor)` parses one construct from a cursor and
+advances it by the top-level tokens the construct consumed; tokens after it
+stay for the caller. The member tags are `9` field, `10` variant, `11`
+parameter, `12` generic parameter, `13` where clause, and `14` attribute. A
+failed parse is `E2312` at the call and leaves the cursor where it was, which
+is what makes a cursor-based parser composable. The fallible cursor helpers
+`Cursor::try_expect`, `Cursor::try_delimited`, and `Cursor::parse_as` return a
+`Result` for the same reason: a `Err` is a value the body branches on, not a
+consumed token.
+
 ### 8.1.1. Resolving a type
 
 A `TyView` reads the tokens of a type as written. `TyView::resolved()` asks the

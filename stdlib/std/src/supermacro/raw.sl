@@ -584,10 +584,21 @@ public func syntax_decl_lossy(stream: usize) -> usize;
 /// Parses `stream` as one construct of the grammar named by `kind`.
 ///
 /// The kinds are stable: `1` item, `2` items, `3` type, `4` expression, `5`
-/// pattern, `6` statement, `7` block, `8` path. A strict parse refuses trailing
-/// tokens; `syntax_parse_lossy` keeps an error node instead.
+/// pattern, `6` statement, `7` block, `8` path, `9` field, `10` variant, `11`
+/// parameter, `12` generic parameter, `13` where clause, `14` attribute. A
+/// strict parse refuses trailing tokens; `syntax_parse_lossy` keeps an error
+/// node instead.
 @host("syntax.parse")
 public func syntax_parse(kind: usize, stream: usize) -> usize;
+
+/// Parses one construct from a cursor and advances past it.
+///
+/// The kinds are the `syntax_parse` tags. The cursor moves by the top-level
+/// tokens the construct consumed, so tokens after it stay for the caller. A
+/// failure is refused with the parser's message and span, and the cursor keeps
+/// its position.
+@host("syntax.parse_cursor")
+public func syntax_parse_cursor(kind: usize, cursor: usize) -> usize;
 
 /// Parses a construct and keeps an error node when it does not parse.
 @host("syntax.parse_lossy")

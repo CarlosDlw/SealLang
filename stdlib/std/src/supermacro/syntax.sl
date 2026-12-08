@@ -16,6 +16,7 @@
 
 module supermacro::syntax;
 
+use supermacro::cursor::Cursor;
 use supermacro::raw::syntax_children;
 use supermacro::raw::syntax_decl;
 use supermacro::raw::syntax_decl_lossy;
@@ -27,6 +28,7 @@ use supermacro::raw::syntax_list_at;
 use supermacro::raw::syntax_list_len;
 use supermacro::raw::syntax_parent;
 use supermacro::raw::syntax_parse;
+use supermacro::raw::syntax_parse_cursor;
 use supermacro::raw::syntax_parse_lossy;
 use supermacro::raw::syntax_span;
 use supermacro::raw::syntax_text;
@@ -144,10 +146,22 @@ impl Node {
   /// Parses `stream` as one construct of the grammar named by `kind`.
   ///
   /// `1` item, `2` items, `3` type, `4` expression, `5` pattern, `6` statement,
-  /// `7` block, `8` path.
+  /// `7` block, `8` path, `9` field, `10` variant, `11` parameter, `12` generic
+  /// parameter, `13` where clause, `14` attribute.
   @macro_helper
   public func parse(kind: usize, stream: TokenStream) -> Node {
     Node::from_handle(syntax_parse(kind, stream.handle()))
+  }
+
+  /// Parses one construct from `cursor` and advances past it.
+  ///
+  /// The kinds are the [`Node::parse`] tags. The cursor moves by the top-level
+  /// tokens the construct consumed, so tokens after it stay for the caller. A
+  /// parse that fails is refused with the parser's message and span, and the
+  /// cursor keeps its position.
+  @macro_helper
+  public func parse_cursor(kind: usize, cursor: *Cursor) -> Node {
+    Node::from_handle(syntax_parse_cursor(kind, cursor.handle()))
   }
 
   /// Parses a construct, keeping an error node when it does not parse.
