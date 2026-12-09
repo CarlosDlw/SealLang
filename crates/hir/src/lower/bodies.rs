@@ -155,8 +155,12 @@ impl Lowering<'_> {
         if self.hir.declared_signature(owner).is_some() || self.hir.body_id_of(owner).is_some() {
             return;
         }
+        // A signature is lowered while the caller's body runs, and the caller
+        // keeps the tree its ids index.
+        let saved = self.saved_unit();
         self.enter_unit(item.unit);
         let Some((ret, params, is_unsafe, is_const)) = self.function_declaration(item) else {
+            self.restore_unit(saved);
             return;
         };
         let self_ty = self.impl_self_ty_of_member.get(&owner).copied();
@@ -171,6 +175,7 @@ impl Lowering<'_> {
             self.lower_signature(owner, ret, &params, self_ty, is_unsafe, is_const)
         };
         self.hir_mut().insert_declared_signature(owner, signature);
+        self.restore_unit(saved);
     }
 
     /// Returns the declaration a function or trait-method item writes.

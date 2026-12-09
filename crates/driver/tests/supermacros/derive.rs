@@ -881,3 +881,46 @@ func main() -> i32 {
     );
     assert_eq!(runs("derive-impl-helper", &source), 9);
 }
+
+#[test]
+fn a_body_that_calls_another_macro_keeps_its_own_tree() {
+    // A definition is compiled on demand, in the middle of the body that needs
+    // it. The pass must return to that body, or the statements after the call
+    // are read from the definition's tree.
+    let definitions = r#"
+use std::supermacro::Expr;
+use std::supermacro::Invocation;
+
+@supermacro(form = bang, capabilities(emit))
+func one(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  ok(Expansion::of(quote_text("1")))
+}
+
+@supermacro(form = derive, capabilities(emit))
+func counted(input: DeriveInput) -> Outcome<Items> {
+  let mut total = 0;
+  total = total + 1;
+  total = total + 1;
+  total = total + 1;
+  total = total + one!();
+  total = total + 1;
+  total = total + 1;
+  if total != 6 {
+    return failed("the body lost its own statements");
+  }
+  ok(Expansion::of(TokenStream::from_handle(token_empty())))
+}
+"#;
+    let body = r#"
+@derive(counted)
+struct User {
+  value: u64,
+}
+
+func main() -> i32 {
+  0
+}
+"#;
+    assert_eq!(runs("derive-nested-call", &case(definitions, body)), 0);
+}

@@ -91,8 +91,26 @@ impl Lowering<'_> {
         compiled
     }
 
-    /// Lowers the definition's own body and asks the host until the unit is done.
+    /// Lowers the definition's own body and asks the host until the unit is done,
+    /// leaving the caller where it stood.
+    ///
+    /// The definition is compiled on demand, while the invocation that needs it
+    /// is still being lowered, so the unit this pass returns to is the caller's
+    /// and not the definition's.
     fn compile_definition_unit(
+        &mut self,
+        id: MacroDefId,
+        item: ItemRef,
+        owner: seal_def::DefId,
+    ) -> bool {
+        let saved = self.saved_unit();
+        let compiled = self.compile_definition_body(id, item, owner);
+        self.restore_unit(saved);
+        compiled
+    }
+
+    /// Lowers the definition's own body and asks the host until the unit is done.
+    fn compile_definition_body(
         &mut self,
         id: MacroDefId,
         item: ItemRef,

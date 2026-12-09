@@ -236,6 +236,10 @@ impl Lowering<'_> {
         if self.hir.body_id_of(request.owner).is_some() {
             return;
         }
+        // A body reached by a running unit is lowered while the caller's own
+        // body is still being lowered, so the caller's unit returns when this
+        // one ends.
+        let saved = self.saved_unit();
         self.enter_unit(request.item.unit);
         match request.kind {
             BodyRequestKind::Value => self.lower_value_owner(request.item, request.owner),
@@ -244,5 +248,6 @@ impl Lowering<'_> {
                 self.lower_trait_method_owner(request.item, request.owner);
             }
         }
+        self.restore_unit(saved);
     }
 }

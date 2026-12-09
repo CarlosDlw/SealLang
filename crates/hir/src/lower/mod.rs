@@ -725,6 +725,20 @@ struct DefaultDecl {
     ty: AstTypeId,
 }
 
+/// Where the pass stood before it entered a unit it does not own.
+///
+/// Every id the caller holds indexes the tree recorded here, so leaving the
+/// entered unit without restoring this makes those ids read another unit's
+/// nodes.
+pub(super) struct SavedUnit<'a> {
+    unit: usize,
+    file: usize,
+    module: ModuleId,
+    package: PackageId,
+    instance: PackageInstanceId,
+    ast: ast_ref::AstRef<'a>,
+}
+
 impl<'a> Lowering<'a> {
     fn new(
         files: Vec<AstUnit<'a>>,
@@ -1042,6 +1056,34 @@ impl<'a> Lowering<'a> {
         self.current_package = unit.package;
         self.current_instance = unit.instance;
         self.ast = unit.ast.clone();
+    }
+
+    /// Records the pass's position, so a unit entered inside the current
+    /// lowering can be left at the same place it was found.
+    ///
+    /// Entering a unit swaps the tree the pass indexes, and every id the caller
+    /// still holds belongs to the tree it was lowering. A definition lowered on
+    /// demand (a macro body a call reaches) is entered in the middle of another
+    /// body, so the caller continues with its own tree and not the definition's.
+    pub(super) fn saved_unit(&self) -> SavedUnit<'a> {
+        SavedUnit {
+            unit: self.current_unit,
+            file: self.current_file,
+            module: self.current_module,
+            package: self.current_package,
+            instance: self.current_instance,
+            ast: self.ast.clone(),
+        }
+    }
+
+    /// Puts the pass back at the position `saved` recorded.
+    pub(super) fn restore_unit(&mut self, saved: SavedUnit<'a>) {
+        self.current_unit = saved.unit;
+        self.current_file = saved.file;
+        self.current_module = saved.module;
+        self.current_package = saved.package;
+        self.current_instance = saved.instance;
+        self.ast = saved.ast;
     }
 
     /// Returns the site of the source currently being lowered.
