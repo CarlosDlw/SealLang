@@ -146,60 +146,91 @@ impl ProgramStats {
 ///
 /// The returned text ends in a newline, like the text printer's output, so a
 /// shell prompt does not end up on the closing brace.
-pub(crate) fn expand_json(session: &Session, hir: &Hir, baseline: &Baseline) -> String {
+pub(crate) fn expand_json(
+    session: &Session,
+    hir: &Hir,
+    baseline: &Baseline,
+    target: &Target,
+) -> String {
     let map = session.source_map();
     let interner = session.interner();
-    let mut records: Vec<(SortKey, Value)> = Vec::new();
+    let mut records: Vec<(SortKey, Record<'_>)> = Vec::new();
     for (sequence, record) in hir.expansions().iter().enumerate() {
-        let name = interner
-            .resolve(hir.definitions().name(record.definition))
-            .to_owned();
-        let captures: Vec<Value> = record
-            .captures
-            .iter()
-            .map(|capture| {
-                json!({
-                    "name": interner.resolve(capture.name),
-                    "kind": capture.kind,
-                    "span": span_json(map, capture.span),
-                    "extent": span_json(map, capture.extent),
-                    "tokens": capture.tokens,
-                })
-            })
-            .collect();
-        let definition = hir.definitions().get(record.definition).name_span;
-        let document = json!({
-            "kind": "declarative",
-            "macro": name,
-            "definition": span_json(map, definition),
-            "call": span_json(map, record.call_span),
-            "rule": record.rule_index,
-            "mark": record.mark.as_u32(),
-            "trace": record.trace.as_u32(),
-            "parent": record.parent,
-            "context": record.ctx.index(),
-            "arguments": record.arguments.to_string(),
-            "captures": captures,
-            "printed": record.printed,
-        });
-        records.push((sort_key(record.call_span, sequence), document));
+        if !target.contains(hir, record.call_span) {
+            continue;
+        }
+        records.push((
+            sort_key(record.call_span, sequence),
+            Record::Declarative(record),
+        ));
     }
     for (sequence, record) in hir.supermacro_expansions().iter().enumerate() {
-        let document = supermacro_json(session, hir, record);
-        records.push((sort_key(record.call_span, sequence), document));
+        if !target.contains(hir, record.call_span) {
+            continue;
+        }
+        records.push((
+            sort_key(record.call_span, sequence),
+            Record::Supermacro(record),
+        ));
     }
     records.sort_by_key(|(key, _)| *key);
-    let mut contexts: Vec<&ContextSnapshot> = hir.contexts().iter().collect();
-    contexts.sort_by_key(|entry| entry.context);
-    let stats = ProgramStats::measure(session, baseline, hir.supermacro_expansions().iter());
+    let contexts: Vec<&ContextSnapshot> = {
+        let mut contexts: Vec<&ContextSnapshot> = hir.contexts().iter().collect();
+        contexts.sort_by_key(|entry| entry.context);
+        contexts
+    };
+    let snapshots: std::collections::HashMap<u32, &ContextSnapshot> = contexts
+        .iter()
+        .map(|context| (context.context, *context))
+        .collect();
+    let mut handles = Handles::default();
+    // The root context is always present and always first: it is what source
+    // syntax without an expansion carries.
+    handles.context(0, &snapshots);
+    for (_, record) in &records {
+        match record {
+            Record::Declarative(record) => {
+                handles.context(record.ctx.index() as u32, &snapshots);
+                handles.mark(record.mark.as_u32());
+                handles.trace(record.trace.as_u32());
+            }
+            Record::Supermacro(record) => {
+                handles.context(record.context.index() as u32, &snapshots);
+            }
+        }
+    }
     let document = json!({
         "version": VERSION,
-        "contexts": contexts
-            .into_iter()
-            .map(context_json)
+        "contexts": handles
+            .contexts
+            .iter()
+            .map(|index| context_json(&snapshots, &handles, *index))
             .collect::<Vec<_>>(),
-        "records": records.into_iter().map(|(_, value)| value).collect::<Vec<_>>(),
-        "stats": stats.json(),
+        "records": records
+            .iter()
+            .map(|(_, record)| match record {
+                Record::Declarative(record) => declarative_json(
+                    session,
+                    hir,
+                    &handles,
+                    map,
+                    interner,
+                    record,
+                ),
+                Record::Supermacro(record) => {
+                    supermacro_json(session, hir, &handles, record)
+                }
+            })
+            .collect::<Vec<_>>(),
+        "stats": ProgramStats::measure(
+            session,
+            baseline,
+            records.iter().filter_map(|(_, record)| match record {
+                Record::Supermacro(record) => Some(*record),
+                Record::Declarative(_) => None,
+            }),
+        )
+        .json(),
     });
     // A document built from owned strings and integers cannot fail to serialize;
     // an empty document here would be a bug in this writer, not in the input.
@@ -208,22 +239,229 @@ pub(crate) fn expand_json(session: &Session, hir: &Hir, baseline: &Baseline) -> 
     text
 }
 
-/// Renders one interned context.
-fn context_json(context: &ContextSnapshot) -> Value {
+/// The package a report describes: the target being compiled.
+///
+/// The lowering sees the whole plan, dependencies included, so a report about
+/// one target has to name the package that target is: the standard library's
+/// own macro calls are part of the standard library's build, not of the program
+/// the user compiled.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Target {
+    package: seal_def::PackageId,
+}
+
+impl Target {
+    /// Returns the target of the program `hir` lowered.
+    pub(crate) fn of(hir: &Hir) -> Self {
+        Self {
+            package: hir.primary_package(),
+        }
+    }
+
+    /// Whether `span` was written in the target.
+    pub(crate) fn contains(&self, hir: &Hir, span: Span) -> bool {
+        match hir
+            .module_of_file(span.file())
+            .and_then(|module| hir.modules().get(module))
+        {
+            // Every source of the plan belongs to exactly one module, so a
+            // module names the package the syntax was written in.
+            Some(module) => module.package == self.package,
+            // A span no module claims still belongs to the program being
+            // reported: a memoized expansion carries the file of the earlier
+            // generation of the same input, which the current map no longer
+            // names, and only a dependency's own sources are known to be
+            // somebody else's.
+            None => true,
+        }
+    }
+}
+
+/// One record of the report, before its handles are numbered.
+enum Record<'a> {
+    /// A declarative expansion.
+    Declarative(&'a seal_hir::ExpansionRecord),
+    /// A supermacro invocation.
+    Supermacro(&'a SupermacroExpansion),
+}
+
+/// The handles one report numbers.
+///
+/// The lowering numbers contexts, marks, scopes, and traces for the whole plan,
+/// dependencies included. The document describes one target, so it numbers the
+/// handles it prints densely, in the order its records name them: two builds of
+/// the same program agree on every number even when a dependency changed.
+///
+/// Each kind keeps the reserved first handle of its own table: the root context
+/// is `0`, the source mark is `0`, and the root scope is `0`, so a dense handle
+/// never claims one of them.
+#[derive(Default)]
+struct Handles {
+    /// The used contexts in allocation order; `contexts[0]` holds one.
+    contexts: Vec<u32>,
+    context_ids: std::collections::HashMap<u32, u32>,
+    marks: std::collections::HashMap<u32, u32>,
+    scopes: std::collections::HashMap<u32, u32>,
+    traces: std::collections::HashMap<u32, u32>,
+}
+
+impl Handles {
+    /// Numbers `index` and every handle its context names.
+    fn context(
+        &mut self,
+        index: u32,
+        snapshots: &std::collections::HashMap<u32, &ContextSnapshot>,
+    ) {
+        if self.context_ids.contains_key(&index) {
+            return;
+        }
+        let dense = self.context_ids.len() as u32;
+        self.context_ids.insert(index, dense);
+        self.contexts.push(index);
+        let Some(snapshot) = snapshots.get(&index) else {
+            return;
+        };
+        // A definition site is a scope, so both draw from one counter: the
+        // reader sees the scopes a context uses and then where it defined what.
+        for scope in &snapshot.scopes {
+            self.scope(*scope);
+        }
+        for site in &snapshot.def_sites {
+            self.scope(*site);
+        }
+        for mark in &snapshot.marks {
+            self.mark(*mark);
+        }
+    }
+
+    fn mark(&mut self, mark: u32) -> u32 {
+        if let Some(dense) = self.marks.get(&mark) {
+            return *dense;
+        }
+        let dense = self.marks.len() as u32 + 1;
+        self.marks.insert(mark, dense);
+        dense
+    }
+
+    fn scope(&mut self, scope: u32) -> u32 {
+        if let Some(dense) = self.scopes.get(&scope) {
+            return *dense;
+        }
+        let dense = self.scopes.len() as u32 + 1;
+        self.scopes.insert(scope, dense);
+        dense
+    }
+
+    fn trace(&mut self, trace: u32) -> u32 {
+        if let Some(dense) = self.traces.get(&trace) {
+            return *dense;
+        }
+        let dense = self.traces.len() as u32;
+        self.traces.insert(trace, dense);
+        dense
+    }
+
+    fn context_id(&self, index: u32) -> u32 {
+        self.context_ids.get(&index).copied().unwrap_or(0)
+    }
+
+    fn mark_id(&self, mark: u32) -> u32 {
+        self.marks.get(&mark).copied().unwrap_or(0)
+    }
+
+    fn scope_id(&self, scope: u32) -> u32 {
+        self.scopes.get(&scope).copied().unwrap_or(0)
+    }
+
+    fn trace_id(&self, trace: u32) -> u32 {
+        self.traces.get(&trace).copied().unwrap_or(0)
+    }
+}
+
+/// Renders one interned context with its dense handles.
+fn context_json(
+    snapshots: &std::collections::HashMap<u32, &ContextSnapshot>,
+    handles: &Handles,
+    index: u32,
+) -> Value {
+    let (scopes, def_sites, marks) = match snapshots.get(&index) {
+        Some(context) => (
+            context.scopes.as_slice(),
+            context.def_sites.as_slice(),
+            context.marks.as_slice(),
+        ),
+        None => (&[][..], &[][..], &[][..]),
+    };
+    let marks: Vec<u32> = marks.iter().map(|mark| handles.mark_id(*mark)).collect();
     json!({
-        "id": context.context,
-        "scopes": context.scopes,
-        "def_sites": context.def_sites,
-        "mark": match context.marks.as_slice() {
+        "id": handles.context_id(index),
+        "scopes": scopes
+            .iter()
+            .map(|scope| handles.scope_id(*scope))
+            .collect::<Vec<_>>(),
+        "def_sites": def_sites
+            .iter()
+            .map(|site| handles.scope_id(*site))
+            .collect::<Vec<_>>(),
+        "mark": match marks.as_slice() {
             [mark] => Value::from(*mark),
             _ => Value::Null,
         },
-        "marks": context.marks,
+        "marks": marks,
     })
 }
 
-/// Renders one supermacro record.
-fn supermacro_json(session: &Session, hir: &Hir, record: &SupermacroExpansion) -> Value {
+/// Renders one declarative record with its dense handles.
+#[allow(clippy::too_many_arguments)]
+fn declarative_json(
+    session: &Session,
+    hir: &Hir,
+    handles: &Handles,
+    map: &SourceMap,
+    interner: &seal_symbol::Interner,
+    record: &seal_hir::ExpansionRecord,
+) -> Value {
+    let _ = session;
+    let name = interner
+        .resolve(hir.definitions().name(record.definition))
+        .to_owned();
+    let captures: Vec<Value> = record
+        .captures
+        .iter()
+        .map(|capture| {
+            json!({
+                "name": interner.resolve(capture.name),
+                "kind": capture.kind,
+                "span": span_json(map, capture.span),
+                "extent": span_json(map, capture.extent),
+                "tokens": capture.tokens,
+            })
+        })
+        .collect();
+    let definition = hir.definitions().get(record.definition).name_span;
+    json!({
+        "kind": "declarative",
+        "macro": name,
+        "definition": span_json(map, definition),
+        "call": span_json(map, record.call_span),
+        "rule": record.rule_index,
+        "mark": handles.mark_id(record.mark.as_u32()),
+        "trace": handles.trace_id(record.trace.as_u32()),
+        "parent": record.parent.map(|parent| handles.trace_id(parent)),
+        "context": handles.context_id(record.ctx.index() as u32),
+        "arguments": record.arguments.to_string(),
+        "captures": captures,
+        "printed": record.printed,
+    })
+}
+
+/// Renders one supermacro record with its dense handles.
+fn supermacro_json(
+    session: &Session,
+    hir: &Hir,
+    handles: &Handles,
+    record: &SupermacroExpansion,
+) -> Value {
     let map = session.source_map();
     let interner = session.interner();
     let name = interner
@@ -262,7 +500,7 @@ fn supermacro_json(session: &Session, hir: &Hir, record: &SupermacroExpansion) -
         "mark": null,
         "trace": null,
         "parent": null,
-        "context": record.context.index(),
+        "context": handles.context_id(record.context.index() as u32),
         "arguments": record.arguments.to_string(),
         "target": record.target.to_string(),
         "output": record.output.to_string(),

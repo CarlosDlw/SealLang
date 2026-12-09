@@ -1127,6 +1127,7 @@ fn print_expansions(
     hir: &seal_hir::Hir,
     macro_defs: &seal_supermacro::MacroTable,
     trace: bool,
+    target: &crate::expand_json::Target,
 ) {
     use std::fmt::Write as _;
 
@@ -1137,6 +1138,9 @@ fn print_expansions(
     // invocation line, but the command lists it with the form and mode it serves,
     // so an expansion can be traced back to the declaration that produced it.
     for (definition, id) in hir.supermacro_defs() {
+        if !target.contains(hir, hir.definitions().get(definition).name_span) {
+            continue;
+        }
         let Some(compiled) = macro_defs.get(seal_supermacro::MacroDefId::new(id.index())) else {
             continue;
         };
@@ -1156,6 +1160,9 @@ fn print_expansions(
     // declarative output of a file is byte-identical whether or not a supermacro
     // ran.
     for record in hir.supermacro_expansions() {
+        if !target.contains(hir, record.call_span) {
+            continue;
+        }
         let name = interner.resolve(hir.definitions().name(record.definition));
         let location = map
             .span_to_string(record.call_span)
@@ -1200,7 +1207,7 @@ fn print_expansions(
     for record in hir.expansions() {
         // A call whose template printed nothing contributes no line: the
         // command reports tokens, and there are none to show.
-        if record.printed.trim().is_empty() {
+        if record.printed.trim().is_empty() || !target.contains(hir, record.call_span) {
             continue;
         }
         let name = interner.resolve(hir.definitions().name(record.definition));
@@ -1282,12 +1289,14 @@ fn compile_hir(
                     .diag()
                     .bug("the expansion report has no counter baseline");
             };
+            let target = crate::expand_json::Target::of(hir);
             print!(
                 "{}",
-                crate::expand_json::expand_json(session, hir, baseline)
+                crate::expand_json::expand_json(session, hir, baseline, &target)
             );
         } else {
-            print_expansions(session, hir, macro_defs, *trace);
+            let target = crate::expand_json::Target::of(hir);
+            print_expansions(session, hir, macro_defs, *trace, &target);
         }
         return;
     }

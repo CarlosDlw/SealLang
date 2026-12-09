@@ -736,7 +736,15 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
         let session =
             Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
                 .expect("session");
-        let _ = lower_one(&session, TWO_DEFINITIONS, 1);
+        let first = lower_one(&session, TWO_DEFINITIONS, 1).expect("hir");
+        // The standard library's own macros are definitions too, so the count
+        // comes from the program that lowered rather than from the fixture.
+        let definitions_in_program = first
+            .hir
+            .lock()
+            .expect("the HIR is not poisoned")
+            .supermacro_defs()
+            .count();
         session.queries().reset_stats();
         // The guard changes the body, not its length: the calls keep their spans
         // and `other` stays structurally identical.
@@ -745,7 +753,11 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
         let stats = session.queries().stats();
         let definitions = &stats.by_kind[&QueryKind::MacroDef];
         assert_eq!(definitions.misses, 1, "only `count` recompiles: {stats:?}");
-        assert_eq!(definitions.hits, 1, "`other` is reused: {stats:?}");
+        assert_eq!(
+            definitions.hits,
+            (definitions_in_program - 1) as u64,
+            "every other definition is reused: {stats:?}"
+        );
         let expansions = &stats.by_kind[&QueryKind::MacroExpansion];
         assert_eq!(
             expansions.misses, 1,

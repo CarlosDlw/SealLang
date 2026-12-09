@@ -8,7 +8,7 @@ use seal_diagnostics::SilentEmitter;
 use seal_session::{Options, Session};
 use serde_json::Value;
 
-use crate::expand_json::{Baseline, ProgramStats, expand_json};
+use crate::expand_json::{Baseline, ProgramStats, Target, expand_json};
 use crate::frontend::Lowered;
 use crate::tests::support::lower_one;
 
@@ -106,7 +106,8 @@ fn lower(session: &Session, source: &str, generation: u32) -> Lowered {
 /// Returns the parsed document of one lowered program.
 fn document(session: &Session, baseline: &Baseline, lowered: &Lowered) -> Value {
     let hir = lowered.hir.lock().expect("the HIR is not poisoned");
-    let text = expand_json(session, &hir, baseline);
+    let target = Target::of(&hir);
+    let text = expand_json(session, &hir, baseline, &target);
     serde_json::from_str(&text).expect("the document is one JSON value")
 }
 
@@ -355,7 +356,8 @@ fn the_stats_object_is_deterministic_across_runs() {
         let baseline = Baseline::capture(&session);
         let lowered = lower(&session, source, 1);
         let hir = lowered.hir.lock().expect("the HIR is not poisoned");
-        expand_json(&session, &hir, &baseline)
+        let target = Target::of(&hir);
+        expand_json(&session, &hir, &baseline, &target)
     };
 
     assert_eq!(

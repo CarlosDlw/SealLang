@@ -769,10 +769,12 @@ impl Queries for TypeHost<'_> {
 impl TypeHost<'_> {
     /// Evaluates a constant whose initializer is not a literal.
     ///
-    /// At a body query every value body has been lowered, so the declarations
-    /// and the value bodies are enough for the ordinary constant evaluator. A
-    /// constant that reads a function whose body has not been lowered yet has
-    /// no value here and falls back to the phase refusal.
+    /// Only the bodies a constant can reach are checked: its own initializer,
+    /// other value initializers, and `const func`s. The rest of the program is
+    /// deliberately left alone, because asking for a constant's value happens
+    /// during expansion too, and the body that asked still carries the
+    /// invocation whose tokens do not exist yet; checking it would report that
+    /// pending invocation instead of answering the question.
     fn evaluated_const(&self, def: DefId) -> Option<seal_supermacro::ConstValue> {
         let dcx = DiagCtxt::new(Box::new(SilentEmitter::new()), Arc::new(SourceMap::new()));
         let mut results =
@@ -780,18 +782,27 @@ impl TypeHost<'_> {
         if dcx.error_count() > 0 {
             return None;
         }
-        for (index, body) in self.hir.bodies().iter().enumerate() {
-            if body.kind == BodyKind::Closure {
-                continue;
-            }
-            let body_id = BodyId::from_usize_checked(index)?;
+        let bodies: Vec<BodyId> = self
+            .hir
+            .bodies()
+            .iter_enumerated()
+            .filter(|(_, body)| match body.kind {
+                // An initializer can read another initializer and a
+                // `const func`, and nothing else.
+                BodyKind::Const | BodyKind::Static { .. } => true,
+                BodyKind::Function => body.is_const,
+                BodyKind::Closure => false,
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for body_id in &bodies {
             let checked = seal_typeck::check_body(
                 &self.hir,
                 &dcx,
                 self.interner,
                 self.pointer_width,
                 &results,
-                body_id,
+                *body_id,
             );
             results.merge(checked);
         }
@@ -799,7 +810,8 @@ impl TypeHost<'_> {
             return None;
         }
         let mut mir = seal_mir::Mir::new();
-        for body in self.hir.bodies() {
+        for body_id in &bodies {
+            let body = self.hir.body(*body_id);
             mir.push_body(seal_mir::lower_body(&self.hir, &results, body));
         }
         let program = seal_const_eval::evaluate_def(
