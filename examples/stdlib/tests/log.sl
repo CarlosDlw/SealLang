@@ -6,13 +6,17 @@ use core::fmt::Field;
 use core::fmt::Hole;
 use core::fmt::Message;
 use core::fmt::Spec;
+use core::source::Location;
 use core::source::location;
 use core::time::Timestamp;
 use std::io::FixedBuffer;
 use std::log::Filter;
 use std::log::FilterErrorKind;
+use std::log::Filtered;
+use std::log::Json;
 use std::log::Level;
 use std::log::LevelFilter;
+use std::log::Multi;
 use std::log::Record;
 use std::log::Terminal;
 use std::log::emit;
@@ -318,6 +322,206 @@ test func a_failed_write_is_stored_and_does_not_panic() {
   let mut terminal = Terminal::new_without_timestamps(FixedBuffer::new(&mut storage[..]));
   log_text(&mut terminal, Level::Info, "t", "a message that cannot fit");
   assert(terminal.last_error().is_some());
+}
+
+test func a_json_record_is_one_object_with_every_member() {
+  let mut storage: [u8; 256] = [0u8; 256];
+  let mut json = Json::new(FixedBuffer::new(&mut storage[..]));
+  let holes: [Hole; 0] = [];
+  let arguments: [Argument; 0] = [];
+  let fields: [Field; 0] = [];
+  let record = Record {
+    level: Level::Warn,
+    target: "app",
+    location: Location {
+      file: "src/main.sl",
+      line: 7,
+      column: 3,
+    },
+    timestamp: Option::None,
+    message: Message {
+      literal: "boom",
+      holes: &holes[..],
+      arguments: &arguments[..],
+    },
+    fields: &fields[..],
+  };
+  json.log(&record);
+  assert_eq(
+    json.into_sink().as_str().unwrap(),
+    "{\"level\":\"warn\",\"target\":\"app\",\"file\":\"src/main.sl\",\"line\":7,\"column\":3,\"message\":\"boom\"}\n",
+  );
+}
+
+test func a_json_record_carries_its_timestamp() {
+  let mut storage: [u8; 256] = [0u8; 256];
+  let mut json = Json::new(FixedBuffer::new(&mut storage[..]));
+  let holes: [Hole; 0] = [];
+  let arguments: [Argument; 0] = [];
+  let fields: [Field; 0] = [];
+  let record = Record {
+    level: Level::Info,
+    target: "t",
+    location: Location {
+      file: "f",
+      line: 1,
+      column: 1,
+    },
+    timestamp: Option::Some(Timestamp::from_unix(951_782_400, 0).unwrap()),
+    message: Message {
+      literal: "x",
+      holes: &holes[..],
+      arguments: &arguments[..],
+    },
+    fields: &fields[..],
+  };
+  json.log(&record);
+  assert_eq(
+    json.into_sink().as_str().unwrap(),
+    "{\"level\":\"info\",\"target\":\"t\",\"file\":\"f\",\"line\":1,\"column\":1,\"timestamp\":\"2000-02-29T00:00:00.000Z\",\"message\":\"x\"}\n",
+  );
+}
+
+test func json_escapes_string_values() {
+  let mut storage: [u8; 256] = [0u8; 256];
+  let mut json = Json::new(FixedBuffer::new(&mut storage[..]));
+  let value = "a\"b\nc";
+  let holes = [Hole {
+    start: 2,
+    end: 4,
+    argument: 0,
+    spec: Spec::default(),
+  }];
+  let arguments = [Argument::human(&value)];
+  let fields: [Field; 0] = [];
+  let record = Record {
+    level: Level::Info,
+    target: "t",
+    location: Location {
+      file: "f",
+      line: 1,
+      column: 1,
+    },
+    timestamp: Option::None,
+    message: Message {
+      literal: "v {}",
+      holes: &holes[..],
+      arguments: &arguments[..],
+    },
+    fields: &fields[..],
+  };
+  json.log(&record);
+  assert_eq(
+    json.into_sink().as_str().unwrap(),
+    "{\"level\":\"info\",\"target\":\"t\",\"file\":\"f\",\"line\":1,\"column\":1,\"message\":\"v a\\\"b\\nc\"}\n",
+  );
+}
+
+test func json_writes_native_field_types() {
+  let mut storage: [u8; 512] = [0u8; 512];
+  let mut json = Json::new(FixedBuffer::new(&mut storage[..]));
+  let count = 42;
+  let flag = true;
+  let ratio = 1.5;
+  let letter = 'x';
+  let one = 1.0;
+  let zero = 0.0;
+  let broken = one / zero;
+  let holes = [
+    Hole { start: 0, end: 7, argument: 0, spec: Spec::default() },
+    Hole { start: 8, end: 14, argument: 1, spec: Spec::default() },
+    Hole { start: 15, end: 22, argument: 2, spec: Spec::default() },
+    Hole { start: 23, end: 31, argument: 3, spec: Spec::default() },
+    Hole { start: 32, end: 37, argument: 4, spec: Spec::default() },
+    Hole { start: 38, end: 46, argument: 5, spec: Spec::default() },
+  ];
+  let arguments = [
+    Argument::human(&count),
+    Argument::human(&flag),
+    Argument::human(&ratio),
+    Argument::human(&letter),
+    Argument::lower_hex(&count),
+    Argument::human(&broken),
+  ];
+  let fields = [
+    Field { start: 1, end: 6, value: Argument::human(&count) },
+    Field { start: 9, end: 13, value: Argument::human(&flag) },
+    Field { start: 16, end: 21, value: Argument::human(&ratio) },
+    Field { start: 24, end: 30, value: Argument::human(&letter) },
+    Field { start: 33, end: 36, value: Argument::lower_hex(&count) },
+    Field { start: 39, end: 45, value: Argument::human(&broken) },
+  ];
+  let record = Record {
+    level: Level::Info,
+    target: "t",
+    location: Location {
+      file: "f",
+      line: 1,
+      column: 1,
+    },
+    timestamp: Option::None,
+    message: Message {
+      literal: "{count} {flag} {ratio} {letter} {hex} {broken}",
+      holes: &holes[..],
+      arguments: &arguments[..],
+    },
+    fields: &fields[..],
+  };
+  json.log(&record);
+  assert_eq(
+    json.into_sink().as_str().unwrap(),
+    "{\"level\":\"info\",\"target\":\"t\",\"file\":\"f\",\"line\":1,\"column\":1,\"message\":\"42 true 1.5 x 2a inf\",\"count\":42,\"flag\":true,\"ratio\":1.5,\"letter\":\"x\",\"hex\":\"2a\",\"broken\":\"inf\"}\n",
+  );
+}
+
+test func multi_fans_a_record_out_to_both_backends() {
+  let mut left_storage: [u8; 64] = [0u8; 64];
+  let mut right_storage: [u8; 64] = [0u8; 64];
+  let left = Terminal::new_without_timestamps(FixedBuffer::new(&mut left_storage[..]));
+  let right = Terminal::new_without_timestamps(FixedBuffer::new(&mut right_storage[..]));
+  let mut multi = Multi::new(left, right);
+  with_logger(&mut multi, || {
+    set_max_level(LevelFilter::Info);
+    let holes: [Hole; 0] = [];
+    let arguments: [Argument; 0] = [];
+    let fields: [Field; 0] = [];
+    let message = Message {
+      literal: "fan",
+      holes: &holes[..],
+      arguments: &arguments[..],
+    };
+    emit(Level::Info, "app", location(), message, &fields[..]);
+  });
+  let parts = multi.into_parts();
+  assert_eq(parts.0.into_sink().as_str().unwrap(), "INFO app: fan\n");
+  assert_eq(parts.1.into_sink().as_str().unwrap(), "INFO app: fan\n");
+}
+
+test func filtered_narrows_the_wrapped_backend() {
+  let mut storage: [u8; 64] = [0u8; 64];
+  let inner = Terminal::new_without_timestamps(FixedBuffer::new(&mut storage[..]));
+  let mut filtered = Filtered::new(inner, Filter::parse("info,app=error").unwrap());
+  assert(!filtered.enabled(Level::Info, "app::db"));
+  assert(filtered.enabled(Level::Error, "app::db"));
+  assert(filtered.enabled(Level::Info, "other"));
+
+  let holes: [Hole; 0] = [];
+  let arguments: [Argument; 0] = [];
+  let fields: [Field; 0] = [];
+  let record = Record {
+    level: Level::Info,
+    target: "app::db",
+    location: location(),
+    timestamp: Option::None,
+    message: Message {
+      literal: "dropped",
+      holes: &holes[..],
+      arguments: &arguments[..],
+    },
+    fields: &fields[..],
+  };
+  filtered.log(&record);
+  assert_eq(filtered.into_logger().into_sink().len(), 0);
 }
 
 test func set_logger_installs_once() {
