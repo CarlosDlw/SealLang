@@ -4,7 +4,7 @@ use seal_ty::VariantIdx;
 
 use super::support::{function, lower_clean};
 use crate::body::Body;
-use crate::operand::Operand;
+use crate::operand::{Constant, Operand};
 use crate::place::Projection;
 use crate::rvalue::{BinOp, Rvalue};
 use crate::statement::StatementKind;
@@ -149,6 +149,47 @@ fn a_guard_runs_after_the_pattern_tests() {
         guard_block.is_some(),
         "the successful tag test enters the guard comparison"
     );
+}
+
+#[test]
+fn a_field_pattern_receives_the_instantiated_field_type() {
+    let (fixture, hir, mir) = lower_clean(
+        "enum Slot<T> { Filled(T), Empty } \
+         func main(slot: Slot<i32>) -> i32 { \
+           match slot { Slot::Filled(0) => 1, Slot::Filled(_) => 2, Slot::Empty => 0 } \
+         }",
+    );
+    let body = function(&fixture, &hir, &mir, "main");
+    let compared = rvalues(body).into_iter().find_map(|rvalue| match rvalue {
+        Rvalue::Binary {
+            op: BinOp::Eq,
+            rhs: Operand::Constant(Constant::Int { ty, .. }),
+            ..
+        } => Some(*ty),
+        _ => None,
+    });
+    let ty = compared.expect("a literal pattern lowers to an equality test");
+    assert_eq!(
+        fixture.ty_text(&hir, ty),
+        "i32",
+        "the literal is compared as the instantiated field type"
+    );
+}
+
+#[test]
+fn a_unit_payload_pattern_of_a_generic_variant_terminates_its_arm() {
+    let (fixture, hir, mir) = lower_clean(
+        "enum Slot<T> { Filled(T), Empty } \
+         func main(slot: Slot<()>) -> i32 { \
+           match slot { Slot::Filled(()) => 1, Slot::Empty => 0 } \
+         }",
+    );
+    let body = function(&fixture, &hir, &mir, "main");
+    let tags = rvalues(body)
+        .into_iter()
+        .filter(|rvalue| matches!(rvalue, Rvalue::Discriminant(_)))
+        .count();
+    assert_eq!(tags, 2, "each arm reads the tag once");
 }
 
 #[test]

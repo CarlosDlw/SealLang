@@ -514,7 +514,7 @@ impl BodyLowering<'_> {
                         self.current = Some(fail);
                         return;
                     };
-                    let field_ty = field_def.ty;
+                    let field_ty = self.instantiated_field_ty(ty, field_def.ty);
                     let field_place = place.clone().variant_field(*variant, *field);
                     self.lower_flat_pattern(child, field_place, field_ty, fail, bindings);
                 }
@@ -528,7 +528,7 @@ impl BodyLowering<'_> {
                         self.current = Some(fail);
                         return;
                     };
-                    let field_ty = field_def.ty;
+                    let field_ty = self.instantiated_field_ty(ty, field_def.ty);
                     // A union field lives at offset zero and has no tag, so the
                     // pattern reads it through the union base.
                     let field_place = if is_union {
@@ -605,6 +605,27 @@ impl BodyLowering<'_> {
             ty = pointee;
         }
         place
+    }
+
+    /// The type a variant or struct field has once the matched aggregate's type
+    /// arguments are applied.
+    ///
+    /// The pattern's scrutinee type is fully instantiated, while a field
+    /// declaration names its type in terms of the aggregate's parameters.
+    /// Projecting `Result<(), E>::Ok` therefore substitutes `T := ()` before the
+    /// nested pattern is lowered: leaving the declared `T` in place would type a
+    /// unit pattern by a rigid parameter that no test can decide, and the
+    /// pattern would fail instead of matching.
+    fn instantiated_field_ty(&self, aggregate: TyId, field: TyId) -> TyId {
+        let tcx = self.hir.ty_ctxt();
+        let mut aggregate = aggregate;
+        while let TyKind::Ref { pointee, .. } = tcx.kind(aggregate) {
+            aggregate = pointee;
+        }
+        match tcx.kind(aggregate) {
+            TyKind::Adt { args, .. } => tcx.substitute(field, args),
+            _ => field,
+        }
     }
 
     /// Lowers an array pattern over a fixed-size array value.
