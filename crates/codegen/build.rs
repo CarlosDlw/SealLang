@@ -13,6 +13,7 @@ const SOURCES: &[&str] = &[
     "runtime/core/exit.c",
     "runtime/core/io.c",
     "runtime/core/panic.c",
+    "runtime/core/time.c",
     "runtime/heap/alloc.c",
     "runtime/heap/system.c",
 ];

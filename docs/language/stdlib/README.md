@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, `time`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::ffi`, `std::vec`, and `std::string` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::ffi`, `std::vec`, `std::string`, and `std::time` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -33,7 +33,7 @@ the compiler.
 | [`propagation.md`](propagation.md) | Postfix `?`, `Try`/`FromResidual`, residual markers, and the `ok_or`/`map_err`/`ok` bridges |
 | [`str.md`](str.md) | The borrowed `str` surface: indices, views, iteration, search, splitting, trimming, and UTF-8 |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
-| [`time.md`](time.md) | `core::time::Duration`: construction from every unit, accessors, checked and saturating arithmetic, and the human and developer presentations |
+| [`time.md`](time.md) | `core::time`: `Duration` (construction from every unit, accessors, checked and saturating arithmetic, and the human and developer presentations), `Timestamp`, the ISO 8601 renderer, and the hosted `std::time::now` clock |
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation and reallocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 | [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
@@ -67,11 +67,11 @@ func main() -> i32 {
 ## Paths and identity
 
 `core` exposes its `root`, `default`, `option`, `result`, `try_residual`, `str`,
-`ptr`, `mem`, `fmt`, `io`, `source`, and `prelude` modules. `std` re-exports
-`core::default`, `core::option`, `core::result`, `core::try_residual`,
+`ptr`, `mem`, `fmt`, `io`, `time`, `source`, and `prelude` modules. `std`
+re-exports `core::default`, `core::option`, `core::result`, `core::try_residual`,
 `core::str`, `core::ptr`, and `core::mem` from its root, and exposes `alloc`,
-`boxed`, `fmt`, `io`, `string`, and `vec` as its own modules, so these paths
-all name the same canonical declarations:
+`boxed`, `fmt`, `io`, `string`, `time`, and `vec` as its own modules, so these
+paths all name the same canonical declarations:
 
 ```seal
 core::default::Default
@@ -110,6 +110,9 @@ std::fmt::format_message
 std::fmt::ToString
 std::io::Stdout
 std::io::Stderr
+std::time::Duration
+std::time::Timestamp
+std::time::now
 std::alloc::Layout
 std::alloc::Allocator
 std::alloc::Global

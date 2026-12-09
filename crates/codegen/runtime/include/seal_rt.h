@@ -61,6 +61,15 @@ SEAL_NORETURN SEAL_EXPORT void seal_panic(const uint8_t *message,
 SEAL_NORETURN SEAL_EXPORT void seal_exit(int32_t code);
 
 /*
+ * Reads a clock. `clock` is 0 for the wall clock (UNIX time) and 1 for the
+ * monotonic clock. On success the function stores the whole seconds in
+ * `seconds` and the nanoseconds below one second in `nanos`, and returns 0.
+ * Any other selector, a NULL out-parameter, or a failing system call returns -1
+ * and leaves the out-parameters unchanged.
+ */
+SEAL_EXPORT int seal_clock_now(int32_t clock, int64_t *seconds, int32_t *nanos);
+
+/*
  * Allocates `size` bytes aligned to `align`, which must be a power of two.
  * Returns NULL for invalid alignment, layout overflow, or allocation failure.
  * A zero size returns a non-null dangling pointer equal to `align` without

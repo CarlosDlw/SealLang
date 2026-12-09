@@ -8,6 +8,8 @@ use fmt::Formatter;
 use fmt::Human;
 use fmt::Sign;
 use fmt::Spec;
+use io::Write;
+use io::WriteError;
 use option::Option;
 use result::Result;
 use str::from_utf8;
@@ -294,6 +296,136 @@ impl Duration {
   }
 }
 
+/// A moment in UTC, measured from the UNIX epoch.
+///
+/// The pair is normalized like `Duration`: `nanos` is below one second, so every
+/// value has exactly one representation. The type never reads a clock; the
+/// hosted `std::time::now` samples the system clock and returns it.
+///
+/// The epoch is 1970-01-01T00:00:00Z, and the calendar is the proleptic
+/// Gregorian one every ISO 8601 consumer expects. Leap seconds are not
+/// represented: the day counter divides evenly, like Rust and Go.
+public struct Timestamp {
+  seconds: u64,
+  nanos: u32,
+}
+
+impl Copy for Timestamp {}
+
+impl Default for Timestamp {
+  func default() -> Timestamp {
+    Timestamp::unix_epoch()
+  }
+}
+
+impl Timestamp {
+  /// Returns the UNIX epoch, 1970-01-01T00:00:00Z.
+  public const func unix_epoch() -> Timestamp {
+    Timestamp { seconds: 0, nanos: 0 }
+  }
+
+  /// Builds a timestamp from a seconds and nanoseconds pair.
+  ///
+  /// Returns `Option::None` when `nanos` is one second or more.
+  public func from_unix(seconds: u64, nanos: u32) -> Option<Timestamp> {
+    if nanos >= NANOS_PER_SEC as u32 {
+      return Option::None;
+    }
+    Option::Some(Timestamp { seconds: seconds, nanos: nanos })
+  }
+
+  /// Returns the whole seconds since the epoch.
+  public func unix_seconds(self: *Timestamp) -> u64 {
+    (*self).seconds
+  }
+
+  /// Returns the nanoseconds below one second.
+  public func subsec_nanos(self: *Timestamp) -> u32 {
+    (*self).nanos
+  }
+
+  /// Returns the milliseconds below one second.
+  public func subsec_millis(self: *Timestamp) -> u32 {
+    (*self).nanos / 1_000_000
+  }
+
+  /// Returns the whole moment as nanoseconds since the epoch.
+  public func to_unix_nanos(self: *Timestamp) -> u128 {
+    ((*self).seconds as u128) * (NANOS_PER_SEC as u128) + ((*self).nanos as u128)
+  }
+
+  /// Writes `YYYY-MM-DDTHH:MM:SS.mmmZ` in UTC.
+  ///
+  /// The form is a profile of ISO 8601 and RFC 3339: four-digit years, a `T`
+  /// separator, and a `Z` designator, so the result is unambiguous and sorts
+  /// lexicographically. Fractional seconds keep three digits; sub-millisecond
+  /// precision stays available through `subsec_nanos`.
+  ///
+  /// The writer renders into a fixed stack buffer before one `write_all`, so a
+  /// partial write never leaves half a timestamp in the sink.
+  public func write_iso8601(self: *Timestamp, sink: *mut dyn Write) -> Result<(), WriteError> {
+    let mut storage: [u8; 48] = [0u8; 48];
+    let mut buffer = TextBuffer::new(&mut storage[..]);
+    if !write_iso8601_text(&mut buffer, *self).is_ok() {
+      return Result::Err(WriteError::Overflow);
+    }
+    match buffer.as_str() {
+      Option::Some(text) => sink.write_all(text.as_bytes()),
+      Option::None => Result::Err(WriteError::Overflow),
+    }
+  }
+}
+
+/// One proleptic Gregorian date.
+struct CivilDate {
+  year: u64,
+  month: u64,
+  day: u64,
+}
+
+/// Converts days since the UNIX epoch into a Gregorian date.
+///
+/// The algorithm is the constant-time days-from-civil inverse: it shifts the
+/// epoch to March 1st so the leap day lands at the end of the year, then
+/// recovers the year, the day of the year, and the month with integer
+/// divisions only.
+func civil_from_days(days: u64) -> CivilDate {
+  let shifted = days + 719_468u64;
+  let era = shifted / 146_097u64;
+  let day_of_era = shifted % 146_097u64;
+  let year_of_era =
+    (day_of_era - day_of_era / 1_460u64 + day_of_era / 36_524u64 - day_of_era / 146_096u64)
+    / 365u64;
+  let day_of_year =
+    day_of_era - (365u64 * year_of_era + year_of_era / 4u64 - year_of_era / 100u64);
+  let month_index = (5u64 * day_of_year + 2u64) / 153u64;
+  let day = day_of_year - (153u64 * month_index + 2u64) / 5u64 + 1u64;
+  let month = if month_index < 10u64 { month_index + 3u64 } else { month_index - 9u64 };
+  let year = year_of_era + era * 400u64 + (if month <= 2u64 { 1u64 } else { 0u64 });
+  CivilDate { year: year, month: month, day: day }
+}
+
+/// Writes the ISO 8601 text for a timestamp into a text buffer.
+func write_iso8601_text(buffer: *mut TextBuffer, value: Timestamp) -> Result<(), Error> {
+  let days = value.seconds / SECS_PER_DAY;
+  let day_seconds = value.seconds % SECS_PER_DAY;
+  let date = civil_from_days(days);
+  write_padded(buffer, date.year, 4)?;
+  buffer.write_text("-")?;
+  write_padded(buffer, date.month, 2)?;
+  buffer.write_text("-")?;
+  write_padded(buffer, date.day, 2)?;
+  buffer.write_text("T")?;
+  write_padded(buffer, day_seconds / 3_600u64, 2)?;
+  buffer.write_text(":")?;
+  write_padded(buffer, (day_seconds % 3_600u64) / 60u64, 2)?;
+  buffer.write_text(":")?;
+  write_padded(buffer, day_seconds % 60u64, 2)?;
+  buffer.write_text(".")?;
+  write_padded(buffer, (value.nanos / 1_000_000) as u64, 3)?;
+  buffer.write_text("Z")
+}
+
 /// Builds a duration from a nanosecond count that already fits.
 func from_nanos_u128(nanos: u128) -> Duration {
   Duration {
@@ -380,16 +512,20 @@ func write_u64(buffer: *mut TextBuffer, value: u64) -> Result<(), Error> {
 }
 
 /// Writes an unsigned decimal integer padded with leading zeros to `width`.
-func write_padded_u32(buffer: *mut TextBuffer, value: u32, width: usize) -> Result<(), Error> {
-  let mut digits: [u8; 10] = [0u8; 10];
+func write_padded(buffer: *mut TextBuffer, value: u64, width: usize) -> Result<(), Error> {
+  let mut digits: [u8; 20] = [0u8; 20];
   let mut count: usize = 0;
   let mut rest = value;
+  if rest == 0 {
+    digits[0] = '0'.to_u32() as u8;
+    count = 1;
+  }
   while rest != 0 {
     digits[count] = ('0'.to_u32() as u8) + ((rest % 10) as u8);
     count += 1;
     rest = rest / 10;
   }
-  let mut out: [u8; 10] = [0u8; 10];
+  let mut out: [u8; 20] = [0u8; 20];
   let padding = if count < width { width - count } else { 0 };
   let mut index: usize = 0;
   while index < padding {
@@ -418,7 +554,7 @@ func write_human(buffer: *mut TextBuffer, value: Duration) -> Result<(), Error> 
     write_u64(buffer, seconds)?;
     if nanos != 0 {
       buffer.write_text(".")?;
-      write_padded_u32(buffer, nanos / 1_000_000, 3)?;
+      write_padded(buffer, (nanos / 1_000_000) as u64, 3)?;
     }
     return buffer.write_text("s");
   }
@@ -430,7 +566,7 @@ func write_human(buffer: *mut TextBuffer, value: Duration) -> Result<(), Error> 
     let rest = nanos % 1_000_000;
     if rest != 0 {
       buffer.write_text(".")?;
-      write_padded_u32(buffer, rest / 1_000, 3)?;
+      write_padded(buffer, (rest / 1_000) as u64, 3)?;
     }
     return buffer.write_text("ms");
   }
@@ -439,7 +575,7 @@ func write_human(buffer: *mut TextBuffer, value: Duration) -> Result<(), Error> 
     let rest = nanos % 1_000;
     if rest != 0 {
       buffer.write_text(".")?;
-      write_padded_u32(buffer, rest, 3)?;
+      write_padded(buffer, rest as u64, 3)?;
     }
     return buffer.write_text("us");
   }

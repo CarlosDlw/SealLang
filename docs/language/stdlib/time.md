@@ -1,11 +1,16 @@
 # Time
 
-`core::time` declares `Duration`, a span of time with nanosecond precision. The
-module is pure data: it never reads a clock, never allocates, and has no
-operating-system dependency, so a `core`-only package can use it for timeouts,
-budgets, and formatting.
+`core::time` declares `Duration`, a span of time with nanosecond precision, and
+`Timestamp`, a moment in UTC. The module is pure data: it never reads a clock,
+never allocates, and has no operating-system dependency, so a `core`-only
+package can use it for timeouts, budgets, and formatting.
 
-Reading a clock is a hosted concern and does not live here.
+Reading a clock is a hosted concern. `std::time` re-exports both types and adds
+`now()`, which samples the system wall clock and returns a `Timestamp`; see
+[Reading the clock](#reading-the-clock).
+
+The chapter covers `Duration` first, then [`Timestamp`](#timestamps), the
+[ISO 8601 renderer](#iso-8601), and the hosted clock.
 
 ```seal
 use core::time::Duration;
@@ -130,3 +135,95 @@ text, so `{:.3}` on `1.500s` writes `1.5`.
 Rendering writes into a fixed stack buffer and never allocates, so a duration
 can be formatted in a `core`-only package and inside a logger that must not
 allocate.
+
+## Timestamps
+
+```seal
+public struct Timestamp {
+  seconds: u64,
+  nanos: u32,
+}
+```
+
+A timestamp is the pair of whole seconds and sub-second nanoseconds since the
+UNIX epoch, 1970-01-01T00:00:00Z. The fields are private and the pair is
+normalized like a duration, so `subsec_nanos` is always below one second and
+every moment has exactly one representation.
+
+The calendar is the proleptic Gregorian one, which is what every ISO 8601
+consumer expects. Leap seconds are not represented: the day counter divides
+evenly, the same choice Rust and Go make.
+
+| Function | Result |
+|----------|--------|
+| `Timestamp::unix_epoch()` | The epoch, 1970-01-01T00:00:00Z; a `const` function |
+| `Timestamp::from_unix(seconds: u64, nanos: u32)` | `Option<Timestamp>`; `Option::None` when `nanos` is one second or more |
+| `unix_seconds()` | Whole seconds since the epoch, as `u64` |
+| `subsec_nanos()`, `subsec_millis()` | The part below one second, as `u32` |
+| `to_unix_nanos()` | The whole moment as `u128`, so no pair of fields is lost to overflow |
+
+`Timestamp` is `Copy` and `Default`; the default value is the epoch.
+
+## ISO 8601
+
+`write_iso8601` writes `YYYY-MM-DDTHH:MM:SS.mmmZ` in UTC. The form is a profile
+of ISO 8601 and RFC 3339: four-digit years, a `T` separator, and a `Z`
+designator, so the result is unambiguous and sorts lexicographically.
+
+```seal
+use std::io::FixedBuffer;
+use std::io::Write;
+use std::time::Timestamp;
+
+func main() -> i32 {
+  let moment = Timestamp::from_unix(1_709_164_799, 123_456_789).unwrap();
+  let mut storage: [u8; 48] = [0u8; 48];
+  let mut sink = FixedBuffer::new(&mut storage[..]);
+  let mut pointer = &mut sink;
+  let erased: *mut dyn Write = &mut pointer;
+  match moment.write_iso8601(erased) {
+    Result::Ok(_) => println!("{}", sink.as_str().unwrap()),
+    Result::Err(_) => println!("overflow"),
+  }
+  0
+}
+```
+
+```text
+2024-02-28T23:59:59.123Z
+```
+
+Fractional seconds keep exactly three digits, and a sub-millisecond remainder is
+truncated, not rounded: the renderer takes `subsec_millis`. The exact value stays
+available through `subsec_nanos`. A moment before the epoch is not representable,
+because `seconds` is unsigned.
+
+The renderer formats into a 48-byte stack buffer and issues a single `write_all`,
+so a failed write never leaves half a timestamp in the sink. It returns
+`Result<(), WriteError>`: the error comes from the sink, and the renderer itself
+cannot overflow a 48-byte buffer.
+
+## Reading the clock
+
+```seal
+use std::time::now;
+
+func main() -> i32 {
+  let moment = now();
+  println!("{} {}", moment.unix_seconds(), moment.subsec_nanos());
+  0
+}
+```
+
+`now()` reads `CLOCK_REALTIME` through one runtime hook, `seal_clock_now`, and
+returns a normalized `Timestamp`. It belongs to `std`, so a `core`-only or
+freestanding target cannot select it: such a target has no clock and receives
+one from its environment instead.
+
+The call panics when the operating system cannot read the clock. That is a broken
+process rather than a recoverable condition, and returning a fabricated time
+would hide the failure in every log line that follows.
+
+The wall clock is not a stopwatch. The operating system disciplines it, so it can
+move backwards or jump forwards; measure elapsed time with a duration taken from
+a monotonic source instead of subtracting two timestamps.

@@ -9,6 +9,7 @@ use core::fmt::Spec;
 use core::fmt::write_message;
 use core::io::FixedBuffer;
 use core::time::Duration;
+use core::time::Timestamp;
 
 func format_argument(buffer: *mut FixedBuffer, argument: Argument) -> Result<(), Error> {
   let arguments = [argument];
@@ -135,6 +136,20 @@ test func duration_formats_human_by_magnitude() {
   assert_human(Duration::from_millis(1_500), "1.500s");
   assert_human(Duration::from_nanos(1_000_000_001), "1.000s");
   assert_human(Duration::from_secs(90), "90s");
+}
+
+test func timestamp_normalizes_and_reports_its_fields() {
+  let epoch = Timestamp::default();
+  assert_eq(epoch.unix_seconds(), 0);
+  assert_eq(epoch.subsec_nanos(), 0);
+  assert_eq(Timestamp::unix_epoch().to_unix_nanos(), 0);
+
+  let moment = Timestamp::from_unix(2, 750_000_000).unwrap();
+  assert_eq(moment.unix_seconds(), 2);
+  assert_eq(moment.subsec_nanos(), 750_000_000);
+  assert_eq(moment.subsec_millis(), 750);
+  assert_eq(moment.to_unix_nanos(), 2_750_000_000);
+  assert(Timestamp::from_unix(0, 1_000_000_000).is_none());
 }
 
 test func duration_formats_the_exact_developer_form() {

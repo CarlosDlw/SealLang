@@ -19,6 +19,7 @@ expose = [
   "fmt",
   "io",
   "string",
+  "time",
   "vec",
   "supermacro",
   "supermacro::raw",
