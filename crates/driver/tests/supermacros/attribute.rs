@@ -440,7 +440,12 @@ func main() -> i32 {
 "#,
     );
     let document = expand_json("attribute-order", &source);
-    let records = document["records"].as_array().expect("records");
+    let records: Vec<&serde_json::Value> = document["records"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .filter(|record| record["kind"] == "supermacro")
+        .collect();
     assert_eq!(records.len(), 2, "one record per attribute: {document}");
     assert!(
         records[0]["call"]["start"]["offset"].as_u64()

@@ -165,14 +165,20 @@ public func main() -> i32 { (first() + second()) as i32 }
     let first = expand_json(&file);
     let second = expand_json(&file);
     assert_eq!(first, second, "the same rounds print the same document");
-    assert!(
-        first.matches("\"kind\": \"supermacro\"").count() == 1,
-        "the host call has one record: {first}"
-    );
-    assert!(
-        first.matches("\"kind\": \"declarative\"").count() == 2,
-        "both declarative calls have records: {first}"
-    );
+    // The document carries the standard library's own declarative expansions
+    // too, so each count names the macros this case wrote.
+    let document: serde_json::Value = serde_json::from_str(&first).expect("one JSON document");
+    let records = document["records"].as_array().expect("records is an array");
+    let supermacros = records
+        .iter()
+        .filter(|record| record["kind"] == "supermacro")
+        .count();
+    assert_eq!(supermacros, 1, "the host call has one record: {first}");
+    let declared = records
+        .iter()
+        .filter(|record| record["kind"] == "declarative" && record["macro"] == "decl")
+        .count();
+    assert_eq!(declared, 2, "both declarative calls have records: {first}");
 }
 
 #[test]

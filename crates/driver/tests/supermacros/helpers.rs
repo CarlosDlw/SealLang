@@ -6,7 +6,7 @@
 
 use std::process::Command;
 
-use super::derive::{PRELUDE, expand_json, rejects, runs};
+use super::derive::{PRELUDE, derive_records, expand_json, rejects, runs};
 use super::support::SourceFile;
 
 /// Composes a case from the shared imports, `definitions`, and `body`.
@@ -288,7 +288,7 @@ func main() -> i32 {
     assert_eq!(runs("helper-shared", &source), 0);
 
     let document = expand_json("helper-shared", &source);
-    let records = document["records"].as_array().expect("records");
+    let records = derive_records(&document);
     assert_eq!(records.len(), 2, "both derives ran: {document}");
 }
 

@@ -4,7 +4,7 @@
 //! the group appends after its target, and helper attributes survive the
 //! re-emission that binds the two.
 
-use super::derive::{PRELUDE, expand_json, runs};
+use super::derive::{PRELUDE, derive_records, expand_json, host_records, runs};
 
 /// Composes a case from the shared imports, `definitions`, and `body`.
 fn case(definitions: &str, body: &str) -> String {
@@ -60,7 +60,7 @@ func main() -> i32 {
     assert_eq!(runs("roundtrip-append", &source), 5);
 
     let document = expand_json("roundtrip-append", &source);
-    let records = document["records"].as_array().expect("records");
+    let records = derive_records(&document);
     assert_eq!(records.len(), 1, "{document}");
     let printed = records[0]["printed"].as_str().expect("printed");
     assert!(
@@ -95,7 +95,7 @@ func main() -> i32 {
     assert_eq!(runs("roundtrip-stable", &source), 5);
 
     let document = expand_json("roundtrip-stable", &source);
-    let records = document["records"].as_array().expect("records");
+    let records = host_records(&document);
     assert_eq!(
         records.len(),
         2,

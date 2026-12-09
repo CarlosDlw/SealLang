@@ -151,12 +151,25 @@ pub(super) fn expand_json(name: &str, source: &str) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("the output is one JSON document")
 }
 
-/// Returns the derive records in the document, in run order.
-fn derive_records(document: &serde_json::Value) -> Vec<&serde_json::Value> {
+/// Returns the records of the supermacros the case wrote, in run order.
+///
+/// The standard library is compiled with every case and expands its own
+/// declarative macros, so a document carries those records too. A case that
+/// pins what its own macros did filters by kind; the library's declarative
+/// records are the engine's business, tested by its own suites.
+pub(super) fn host_records(document: &serde_json::Value) -> Vec<&serde_json::Value> {
     document["records"]
         .as_array()
         .expect("records is an array")
         .iter()
+        .filter(|record| record["kind"] == "supermacro")
+        .collect()
+}
+
+/// Returns the derive records in the document, in run order.
+pub(super) fn derive_records(document: &serde_json::Value) -> Vec<&serde_json::Value> {
+    host_records(document)
+        .into_iter()
         .filter(|record| record["form"] == "derive")
         .collect()
 }
