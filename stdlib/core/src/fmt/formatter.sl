@@ -110,6 +110,39 @@ impl Formatter {
     self.write_bytes(text.as_bytes())
   }
 
+  /// Writes a piece of a format literal, collapsing `{{` and `}}`.
+  ///
+  /// The two doubled braces are the only escape the format grammar leaves in the
+  /// cooked literal, and they stand for one brace. Only message text goes
+  /// through this path: a value written by a `Format` implementation keeps every
+  /// brace it holds, which is why `write_literal` stays escape-free.
+  public func write_message_text(self: *mut Formatter, text: *str) -> Result<(), Error> {
+    let bytes = text.as_bytes();
+    let open = '{'.to_u32() as u8;
+    let close = '}'.to_u32() as u8;
+    let mut start: usize = 0;
+    let mut index: usize = 0;
+    while index < bytes.len() {
+      let byte = bytes[index];
+      if (byte == open || byte == close)
+        && index + 1 < bytes.len()
+        && bytes[index + 1] == byte {
+        if start < index {
+          self.write_bytes(&bytes[start..index])?;
+        }
+        self.write_bytes(&bytes[index..index + 1])?;
+        index += 2;
+        start = index;
+        continue;
+      }
+      index += 1;
+    }
+    if start < bytes.len() {
+      self.write_bytes(&bytes[start..bytes.len()])?;
+    }
+    Result::Ok(())
+  }
+
   /// Writes a value's text, applying precision in Unicode scalar values.
   public func text(self: *mut Formatter, text: *str) -> Result<(), Error> {
     match (*self).spec.precision {

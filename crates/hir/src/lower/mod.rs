@@ -1765,11 +1765,14 @@ impl<'a> Lowering<'a> {
             ) => item_namespace == Namespace::Trait,
             (
                 ImportTarget::Item {
+                    module,
+                    name,
                     namespace: item_namespace,
-                    ..
                 },
                 GlobNamespace::Macro,
-            ) => item_namespace == Namespace::Macro,
+            ) => self
+                .published_name(module, name, item_namespace, Namespace::Macro)
+                .is_some(),
             _ => false,
         }
     }
@@ -1961,7 +1964,26 @@ impl<'a> Lowering<'a> {
         let package = self
             .body_scope(ctx)
             .map_or(self.current_package, |scope| scope.package);
-        let binding = self.hir.prelude(package)?.binding(name, namespace)?;
+        let table = self.hir.prelude(package)?;
+        let Some(binding) = table.binding(name, namespace) else {
+            // A `@supermacro` function is published in the macro namespace and
+            // stays a function item, so the prelude records it as a value. The
+            // macro lookup accepts the same name when the value binding names a
+            // plain item and that declaration is published as a macro.
+            if namespace != Namespace::Macro {
+                return None;
+            }
+            let binding = table.binding(name, Namespace::Value)?;
+            if binding.variant.is_some() {
+                return None;
+            }
+            return self.published_name(
+                binding.module,
+                binding.name,
+                Namespace::Value,
+                Namespace::Macro,
+            );
+        };
         match namespace {
             Namespace::Value => {
                 if let Some(variant_name) = binding.variant {
@@ -2002,11 +2024,38 @@ impl<'a> Lowering<'a> {
         else {
             return None;
         };
-        if target_namespace != namespace {
-            return None;
-        }
-        let definition = self.module_name(target_module, namespace, target_name)?;
+        let definition =
+            self.published_name(target_module, target_name, target_namespace, namespace)?;
         Some((definition, Some(export)))
+    }
+
+    /// Returns the definition `module` publishes for `name` in `namespace`.
+    ///
+    /// The module graph records one namespace per declaration: the namespace of
+    /// its item kind. A `@supermacro` function is a function item, so every path,
+    /// import, glob, re-export, and prelude binding that names it records the
+    /// value namespace, while a macro call resolves against the macro namespace.
+    /// The declaration is published in both (see `record_macro_definition`), so a
+    /// macro lookup accepts a name recorded as a value when the same module
+    /// publishes it as a macro.
+    ///
+    /// The module's macro table stays the authority: a declaration whose
+    /// contract was rejected is never published there, and it does not resolve
+    /// here either.
+    fn published_name(
+        &self,
+        module: ModuleId,
+        name: Symbol,
+        recorded: Namespace,
+        wanted: Namespace,
+    ) -> Option<DefId> {
+        if recorded == wanted {
+            return self.module_name(module, wanted, name);
+        }
+        if wanted == Namespace::Macro && recorded == Namespace::Value {
+            return self.module_name(module, Namespace::Macro, name);
+        }
+        None
     }
 
     /// Checks that a re-export used by a qualified path is reachable here.
@@ -2629,10 +2678,7 @@ impl<'a> Lowering<'a> {
         else {
             return None;
         };
-        if target_namespace != namespace {
-            return None;
-        }
-        self.module_name(module, namespace, target)
+        self.published_name(module, target, target_namespace, namespace)
     }
 
     /// Returns `true` when an import or glob of `name` failed to resolve.

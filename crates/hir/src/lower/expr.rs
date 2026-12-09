@@ -1692,13 +1692,18 @@ impl Lowering<'_> {
                 let ctx = segments
                     .last()
                     .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
+                let site = self.resolve_site(ctx);
                 if self.interner.resolve(root) != "root"
-                    && self.module_named(root, root_span, ctx).is_none()
+                    && self
+                        .with_resolve_site(site, |this| this.module_named(root, root_span, ctx))
+                        .is_none()
                 {
                     return None;
                 }
-                if let Some((definition, type_name, _, type_args, name, name_span, _)) =
-                    self.resolve_multi_type_member(root, root_span, &segments, ctx)
+                if let Some((definition, type_name, _, type_args, name, name_span, _)) = self
+                    .with_resolve_site(site, |this| {
+                        this.resolve_multi_type_member(root, root_span, &segments, ctx)
+                    })
                 {
                     let variant = self.hir.variant(definition, name)?;
                     let adt = self
@@ -3001,8 +3006,11 @@ impl Lowering<'_> {
         let ctx = segments
             .last()
             .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
+        let site = self.resolve_site(ctx);
         if let Some((type_def, type_name, type_span, type_args, name, name_span, function_args)) =
-            self.resolve_multi_type_member(root, root_span, segments, ctx)
+            self.with_resolve_site(site, |this| {
+                this.resolve_multi_type_member(root, root_span, segments, ctx)
+            })
         {
             return self.lower_qualified_path_at(
                 type_name,
@@ -3015,7 +3023,6 @@ impl Lowering<'_> {
                 Some((type_def, type_args)),
             );
         }
-        let site = self.resolve_site(ctx);
         if let [last] = segments {
             let (module, is_type, is_parameter) = self.with_resolve_site(site, |this| {
                 (
@@ -3207,17 +3214,21 @@ impl Lowering<'_> {
         let ctx = segments
             .last()
             .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
-        let Some((module, Some(last))) = self.resolve_module_path(root, root_span, segments, ctx)
-        else {
-            return ExprKind::Error;
-        };
-        self.lower_module_struct_value(
-            module,
-            last.name,
-            last.name_span,
-            last.args.as_ref().or(args),
-            initializers,
-        )
+        let site = self.resolve_site(ctx);
+        self.with_resolve_site(site, |this| {
+            let Some((module, Some(last))) =
+                this.resolve_module_path(root, root_span, segments, ctx)
+            else {
+                return ExprKind::Error;
+            };
+            this.lower_module_struct_value(
+                module,
+                last.name,
+                last.name_span,
+                last.args.as_ref().or(args),
+                initializers,
+            )
+        })
     }
 
     /// Lowers a struct literal reached through a module-qualified path.
@@ -3291,7 +3302,10 @@ impl Lowering<'_> {
     ) -> ExprKind {
         let initializers = self.lower_initializers(fields);
 
-        let Some(definition) = self.type_def(name, name_span, ctx) else {
+        let site = self.resolve_site(ctx);
+        let Some(definition) =
+            self.with_resolve_site(site, |this| this.type_def(name, name_span, ctx))
+        else {
             if self.import_failed(name, ctx) {
                 return ExprKind::Error;
             }
@@ -3494,49 +3508,59 @@ impl Lowering<'_> {
     ) -> ExprKind {
         let _ = name_ctx;
         let initializers = self.lower_initializers(fields);
-
-        if self.type_def(type_name, type_span, type_ctx).is_none()
-            && let Some(module) = self.module_named(type_name, type_span, type_ctx)
-        {
-            return self.lower_module_struct_value(
-                module,
-                name,
-                name_span,
-                type_args,
-                initializers,
-            );
-        }
-        let Some(definition) = self.type_def(type_name, type_span, type_ctx) else {
-            if self.import_failed(type_name, type_ctx) {
-                return ExprKind::Error;
+        let site = self.resolve_site(type_ctx);
+        let resolved = self.with_resolve_site(site, |this| {
+            if this.type_def(type_name, type_span, type_ctx).is_none()
+                && let Some(module) = this.module_named(type_name, type_span, type_ctx)
+            {
+                return Result::<Option<DefId>, ModuleId>::Err(module);
             }
-            let missing = self.interner.resolve(type_name);
-            if self.trait_exists(type_name) {
-                self.error(
-                    codes::E2027,
-                    type_span,
-                    format!("`{missing}` is a trait, not a type"),
-                )
-                .help("construct a variant of an enum")
-                .emit();
-            } else if self.value_exists(type_name) {
-                self.error(
-                    codes::E2015,
-                    type_span,
-                    format!("`{missing}` is a value, not a type"),
-                )
-                .help("a variant literal starts with an enum name")
-                .emit();
-            } else {
-                self.error(
-                    codes::E2002,
-                    type_span,
-                    format!("cannot find type `{missing}` in this scope"),
-                )
-                .help("declare it with `enum`, or check the spelling")
-                .emit();
+            let Some(definition) = this.type_def(type_name, type_span, type_ctx) else {
+                if this.import_failed(type_name, type_ctx) {
+                    return Result::Ok(None);
+                }
+                let missing = this.interner.resolve(type_name);
+                if this.trait_exists(type_name) {
+                    this.error(
+                        codes::E2027,
+                        type_span,
+                        format!("`{missing}` is a trait, not a type"),
+                    )
+                    .help("construct a variant of an enum")
+                    .emit();
+                } else if this.value_exists(type_name) {
+                    this.error(
+                        codes::E2015,
+                        type_span,
+                        format!("`{missing}` is a value, not a type"),
+                    )
+                    .help("a variant literal starts with an enum name")
+                    .emit();
+                } else {
+                    this.error(
+                        codes::E2002,
+                        type_span,
+                        format!("cannot find type `{missing}` in this scope"),
+                    )
+                    .help("declare it with `enum`, or check the spelling")
+                    .emit();
+                }
+                return Result::Ok(None);
+            };
+            Result::Ok(Some(definition))
+        });
+        let definition = match resolved {
+            Result::Ok(Some(definition)) => definition,
+            Result::Ok(None) => return ExprKind::Error,
+            Result::Err(module) => {
+                return self.lower_module_struct_value(
+                    module,
+                    name,
+                    name_span,
+                    type_args,
+                    initializers,
+                );
             }
-            return ExprKind::Error;
         };
 
         self.warn_deprecated(definition, type_span);

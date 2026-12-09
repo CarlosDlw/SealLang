@@ -427,6 +427,44 @@ fn a_body_path_uses_the_definition_package_prelude() {
 }
 
 #[test]
+fn a_body_struct_literal_resolves_beside_the_definition() {
+    // A struct literal in a template names a type in the definition package.
+    // The caller has no `shape` module, so lowering the literal at the call
+    // site would report a missing type instead of binding the definition one.
+    let fixture = Fixture::from_packages(&[
+        PackageSpec {
+            name: "stem",
+            files: &[
+                (
+                    "shape.sl",
+                    "module shape;\n\
+                     public struct Value { public field: i32 }\n\
+                     public func helper() -> i32 { 1 }",
+                ),
+                (
+                    "api.sl",
+                    "module api;\n\
+                     public macro make -> expr { () => { let value = shape::Value { field: shape::helper() }; value.field } }",
+                ),
+            ],
+            exposed: &["shape", "api"],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files: &[(
+                "main.sl",
+                "use stem::api::make;\nfunc main() -> i32 { make!() }",
+            )],
+            exposed: &[],
+            dependencies: &[("stem", 0)],
+        },
+    ]);
+    let _hir = fixture.lower_packages();
+    fixture.assert_clean();
+}
+
+#[test]
 fn a_body_path_checks_visibility_at_the_definition() {
     // Both modules declare a private `helper`. The template must bind the one
     // it can see from `tools`, which is also visible there, not the caller's.

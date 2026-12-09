@@ -96,6 +96,41 @@ public func format_message(message: *Message) -> String {
   }
 }
 
+/// Writes a message and a newline to one caller-owned sink.
+///
+/// This is the implementation helper of `writeln!`: the macro evaluates its
+/// sink once and this function forwards the same visit to the sink.
+public func write_message_newline<W: Write>(
+  sink: *mut W,
+  message: *Message,
+) -> Result<(), Error> {
+  match write_message(sink, message) {
+    Result::Ok(_) => {}
+    Result::Err(error) => {
+      return Result::Err(error);
+    }
+  }
+  match sink.write_text("\n") {
+    Result::Ok(_) => Result::Ok(()),
+    Result::Err(_) => Result::Err(Error::WriteFailed),
+  }
+}
+
+@supermacro(budget(steps = 20_000_000))
+public func format(input: Invocation) -> Outcome<Expr> {
+  formatting::format_expansion(input, 0)
+}
+
+@supermacro(budget(steps = 20_000_000))
+public func write(input: Invocation) -> Outcome<Expr> {
+  formatting::format_expansion(input, 5)
+}
+
+@supermacro(budget(steps = 20_000_000))
+public func writeln(input: Invocation) -> Outcome<Expr> {
+  formatting::format_expansion(input, 6)
+}
+
 /// Converts a human-formatted value into an owned string.
 ///
 /// This is the formatting counterpart of `ToString` in other standard

@@ -252,7 +252,7 @@ func write_hole(
   let end = (*message).holes[index].end;
   let argument_index = (*message).holes[index].argument;
   let spec = (*message).holes[index].spec.copy();
-  formatter.write_literal(literal.slice(cursor, start))?;
+  formatter.write_message_text(literal.slice(cursor, start))?;
   format_argument(formatter, message.argument(argument_index), spec)?;
   Result::Ok(end)
 }
@@ -262,7 +262,7 @@ func write_message_tail(
   literal: *str,
   cursor: usize,
 ) -> Result<(), Error> {
-  formatter.write_literal(literal.slice(cursor, literal.len()))
+  formatter.write_message_text(literal.slice(cursor, literal.len()))
 }
 
 /// Applies the spec and outer layout to one argument.
