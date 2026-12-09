@@ -2843,24 +2843,32 @@ impl Lowering<'_> {
         if !self.reject_source_arguments(name, args, span) {
             return ExprKind::Error;
         }
-        // A template that writes the call names its own line, so the position
+        // A macro that writes the call names its own source, so the position
         // the caller asked for is the invocation: the outermost call the caller
         // wrote keeps a record's `file`, `line`, and `column` on the statement
         // that logged, which is the only position the reader can act on. A call
         // the caller passed *through* the macro keeps the caller's tokens and
-        // therefore the caller's span, and that span is already the position of
-        // a statement the reader can act on, so it wins over the invocation.
-        let written_by_template = self
-            .self_macro
-            .and_then(|definition| self.hir.macro_def(definition))
-            .is_some_and(|macro_def| {
+        // therefore the caller's span, in the caller's own file, and that span
+        // is already the position of a statement the reader can act on, so it
+        // wins over the invocation.
+        let written_by_definition = self.self_macro.is_some_and(|definition| {
+            let template = self.hir.macro_def(definition).is_some_and(|macro_def| {
                 macro_def
                     .definition
                     .rules
                     .iter()
                     .any(|rule| rule.span.contains_span(span))
             });
-        let span = if written_by_template {
+            // A supermacro builds its output from the body it runs, which may
+            // live in another module; a token outside the caller's file cannot
+            // be one the caller wrote.
+            let elsewhere = self
+                .expansion_call_sites
+                .first()
+                .is_some_and(|call_site| call_site.file() != span.file());
+            template || elsewhere
+        });
+        let span = if written_by_definition {
             self.expansion_call_sites.first().copied().unwrap_or(span)
         } else {
             span
