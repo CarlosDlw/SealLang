@@ -35,9 +35,9 @@ use lsp_types::{
     UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
-    Analysis, AnalysisHost, Cancellable, CancellationToken, Cancelled, CompletionOptions,
-    CompletionResult, CompletionTarget, Diagnostic, DocumentSymbol, FoldingRange, Hover,
-    InlayHints, NavigationTarget, ProjectError, SignatureHelp,
+    AnalysisHost, Cancellable, CancellationToken, Cancelled, CompletionOptions, CompletionResult,
+    CompletionTarget, Diagnostic, DocumentSymbol, FoldingRange, Hover, InlayHints,
+    NavigationTarget, ProjectError, SignatureHelp,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -376,12 +376,14 @@ pub(crate) enum TaskOutcome {
         /// The feature result.
         result: Cancellable<Vec<Diagnostic>>,
     },
-    /// The header diagnostics of every project file, for the affected-file diff.
+    /// The header diagnostics of one view's project files.
     HeaderPass {
         /// The analysis revision the task started from.
         revision: u64,
         /// The delivery generation the task belongs to.
         generation: u64,
+        /// The view whose files the task checked.
+        view: usize,
         /// The feature result.
         result: Cancellable<Vec<(FileId, Vec<Diagnostic>)>>,
     },
@@ -523,6 +525,12 @@ struct Server {
     sweep: Option<VecDeque<(FileId, bool)>>,
     header_pass_due: Option<Instant>,
     header_pass_running: bool,
+    /// The views still waiting for their header pass, with their files.
+    header_pass_views: VecDeque<(usize, Vec<FileId>)>,
+    /// The view whose header task is in flight.
+    header_pass_active: Option<usize>,
+    /// How many view databases were released after going idle.
+    views_released: u64,
     generation: u64,
     initialized: bool,
     /// Whether the client drives diagnostics through pull requests.
@@ -744,6 +752,9 @@ impl Server {
             sweep: None,
             header_pass_due: None,
             header_pass_running: false,
+            header_pass_views: VecDeque::new(),
+            header_pass_active: None,
+            views_released: 0,
             generation: 0,
             initialized: false,
             pull_diagnostics: false,
@@ -876,7 +887,7 @@ impl Server {
             .min();
         let header = self
             .header_pass_due
-            .filter(|_| !self.header_pass_running)
+            .filter(|_| !self.header_pass_running && self.header_pass_views.is_empty())
             .map(|due| due.saturating_duration_since(now));
         let sweep = self
             .sweep
@@ -1906,23 +1917,31 @@ impl Server {
                     }
                 }
                 self.maybe_spawn_pending(file);
+                self.maybe_release_view(self.host.view_of(file));
                 self.pump_sweep();
             }
             TaskOutcome::HeaderPass {
                 revision,
                 generation,
+                view,
                 result,
             } => {
                 self.header_pass_running = false;
+                self.header_pass_active = None;
                 if generation == self.generation && revision == self.host.revision() {
                     match result {
                         Ok(entries) => self.apply_header_pass(entries),
                         Err(reason) => {
                             self.diagnostics_failures += 1;
                             self.last_diagnostic_error = Some(format!("{reason:?}"));
+                            self.header_pass_views.clear();
                         }
                     }
+                } else {
+                    self.header_pass_views.clear();
                 }
+                self.maybe_release_view(view);
+                self.spawn_next_header_view();
                 self.pump_sweep();
             }
             TaskOutcome::InlayPanicked { file } => {
@@ -3171,7 +3190,7 @@ impl Server {
                     primary.map_or(0, |package| package.files.len()),
                 )
             });
-        let cache = self.host.snapshot().semantic_cache_stats();
+        let cache = self.host.semantic_cache_stats();
         let hints = self.inlay_cache.stats();
         let completions = self.completion_cache.stats();
         let payload = serde_json::json!({
@@ -3195,6 +3214,13 @@ impl Server {
                 .filter(|published| published.frontend.is_some())
                 .count(),
             "sweepRemaining": self.sweep.as_ref().map_or(0, VecDeque::len),
+            "views": {
+                "installed": self.host.view_count(),
+                "loaded": (0..self.host.view_count())
+                    .filter(|view| self.host.view_loaded(*view))
+                    .count(),
+                "released": self.views_released,
+            },
             "diagnostics": {
                 "enable": self.config.diagnostics.enable,
                 "initialSweep": self.config.diagnostics.initial_sweep,
@@ -3405,6 +3431,7 @@ impl Server {
             self.remove_tokens(changed.id);
             self.completion_cache.remove_file(changed.id);
             self.clear_diagnostics(changed.id, None);
+            self.maybe_release_view(self.host.view_of(changed.id));
         }
         self.logger.debug(format!("closed {path}"));
     }
@@ -4242,6 +4269,8 @@ impl Server {
                 self.sweep = None;
                 self.header_pass_due = None;
                 self.header_pass_running = false;
+                self.header_pass_views.clear();
+                self.header_pass_active = None;
                 self.clear_published();
             } else if self.initialized {
                 self.restart_diagnostics();
@@ -4266,6 +4295,8 @@ impl Server {
         self.sweep = None;
         self.header_pass_due = None;
         self.header_pass_running = false;
+        self.header_pass_views.clear();
+        self.header_pass_active = None;
         self.clear_published();
         self.start_sweep();
     }
@@ -4357,6 +4388,11 @@ impl Server {
         if !self.config.diagnostics.enable || !self.initialized || self.header_pass_running {
             return;
         }
+        if !self.header_pass_views.is_empty() {
+            // The pool refused a turn; resume the pass where it stopped.
+            self.spawn_next_header_view();
+            return;
+        }
         let Some(due) = self.header_pass_due else {
             return;
         };
@@ -4367,45 +4403,110 @@ impl Server {
         self.spawn_header_pass();
     }
 
-    /// Computes the header diagnostics of every project file in one task.
+    /// Queues the header diagnostics of every project file, grouped by view.
+    ///
+    /// One view is checked at a time: a workspace can declare dozens of test
+    /// targets, and holding a snapshot of every view at once would pay the whole
+    /// project's analysis per target simultaneously. A view is released after
+    /// its turn when no document of it is open.
     fn spawn_header_pass(&mut self) {
-        let files = self.project_files();
-        if files.is_empty() {
+        let mut grouped: BTreeMap<usize, Vec<FileId>> = BTreeMap::new();
+        for file in self.project_files() {
+            grouped
+                .entry(self.host.view_of(file))
+                .or_default()
+                .push(file);
+        }
+        self.header_pass_views = grouped.into_iter().collect();
+        self.spawn_next_header_view();
+    }
+
+    /// Starts the header task of the next view in the queue.
+    fn spawn_next_header_view(&mut self) {
+        if !self.config.diagnostics.enable || !self.initialized {
+            self.header_pass_views.clear();
+            self.header_pass_running = false;
+            self.header_pass_active = None;
             return;
         }
-        let snapshots: Vec<Analysis> = (0..self.host.view_count())
-            .map(|view| self.host.snapshot_view(view))
-            .collect();
-        let revision = self.host.revision();
-        let files: Vec<(FileId, usize)> = files
-            .into_iter()
-            .map(|file| (file, self.host.view_of(file)))
-            .collect();
-        let generation = self.generation;
-        let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
-        let events = self.events.clone();
-        self.header_pass_running = true;
-        let task = Task::new(move || {
-            let result = match panic::catch_unwind(AssertUnwindSafe(|| {
-                let mut headers = Vec::with_capacity(files.len());
-                for (file, view) in files {
-                    let snapshot = &snapshots[view];
-                    headers.push((file, snapshot.header_diagnostics(file, &token)?));
-                }
-                Ok::<_, Cancelled>(headers)
-            })) {
-                Ok(result) => result,
-                Err(_) => Err(Cancelled::Requested),
-            };
-            let _ = events.send(Event::TaskFinished(TaskOutcome::HeaderPass {
-                revision,
-                generation,
-                result,
-            }));
-        });
-        if !self.pool.spawn(Lane::Background, task) {
+        while let Some((view, files)) = self.header_pass_views.pop_front() {
+            if files.is_empty() {
+                continue;
+            }
+            let snapshot = self.host.snapshot_view(view);
+            let revision = snapshot.revision();
+            let generation = self.generation;
+            let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
+            let events = self.events.clone();
+            self.header_pass_running = true;
+            self.header_pass_active = Some(view);
+            let task = Task::new(move || {
+                let result = match panic::catch_unwind(AssertUnwindSafe(|| {
+                    let mut headers = Vec::with_capacity(files.len());
+                    for file in files {
+                        headers.push((file, snapshot.header_diagnostics(file, &token)?));
+                    }
+                    Ok::<_, Cancelled>(headers)
+                })) {
+                    Ok(result) => result,
+                    Err(_) => Err(Cancelled::Requested),
+                };
+                let _ = events.send(Event::TaskFinished(TaskOutcome::HeaderPass {
+                    revision,
+                    generation,
+                    view,
+                    result,
+                }));
+            });
+            if self.pool.spawn(Lane::Background, task) {
+                return;
+            }
             self.header_pass_running = false;
+            self.header_pass_active = None;
             self.header_pass_due = Some(Instant::now() + Duration::from_millis(50));
+            return;
+        }
+        self.header_pass_running = false;
+        self.header_pass_active = None;
+    }
+
+    /// Releases a view's database when nothing needs it anymore.
+    ///
+    /// A view stays materialized while a document of it is open, while a task
+    /// for it is queued or running, while its header pass or sweep turn is
+    /// pending, and while a request for one of its files is in flight. The base
+    /// view is never released, and releasing is a no-op when the view is already
+    /// idle.
+    fn maybe_release_view(&mut self, view: usize) {
+        if view == 0 || self.header_pass_active == Some(view) {
+            return;
+        }
+        if self
+            .header_pass_views
+            .iter()
+            .any(|(queued, _)| *queued == view)
+        {
+            return;
+        }
+        let files = self.host.files_of_view(view);
+        if files.iter().any(|file| self.open_files.contains(file)) {
+            return;
+        }
+        if self
+            .sweep
+            .as_ref()
+            .is_some_and(|queue| queue.iter().any(|(file, _)| files.contains(file)))
+        {
+            return;
+        }
+        if files.iter().any(|file| {
+            self.pending_diagnostics.contains_key(file)
+                || self.running_diagnostics.contains_key(file)
+        }) {
+            return;
+        }
+        if self.host.release_view(view) {
+            self.views_released += 1;
         }
     }
 

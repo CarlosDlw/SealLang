@@ -187,6 +187,21 @@ impl Vfs {
         self.files.len() as u32
     }
 
+    /// Returns the ids of the documents open in the editor.
+    ///
+    /// A document keeps its overlay even when it leaves the project model, so
+    /// this is how a reader of the model finds the files that must stay
+    /// analyzable from their unsaved text.
+    pub fn open_files(&self) -> impl Iterator<Item = FileId> + '_ {
+        self.files.iter().enumerate().filter_map(|(index, entry)| {
+            let entry = entry.as_ref()?;
+            entry
+                .overlay
+                .is_some()
+                .then(|| FileId::from_raw(index as u32))
+        })
+    }
+
     /// Returns the number of open documents.
     pub fn open_document_count(&self) -> usize {
         self.files

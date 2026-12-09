@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use seal_ide_db::{Project, ProjectError, RootDatabase};
 use seal_vfs::{FileId, Vfs, VfsChange};
@@ -20,8 +20,24 @@ use crate::cache::AnalysisCache;
 /// configuration has one more view. A request is answered by the database that
 /// contains its file, so two targets may compile the same helper file without
 /// sharing a package.
+///
+/// A view database is created on the first request that needs it and can be
+/// released when the view is idle. A workspace with many test targets keeps one
+/// cheap model per view and only pays for the analysis a request reads, so the
+/// memory a workspace costs follows the views in use, not the number of targets
+/// it declares. The base view is never released: it answers for files outside
+/// every target and is the editor's default.
 pub struct AnalysisHost {
-    dbs: Vec<RootDatabase>,
+    /// The databases of the views that have been materialized.
+    ///
+    /// Index `view` of this vector is the database of view `view`; `None` means
+    /// the view is installed but its database has not been created (or was
+    /// released). The mutex lets a read-only request materialize an idle view
+    /// through `&self`, which keeps every feature call site unchanged.
+    dbs: Mutex<Vec<Option<RootDatabase>>>,
+    /// The installed views, base first. Their models are cheap: they describe
+    /// packages and files, not analysis results.
+    models: Vec<Project>,
     file_views: HashMap<FileId, usize>,
     vfs: Arc<Vfs>,
     workspace: Arc<Workspace>,
@@ -33,7 +49,8 @@ impl AnalysisHost {
     /// Creates a host over an existing snapshot and workspace.
     pub fn new(vfs: Arc<Vfs>, workspace: Workspace) -> Self {
         Self {
-            dbs: vec![RootDatabase::new()],
+            dbs: Mutex::new(vec![Some(RootDatabase::new())]),
+            models: Vec::new(),
             file_views: HashMap::new(),
             vfs,
             workspace: Arc::new(workspace),
@@ -58,12 +75,12 @@ impl AnalysisHost {
     /// analysis; a file outside the model is still analyzable on its own, but
     /// package-wide features answer nothing for it.
     pub fn project(&self) -> Option<&Project> {
-        self.dbs.first()?.project()
+        self.models.first()
     }
 
     /// Returns every installed analysis view, base first.
     pub fn projects(&self) -> impl Iterator<Item = &Project> {
-        self.dbs.iter().filter_map(RootDatabase::project)
+        self.models.iter()
     }
 
     /// Returns the view that answers requests for `file`.
@@ -87,12 +104,46 @@ impl AnalysisHost {
 
     /// Returns the number of installed views.
     pub fn view_count(&self) -> usize {
-        self.dbs.len()
+        self.models.len().max(1)
     }
 
-    /// Captures a snapshot of one view.
+    /// Returns whether a view's database is currently materialized.
+    pub fn view_loaded(&self, view: usize) -> bool {
+        lock(&self.dbs).get(view).is_some_and(Option::is_some)
+    }
+
+    /// Releases a view's database, keeping its model.
+    ///
+    /// The analysis results are dropped and the next request materializes the
+    /// view again from the VFS. The base view cannot be released, and releasing
+    /// a view that is already idle is a no-op. Returns whether a database was
+    /// dropped.
+    pub fn release_view(&mut self, view: usize) -> bool {
+        if view == 0 {
+            return false;
+        }
+        lock(&self.dbs)
+            .get_mut(view)
+            .and_then(Option::take)
+            .is_some()
+    }
+
+    /// Returns the files one view names, in model order.
+    pub fn files_of_view(&self, view: usize) -> Vec<FileId> {
+        self.models.get(view).map_or_else(Vec::new, |project| {
+            project
+                .packages
+                .iter()
+                .flat_map(|package| package.files.iter().map(|file| file.file))
+                .collect()
+        })
+    }
+
+    /// Captures a snapshot of one view, materializing it when it is idle.
     pub fn snapshot_view(&self, view: usize) -> Analysis {
-        let db = self.dbs.get(view).unwrap_or(&self.dbs[0]).clone();
+        let mut dbs = lock(&self.dbs);
+        let index = view.min(dbs.len().saturating_sub(1));
+        let db = self.database(&mut dbs, index);
         Analysis::new(
             db,
             Arc::clone(&self.vfs),
@@ -100,6 +151,62 @@ impl AnalysisHost {
             Arc::clone(&self.cache),
             self.revision,
         )
+    }
+
+    /// Returns the database of `view`, creating it from the VFS when absent.
+    ///
+    /// A view that is not installed falls back to the base view, so an
+    /// out-of-range index answers with the editor's default instead of failing.
+    fn database(&self, dbs: &mut [Option<RootDatabase>], view: usize) -> RootDatabase {
+        let index = view.min(dbs.len().saturating_sub(1));
+        if let Some(db) = &dbs[index] {
+            return db.clone();
+        }
+        let db = self
+            .models
+            .get(index)
+            .map_or_else(RootDatabase::new, |project| self.create_database(project));
+        dbs[index] = Some(db.clone());
+        db
+    }
+
+    /// Builds one view's database from its model and the effective texts.
+    ///
+    /// An open document is included even when the model no longer names it: a
+    /// file the editor still shows keeps answering from its overlay after a
+    /// project reload dropped it.
+    fn create_database(&self, project: &Project) -> RootDatabase {
+        let mut db = RootDatabase::new();
+        let model = project
+            .packages
+            .iter()
+            .flat_map(|package| package.files.iter().map(|file| file.file));
+        for file in model.chain(self.vfs.open_files()) {
+            let Some(text) = self.vfs.text(file) else {
+                continue;
+            };
+            db.set_file_text(file, Arc::clone(text));
+        }
+        // The model was validated when the host installed it, so a failure here
+        // means a programming error; the view still answers syntax-only requests
+        // with the database it has instead of taking the server down.
+        let installed = db.set_project(project.clone());
+        debug_assert!(
+            installed.is_ok(),
+            "a validated view must install: {installed:?}"
+        );
+        db
+    }
+
+    /// Returns the size and hit count of the base view's semantic cache.
+    pub fn semantic_cache_stats(&self) -> seal_ide_db::SemanticCacheStats {
+        self.dbs
+            .lock()
+            .ok()
+            .and_then(|dbs| dbs.first().cloned().flatten())
+            .map_or_else(seal_ide_db::SemanticCacheStats::default, |db| {
+                db.semantic_cache_stats()
+            })
     }
 
     /// Returns every file the installed views name.
@@ -134,13 +241,13 @@ impl AnalysisHost {
             }
             match &file.text {
                 Some(text) => {
-                    for db in &mut self.dbs {
+                    for db in lock(&self.dbs).iter_mut().flatten() {
                         db.set_file_text(file.id, Arc::clone(text));
                     }
                     wrote = true;
                 }
                 None => {
-                    for db in &mut self.dbs {
+                    for db in lock(&self.dbs).iter_mut().flatten() {
                         if db.remove_file(file.id) {
                             wrote = true;
                         }
@@ -178,38 +285,26 @@ impl AnalysisHost {
         for project in &projects {
             project.validate()?;
         }
-        let unchanged = self.dbs.len() == projects.len()
-            && self
-                .dbs
-                .iter()
-                .zip(&projects)
-                .all(|(db, project)| db.project() == Some(project));
-        if unchanged {
+        if self.models == projects {
             return Ok(false);
         }
+        let base = self.create_database(&projects[0]);
         let count = projects.len();
-        while self.dbs.len() < count {
-            let mut db = RootDatabase::new();
-            if let Some(base) = self.dbs.first() {
-                db.copy_file_inputs_from(base);
-            }
-            self.dbs.push(db);
-        }
-        for (db, project) in self.dbs.iter_mut().zip(projects) {
-            db.set_project(project)?;
-        }
-        self.dbs.truncate(count);
+        self.models = projects;
         self.file_views.clear();
-        for (view, db) in self.dbs.iter().enumerate() {
-            let Some(project) = db.project() else {
-                continue;
-            };
+        for (view, project) in self.models.iter().enumerate() {
             for package in &project.packages {
                 for file in &package.files {
                     self.file_views.entry(file.file).or_insert(view);
                 }
             }
         }
+        // Only the base view is materialized here. Every other view is created
+        // when a request needs it and released when it goes idle, so installing
+        // a workspace with many targets stays cheap.
+        let mut dbs = vec![None; count];
+        dbs[0] = Some(base);
+        *lock(&self.dbs) = dbs;
         self.cache.clear();
         self.revision += 1;
         Ok(true)
@@ -225,6 +320,15 @@ impl AnalysisHost {
     pub fn snapshot(&self) -> Analysis {
         self.snapshot_view(0)
     }
+}
+
+/// Locks a mutex, recovering from a panicked writer.
+///
+/// The guarded value is a plain vector of databases, so a panic while the lock
+/// is held cannot leave it in a broken state; recovering keeps the next request
+/// answering instead of poisoning the host.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 #[cfg(test)]
@@ -277,6 +381,46 @@ mod tests {
             }],
             primary: 0,
         }
+    }
+
+    /// Builds the test-target view of a package whose library is `lib`.
+    fn test_view(lib: FileId, check: FileId) -> Project {
+        let mut view = Project {
+            packages: vec![
+                Package {
+                    name: "demo".to_owned(),
+                    edition: Edition::CURRENT,
+                    files: vec![PackageFile {
+                        file: lib,
+                        primary: true,
+                    }],
+                    exposed: vec![Vec::new()],
+                    dependencies: Vec::new(),
+                    cfg: Default::default(),
+                    prelude: None,
+                    stdlib: false,
+                },
+                Package {
+                    name: "demo-tests".to_owned(),
+                    edition: Edition::CURRENT,
+                    files: vec![PackageFile {
+                        file: check,
+                        primary: true,
+                    }],
+                    exposed: vec![Vec::new()],
+                    dependencies: vec![Dependency {
+                        alias: "demo".to_owned(),
+                        package: 0,
+                    }],
+                    cfg: Default::default(),
+                    prelude: None,
+                    stdlib: false,
+                },
+            ],
+            primary: 1,
+        };
+        view.packages[1].cfg.test = true;
+        view
     }
 
     fn project_with_dependency(dependency: FileId, primary: FileId, stdlib: bool) -> Project {
@@ -342,43 +486,8 @@ mod tests {
 
         let mut base = project(&[lib]);
         base.packages[0].cfg.test = true;
-        let mut test_view = Project {
-            packages: vec![
-                Package {
-                    name: "demo".to_owned(),
-                    edition: Edition::CURRENT,
-                    files: vec![PackageFile {
-                        file: lib,
-                        primary: true,
-                    }],
-                    exposed: vec![Vec::new()],
-                    dependencies: Vec::new(),
-                    cfg: Default::default(),
-                    prelude: None,
-                    stdlib: false,
-                },
-                Package {
-                    name: "demo-tests".to_owned(),
-                    edition: Edition::CURRENT,
-                    files: vec![PackageFile {
-                        file: check,
-                        primary: true,
-                    }],
-                    exposed: vec![Vec::new()],
-                    dependencies: vec![Dependency {
-                        alias: "demo".to_owned(),
-                        package: 0,
-                    }],
-                    cfg: Default::default(),
-                    prelude: None,
-                    stdlib: false,
-                },
-            ],
-            primary: 1,
-        };
-        test_view.packages[1].cfg.test = true;
 
-        host.set_projects(vec![base, test_view])
+        host.set_projects(vec![base, test_view(lib, check)])
             .expect("both views are valid");
         assert_eq!(host.view_count(), 2);
         assert_eq!(host.view_of(lib), 0);
@@ -399,6 +508,90 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
             "the test body is type-checked: {diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn an_idle_view_is_released_and_rebuilt_from_the_current_text() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let lib = open(
+            &mut host,
+            &path("/ws/src/lib.sl"),
+            "public func answer() -> i32 { 42 }\n",
+            1,
+        );
+        let check = open(
+            &mut host,
+            &path("/ws/tests/check.sl"),
+            "@test\nfunc check() {\n  let value: i32 = \"text\";\n}\n",
+            1,
+        );
+        let base = project(&[lib]);
+        host.set_projects(vec![base, test_view(lib, check)])
+            .expect("both views are valid");
+
+        assert!(
+            host.view_loaded(0),
+            "the base view is materialized when the model is installed"
+        );
+        assert!(
+            !host.view_loaded(1),
+            "an idle view costs its model, not its analysis"
+        );
+
+        let cancel = CancellationToken::new();
+        let diagnostics = host
+            .snapshot_for(check)
+            .file_diagnostics(check, &cancel)
+            .expect("the test view analyzes its file");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
+            "the request materializes the view: {diagnostics:?}"
+        );
+        assert!(host.view_loaded(1), "the request materializes the view");
+
+        assert!(
+            !host.release_view(0),
+            "the base view answers for files outside every target"
+        );
+        assert!(host.release_view(1), "an idle view releases its database");
+        assert!(!host.view_loaded(1));
+        assert!(!host.release_view(1), "releasing an idle view is a no-op");
+
+        open(
+            &mut host,
+            &path("/ws/tests/check.sl"),
+            "@test\nfunc check() {}\n",
+            2,
+        );
+        let diagnostics = host
+            .snapshot_for(check)
+            .file_diagnostics(check, &cancel)
+            .expect("the rebuilt view analyzes its file");
+        assert!(
+            diagnostics.is_empty(),
+            "a rebuilt view reads the current text: {diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_document_outside_the_model_keeps_its_text() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let main = open(&mut host, &path("/ws/main.sl"), "func main() {}\n", 1);
+        let extra = open(&mut host, &path("/ws/extra.sl"), "func open_extra( {\n", 1);
+        host.set_projects(vec![project(&[main])])
+            .expect("the model is valid");
+
+        let cancel = CancellationToken::new();
+        let diagnostics = host
+            .snapshot_for(extra)
+            .syntax_diagnostics(extra, &cancel)
+            .expect("analysis succeeds");
+        assert!(
+            !diagnostics.is_empty(),
+            "an open document the model dropped keeps answering from its overlay"
         );
     }
 
