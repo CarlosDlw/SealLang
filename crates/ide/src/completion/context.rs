@@ -39,6 +39,8 @@ pub(crate) enum CursorContext {
     MacroName,
     /// A struct-literal field.
     StructField(StructFieldContext),
+    /// A `{name}` hole of a `format` literal.
+    FormatHole(FormatHoleContext),
     /// A declaration parameter.
     Parameter(ParameterContext),
     /// The body of a struct, union, or enum declaration.
@@ -226,6 +228,17 @@ pub(crate) enum AttributeContext {
     SupermacroForm,
     /// The helper syntax in `helper(...)`.
     SupermacroHelper,
+    /// The kind of a `signature(...)` entry, after its `:`.
+    SupermacroSignatureKind,
+    /// The cardinality marker of a `signature(...)` entry, after its kind.
+    SupermacroSignatureMarker,
+}
+
+/// A `{name}` hole of a `format` literal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FormatHoleContext {
+    /// The `field` labels the call writes, in source order.
+    pub(crate) fields: Vec<String>,
 }
 
 /// A struct-literal field position.
@@ -307,8 +320,23 @@ pub(crate) fn classify<'a>(
     let ast = &parse.ast;
 
     if let Some(context) = attribute_context(lexed, text, offset, previous) {
+        // A marker is written after the kind the caret is inside, so the kind's
+        // own prefix must not filter the markers out.
+        let (prefix, replace) = match context {
+            AttributeContext::SupermacroSignatureMarker => ("", TextRange::empty(offset)),
+            _ => (prefix, replace),
+        };
         return Cursor {
             context: CursorContext::Attribute(context),
+            prefix,
+            replace,
+        };
+    }
+    // A `format` hole is inside a string literal, which is otherwise a place
+    // where nothing can be inserted, so it is classified before that rule.
+    if let Some(hole) = format_hole(db, file, lexed, text, offset) {
+        return Cursor {
+            context: CursorContext::FormatHole(hole),
             prefix,
             replace,
         };
@@ -520,6 +548,28 @@ pub(crate) fn classify<'a>(
             replace,
         };
     }
+    // Inside a macro call the declaration decides what the caret writes: a `ty`
+    // entry takes a type, a `pat` entry a pattern, and every other kind a value.
+    // The syntactic contexts above still win, so a member access or a path
+    // inside an argument keeps its own completion.
+    if let Some(kind) = crate::signature::kind_at(db, file, offset) {
+        let context = match kind {
+            seal_attributes::SignatureKind::Ty => CursorContext::Type(TypePosition::default()),
+            seal_attributes::SignatureKind::Pat => {
+                CursorContext::Pattern(PatternPosition::default())
+            }
+            _ => CursorContext::Expression(ExpressionPosition {
+                statement_start: statement_start(ast, lexed, offset, previous),
+                after_if: after_if_block(ast, text, offset),
+                after_for: after_for_pattern(lexed, text, offset),
+            }),
+        };
+        return Cursor {
+            context,
+            prefix,
+            replace,
+        };
+    }
     Cursor {
         context: CursorContext::Expression(ExpressionPosition {
             statement_start: statement_start(ast, lexed, offset, previous),
@@ -529,6 +579,47 @@ pub(crate) fn classify<'a>(
         prefix,
         replace,
     }
+}
+
+/// Returns the `format` hole the caret is inside, when there is one.
+///
+/// A hole is a `{` the literal has not closed yet, and `{{` is an escaped brace
+/// rather than a hole. The labels come from the call's own `field` arguments,
+/// so the editor offers exactly the names the macro body will look up.
+fn format_hole(
+    db: &RootDatabase,
+    file: seal_vfs::FileId,
+    lexed: &Lexed,
+    text: &str,
+    offset: u32,
+) -> Option<FormatHoleContext> {
+    let token = lexed.tokens.iter().find(|token| {
+        matches!(token.kind, TokenKind::Str(_))
+            && token.span.lo().to_u32() < offset
+            && offset <= token.span.hi().to_u32()
+    })?;
+    let written = text.get(token.span.lo().to_usize()..offset as usize)?;
+    let mut open = false;
+    let mut chars = written.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+            }
+            '{' => open = true,
+            '}' => open = false,
+            _ => {}
+        }
+    }
+    if !open {
+        return None;
+    }
+    if crate::signature::kind_at(db, file, offset)? != seal_attributes::SignatureKind::Format {
+        return None;
+    }
+    Some(FormatHoleContext {
+        fields: crate::signature::field_labels(db, file, offset),
+    })
 }
 
 /// Returns the prefix and the range an accepted item replaces.
@@ -1501,12 +1592,55 @@ fn supermacro_context(lexed: &Lexed, text: &str, offset: u32, at_index: usize) -
         },
         "budget" => AttributeContext::SupermacroBudget,
         "helper" => AttributeContext::SupermacroHelper,
+        "signature" => signature_entry_context(lexed, text, *call_open, offset),
         "supermacro" if form_value(lexed, text, *call_open, offset) => {
             AttributeContext::SupermacroForm
         }
         "supermacro" => AttributeContext::SupermacroArgument,
         _ => AttributeContext::Arguments,
     }
+}
+
+/// Classifies the caret inside one `signature(...)` entry.
+///
+/// An entry is `name: kind` with an optional marker, so the caret after the `:`
+/// writes a kind and the caret after a kind writes a marker. Anywhere else the
+/// caret writes the entry's name, which is the author's own identifier and has
+/// no catalog.
+fn signature_entry_context(
+    lexed: &Lexed,
+    text: &str,
+    open: usize,
+    offset: u32,
+) -> AttributeContext {
+    let mut depth = 0usize;
+    let mut last: Option<usize> = None;
+    for (index, token) in lexed.tokens.iter().enumerate().skip(open + 1) {
+        if token.span.lo().to_u32() >= offset {
+            break;
+        }
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+            }
+            TokenKind::Comma if depth == 0 => last = None,
+            _ if depth == 0 => last = Some(index),
+            _ => {}
+        }
+    }
+    let Some(last) = last else {
+        return AttributeContext::Arguments;
+    };
+    let token = &lexed.tokens[last];
+    if token.kind == TokenKind::Colon {
+        return AttributeContext::SupermacroSignatureKind;
+    }
+    let written = slice(text, token.span);
+    if seal_attributes::SignatureKind::parse(&written).is_some() {
+        return AttributeContext::SupermacroSignatureMarker;
+    }
+    AttributeContext::Arguments
 }
 
 /// Returns the capability names written before the caret in one call.

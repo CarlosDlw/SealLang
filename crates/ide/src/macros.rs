@@ -130,6 +130,42 @@ fn unfinished_context(
     })
 }
 
+/// Returns the macro call whose delimiters contain `offset`.
+///
+/// The call is found in every position a macro can occupy, because the argument
+/// tree is what the editor reads to describe a call: the path, the delimiters,
+/// and the written arguments all come from the same node.
+pub(crate) fn call_at(ast: &Ast, offset: u32) -> Option<&seal_ast::MacroCall> {
+    let position = BytePos::from_u32(offset);
+    let mut calls: Vec<&seal_ast::MacroCall> = Vec::new();
+    for expression in ast.expr_arena().iter() {
+        if let seal_ast::ExprKind::MacroCall(call) = &expression.kind {
+            calls.push(call);
+        }
+    }
+    for item in ast.item_arena().iter() {
+        if let seal_ast::ItemKind::MacroCall(call) = &item.kind {
+            calls.push(call);
+        }
+    }
+    for ty in ast.type_arena().iter() {
+        if let seal_ast::TypeKind::MacroCall(call) = &ty.kind {
+            calls.push(call);
+        }
+    }
+    for pattern in ast.pattern_arena().iter() {
+        if let seal_ast::PatternKind::MacroCall(call) = &pattern.kind {
+            calls.push(call);
+        }
+    }
+    // A call written inside another call's arguments is the inner one, so the
+    // narrowest span that contains the offset answers.
+    calls
+        .into_iter()
+        .filter(|call| call.span.contains(position))
+        .min_by_key(|call| call.span.len())
+}
+
 /// Returns whether the function carries the `@supermacro` marker.
 fn is_supermacro(db: &RootDatabase, item: &seal_ast::Item) -> bool {
     item.attributes

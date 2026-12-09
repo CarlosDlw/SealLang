@@ -3426,4 +3426,91 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn a_supermacro_hover_shows_the_shape_a_caller_writes() {
+        const SOURCE: &str = "module macros;\n\
+            public struct Invocation { a: u64 }\n\
+            public struct Expr { a: u64 }\n\
+            public struct Outcome<T> { value: T }\n\
+            /// Logs one message.\n\
+            @supermacro(signature(target: keyword?, message: format, args: expr*), capabilities(emit))\n\
+            public func info(input: Invocation) -> Outcome<Expr> { }\n\
+            public func main() { info!(\"hi\"); }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/macros.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let declaration = hover_at(&host, file, SOURCE, "info");
+        assert_eq!(declaration.kind, HoverKind::Macro);
+        assert_eq!(
+            declaration
+                .signature
+                .as_ref()
+                .map(|signature| signature.text.as_str()),
+            Some("macro info(target: keyword?, message: format, args: expr*)"),
+            "the declaration is described by its call site, not its binding"
+        );
+        assert_eq!(
+            declaration.docs.as_ref().map(|docs| docs.markdown.as_str()),
+            Some("Logs one message.")
+        );
+
+        let call_offset =
+            u32::try_from(SOURCE.rfind("info!").expect("the call")).expect("the source is small");
+        let call = hover_at_offset(&host, file, call_offset + 1);
+        assert_eq!(call.subject, crate::HoverSubject::MacroCall);
+        assert_eq!(
+            call.signature
+                .as_ref()
+                .map(|signature| signature.text.as_str()),
+            Some("macro info(target: keyword?, message: format, args: expr*)")
+        );
+    }
+
+    #[test]
+    fn a_macro_without_a_signature_hovers_as_raw_tokens() {
+        const SOURCE: &str = "module macros;\n\
+            public struct Invocation { a: u64 }\n\
+            public struct Expr { a: u64 }\n\
+            public struct Outcome<T> { value: T }\n\
+            @supermacro(capabilities(emit))\n\
+            public func raw(input: Invocation) -> Outcome<Expr> { }\n\
+            public func main() { raw!(1); }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/raw.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+        let declaration = hover_at(&host, file, SOURCE, "raw");
+        assert_eq!(
+            declaration
+                .signature
+                .as_ref()
+                .map(|signature| signature.text.as_str()),
+            Some("macro raw(tokens)")
+        );
+    }
+
+    #[test]
+    fn a_declarative_call_hover_reports_the_type_it_produced() {
+        const SOURCE: &str = "module macros;\n\
+            public struct Pair { left: i32, right: i32 }\n\
+            func make_pair() -> Pair { Pair { left: 1, right: 2 } }\n\
+            macro pair -> expr { () => make_pair() }\n\
+            public func main() -> Pair { pair!() }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/produced.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+        let call_offset =
+            u32::try_from(SOURCE.rfind("pair!").expect("the call")).expect("the source is small");
+        let call = hover_at_offset(&host, file, call_offset + 1);
+        assert!(
+            call.facts
+                .iter()
+                .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "Pair")),
+            "the call reports what it evaluates to: {call:?}"
+        );
+    }
 }

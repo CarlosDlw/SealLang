@@ -129,7 +129,7 @@ fn signature(db: &RootDatabase, candidate: &Candidate) -> Signature {
 /// The cut never lands inside a parameter label: it moves to that parameter's
 /// start instead, so a client that highlights a range still highlights a whole
 /// parameter.
-fn cap_label(text: &str, parameters: &[TextRange]) -> (String, Vec<TextRange>) {
+pub(super) fn cap_label(text: &str, parameters: &[TextRange]) -> (String, Vec<TextRange>) {
     if text.len() <= MAX_LABEL_BYTES {
         return (text.to_owned(), parameters.to_vec());
     }
@@ -155,7 +155,7 @@ fn cap_label(text: &str, parameters: &[TextRange]) -> (String, Vec<TextRange>) {
 }
 
 /// Caps the documentation at a char boundary.
-fn cap_documentation(docs: String) -> String {
+pub(super) fn cap_documentation(docs: String) -> String {
     if docs.len() <= MAX_DOCUMENTATION_BYTES {
         return docs;
     }

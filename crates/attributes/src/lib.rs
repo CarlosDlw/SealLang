@@ -11,6 +11,7 @@ mod builtin;
 mod error;
 mod kind;
 mod signature;
+pub mod signature_match;
 mod spec;
 mod supermacro;
 
@@ -24,6 +25,9 @@ pub use builtin::{
 pub use error::{ArgumentError, AttributeError, StructuredProblem, ValueProblem};
 pub use kind::{Attribute, AttributeKind};
 pub use signature::{Signature, SignatureKind, SignatureMarker, SignatureParameter};
+pub use signature_match::{
+    accepts, argument_index, arguments, assignment, consumptions, matches, parameter_at,
+};
 pub use spec::{
     ArgumentSpec, AttributePhase, AttributeSpec, AttributeTarget, ConfigGate, DuplicatePolicy,
     NamedArgument, StructuredOutcome, StructuredSpec, ValueKind,

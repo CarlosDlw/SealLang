@@ -11,6 +11,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use seal_attributes::{SignatureKind, SignatureMarker};
 use seal_def::{DefId, DefKind, PackageId};
 use seal_diagnostics::DiagCtxt;
 use seal_hir::{BodyKind, ExprKind, Hir, Produced, Protocol, Res, lower_package_headers};
@@ -155,14 +156,18 @@ pub struct MacroSignatureFacts {
 }
 
 /// One declared call-site parameter.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// The kind and the marker travel as the compiler's own values, not as their
+/// spelling: a consumer that matches a call against the shape reads them
+/// directly, and one that renders it asks for the name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MacroParameterFacts {
     /// The name a consumer shows for this position.
-    pub name: String,
-    /// The kind name, such as `expr` or `format`.
-    pub kind: String,
-    /// The cardinality marker: `""`, `"*"`, or `"?"`.
-    pub marker: String,
+    pub name: Symbol,
+    /// The kind of value a caller writes.
+    pub kind: SignatureKind,
+    /// How many times a caller may write the parameter.
+    pub marker: SignatureMarker,
 }
 
 /// The type an invocation produced.
@@ -1283,9 +1288,9 @@ pub(super) fn macro_facts(hir: &Hir, def: DefId, interner: &Interner) -> Option<
                     .parameters
                     .iter()
                     .map(|parameter| MacroParameterFacts {
-                        name: interner.resolve(parameter.name).to_owned(),
-                        kind: parameter.kind.name().to_owned(),
-                        marker: parameter.marker_text().to_owned(),
+                        name: parameter.name,
+                        kind: parameter.kind,
+                        marker: parameter.marker,
                     })
                     .collect(),
             }),
@@ -2574,9 +2579,16 @@ fn resolve_macro_path(
 ) -> Option<DefId> {
     let module = hir.module_of_file(file)?;
     if call.path.is_single() {
-        return hir
+        let name = call.path.root.name;
+        if let Some(definition) = hir
             .module_scope(module)
-            .and_then(|scope| scope.get(seal_hir::Namespace::Macro, call.path.root.name));
+            .and_then(|scope| scope.get(seal_hir::Namespace::Macro, name))
+        {
+            return Some(definition);
+        }
+        // A name the module does not declare may still come from the package
+        // prelude, which is where the standard library publishes its macros.
+        return prelude_macro(hir, module, name);
     }
     let package = hir
         .packages()
@@ -2598,6 +2610,28 @@ fn resolve_macro_path(
     let name = call.path.segments.last().unwrap_or(&call.path.root).name;
     hir.module_scope(current)
         .and_then(|scope| scope.get(seal_hir::Namespace::Macro, name))
+}
+
+/// Resolves a single-segment macro name through the package prelude.
+///
+/// The lookup mirrors name resolution: a macro binding wins, and a value
+/// binding whose declaration is published as a macro (`@supermacro` functions
+/// stay function items) resolves through the macro namespace of its own module.
+fn prelude_macro(hir: &Hir, module: seal_def::ModuleId, name: Symbol) -> Option<DefId> {
+    let package = hir
+        .packages()
+        .iter()
+        .find(|package| package.modules.contains(&module))?;
+    let table = hir.prelude(package.id)?;
+    let binding = table
+        .binding(name, seal_hir::Namespace::Macro)
+        .or_else(|| {
+            table
+                .binding(name, seal_hir::Namespace::Value)
+                .filter(|binding| binding.variant.is_none())
+        })?;
+    hir.module_scope(binding.module)
+        .and_then(|scope| scope.get(seal_hir::Namespace::Macro, binding.name))
 }
 
 /// Returns whether a macro definition contains `span`, which means the tokens

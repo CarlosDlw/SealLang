@@ -1025,7 +1025,16 @@ fn a_supermacro_call_reports_its_signature_and_its_production() {
     let kinds: Vec<(&str, &str)> = signature
         .parameters
         .iter()
-        .map(|parameter| (parameter.name.as_str(), parameter.marker.as_str()))
+        .map(|parameter| {
+            (
+                db.symbol_name(parameter.name),
+                match parameter.marker {
+                    seal_attributes::SignatureMarker::Required => "",
+                    seal_attributes::SignatureMarker::Repetition => "*",
+                    seal_attributes::SignatureMarker::Optional => "?",
+                },
+            )
+        })
         .collect();
     assert_eq!(kinds, vec![("message", ""), ("args", "*")]);
 
@@ -1046,6 +1055,69 @@ fn a_supermacro_call_reports_its_signature_and_its_production() {
         raw_facts.signature.is_none(),
         "a declaration without a signature keeps none: {raw_facts:?}"
     );
+}
+
+#[test]
+fn a_prelude_supermacro_call_is_recorded() {
+    // The standard library publishes its macros through the prelude, so a call
+    // in a module that declares no such name still has a call fact for the
+    // editor to answer from.
+    let files = allocate(4);
+    let mut db = RootDatabase::new();
+    db.set_file_text(
+        files[0],
+        Arc::from(
+            "module logging;\n\
+             public struct Invocation { a: u64 }\n\
+             public struct Expr { a: u64 }\n\
+             public struct Outcome<T> { value: T }\n\
+             @supermacro(signature(message: str), capabilities(emit))\n\
+             public func info(input: Invocation) -> Outcome<Expr> { }\n",
+        ),
+    );
+    db.set_file_text(
+        files[1],
+        Arc::from("module prelude;\npublic use logging::info;\n"),
+    );
+    db.set_file_text(files[2], Arc::from("func main() { info!(\"hi\"); }\n"));
+    db.set_file_text(files[3], Arc::from("module unused;\n"));
+    let mut core = project(&files[..2]);
+    core.packages[0].name = "core".to_owned();
+    core.packages[0].exposed.push(vec!["logging".to_owned()]);
+    core.packages[0].exposed.push(vec!["prelude".to_owned()]);
+    let mut app = project(&files[2..]);
+    app.packages[0].name = "app".to_owned();
+    app.packages[0].prelude = Some(Prelude {
+        package: 0,
+        module: vec!["prelude".to_owned()],
+    });
+    db.set_project(Project {
+        packages: vec![core.packages.remove(0), app.packages.remove(0)],
+        primary: 1,
+    })
+    .expect("the project is valid");
+
+    let snapshot = db
+        .semantic_snapshot(files[2])
+        .expect("the snapshot is built");
+    let calls = snapshot.file.supermacro_calls();
+    let call = calls.first().unwrap_or_else(|| {
+        panic!("the prelude call is recorded: {calls:?}");
+    });
+    assert_eq!(call.macro_name, "info");
+    // The target is declared by the prelude's package, so its facts come from
+    // that package rather than from the calling file's.
+    let declaring = db
+        .project()
+        .and_then(|project| project.package_of_file(call.target.file))
+        .expect("the declaring package is in the project");
+    let signature = db
+        .package_semantics(declaring)
+        .and_then(|semantics| semantics.item(&call.target).cloned())
+        .and_then(|item| item.macro_facts)
+        .and_then(|facts| facts.signature)
+        .unwrap_or_else(|| panic!("the target carries its shape: {call:?}"));
+    assert_eq!(signature.text, "message: str");
 }
 
 #[test]

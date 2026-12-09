@@ -900,3 +900,146 @@ func main() {
     );
     assert_eq!(help.active_parameter, Some(0));
 }
+
+/// The declarations a supermacro fixture needs, so the only diagnostics are the
+/// ones under test.
+const MACRO_TYPES: &str = "\
+public struct Invocation { a: u64 }
+public struct Expr { a: u64 }
+public struct Outcome<T> { value: T }
+";
+
+#[test]
+fn a_supermacro_shows_the_shape_its_declaration_states() {
+    let source = format!(
+        "{MACRO_TYPES}\
+/// Logs one message.
+@supermacro(signature(target: keyword?, message: format, args: expr*), capabilities(emit))
+public func info(input: Invocation) -> Outcome<Expr> {{ }}
+
+public func main() {{
+    info!(\"hi\", <|>)
+}}
+"
+    );
+    let help = help(&source).expect("the call has a signature");
+    assert_eq!(
+        labels(&help),
+        vec!["info!(target: keyword?, message: format, args: expr*)"]
+    );
+    let parameters: Vec<&str> = help.signatures[0]
+        .parameters
+        .iter()
+        .map(|parameter| parameter.label.as_str())
+        .collect();
+    assert_eq!(
+        parameters,
+        vec!["target: keyword?", "message: format", "args: expr*"]
+    );
+    assert_eq!(
+        help.active_parameter,
+        Some(2),
+        "the caret starts the repetition"
+    );
+    let documentation = help.signatures[0]
+        .documentation
+        .as_deref()
+        .expect("the declaration's documentation is attached");
+    assert!(
+        documentation.contains("Logs one message."),
+        "{documentation}"
+    );
+}
+
+#[test]
+fn the_caret_inside_the_message_selects_the_message() {
+    let source = format!(
+        "{MACRO_TYPES}\
+@supermacro(signature(target: keyword?, message: format, args: expr*), capabilities(emit))
+public func info(input: Invocation) -> Outcome<Expr> {{ }}
+
+public func main() {{
+    info!(<|>\"hi\")
+}}
+"
+    );
+    let help = help(&source).expect("the call has a signature");
+    assert_eq!(
+        help.active_parameter,
+        Some(1),
+        "a string is not a keyword pair, so the optional prefix is skipped"
+    );
+}
+
+#[test]
+fn a_written_keyword_selects_the_keyword_entry() {
+    let source = format!(
+        "{MACRO_TYPES}\
+@supermacro(signature(target: keyword?, message: format, args: expr*), capabilities(emit))
+public func info(input: Invocation) -> Outcome<Expr> {{ }}
+
+public func main() {{
+    info!(target: <|>\"db\", \"hi\")
+}}
+"
+    );
+    let help = help(&source).expect("the call has a signature");
+    assert_eq!(help.active_parameter, Some(0));
+}
+
+#[test]
+fn a_supermacro_without_a_signature_takes_raw_tokens() {
+    let source = format!(
+        "{MACRO_TYPES}\
+@supermacro(capabilities(emit))
+public func raw(input: Invocation) -> Outcome<Expr> {{ }}
+
+public func main() {{
+    raw!(<|>1, 2)
+}}
+"
+    );
+    let help = help(&source).expect("the call has a signature");
+    assert_eq!(labels(&help), vec!["raw!(tokens)"]);
+    assert_eq!(help.active_parameter, Some(0));
+    assert_eq!(help.signatures[0].parameters.len(), 1);
+}
+
+#[test]
+fn a_method_of_what_a_macro_call_produced_shows_its_signature() {
+    let help = help(
+        r#"public struct Pair { left: i32, right: i32 }
+impl Pair {
+    func sum(self: *Pair, extra: i32) -> i32 { extra }
+}
+func make_pair() -> Pair { Pair { left: 1, right: 2 } }
+macro pair -> expr { () => make_pair() }
+public func main() {
+    pair!().sum(<|>)
+}
+"#,
+    )
+    .expect("the produced receiver resolves");
+    assert_eq!(labels(&help), vec!["func sum(extra: i32) -> i32"]);
+    assert_eq!(help.active_parameter, Some(0));
+}
+
+#[test]
+fn a_trailing_comma_starts_the_next_argument() {
+    let source = format!(
+        "{MACRO_TYPES}\
+@supermacro(signature(target: keyword?, message: format, args: expr*))
+public func info(input: Invocation) -> Outcome<Expr> {{ }}
+
+public func main() {{
+    info!(\"hi\",<|>)
+}}
+"
+    );
+    let help = help(&source).expect("the call has a signature");
+    assert_eq!(
+        help.active_parameter,
+        Some(2),
+        "the comma starts the repetition"
+    );
+}

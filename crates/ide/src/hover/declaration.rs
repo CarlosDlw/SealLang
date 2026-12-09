@@ -12,8 +12,8 @@ use seal_ast::{
     VariantFieldList, Visibility as AstVisibility,
 };
 use seal_ide_db::{
-    Db, DeclKey, DefKind, Deprecation, ItemFacts, ItemKey, MemberFacts, MemberKind, Parse,
-    RootDatabase, Visibility,
+    Db, DeclKey, DefKind, Deprecation, ItemFacts, ItemKey, MacroFacts, MemberFacts, MemberKind,
+    Parse, RootDatabase, Visibility,
 };
 use seal_span::Span;
 use seal_vfs::{FileId, TextRange, Vfs};
@@ -111,6 +111,22 @@ pub(crate) fn macro_call_hover(
         &mut hover,
         HoverFact::MatchedRule(format!("rule {}: {}", expansion.rule_index, expansion.rule)),
     );
+    // What the call evaluates to: the type checking gave the node the expansion
+    // became, including whatever the surrounding code inferred.
+    if let Some(produced) = &expansion.produced
+        && let Some(ty) = &produced.ty
+    {
+        set_fact(&mut hover, HoverFact::Type(ty.clone()));
+        if let Some(layout) = produced.layout {
+            set_fact(
+                &mut hover,
+                HoverFact::Layout(LayoutFact {
+                    size: layout.size,
+                    align: layout.align,
+                }),
+            );
+        }
+    }
     if expansion.chain.len() > 1 {
         hover.facts.push(HoverFact::ExpandedFrom(ExpansionFact {
             macro_name: expansion.macro_name.clone(),
@@ -928,9 +944,19 @@ fn qualify_owner(module: &str, owner: &str) -> String {
     }
 }
 
+/// Returns the code block that describes a macro declaration.
+///
+/// The shape comes from `signature(...)`; a macro that declares none takes raw
+/// tokens, and the block says so instead of inventing a parameter list.
+fn macro_signature_block(name: &str, facts: &MacroFacts) -> String {
+    match &facts.signature {
+        Some(signature) => format!("macro {name}({})", signature.text),
+        None => format!("macro {name}(tokens)"),
+    }
+}
+
 fn semantic_item(db: &RootDatabase, key: &DeclKey) -> Option<ItemFacts> {
-    let package = db.project()?.package_of_file(key.file)?;
-    db.package_semantics(package)?.item(key).cloned()
+    crate::facts::item_facts(db, key)
 }
 
 fn semantic_member(db: &RootDatabase, key: &DeclKey) -> Option<MemberFacts> {
@@ -1018,6 +1044,13 @@ fn apply_semantics(db: &RootDatabase, hover: &mut Hover, facts: &ItemFacts) {
     }
     if let Some(macro_facts) = &facts.macro_facts {
         hover.kind = HoverKind::Macro;
+        // The declaration is described by the shape a caller writes, never by
+        // the implementation signature: `input: Invocation` is the macro's own
+        // binding, not something anyone types at a call site.
+        hover.signature = Some(HoverCode {
+            language: "seal",
+            text: macro_signature_block(&facts.name, macro_facts),
+        });
         set_fact(hover, HoverFact::Kind(HoverKind::Macro));
         set_fact(hover, HoverFact::Category("supermacro".to_owned()));
         set_fact(hover, HoverFact::MacroForm(macro_facts.form.clone()));
@@ -1433,6 +1466,14 @@ pub(crate) fn semantic_member_hover(
         let mut hover = hover_at_key(db, workspace, vfs, call.target, call.range)?;
         hover.subject = HoverSubject::MacroCall;
         hover.kind = HoverKind::Macro;
+        if let Some(item) = semantic_item(db, &call.target)
+            && let Some(macro_facts) = &item.macro_facts
+        {
+            hover.signature = Some(HoverCode {
+                language: "seal",
+                text: macro_signature_block(&item.name, macro_facts),
+            });
+        }
         set_fact(&mut hover, HoverFact::Kind(HoverKind::Macro));
         set_fact(&mut hover, HoverFact::Category("supermacro".to_owned()));
         set_fact(&mut hover, HoverFact::MacroForm(call.form.clone()));

@@ -3922,6 +3922,116 @@ fn completion_offers_stdlib_associated_functions_and_macros() {
 }
 
 #[test]
+fn a_stdlib_supermacro_answers_signature_help_and_hover() {
+    let scratch = Scratch::new("stdlib-supermacro-signature");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    const SOURCE: &str = "func main() {\n  println!(\"hi\");\n}\n";
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"signatureHelp": {"contextSupport": true}},
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    // The standard library's facts come from the compiled package, not from
+    // the workspace, so this is the whole chain end to end: the declaration's
+    // signature reaches the editor through the protocol.
+    let (line, character) = position_of(SOURCE, "println!(", 0);
+    let params = json!({
+        "textDocument": {"uri": main_uri},
+        "position": at((line, character + "println!(".len() as u32)),
+    });
+    let _ = client.request(2, "textDocument/signatureHelp", params.clone());
+    let help = client.request(3, "textDocument/signatureHelp", params);
+    assert_eq!(
+        help["result"]["signatures"][0]["label"],
+        json!("println!(tokens)"),
+        "{help}"
+    );
+
+    let hover = client.request(
+        4,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "println!", 0)),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("macro println(tokens)"), "{value}");
+    finish(&mut client, 5);
+}
+
+#[test]
+fn a_supermacro_signature_answers_through_the_protocol() {
+    const SOURCE: &str = "@supermacro(signature(message: str, args: expr*))\nfunc greet(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().len();\n  Outcome::Ok(Expansion::of(quote_text(\"0\")))\n}\nfunc helper() -> i32 { 0 }\n\npublic func main() -> i32 {\n  greet!(\"hi\", helper()) as i32\n}\n";
+    let (_scratch, mut client, main_uri) = macro_client("supermacro-signature", SOURCE);
+
+    // The first request pays for the standard library's semantic snapshot;
+    // the signature deadline may cancel it while it warms the cache.
+    let (line, character) = position_of(SOURCE, "helper()", 1);
+    let params = json!({
+        "textDocument": {"uri": main_uri},
+        "position": at((line, character + 2)),
+    });
+    let _ = client.request(2, "textDocument/signatureHelp", params.clone());
+    let help = client.request(3, "textDocument/signatureHelp", params);
+    let signature = &help["result"]["signatures"][0];
+    let label = signature["label"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the shape is answered: {help}"));
+    assert_eq!(label, "greet!(message: str, args: expr*)");
+    assert_eq!(help["result"]["activeParameter"], json!(1), "{help}");
+
+    let hover = client.request(
+        4,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "greet!", 0)),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(
+        value.contains("macro greet(message: str, args: expr*)"),
+        "{value}"
+    );
+    finish(&mut client, 5);
+}
+
+#[test]
+fn a_format_hole_offers_the_calls_fields_through_the_protocol() {
+    const SOURCE: &str = "@supermacro(signature(template: format, args: field*))\nfunc show(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().len();\n  Outcome::Ok(Expansion::of(quote_text(\"0\")))\n}\n\npublic func main() -> i32 {\n  show!(\"total {}\", total = 1) as i32\n}\n";
+    let (_scratch, mut client, main_uri) = macro_client("supermacro-format-hole", SOURCE);
+
+    let (line, character) = position_of(SOURCE, "total {}", 0);
+    let _ = request_completion(&mut client, 2, &main_uri, line, character + 6);
+    let hole = request_completion(&mut client, 3, &main_uri, line, character + 7);
+    let labels = completion_labels(&hole);
+    assert!(
+        labels.contains(&"total"),
+        "the call's field label is offered in the hole: {hole}"
+    );
+    finish(&mut client, 4);
+}
+
+#[test]
 fn a_supermacro_declaration_answers_every_editor_feature() {
     const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().len();\n  let expansion = Expansion::of(quote_text(\"42\"));\n  let _ = expansion.tokens();\n  Outcome::Ok(expansion)\n}\nfunc main() -> i32 {\n  answer!() as i32\n}\n@supermacro\nfunc pending(input: Invocation) -> ";
     let scratch = Scratch::new("supermacro-editor");
@@ -4118,10 +4228,8 @@ fn a_supermacro_declaration_answers_every_editor_feature() {
     let help = request_signature_help(&mut client, 18, &main_uri, (line, character + 8));
     let signature = &help["result"]["signatures"][0];
     assert!(
-        signature["label"]
-            .as_str()
-            .is_some_and(|label| label.contains("input: Invocation")),
-        "{help}"
+        signature["label"].as_str() == Some("answer!(tokens)"),
+        "a macro that states no shape takes raw tokens: {help}"
     );
     assert_eq!(help["result"]["activeParameter"], json!(0), "{help}");
 
@@ -4312,9 +4420,7 @@ fn a_supermacro_declaration_keeps_hover_signature_and_tokens_green() {
     let (line, character) = position_of(SOURCE, "answer!(", 0);
     let help = request_signature_help(&mut client, 3, &main_uri, (line, character + 8));
     assert!(
-        help["result"]["signatures"][0]["label"]
-            .as_str()
-            .is_some_and(|label| label.contains("input: Invocation")),
+        help["result"]["signatures"][0]["label"].as_str() == Some("answer!(tokens)"),
         "{help}"
     );
 
@@ -4348,6 +4454,7 @@ fn macro_client(name: &str, source: &str) -> (Scratch, Client, String) {
             "general": {"positionEncodings": ["utf-8"]},
             "textDocument": {
                 "completion": {"completionItem": {"snippetSupport": true}},
+                "signatureHelp": {"contextSupport": true},
                 "inlayHint": {},
             },
         }),

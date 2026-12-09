@@ -67,6 +67,22 @@ pub(crate) fn receiver_info(
                 });
             }
         }
+        // A macro call is replaced by its expansion, so the call has no
+        // expression fact of its own: the type is the one the produced node
+        // received, which is what `pair!().field` needs to resolve.
+        if let Some(expansion) = snapshot
+            .file
+            .expansions()
+            .iter()
+            .find(|expansion| expansion.call_range == range)
+            && let Some(produced) = &expansion.produced
+            && let Some(ty) = &produced.ty
+        {
+            return Some(TypeInfo {
+                key: produced.ty_key,
+                display: ty.clone(),
+            });
+        }
     }
     fallback::resolve(db, file, text, range)
 }
@@ -248,9 +264,7 @@ fn exported_name(
 
 /// Returns the package facts of one declaration.
 pub(crate) fn item_facts(db: &RootDatabase, key: DeclKey) -> Option<ItemFacts> {
-    let package = db.project()?.package_of_file(key.file)?;
-    let semantics = db.package_semantics(package)?;
-    semantics.item(&key).cloned()
+    crate::facts::item_facts(db, &key)
 }
 
 /// Returns the declaration's facts, following type aliases to their target.

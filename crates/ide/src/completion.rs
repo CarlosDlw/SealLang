@@ -8,6 +8,7 @@ mod attributes;
 mod builtins;
 mod context;
 mod docs;
+mod format;
 mod imports;
 mod keywords;
 pub(crate) mod members;
@@ -336,6 +337,7 @@ pub(crate) fn completion(
     }
     if !deadline {
         attributes::collect(db, file, &cursor.context, options, &mut push);
+        format::collect(&cursor.context, &mut push);
         if let CursorContext::Pattern(position) = &cursor.context {
             deadline = stopped(
                 patterns::collect(db, file, text, offset, position, options, cancel, &mut push),

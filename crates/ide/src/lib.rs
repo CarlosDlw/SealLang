@@ -52,6 +52,7 @@ mod cache;
 mod cancel;
 mod completion;
 mod diagnostics;
+mod facts;
 mod folding;
 mod host;
 mod hover;

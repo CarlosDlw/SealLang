@@ -11,7 +11,10 @@ mod fallback;
 mod names;
 mod render;
 mod scan;
+mod supermacro;
 mod text;
+
+pub(crate) use supermacro::{field_labels, kind_at};
 
 use seal_ide_db::RootDatabase;
 use seal_vfs::{FileId, TextRange};
@@ -75,7 +78,7 @@ pub(crate) fn signature_help(
     cancel: &CancellationToken,
 ) -> Cancellable<Option<SignatureHelp>> {
     cancel.check()?;
-    if let Some(help) = supermacro_signature(db, file, offset) {
+    if let Some(help) = supermacro::help(db, file, offset) {
         return Ok(Some(help));
     }
     let Some(lexed) = crate::lex::lex(db, file, text) else {
@@ -94,40 +97,4 @@ pub(crate) fn signature_help(
     }
     cancel.check()?;
     render::help(db, &lexed, &site, offset, &candidates, previous, cancel).map(Some)
-}
-
-/// Returns signature help for a supermacro invocation under the caret.
-///
-/// A supermacro receives one token-stream parameter, so the editor describes
-/// that parameter no matter how many tokens the caller wrote. The call record
-/// already carries the path and the whole argument group; the offset must be
-/// past the path so a hover on the name stays a hover.
-fn supermacro_signature(db: &RootDatabase, file: FileId, offset: u32) -> Option<SignatureHelp> {
-    let snapshot = db.semantic_snapshot(file)?;
-    let call = snapshot
-        .file
-        .supermacro_calls()
-        .iter()
-        .find(|call| call.call_range.contains(offset) && offset > call.range.end)?;
-    let label = format!("{}!(input: Invocation)", call.macro_name);
-    let parameter = "input: Invocation".to_owned();
-    let parameter_range = TextRange::new(
-        label.find(&parameter)? as u32,
-        (label.find(&parameter)? + parameter.len()) as u32,
-    );
-    Some(SignatureHelp {
-        signatures: vec![Signature {
-            label,
-            parameters: vec![Parameter {
-                label: parameter,
-                range: parameter_range,
-            }],
-            documentation: None,
-            active_parameter: Some(0),
-            partial: false,
-            origin: Origin::Workspace,
-        }],
-        active_signature: Some(0),
-        active_parameter: Some(0),
-    })
 }

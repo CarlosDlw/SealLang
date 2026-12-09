@@ -5,7 +5,8 @@
 //! values of a `cfg` string come from the package's own configuration.
 
 use seal_attributes::{
-    ArgumentSpec, BUILTIN_ATTRIBUTES, BudgetArgument, Capability, MacroForm, SupermacroArgument,
+    ArgumentSpec, BUILTIN_ATTRIBUTES, BudgetArgument, Capability, MacroForm, SignatureKind,
+    SupermacroArgument,
 };
 use seal_ide_db::RootDatabase;
 use seal_vfs::FileId;
@@ -138,6 +139,32 @@ pub(crate) fn collect(
                     "supermacro-form",
                     CompletionOrigin::Intrinsic,
                 ));
+            }
+        }
+        AttributeContext::SupermacroSignatureKind => {
+            for kind in SignatureKind::ALL {
+                push(
+                    catalog_candidate(
+                        kind.name(),
+                        kind.shape(),
+                        "supermacro-signature-kind",
+                        CompletionOrigin::Intrinsic,
+                    )
+                    .with_detail("signature kind"),
+                );
+            }
+        }
+        AttributeContext::SupermacroSignatureMarker => {
+            for (marker, detail) in [("*", "zero or more"), ("?", "zero or one")] {
+                push(
+                    catalog_candidate(
+                        marker,
+                        detail,
+                        "supermacro-signature-marker",
+                        CompletionOrigin::Intrinsic,
+                    )
+                    .with_detail("cardinality marker"),
+                );
             }
         }
         AttributeContext::SupermacroHelper => {

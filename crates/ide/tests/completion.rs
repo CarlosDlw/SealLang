@@ -3017,3 +3017,100 @@ func main() {
     let offered = labels(&result);
     assert!(offered.contains(&"get"), "members: {offered:?}");
 }
+
+/// The declarations a supermacro fixture needs, so the only diagnostics are the
+/// ones under test.
+const MACRO_TYPES: &str = "\
+public struct Invocation { a: u64 }
+public struct Expr { a: u64 }
+public struct Outcome<T> { value: T }
+";
+
+#[test]
+fn after_the_colon_of_a_signature_entry_offers_every_kind() {
+    let source = format!(
+        "{MACRO_TYPES}\
+@supermacro(signature(message: <|>))\nfunc info(input: Invocation) -> Outcome<Expr> {{ }}\n"
+    );
+    let result = at(&source);
+    let names = labels(&result);
+    for kind in seal_attributes::SignatureKind::ALL {
+        assert!(names.contains(&kind.name()), "{}: {names:?}", kind.name());
+    }
+}
+
+#[test]
+fn after_a_signature_kind_offers_the_two_markers() {
+    let source = format!(
+        "{MACRO_TYPES}\
+@supermacro(signature(args: expr<|>))\nfunc info(input: Invocation) -> Outcome<Expr> {{ }}\n"
+    );
+    let result = at(&source);
+    let names = labels(&result);
+    assert!(names.contains(&"*"), "{names:?}");
+    assert!(names.contains(&"?"), "{names:?}");
+}
+
+#[test]
+fn a_type_entry_offers_types_and_not_values() {
+    let source = format!(
+        "{MACRO_TYPES}\
+public struct Widget {{ a: u64 }}
+@supermacro(signature(kind: ty))\nfunc build(input: Invocation) -> Outcome<Expr> {{ }}\n\
+public func main() {{ build!(<|>) }}\n"
+    );
+    let result = at(&source);
+    let widget = find(&result, "Widget");
+    assert_eq!(widget.kind, CompletionKind::Struct);
+    assert!(
+        !labels(&result).contains(&"main"),
+        "a type position offers no values: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
+fn a_pattern_entry_offers_patterns_and_not_values() {
+    let source = format!(
+        "{MACRO_TYPES}\
+@supermacro(signature(shape: pat))\nfunc pick(input: Invocation) -> Outcome<Expr> {{ }}\n\
+public func main() {{\n  let answer = 1;\n  pick!(<|>)\n}}\n"
+    );
+    let result = at(&source);
+    let names = labels(&result);
+    assert!(names.contains(&"_"), "{names:?}");
+    assert!(
+        !names.contains(&"answer"),
+        "a pattern position offers no values: {names:?}"
+    );
+}
+
+#[test]
+fn an_expression_entry_offers_values() {
+    let source = format!(
+        "{MACRO_TYPES}\
+@supermacro(signature(value: expr))\nfunc show(input: Invocation) -> Outcome<Expr> {{ }}\n\
+public func main() {{\n  let answer = 1;\n  show!(<|>)\n}}\n"
+    );
+    let result = at(&source);
+    let answer = find(&result, "answer");
+    assert_eq!(answer.kind, CompletionKind::Variable);
+}
+
+#[test]
+fn a_format_hole_offers_the_calls_field_labels() {
+    let source = format!(
+        "{MACRO_TYPES}\
+@supermacro(signature(message: format, args: expr*, fields: field*))\n\
+func format(input: Invocation) -> Outcome<Expr> {{ }}\n\
+public func main() {{\n  format!(\"{{<|>}}\", 1, count = 2, name = 3)\n}}\n"
+    );
+    let result = at(&source);
+    let names = labels(&result);
+    assert!(names.contains(&"count"), "{names:?}");
+    assert!(names.contains(&"name"), "{names:?}");
+    assert!(
+        !names.contains(&"args"),
+        "only the written fields are offered: {names:?}"
+    );
+}
