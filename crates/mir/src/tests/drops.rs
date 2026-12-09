@@ -285,6 +285,47 @@ fn a_borrowed_temporary_outlives_the_statement_that_built_it() {
 }
 
 #[test]
+fn a_method_view_keeps_its_temporary_receiver_alive() {
+    // A method may return a view of its receiver, and the caller may bind it.
+    // The receiver's storage then outlives the statement, so a temporary
+    // receiver is dropped with the enclosing block, not with the statement.
+    let source = "struct Holder<T> { value: T } \
+                  impl<T> Holder<T> { \
+                    func borrow(self: *Holder<T>) -> *T { &(*self).value } \
+                  } \
+                  func make<T>(value: T) -> Holder<T> { Holder { value: value } } \
+                  func f<T>(value: T) -> *T { \
+                    let view = make(value).borrow(); \
+                    view \
+                  }\n";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "f");
+    let block = body.entry;
+    let call = position(body, block, |kind| {
+        matches!(
+            kind,
+            StatementKind::Assign {
+                rvalue: Rvalue::Call { .. },
+                ..
+            }
+        )
+    })
+    .expect("the method call is a statement");
+    let temporary = scope_drops_in(body, block)
+        .into_iter()
+        .find(|local| body.local(*local).kind == crate::LocalKind::Temp)
+        .expect("the borrowed receiver is dropped with the block");
+    let dropped = position(body, block, |kind| {
+        matches!(kind, StatementKind::Drop { place, .. } if place.local_id() == Some(temporary))
+    })
+    .expect("the receiver has a drop site");
+    assert!(
+        dropped > call,
+        "the receiver outlives the call that borrowed it"
+    );
+}
+
+#[test]
 fn trivial_types_get_no_drop_site() {
     let source = "trait Marker { } \
                   func trivial() { let unit = (); } \

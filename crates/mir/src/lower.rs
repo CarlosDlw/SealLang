@@ -2419,7 +2419,7 @@ impl<'a> BodyLowering<'a> {
                 self.place_operand(place, resolved.receiver_ty)
             }
             ReceiverAdjust::SharedBorrow | ReceiverAdjust::ExclusiveBorrow => {
-                self.lower_borrowed_receiver(receiver, &resolved)
+                self.lower_borrowed_receiver(receiver, &resolved, dest.as_ref())
             }
             ReceiverAdjust::SharedReborrow => self.lower_shared_reborrow(receiver, &resolved),
         };
@@ -2954,6 +2954,7 @@ impl<'a> BodyLowering<'a> {
         &mut self,
         receiver: HirExprId,
         resolved: &seal_typeck::ResolvedMethod,
+        dest: Option<&Place>,
     ) -> Operand {
         let place = if !resolved.receiver_chain.is_empty() {
             self.lower_receiver_chain(
@@ -2970,6 +2971,13 @@ impl<'a> BodyLowering<'a> {
             self.lower_expr_into(receiver, Some(temp.clone()));
             temp
         };
+        // A method may return a view of its receiver, and the caller may keep
+        // that view past the statement. The receiver's storage then has to
+        // outlive the statement, so a temporary receiver joins the enclosing
+        // block instead of being dropped with it.
+        if let Some(dest) = dest {
+            self.promote_borrowed_temp(&place, dest);
+        }
         let kind = match resolved.receiver_adjust {
             ReceiverAdjust::ExclusiveBorrow => seal_ty::RefKind::Exclusive,
             ReceiverAdjust::SharedBorrow => seal_ty::RefKind::Shared,
