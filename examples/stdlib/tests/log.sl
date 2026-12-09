@@ -524,6 +524,81 @@ test func filtered_narrows_the_wrapped_backend() {
   assert_eq(filtered.into_logger().into_sink().len(), 0);
 }
 
+/// Counts one evaluation and returns the new count.
+///
+/// A level gate is proved by this side effect: a disabled macro must never call
+/// it.
+func count_evaluation(total: *mut i32) -> i32 {
+  (*total) += 1;
+  *total
+}
+
+test func info_macro_writes_the_default_target_and_its_fields() {
+  set_max_level(LevelFilter::Info);
+  let mut storage: [u8; 128] = [0u8; 128];
+  let mut terminal = Terminal::new_without_timestamps(FixedBuffer::new(&mut storage[..]));
+  with_logger(&mut terminal, || {
+    info!("loaded {rows} rows in {ms} ms", rows = 12, ms = 3);
+  });
+  assert_eq(
+    terminal.into_sink().as_str().unwrap(),
+    "INFO stdlib: loaded 12 rows in 3 ms rows=12 ms=3\n",
+  );
+}
+
+test func a_disabled_level_evaluates_no_argument() {
+  let mut total = 0;
+  let mut storage: [u8; 64] = [0u8; 64];
+  let mut terminal = Terminal::new_without_timestamps(FixedBuffer::new(&mut storage[..]));
+  with_logger(&mut terminal, || {
+    set_max_level(LevelFilter::Info);
+    debug!("counted {value}", value = count_evaluation(&mut total));
+    trace!("counted {value}", value = count_evaluation(&mut total));
+  });
+  assert_eq(total, 0);
+  assert_eq(terminal.into_sink().len(), 0);
+
+  let mut counted = 0;
+  let mut trace_storage: [u8; 64] = [0u8; 64];
+  let mut trace_terminal =
+    Terminal::new_without_timestamps(FixedBuffer::new(&mut trace_storage[..]));
+  with_logger(&mut trace_terminal, || {
+    set_max_level(LevelFilter::Trace);
+    debug!("counted {value}", value = count_evaluation(&mut counted));
+  });
+  assert_eq(counted, 1);
+  assert_eq(trace_terminal.into_sink().as_str().unwrap(), "DEBUG stdlib: counted 1 value=1\n");
+}
+
+test func error_macro_uses_the_target_prefix() {
+  set_max_level(LevelFilter::Error);
+  let mut storage: [u8; 512] = [0u8; 512];
+  let mut json = Json::new(FixedBuffer::new(&mut storage[..]));
+  with_logger(&mut json, || {
+    error!(target: "db", "lost {code}", code = 42);
+  });
+  let text = json.into_sink().as_str().unwrap();
+  assert(text.contains("\"level\":\"error\""));
+  assert(text.contains("\"target\":\"db\""));
+  assert(text.contains("\"message\":\"lost 42\""));
+  assert(text.contains("\"code\":42"));
+  assert(text.contains("\"file\":\""));
+  assert(text.contains("log.sl\""));
+  assert(!text.contains("formatting.sl"));
+}
+
+test func a_field_keeps_the_presentation_of_its_hole() {
+  set_max_level(LevelFilter::Info);
+  let mut storage: [u8; 512] = [0u8; 512];
+  let mut json = Json::new(FixedBuffer::new(&mut storage[..]));
+  with_logger(&mut json, || {
+    info!(target: "t", "{code:x} shipped", code = 42);
+  });
+  let text = json.into_sink().as_str().unwrap();
+  assert(text.contains("\"message\":\"2a shipped\""));
+  assert(text.contains("\"code\":\"2a\""));
+}
+
 test func set_logger_installs_once() {
   let mut first_storage: [u8; 8] = [0u8; 8];
   let mut first = Terminal::new_without_timestamps(FixedBuffer::new(&mut first_storage[..]));

@@ -16,3 +16,8 @@ public use io::println;
 public use io::eprint;
 public use io::eprintln;
 public use core::matches::matches;
+public use log::debug;
+public use log::error;
+public use log::info;
+public use log::trace;
+public use log::warn;

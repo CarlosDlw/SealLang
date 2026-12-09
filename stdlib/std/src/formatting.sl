@@ -35,7 +35,20 @@ struct InvocationPlan {
   /// The validated holes and arguments, in cooked offsets and source order.
   parsed: ParsedFormat,
   sink: TokenStream,
+  /// The explicit `target:` expression of a logging macro, or empty.
+  target: TokenStream,
   kind: usize,
+}
+
+/// Reports whether `kind` is one of the logging macros.
+///
+/// `7` through `11` are `error!`, `warn!`, `info!`, `debug!`, and `trace!`,
+/// in severity order. They share this parser because they share the literal and
+/// the argument list; they differ in the level they emit and in accepting a
+/// `target:` prefix.
+@macro_helper
+func is_logging(kind: usize) -> bool {
+  kind >= 7
 }
 
 @macro_helper
@@ -57,6 +70,77 @@ internal func format_expansion(input: Invocation, kind: usize) -> Outcome<Expr> 
 @macro_helper
 func parse_invocation(input: Invocation, kind: usize) -> Result<InvocationPlan, FormatError> {
   let stream = input.tokens();
+  if is_logging(kind) {
+    let mut index: usize = 0;
+    let mut target = quote_empty();
+    // `target:` is only accepted first, before the literal: it is the filter
+    // key, so it must be evaluable before any argument.
+    if stream.len() >= 2
+      && stream.at(0).kind() == 2
+      && stream.at(0).text() == "target"
+      && stream.at(1).kind() == 41 {
+      let rest = stream.slice(2, stream.len());
+      let cursor = Cursor::new(rest);
+      let target_parsed = parse_expr(&cursor);
+      let target_end = cursor.mark();
+      if target_end == 0 || target_parsed.consumed() == 0 {
+        return Result::Err(FormatError::of(
+          FormatProblem::TargetInvalid,
+          stream.at(1).span(),
+          0,
+        ));
+      }
+      target = rest.slice(0, target_end);
+      index = 2 + target_end;
+      if index >= stream.len() {
+        return Result::Err(FormatError::of(
+          FormatProblem::ExpectedLiteral,
+          stream.at(0).span(),
+          0,
+        ));
+      }
+      if stream.at(index).kind() != 39 {
+        return Result::Err(FormatError::of(
+          FormatProblem::LiteralComma,
+          stream.at(index).span(),
+          0,
+        ));
+      }
+      index += 1;
+    }
+    if index >= stream.len() {
+      return empty_invocation(quote_empty(), target, kind);
+    }
+    let token = stream.at(index);
+    if token.kind() != 5 {
+      return Result::Err(FormatError::of(FormatProblem::ExpectedLiteral, token.span(), 0));
+    }
+    index += 1;
+    if index < stream.len() {
+      if stream.at(index).kind() != 39 {
+        return Result::Err(FormatError::of(
+          FormatProblem::LiteralComma,
+          stream.at(index).span(),
+          0,
+        ));
+      }
+      index += 1;
+    }
+    let parsed = match parse_literal(token.text(), token.span(), stream, index) {
+      Result::Ok(parsed) => parsed,
+      Result::Err(error) => {
+        return Result::Err(error);
+      }
+    };
+    return Result::Ok(InvocationPlan {
+      literal: token.to_stream(),
+      parsed: parsed,
+      sink: quote_empty(),
+      target: target,
+      kind: kind,
+    });
+  }
+
   if kind == 5 || kind == 6 {
     if stream.len() == 0 {
       return Result::Err(FormatError::of(FormatProblem::SinkRequired, 0, 0));
@@ -72,7 +156,7 @@ func parse_invocation(input: Invocation, kind: usize) -> Result<InvocationPlan, 
     let sink = stream.slice(0, sink_end);
     let mut index = sink_end;
     if index >= stream.len() {
-      return empty_invocation(sink, kind);
+      return empty_invocation(sink, quote_empty(), kind);
     }
     if stream.at(index).kind() != 39 {
       return Result::Err(FormatError::of(
@@ -83,7 +167,7 @@ func parse_invocation(input: Invocation, kind: usize) -> Result<InvocationPlan, 
     }
     index += 1;
     if index >= stream.len() {
-      return empty_invocation(sink, kind);
+      return empty_invocation(sink, quote_empty(), kind);
     }
     let token = stream.at(index);
     if token.kind() != 5 {
@@ -110,12 +194,13 @@ func parse_invocation(input: Invocation, kind: usize) -> Result<InvocationPlan, 
       literal: token.to_stream(),
       parsed: parsed,
       sink: sink,
+      target: quote_empty(),
       kind: kind,
     });
   }
 
   if stream.len() == 0 {
-    return empty_invocation(quote_empty(), kind);
+    return empty_invocation(quote_empty(), quote_empty(), kind);
   }
   let token = stream.at(0);
   if token.kind() != 5 {
@@ -142,6 +227,7 @@ func parse_invocation(input: Invocation, kind: usize) -> Result<InvocationPlan, 
     literal: token.to_stream(),
     parsed: parsed,
     sink: quote_empty(),
+    target: quote_empty(),
     kind: kind,
   })
 }
@@ -182,7 +268,11 @@ func parse_literal(
 /// `println!()` and `write!(sink)` are the empty format: one literal with no
 /// pieces and no arguments.
 @macro_helper
-func empty_invocation(sink: TokenStream, kind: usize) -> Result<InvocationPlan, FormatError> {
+func empty_invocation(
+  sink: TokenStream,
+  target: TokenStream,
+  kind: usize,
+) -> Result<InvocationPlan, FormatError> {
   let parsed = match parse_format("\"\"", 0) {
     Result::Ok(parsed) => parsed,
     Result::Err(error) => {
@@ -193,12 +283,23 @@ func empty_invocation(sink: TokenStream, kind: usize) -> Result<InvocationPlan, 
     literal: quote_text("\"\""),
     parsed: parsed,
     sink: sink,
+    target: target,
     kind: kind,
   })
 }
 
 func expects_literal(kind: usize) -> *str {
-  if kind == 0 {
+  if kind == 7 {
+    "`error!` expects a string literal after its target"
+  } else if kind == 8 {
+    "`warn!` expects a string literal after its target"
+  } else if kind == 9 {
+    "`info!` expects a string literal after its target"
+  } else if kind == 10 {
+    "`debug!` expects a string literal after its target"
+  } else if kind == 11 {
+    "`trace!` expects a string literal after its target"
+  } else if kind == 0 {
     "`format!` expects a string literal as its first argument"
   } else if kind == 1 {
     "`print!` expects a string literal as its first argument"
@@ -350,6 +451,9 @@ func assign_arguments(
 
 @macro_helper
 func emit(plan: InvocationPlan) -> Outcome<Expr> {
+  if is_logging(plan.kind) {
+    return emit_logging(plan);
+  }
   let parsed = plan.parsed;
   let literal_local = fresh_ident("__fmt_literal", 0);
   let holes_local = fresh_ident("__fmt_holes", 0);
@@ -415,6 +519,167 @@ func emit(plan: InvocationPlan) -> Outcome<Expr> {
   block = quote_join(block, quote_text(" }"));
   let expansion: Expansion<Expr> = Expansion::of(block);
   Outcome::Ok(expansion)
+}
+
+/// Emits the gated block of a logging macro.
+///
+/// The target is evaluated once before the gate because it is the filter key;
+/// everything else — the arguments, the hole table, the fields, and the
+/// message — lives inside the `enabled` branch, so a disabled level evaluates
+/// no argument, reads no clock, and allocates nothing. The emitted call names
+/// the level the macro stands for and passes the fields the named arguments
+/// contributed.
+@macro_helper
+func emit_logging(plan: InvocationPlan) -> Outcome<Expr> {
+  let parsed = plan.parsed;
+  let literal_local = fresh_ident("__log_literal", 0);
+  let holes_local = fresh_ident("__log_holes", 0);
+  let arguments_local = fresh_ident("__log_arguments", 0);
+  let message_local = fresh_ident("__log_message", 0);
+  let target_local = fresh_ident("__log_target", 0);
+  let fields_local = fresh_ident("__log_fields", 0);
+  let mut locals: [Ident; 32] = [fresh_ident("__log_arg", 0); 32];
+  let mut index: usize = 0;
+  while index < parsed.argument_count {
+    locals[index] = fresh_ident("__log_arg", 0);
+    index += 1;
+  }
+
+  let mut block = quote_text("{ let ");
+  block = quote_join(block, target_local.to_stream());
+  block = quote_join(block, quote_text(": *str = "));
+  if plan.target.len() == 0 {
+    // The module path is a compile-time constant that reports the invocation,
+    // so the common case costs nothing at run time.
+    block = quote_join(block, quote_text("core::source::module_path()"));
+  } else {
+    block = quote_join(block, plan.target);
+  }
+  block = quote_join(block, quote_text("; if log::enabled(log::Level::"));
+  block = quote_join(block, log_level_tokens(plan.kind));
+  block = quote_join(block, quote_text(", "));
+  block = quote_join(block, target_local.to_stream());
+  block = quote_join(block, quote_text(") { "));
+
+  block = quote_join(block, quote_text("let "));
+  block = quote_join(block, literal_local.to_stream());
+  block = quote_join(block, quote_text(": *str = "));
+  block = quote_join(block, plan.literal.to_stream());
+  block = quote_join(block, quote_text("; "));
+  index = 0;
+  while index < parsed.argument_count {
+    block = quote_join(block, quote_text("let "));
+    block = quote_join(block, locals[index].to_stream());
+    block = quote_join(block, quote_text(" = "));
+    if is_place(parsed.arguments[index].value) {
+      block = quote_join(block, quote_text("&"));
+    }
+    block = quote_join(
+      block,
+      TokenStream::from_handle(parsed.arguments[index].value),
+    );
+    block = quote_join(block, quote_text("; "));
+    index += 1;
+  }
+  block = quote_join(
+    block,
+    build_holes(&parsed, holes_local, literal_local),
+  );
+  block = quote_join(
+    block,
+    build_arguments(&parsed, arguments_local, locals),
+  );
+  block = quote_join(
+    block,
+    build_log_fields(&parsed, arguments_local, fields_local),
+  );
+  block = quote_join(
+    block,
+    build_message(message_local, literal_local, holes_local, arguments_local),
+  );
+  block = quote_join(block, quote_text("log::emit(log::Level::"));
+  block = quote_join(block, log_level_tokens(plan.kind));
+  block = quote_join(block, quote_text(", "));
+  block = quote_join(block, target_local.to_stream());
+  block = quote_join(block, quote_text(", core::source::location(), "));
+  block = quote_join(block, message_local.to_stream());
+  block = quote_join(block, quote_text(", &"));
+  block = quote_join(block, fields_local.to_stream());
+  block = quote_join(block, quote_text("[..]); } }"));
+  let expansion: Expansion<Expr> = Expansion::of(block);
+  Outcome::Ok(expansion)
+}
+
+/// Emits the level path component a logging macro stands for.
+@macro_helper
+func log_level_tokens(kind: usize) -> TokenStream {
+  if kind == 7 {
+    quote_text("Error")
+  } else if kind == 8 {
+    quote_text("Warn")
+  } else if kind == 9 {
+    quote_text("Info")
+  } else if kind == 10 {
+    quote_text("Debug")
+  } else {
+    quote_text("Trace")
+  }
+}
+
+/// Emits the field table of a logging macro.
+///
+/// Every named argument is a field, named by the `{name}` hole that selected
+/// it: the name's bytes are already in the literal, so the field stores cooked
+/// offsets into it instead of a generated string. A named argument the literal
+/// never mentions was already rejected, so every field has a hole.
+@macro_helper
+func build_log_fields(
+  parsed: *ParsedFormat,
+  arguments_local: Ident,
+  fields_local: Ident,
+) -> TokenStream {
+  let mut elements = quote_empty();
+  let mut count: usize = 0;
+  let mut argument_index: usize = 0;
+  while argument_index < (*parsed).argument_count {
+    if (*parsed).arguments[argument_index].has_name {
+      let mut hole_index: usize = 0;
+      let mut selected: usize = 32;
+      while hole_index < (*parsed).hole_count {
+        let hole = (*parsed).holes[hole_index];
+        if hole.selector.kind == 2 && hole.argument == argument_index {
+          selected = hole_index;
+          break;
+        }
+        hole_index += 1;
+      }
+      if selected < 32 {
+        let selector = (*parsed).holes[selected].selector;
+        if count > 0 {
+          elements = quote_join(elements, quote_text(", "));
+        }
+        let mut entry = quote_text("fmt::Field { start: ");
+        entry = quote_join(entry, selector.name_cooked_start.to_stream());
+        entry = quote_join(entry, quote_text(", end: "));
+        entry = quote_join(entry, selector.name_cooked_end.to_stream());
+        entry = quote_join(entry, quote_text(", value: "));
+        entry = quote_join(entry, arguments_local.to_stream());
+        entry = quote_join(entry, quote_text("["));
+        entry = quote_join(entry, selected.to_stream());
+        entry = quote_join(entry, quote_text("] }"));
+        elements = quote_join(elements, entry);
+        count += 1;
+      }
+    }
+    argument_index += 1;
+  }
+  let mut declaration = quote_text("let ");
+  declaration = quote_join(declaration, fields_local.to_stream());
+  declaration = quote_join(declaration, quote_text(": [fmt::Field; "));
+  declaration = quote_join(declaration, count.to_stream());
+  declaration = quote_join(declaration, quote_text("] = ["));
+  declaration = quote_join(declaration, elements);
+  quote_join(declaration, quote_text("]; "))
 }
 
 /// Emits the hole table into one named local with an explicit length.

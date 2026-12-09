@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, `time`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::ffi`, `std::vec`, `std::string`, and `std::time` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::ffi`, `std::log`, `std::vec`, `std::string`, and `std::time` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -34,6 +34,7 @@ the compiler.
 | [`str.md`](str.md) | The borrowed `str` surface: indices, views, iteration, search, splitting, trimming, and UTF-8 |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`time.md`](time.md) | `core::time`: `Duration` (construction from every unit, accessors, checked and saturating arithmetic, and the human and developer presentations), `Timestamp`, the ISO 8601 renderer, and the hosted `std::time::now` clock |
+| [`logging.md`](logging.md) | `std::log`: `Level` and `LevelFilter`, targets, the logger slot (`set_logger`, `with_logger`, `set_max_level`, `emit`), `Filter` parsing and matching, the `Terminal` and `Json` backends, `Multi` and `Filtered`, and the `error!`/`warn!`/`info!`/`debug!`/`trace!` macros |
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation and reallocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 | [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
@@ -49,6 +50,7 @@ Two declarative macros are part of the library:
 |-------|--------|----------|----------|
 | `vec![…]` | `std::vec` | std | Builds `Vec<T>` from an empty list, one value, or a comma-separated list with an optional trailing comma; values are evaluated once, in order, and the type comes from the first value |
 | `matches!(value, pattern)` | `core::matches` | std and core | `true` when `value` matches `pattern`, optionally with `if guard`; the value is evaluated once and the pattern binds nothing in the caller's scope |
+| `error!`, `warn!`, `info!`, `debug!`, `trace!` | `std::log` | std | records one log line or object at the named level; the literal and arguments work as in `println!`, a named argument is a field, and an optional `target:` prefix overrides the caller's module path |
 
 Both are ordinary definitions beside the items they produce, so their
 templates resolve in their own module and a caller needs no import when the
@@ -70,7 +72,7 @@ func main() -> i32 {
 `ptr`, `mem`, `fmt`, `io`, `time`, `source`, and `prelude` modules. `std`
 re-exports `core::default`, `core::option`, `core::result`, `core::try_residual`,
 `core::str`, `core::ptr`, and `core::mem` from its root, and exposes `alloc`,
-`boxed`, `fmt`, `io`, `string`, `time`, and `vec` as its own modules, so these
+`boxed`, `fmt`, `io`, `log`, `string`, `time`, and `vec` as its own modules, so these
 paths all name the same canonical declarations:
 
 ```seal
@@ -93,6 +95,20 @@ core::fmt::write_message
 core::io::Write
 core::io::FixedBuffer
 std::default::Default
+std::log::Level
+std::log::LevelFilter
+std::log::Logger
+std::log::Record
+std::log::Filter
+std::log::FilterError
+std::log::Terminal
+std::log::Json
+std::log::Multi
+std::log::Filtered
+std::log::set_logger
+std::log::with_logger
+std::log::set_max_level
+std::log::emit
 std::option::Option<T>
 std::result::Result<T, E>
 std::try_residual::OptionResidual
@@ -175,7 +191,8 @@ produces the usual unused-import warning.
 
 `core::prelude` re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`,
 and `Err`. `std::prelude` re-exports the same seven names through `core` and
-adds `Vec` from `std::vec` and `String` from `std::string`. `NonNull` and `Box`
+adds `Vec` from `std::vec`, `String` from `std::string`, and the five logging
+macros from `std::log`. `NonNull` and `Box`
 are not prelude names; import them from `std::ptr` and `std::boxed`. A package
 with `implicit-prelude = true` (the default) can therefore write the core names
 without an import in both `std` and `core` modes, and the hosted-only `Vec`,
@@ -223,6 +240,7 @@ public use core::result::Result;
 public use core::result::Result::{Ok, Err};
 public use vec::Vec;
 public use string::String;
+public use log::{debug, error, info, trace, warn};
 ```
 
 The root does not re-export `alloc`, `boxed`, `ffi`, `vec`, or `string`; those

@@ -60,6 +60,7 @@ internal enum FormatProblem {
   LiteralComma,
   ExpectedLiteral,
   SinkRequired,
+  TargetInvalid,
 }
 
 impl Copy for FormatProblem {}
@@ -113,6 +114,7 @@ impl FormatProblem {
       FormatProblem::LiteralComma => "a format macro expects a comma after its format literal",
       FormatProblem::ExpectedLiteral => "a format macro expects a string literal as its first argument",
       FormatProblem::SinkRequired => "a format macro requires a sink",
+      FormatProblem::TargetInvalid => "a `target:` prefix needs an expression",
     }
   }
 }

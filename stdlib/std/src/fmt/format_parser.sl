@@ -32,6 +32,14 @@ internal struct SelectorPlan {
   public name_start: usize,
   /// The raw offset where a named selector ends.
   public name_end: usize,
+  /// The cooked offset where a named selector starts.
+  ///
+  /// The raw offsets compare the name with the argument that declared it;
+  /// these map the same bytes into the cooked literal a `Message` carries, so
+  /// a structured field can slice its name out of the literal.
+  public name_cooked_start: usize,
+  /// The cooked offset where a named selector ends.
+  public name_cooked_end: usize,
 }
 
 impl Copy for SelectorPlan {}
@@ -126,6 +134,8 @@ func empty_selector() -> SelectorPlan {
     index: 0,
     name_start: 0,
     name_end: 0,
+    name_cooked_start: 0,
+    name_cooked_end: 0,
   }
 }
 
@@ -342,6 +352,8 @@ func parse_hole(
       }
       selector.name_start = raw_start;
       selector.name_end = raw;
+      selector.name_cooked_start = cooked_start;
+      selector.name_cooked_end = cooked;
     } else if first.value != ':' {
       return Result::Err(FormatError::of(
         FormatProblem::MissingSelector,
