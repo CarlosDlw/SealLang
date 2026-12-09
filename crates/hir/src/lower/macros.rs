@@ -382,6 +382,7 @@ impl<'a> Lowering<'a> {
             trace: Some(expansion.trace),
             definition,
             caller_module: self.current_module,
+            call_site: call.span,
         })
     }
 
@@ -553,6 +554,7 @@ impl<'a> Lowering<'a> {
             trace: None,
             definition,
             caller_module: self.current_module,
+            call_site: call.span,
         })
     }
 
@@ -707,6 +709,7 @@ impl<'a> Lowering<'a> {
             trace: None,
             definition,
             caller_module: self.current_module,
+            call_site: call,
         })
     }
 
@@ -781,6 +784,7 @@ impl<'a> Lowering<'a> {
             trace,
             definition,
             caller_module,
+            call_site,
         } = expansion;
         let traced = trace.is_some();
         // The body is now inside `definition`: a call that spells its name is a
@@ -807,6 +811,7 @@ impl<'a> Lowering<'a> {
             self.expansion_traces.push(trace);
         }
         self.expansion_callers.push(caller_module);
+        self.expansion_call_sites.push(call_site);
         let previous = std::mem::replace(&mut self.ast, AstRef::owned(fragment.ast));
         let result = lower(self, fragment.root);
         self.ast = previous;
@@ -816,6 +821,7 @@ impl<'a> Lowering<'a> {
             self.expansion_traces.pop();
         }
         self.expansion_callers.pop();
+        self.expansion_call_sites.pop();
         self.expansion_stack.pop();
         if self.expansion_stack.is_empty() {
             self.expansion_budget = None;
@@ -930,6 +936,11 @@ pub(super) struct ExpandedFragment {
     /// A body path resolves beside the definition, so this is only used to say
     /// that a name exists at the call site but not at the definition.
     caller_module: crate::ModuleId,
+    /// The span the caller wrote for the call.
+    ///
+    /// A generated token carries the template's span, so this is what a body
+    /// reads to report the call site rather than the template line.
+    call_site: Span,
 }
 
 /// Fingerprints the tokens a call passes, ignoring spans and contexts.

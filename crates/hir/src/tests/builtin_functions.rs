@@ -118,6 +118,68 @@ fn module_path_names_the_package_and_the_invocation_module() {
     }
 }
 
+/// Builds a fixture whose `core` package declares `source::location`.
+fn app_with_core_location(main: &'static str) -> Fixture {
+    let files: &'static [(&'static str, &'static str)] = Box::leak(Box::new([("main.sl", main)]));
+    Fixture::from_packages(&[
+        PackageSpec {
+            name: "core",
+            files: &[(
+                "source.sl",
+                "module source;\n\
+                 public struct Location { public file: *str, public line: u32, public column: u32 }\n\
+                 public func location() -> Location {\n\
+                   let parts = __location();\n\
+                   Location { file: parts.0, line: parts.1, column: parts.2 }\n\
+                 }",
+            )],
+            exposed: &["source"],
+            dependencies: &[],
+        },
+        PackageSpec {
+            name: "app",
+            files,
+            exposed: &[],
+            dependencies: &[("core", 0)],
+        },
+    ])
+}
+
+#[test]
+fn a_location_a_macro_writes_names_the_call_site() {
+    // The template sits on line 1, so a position on line 3 proves the call's
+    // span, and not the template's, is what the record names.
+    let fixture = app_with_core_location(
+        "use core::source::location;\n\
+         macro here -> expr { () => location() }\n\
+         func main() -> i32 {\n\
+           let spot = here!();\n\
+           0\n\
+         }",
+    );
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
+
+    let (_, body) = function(&fixture, &hir, "main");
+    let statement = *body
+        .block(body.root)
+        .statements
+        .first()
+        .expect("the body starts with a statement");
+    let StmtKind::Let { init, .. } = &body.stmt(statement).kind else {
+        panic!("the statement is a let");
+    };
+    match body.expr(init.expect("an initializer")).kind.clone() {
+        ExprKind::CallerLocation {
+            file, line, column, ..
+        } => {
+            assert!(file.contains("main.sl"), "the file is `{file}`");
+            assert_eq!((line, column), (4, 12), "the call site is named");
+        }
+        other => panic!("expected a caller location, got {other:?}"),
+    }
+}
+
 #[test]
 fn the_core_drop_in_place_wrapper_uses_the_private_builtin() {
     let fixture = app_with_core_ptr("func main() {}");

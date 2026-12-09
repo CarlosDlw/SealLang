@@ -480,6 +480,13 @@ pub(crate) struct Lowering<'a> {
     /// A body path resolves beside the definition, so this is what lets a
     /// failure explain that the name exists at the call site.
     expansion_callers: Vec<ModuleId>,
+    /// The span the caller wrote for each active expansion, outermost first.
+    ///
+    /// A generated token carries the span of the template line that wrote it,
+    /// so a query that reports "where the caller is" has to read this instead of
+    /// the span of the generated call. `source::location` is one: a record a
+    /// macro emits must name the call that asked for it, not the template.
+    expansion_call_sites: Vec<Span>,
     /// The macro and argument fingerprint of each active expansion, for cycle
     /// detection on the parent chain.
     expansion_stack: Vec<(DefId, seal_hash::Fingerprint)>,
@@ -821,6 +828,7 @@ impl<'a> Lowering<'a> {
             expander: seal_expand::Expander::new(interner),
             expansion_traces: Vec::new(),
             expansion_callers: Vec::new(),
+            expansion_call_sites: Vec::new(),
             expansion_stack: Vec::new(),
             expansion_budget: None,
             module_scopes: FxHashMap::default(),

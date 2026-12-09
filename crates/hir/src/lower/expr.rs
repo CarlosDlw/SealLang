@@ -2843,6 +2843,12 @@ impl Lowering<'_> {
         if !self.reject_source_arguments(name, args, span) {
             return ExprKind::Error;
         }
+        // A macro writes the call, so its own span names the template line. The
+        // position the caller asked for is the outermost call the caller wrote:
+        // borrowing the invocation span keeps a record's `file`, `line`, and
+        // `column` on the statement that logged, which is the only position the
+        // reader can act on.
+        let span = self.expansion_call_sites.first().copied().unwrap_or(span);
         let (file, line, column) = self.dcx.source_position(span);
         ExprKind::CallerLocation {
             file,
