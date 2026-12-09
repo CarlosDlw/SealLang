@@ -216,6 +216,13 @@ impl HeaderFacts {
     /// `public use Option::{Some, None}` and every re-exported item, so the two
     /// sources are merged here (D-C8). Declarations come first, then re-exports
     /// in file and name order.
+    ///
+    /// A private `use` is not part of the answer. The compiler resolves
+    /// `module::Name` through the export table, which holds the declaration
+    /// itself plus the `public` and `internal` re-exports; a private binding
+    /// only names the item inside the file that wrote it. Listing one here
+    /// offered a path the compiler rejects, with the imported item's own
+    /// visibility standing in for the import's.
     pub fn exports(&self, module: &ModulePath) -> Vec<Export> {
         let mut exports = Vec::new();
         if let Some(scope) = self.scope(module) {
@@ -232,21 +239,6 @@ impl HeaderFacts {
         }
         if let Some(reexports) = self.reexports.get(module) {
             exports.extend(reexports.iter().cloned());
-        }
-        let Some(module_facts) = self.modules.iter().find(|facts| facts.path == *module) else {
-            return exports;
-        };
-        for file in &module_facts.files {
-            let Some(imports) = self.imports(*file) else {
-                continue;
-            };
-            for binding in imports.bindings() {
-                exports.push(Export {
-                    name: binding.name,
-                    target: binding.target.clone(),
-                    visibility: binding.visibility,
-                });
-            }
         }
         exports
     }

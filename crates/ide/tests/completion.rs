@@ -1478,6 +1478,54 @@ fn literal_receivers_offer_their_methods() {
 }
 
 #[test]
+fn a_receiver_unwrapped_by_the_try_operator_offers_members() {
+    // The fixture spells the propagation protocol, so the walk reads the
+    // payload from the carrier's own `branch` instead of a standard name.
+    const PROTOCOL: &str = "public enum Carrier<T> { One(T) }\n\
+                            public enum Residual { Empty }\n\
+                            public enum ControlFlow<R, T> { Continue(T), Break(R) }\n\
+                            public trait Try<T, R> { func branch(self: Self) -> ControlFlow<R, T>; }\n\
+                            impl<T> Try<T, Residual> for Carrier<T> {\n\
+                              func branch(self: Carrier<T>) -> ControlFlow<Residual, T> {\n\
+                                match self {\n\
+                                  Carrier::One(value) => ControlFlow::Continue(value),\n\
+                                }\n\
+                              }\n\
+                            }\n\
+                            struct Point { x: i32 }\n\
+                            impl Point {\n\
+                              public func unit() -> Carrier<Point> { Carrier::One(Point { x: 0 }) }\n\
+                              public func touch(self: *Point) {}\n\
+                            }\n";
+
+    let local = in_package(&[
+        PROTOCOL,
+        "func main() {\n  let point = Point::unit()?;\n  point.<|>\n}\n",
+    ]);
+    let names = labels(&local);
+    assert!(names.contains(&"x"), "{names:?}");
+    assert!(names.contains(&"touch"), "{names:?}");
+
+    let chain = in_package(&[PROTOCOL, "func main() {\n  Point::unit()?.<|>\n}\n"]);
+    let names = labels(&chain);
+    assert!(names.contains(&"x"), "{names:?}");
+    assert!(names.contains(&"touch"), "{names:?}");
+
+    // Without the protocol facts, the two carriers the language ships are still
+    // unwrapped by name: the payload is their first argument.
+    const OPTION: &str = "public enum Option<T> { Some(T), None }\n\
+                          struct Point { x: i32 }\n\
+                          impl Point {\n\
+                            public func unit() -> Option<Point> { Option::Some(Point { x: 0 }) }\n\
+                          }\n";
+    let named = in_package(&[
+        OPTION,
+        "func main() {\n  let point = Point::unit()?;\n  point.<|>\n}\n",
+    ]);
+    assert!(labels(&named).contains(&"x"), "{:?}", labels(&named));
+}
+
+#[test]
 fn only_a_tuple_type_offers_positional_fields() {
     let tuple = at(r#"func main(value: (i32,)) {
   value.<|>
@@ -1615,17 +1663,37 @@ fn a_use_alias_offers_nothing() {
 
 #[test]
 fn a_module_path_filters_namespaces() {
-    const APP: &str = "module app;\npublic struct Point { x: i32 }\npublic func build() {}\npublic trait Draw {}\n";
+    const APP: &str = "module app;\npublic struct Point { x: i32 }\npublic enum Shape { Circle }\npublic func build() {}\npublic trait Draw {}\n";
+    // A module path in an expression position is not a value yet: the type name
+    // is the head of the `::` item or the struct literal written after it, so
+    // `std::log::Terminal::new()` needs `Terminal` offered here.
     let expression = in_package(&[APP, "func main() {\n  app::<|>\n}\n"]);
     let names = labels(&expression);
     assert!(names.contains(&"build"), "{names:?}");
-    assert!(!names.contains(&"Point"), "{names:?}");
+    assert!(names.contains(&"Point"), "{names:?}");
+    assert!(names.contains(&"Shape"), "{names:?}");
+    assert!(names.contains(&"Draw"), "{names:?}");
 
     let annotation = in_package(&[APP, "func main() {\n  let value: app::<|>\n}\n"]);
     let names = labels(&annotation);
     assert!(names.contains(&"Point"), "{names:?}");
+    assert!(names.contains(&"Shape"), "{names:?}");
     assert!(names.contains(&"Draw"), "{names:?}");
     assert!(!names.contains(&"build"), "{names:?}");
+}
+
+#[test]
+fn a_private_import_is_not_a_module_export() {
+    // `Hidden` is imported privately: the file that wrote the `use` names it,
+    // but `app::util::Hidden` is not a path the compiler resolves.
+    let result = in_package(&[
+        "module app::other;\npublic struct Hidden { x: i32 }\n",
+        "module app::util;\nuse app::other::Hidden;\npublic struct Shown { x: i32 }\n",
+        "func main() {\n  let value: app::util::<|>\n}\n",
+    ]);
+    let names = labels(&result);
+    assert!(names.contains(&"Shown"), "{names:?}");
+    assert!(!names.contains(&"Hidden"), "{names:?}");
 }
 
 #[test]

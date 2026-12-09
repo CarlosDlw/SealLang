@@ -124,6 +124,23 @@ impl PathWanted {
         macros: false,
         variants_only: true,
     };
+
+    /// Returns the namespaces a module path accepts, given this answer.
+    ///
+    /// A module path in an expression position is not a value yet: `app::Point`
+    /// becomes one through the associated item or the struct literal written
+    /// after it, so a type name is a legal head of that continuation. Offering
+    /// only values there would leave `std::log::Terminal::new()` impossible to
+    /// type, since the struct would never be suggested. A type position keeps
+    /// its own answer, and a pattern stays restricted to variants.
+    pub(crate) fn as_module_path(self) -> Self {
+        Self {
+            values: self.values,
+            types: self.types || self.values,
+            macros: self.macros,
+            variants_only: self.variants_only,
+        }
+    }
 }
 
 /// What a path after `::` is expected to produce.

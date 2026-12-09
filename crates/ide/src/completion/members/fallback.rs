@@ -58,6 +58,10 @@ fn resolve_text(
     if raw.is_empty() {
         return None;
     }
+    if let Some(carried) = raw.strip_suffix('?') {
+        let carrier = resolve_text(db, file, text, anchor, carried, depth + 1)?;
+        return residual_output(db, file, &carrier, anchor);
+    }
     if let Some(ty) = literal_type(raw) {
         return TypeInfo::new_at(db, file, &ty, Some(anchor));
     }
@@ -85,6 +89,71 @@ fn resolve_text(
         }
     }
     TypeInfo::new_at(db, file, raw, Some(anchor))
+}
+
+/// Resolves the value `?` yields from `carrier`.
+///
+/// Propagation is the `Try<T, Residual>` protocol, whose `branch` returns
+/// `ControlFlow<Residual, T>`: the payload is the second argument of that
+/// `ControlFlow`, written by the implementation in terms of the carrier's own
+/// generics. Reading the `branch` fact therefore unwraps `Option` and `Result`
+/// and any carrier a package writes for the same protocol, with no special case
+/// for either standard type. The carrier's name is the fallback, because the
+/// two standard carriers keep their payload as the first argument even when the
+/// package facts hold no implementation to read.
+fn residual_output(
+    db: &RootDatabase,
+    file: FileId,
+    carrier: &TypeInfo,
+    anchor: u32,
+) -> Option<TypeInfo> {
+    let display = carrier.display.trim();
+    if let Some(key) = carrier.key
+        && let Some(item) = resolved_item_facts(db, key)
+    {
+        let map = substitution_map(&item, display);
+        for member in &item.members {
+            if member.name != "branch"
+                || !matches!(
+                    member.kind,
+                    MemberKind::ImplMethod | MemberKind::TraitMethod
+                )
+            {
+                continue;
+            }
+            let Some(returned) = member.return_ty.as_deref() else {
+                continue;
+            };
+            let returned = substitute_text(returned, &map, &member.generics);
+            if let Some(output) = carried_output(&returned) {
+                return TypeInfo::new_at(db, file, output, Some(anchor));
+            }
+        }
+    }
+    let (head, arguments) = split_generic(display);
+    if head != "Option" && head != "Result" {
+        return None;
+    }
+    let payload = split_top_level(arguments?)?.into_iter().next()?;
+    let payload = payload.trim();
+    if payload.is_empty() {
+        return None;
+    }
+    TypeInfo::new_at(db, file, payload, Some(anchor))
+}
+
+/// Returns the payload of a `ControlFlow<Residual, Output>` type.
+///
+/// The shape is the protocol's, so a `branch` that returns anything else is a
+/// method that only shares the name.
+fn carried_output(ty: &str) -> Option<&str> {
+    let (head, arguments) = split_generic(ty.trim());
+    if head != "ControlFlow" {
+        return None;
+    }
+    let arguments = split_top_level(arguments?)?;
+    let output = arguments.get(1)?.trim();
+    (!output.is_empty()).then_some(output)
 }
 
 /// Resolves a call expression's result type.

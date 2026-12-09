@@ -290,7 +290,7 @@ fn module_path_names(
         return;
     };
     add_children(db, current, &resolved, push);
-    add_exports(db, file, current, &resolved, wanted, push);
+    add_exports(db, file, current, &resolved, wanted.as_module_path(), push);
 }
 
 /// Adds the `use` names for the current component.
