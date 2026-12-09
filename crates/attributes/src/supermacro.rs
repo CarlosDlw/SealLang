@@ -11,7 +11,8 @@
 //! only when the whole list is valid.
 
 use seal_ast::{
-    Attribute, AttributeArg, AttributeCall, AttributePath, AttributeValueKind, Literal,
+    Attribute, AttributeArg, AttributeCall, AttributePath, AttributeSignature, AttributeValueKind,
+    Literal,
 };
 use seal_span::Span;
 use seal_symbol::Symbol;
@@ -19,6 +20,7 @@ use seal_symbol::Symbol;
 use crate::LowerContext;
 use crate::error::{ArgumentError, StructuredProblem};
 use crate::kind::AttributeKind;
+use crate::signature::{Signature, SignatureKind, SignatureParameter};
 use crate::spec::StructuredOutcome;
 
 /// One named argument of `@supermacro(...)`.
@@ -32,6 +34,8 @@ pub enum SupermacroArgument {
     Budget,
     /// The invocation form.
     Form,
+    /// The call-site signature.
+    Signature,
     /// The helper attributes the macro owns.
     Helper,
 }
@@ -43,6 +47,7 @@ impl SupermacroArgument {
         SupermacroArgument::Capabilities,
         SupermacroArgument::Budget,
         SupermacroArgument::Form,
+        SupermacroArgument::Signature,
         SupermacroArgument::Helper,
     ];
 
@@ -53,6 +58,7 @@ impl SupermacroArgument {
             SupermacroArgument::Capabilities => "capabilities",
             SupermacroArgument::Budget => "budget",
             SupermacroArgument::Form => "form",
+            SupermacroArgument::Signature => "signature",
             SupermacroArgument::Helper => "helper",
         }
     }
@@ -279,6 +285,12 @@ pub struct SupermacroSpec {
     pub budget: Budget,
     /// The invocation form.
     pub form: MacroForm,
+    /// The declared call-site signature, when the declaration writes one.
+    ///
+    /// `None` means the macro takes raw tokens: the compiler validates no
+    /// shape, exactly as it did before signatures existed. `Some` with no
+    /// parameter means a call writes nothing at all.
+    pub signature: Option<Signature>,
     /// The helper attributes the macro owns.
     pub helpers: Helpers,
 }
@@ -312,6 +324,8 @@ pub(crate) fn parse_supermacro(
         capabilities: Vec::new(),
         budget: Budget::default(),
         form: None,
+        signature: None,
+        signature_span: None,
         helpers: Helpers::default(),
         pending_helpers: Vec::new(),
     };
@@ -325,12 +339,15 @@ pub(crate) fn parse_supermacro(
             AttributeArg::Positional(value) => parser.positional(value),
         }
     }
-    parser.finish_helpers(parser.form.unwrap_or_default());
+    let form = parser.form.unwrap_or_default();
+    parser.finish_signature(form);
+    parser.finish_helpers(form);
     let spec = SupermacroSpec {
         api: parser.api,
         capabilities: std::mem::take(&mut parser.capabilities),
         budget: parser.budget,
-        form: parser.form.unwrap_or_default(),
+        form,
+        signature: parser.signature.take(),
         helpers: std::mem::take(&mut parser.helpers),
     };
     StructuredOutcome {
@@ -451,6 +468,9 @@ struct Args<'a, 'c> {
     capabilities: Vec<Capability>,
     budget: Budget,
     form: Option<MacroForm>,
+    signature: Option<Signature>,
+    /// Where `signature(...)` was written, for the form check.
+    signature_span: Option<Span>,
     helpers: Helpers,
     pending_helpers: Vec<PendingHelper>,
 }
@@ -487,12 +507,21 @@ impl Args<'_, '_> {
             Some(SupermacroArgument::Capabilities) => self.capabilities_call(value),
             Some(SupermacroArgument::Budget) => self.budget_call(value),
             Some(SupermacroArgument::Form) => self.form_value(value),
+            Some(SupermacroArgument::Signature) => self.signature_value(value, name_span),
             Some(SupermacroArgument::Helper) => self.helper_call(value),
             None => self.error(StructuredProblem::UnknownArgument { name }, name_span),
         }
     }
 
     fn positional(&mut self, value: &seal_ast::AttributeValue) {
+        // A signature list is written exactly like a nested call but carries
+        // entries, so it is recognized before the call shape is required.
+        if let Some(signature) = value.signature() {
+            let span = signature.span;
+            self.signature_span = Some(span);
+            self.signature_entries(signature);
+            return;
+        }
         let Some(call) = value.call() else {
             self.error(StructuredProblem::ExpectedNamedArgument, value.span);
             return;
@@ -647,6 +676,52 @@ impl Args<'_, '_> {
         self.form = Some(form);
     }
 
+    /// Reads the `signature(...)` value written as a named argument.
+    fn signature_value(&mut self, value: &seal_ast::AttributeValue, key_span: Span) {
+        self.signature_span = Some(key_span);
+        let Some(signature) = value.signature() else {
+            self.error(StructuredProblem::SignatureShape, value.span);
+            return;
+        };
+        self.signature_entries(signature);
+    }
+
+    /// Validates the entries of one `signature(...)` list.
+    ///
+    /// An unknown kind and a repeated parameter name are reported at the entry
+    /// that wrote them; the entries that are valid still describe the macro, so
+    /// the author sees every problem in one pass.
+    fn signature_entries(&mut self, written: &AttributeSignature) {
+        let mut parameters = Vec::new();
+        let mut names: Vec<Symbol> = Vec::new();
+        for entry in &written.entries {
+            let Some(kind) = SignatureKind::parse(self.context.interner.resolve(entry.kind)) else {
+                self.error(
+                    StructuredProblem::UnknownSignatureKind { name: entry.kind },
+                    entry.kind_span,
+                );
+                continue;
+            };
+            if names.contains(&entry.name) {
+                self.error(
+                    StructuredProblem::DuplicateSignatureParameter { name: entry.name },
+                    entry.name_span,
+                );
+                continue;
+            }
+            names.push(entry.name);
+            parameters.push(SignatureParameter {
+                name: entry.name,
+                name_span: entry.name_span,
+                kind,
+                kind_span: entry.kind_span,
+                marker: entry.marker,
+                span: entry.span,
+            });
+        }
+        self.signature = Some(Signature { parameters });
+    }
+
     fn helper_call(&mut self, value: &seal_ast::AttributeValue) {
         let Some(call) = value.call() else {
             self.error(
@@ -684,6 +759,20 @@ impl Args<'_, '_> {
                 span: value.span,
             });
         }
+    }
+
+    /// Rejects a signature a form cannot have, once the form is known.
+    ///
+    /// A derive macro receives one annotated item and no argument list, so
+    /// there is no call site for a signature to describe.
+    fn finish_signature(&mut self, form: MacroForm) {
+        if form != MacroForm::Derive {
+            return;
+        }
+        if let Some(span) = self.signature_span.take() {
+            self.error(StructuredProblem::SignatureOnDerive, span);
+        }
+        self.signature = None;
     }
 
     /// Validates the collected helpers once the form is known.

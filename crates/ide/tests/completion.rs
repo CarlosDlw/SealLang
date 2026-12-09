@@ -1811,7 +1811,14 @@ fn a_cfg_attribute_offers_atoms_keys_and_arguments() {
 fn at_the_start_of_a_supermacro_argument_list_offers_every_key() {
     let result = at("@supermacro(<|>)\nfunc answer() {}\n");
     let names = labels(&result);
-    for expected in ["api", "capabilities", "budget", "form", "helper"] {
+    for expected in [
+        "api",
+        "capabilities",
+        "budget",
+        "form",
+        "signature",
+        "helper",
+    ] {
         assert!(names.contains(&expected), "{expected}: {names:?}");
     }
 }

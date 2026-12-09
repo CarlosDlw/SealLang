@@ -82,6 +82,14 @@ pub enum AttributeValueKind {
     /// This form names an item that the consuming attribute refers to, not a
     /// path in the type namespace, so it keeps its own node and span.
     Attribute(AttributeName),
+    /// A call-site signature list, as written in
+    /// `@supermacro(signature(message: format, args: expr*))`.
+    ///
+    /// The entries are not ordinary values: an entry pairs a parameter name
+    /// with the kind of value the caller writes and, optionally, a cardinality
+    /// marker. That shape is the only reason the attribute grammar needs a
+    /// second value node; the meaning of a kind stays with the registry.
+    Signature(AttributeSignature),
 }
 
 impl Attribute {
@@ -154,6 +162,58 @@ impl AttributeValue {
             _ => None,
         }
     }
+
+    /// Returns the signature list written as this value, if any.
+    pub fn signature(&self) -> Option<&AttributeSignature> {
+        match &self.kind {
+            AttributeValueKind::Signature(signature) => Some(signature),
+            _ => None,
+        }
+    }
+}
+
+/// A call-site signature list used as an attribute argument value.
+///
+/// The list is parsed only where the grammar calls for it (`signature(...)`
+/// inside `@supermacro`) because the cardinality markers are not attribute
+/// values. Every entry keeps its own spans, so a malformed entry is reported
+/// where it was written. The node keeps the syntax alone: the kind is a written
+/// name, and which kinds exist is the registry's decision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeSignature {
+    /// The entries in source order.
+    pub entries: Vec<AttributeSignatureEntry>,
+    /// The span from the `signature` name through the closing `)`.
+    pub span: Span,
+}
+
+/// One `name: kind` entry of a signature list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeSignatureEntry {
+    /// The parameter name written by the macro's author.
+    pub name: Symbol,
+    /// The span of the parameter name.
+    pub name_span: Span,
+    /// The kind name as written, resolved to its meaning by the registry.
+    pub kind: Symbol,
+    /// The span of the kind name.
+    pub kind_span: Span,
+    /// The cardinality marker written after the kind.
+    pub marker: SignatureMarker,
+    /// The span from the name through the marker.
+    pub span: Span,
+}
+
+/// How many times one signature entry may be written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SignatureMarker {
+    /// Exactly one.
+    #[default]
+    Required,
+    /// Zero or more, separated by commas, written as `*`.
+    Repetition,
+    /// Zero or one, written as `?`.
+    Optional,
 }
 
 /// A path used as an attribute argument value.

@@ -200,6 +200,7 @@ fn supermacro_argument_candidate(
                 SupermacroArgument::Capabilities => "capabilities($0)",
                 SupermacroArgument::Budget => "budget($0)",
                 SupermacroArgument::Form => "form = $0",
+                SupermacroArgument::Signature => "signature($0)",
                 SupermacroArgument::Helper => "helper($0)",
             }
             .to_owned(),

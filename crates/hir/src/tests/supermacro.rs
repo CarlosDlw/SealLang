@@ -325,6 +325,84 @@ fn the_validated_spec_is_stored_on_the_definition() {
 }
 
 #[test]
+fn a_declared_signature_is_stored_on_the_definition() {
+    let (fixture, hir) = lower(
+        "@supermacro(signature(target: keyword?, message: format, args: expr*, fields: field*))\n\
+         func info(input: Invocation) -> Outcome<Expr> {}",
+    );
+    fixture.assert_clean();
+    let (definition, _) = function(&fixture, &hir, "info");
+    let spec = hir
+        .supermacro_spec(definition)
+        .expect("the contract is stored");
+    let declared = spec.signature.as_ref().expect("a declared signature");
+    let kinds: Vec<_> = declared.parameters.iter().map(|entry| entry.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            seal_attributes::SignatureKind::Keyword,
+            seal_attributes::SignatureKind::Format,
+            seal_attributes::SignatureKind::Expr,
+            seal_attributes::SignatureKind::Field
+        ]
+    );
+    let names: Vec<_> = declared
+        .parameters
+        .iter()
+        .map(|entry| fixture.symbol(entry.name))
+        .collect();
+    assert_eq!(names, ["target", "message", "args", "fields"]);
+    assert_eq!(
+        declared.parameters[0].marker,
+        seal_attributes::SignatureMarker::Optional
+    );
+    assert_eq!(
+        declared.parameters[2].marker,
+        seal_attributes::SignatureMarker::Repetition
+    );
+}
+
+#[test]
+fn a_declaration_without_a_signature_stores_none() {
+    let (fixture, hir) =
+        lower("@supermacro\nfunc token_len(input: Invocation) -> Outcome<Expr> {}");
+    fixture.assert_clean();
+    let (definition, _) = function(&fixture, &hir, "token_len");
+    let spec = hir.supermacro_spec(definition).expect("a contract");
+    assert!(spec.signature.is_none());
+}
+
+#[test]
+fn a_derive_macro_with_a_signature_is_e2302() {
+    let (fixture, _) = lower(
+        "@supermacro(form = derive, signature(names: ident*))\n\
+         func clone(input: DeriveInput) -> Outcome<Items> {}",
+    );
+    assert_only(&fixture, &["E2302"]);
+    fixture.expect("E2302", "a derive macro has no call site for a signature");
+}
+
+#[test]
+fn an_unknown_signature_kind_is_e2302() {
+    let (fixture, _) = lower(
+        "@supermacro(signature(args: tt*))\n\
+         func build(input: Invocation) -> Outcome<Expr> {}",
+    );
+    assert_only(&fixture, &["E2302"]);
+    fixture.expect("E2302", "`tt` is not a signature kind");
+}
+
+#[test]
+fn a_signature_that_is_not_a_list_is_e2302() {
+    let (fixture, _) = lower(
+        "@supermacro(signature = args)\n\
+         func build(input: Invocation) -> Outcome<Expr> {}",
+    );
+    assert_only(&fixture, &["E2302"]);
+    fixture.expect("E2302", "`signature(...)` takes entries such as");
+}
+
+#[test]
 fn a_capability_missing_from_the_declaration_is_not_granted() {
     let (fixture, hir) =
         lower("@supermacro(capabilities(query))\nfunc read(input: Invocation) -> Outcome<Expr> {}");

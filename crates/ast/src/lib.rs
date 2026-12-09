@@ -38,7 +38,8 @@ mod ty;
 
 pub use attribute::{
     Attribute, AttributeArg, AttributeArgs, AttributeCall, AttributeName, AttributePath,
-    AttributePathSegment, AttributeValue, AttributeValueKind,
+    AttributePathSegment, AttributeSignature, AttributeSignatureEntry, AttributeValue,
+    AttributeValueKind, SignatureMarker,
 };
 pub use block::{BindingName, Block, ForSource, LetStmt, Stmt, StmtKind};
 pub use cfg::{CfgCmpOp, CfgExpr, CfgExprKind, CfgLiteral};

@@ -8,7 +8,8 @@
 
 use seal_ast::{
     Attribute, AttributeArg, AttributeArgs, AttributeCall, AttributeName, AttributePath,
-    AttributePathSegment, AttributeValue, AttributeValueKind, Literal, Modifiers,
+    AttributePathSegment, AttributeSignature, AttributeSignatureEntry, AttributeValue,
+    AttributeValueKind, Literal, Modifiers, SignatureMarker,
 };
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
@@ -16,6 +17,11 @@ use seal_span::Span;
 use seal_symbol::Symbol;
 
 use crate::parser::Parser;
+
+/// The attribute whose argument list owns the `signature(...)` grammar.
+const SUPERMACRO_ATTRIBUTE: &str = "supermacro";
+/// The argument name that takes a call-site signature list.
+const SIGNATURE_ARGUMENT: &str = "signature";
 
 /// The modifiers and attributes collected from one declaration prefix.
 pub(crate) struct Prefix {
@@ -192,11 +198,12 @@ impl Parser<'_> {
                 (Symbol::EMPTY, span)
             }
         };
+        let written = self.interner.resolve(name);
         let args = if self.at(TokenKind::LParen) {
-            if self.interner.resolve(name) == "cfg" {
+            if written == "cfg" {
                 Some(self.parse_cfg_attribute_args(name_span))
             } else {
-                Some(self.parse_attribute_args())
+                Some(self.parse_attribute_args(written == SUPERMACRO_ATTRIBUTE))
             }
         } else {
             None
@@ -229,10 +236,17 @@ impl Parser<'_> {
     }
 
     /// Parses a parenthesized attribute argument list.
-    fn parse_attribute_args(&mut self) -> AttributeArgs {
+    ///
+    /// `signatures` marks the `@supermacro` list, the one place where a
+    /// `signature(...)` value carries entries with cardinality markers instead
+    /// of ordinary values.
+    fn parse_attribute_args(&mut self, signatures: bool) -> AttributeArgs {
+        let saved = self.signature_list;
+        self.signature_list = signatures;
         self.suspend += 1;
         let args = self.parse_attribute_args_inner(false);
         self.suspend -= 1;
+        self.signature_list = saved;
         args
     }
 
@@ -377,6 +391,17 @@ impl Parser<'_> {
             }
             TokenKind::Ident(_) => {
                 let (path, span) = self.parse_attribute_path();
+                if self.signature_list
+                    && path.segments.len() == 1
+                    && self.interner.resolve(path.segments[0].name) == SIGNATURE_ARGUMENT
+                    && self.at(TokenKind::LParen)
+                {
+                    let signature = self.parse_signature_list(path.segments[0].name_span);
+                    return AttributeValue {
+                        span: signature.span,
+                        kind: AttributeValueKind::Signature(signature),
+                    };
+                }
                 if path.segments.len() > 1 && self.at(TokenKind::LParen) {
                     self.error(
                         codes::E1017,
@@ -505,6 +530,191 @@ impl Parser<'_> {
                         span: token.span,
                     }),
                     span: token.span,
+                }
+            }
+        }
+    }
+
+    /// Parses the entry list of `signature(...)`, starting at its `(`.
+    ///
+    /// Entries are `name: kind` with an optional `*` or `?` marker. A trailing
+    /// comma is accepted, and a malformed entry costs one diagnostic: its
+    /// tokens are skipped up to the next `,` or `)`, so the entries after it
+    /// still parse.
+    fn parse_signature_list(&mut self, name_span: Span) -> AttributeSignature {
+        self.bump();
+        let mut entries = Vec::new();
+        loop {
+            if self.at(TokenKind::RParen) || self.is_eof() {
+                break;
+            }
+            if self.at(TokenKind::Comma) {
+                self.error(
+                    codes::E1017,
+                    self.current_span(),
+                    "expected a signature parameter before `,`",
+                )
+                .help("remove the repeated `,`")
+                .emit();
+                self.bump();
+                continue;
+            }
+            let before = self.index;
+            if let Some(entry) = self.parse_signature_entry() {
+                entries.push(entry);
+            }
+            if self.eat(TokenKind::Comma) {
+                continue;
+            }
+            if self.at(TokenKind::RParen) || self.is_eof() {
+                break;
+            }
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1017,
+                self.current_span(),
+                format!("expected `,` between signature parameters, found {found}"),
+            )
+            .help("separate signature parameters with `,`")
+            .emit();
+            if self.index == before {
+                self.bump();
+            }
+        }
+        if !self.eat(TokenKind::RParen) {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1017,
+                self.current_span(),
+                format!("expected `)` to close the signature parameters, found {found}"),
+            )
+            .help("close the list with `)`")
+            .emit();
+        }
+        AttributeSignature {
+            entries,
+            span: name_span.cover(self.previous_span()),
+        }
+    }
+
+    /// Parses one `name: kind` signature entry and its cardinality marker.
+    fn parse_signature_entry(&mut self) -> Option<AttributeSignatureEntry> {
+        let (name, name_span) = match self.current_kind() {
+            TokenKind::Ident(name) => {
+                let span = self.bump().span;
+                (name, span)
+            }
+            _ => {
+                let found = self.describe(self.current_kind());
+                self.error(
+                    codes::E1017,
+                    self.current_span(),
+                    format!("expected a signature parameter name, found {found}"),
+                )
+                .help("write a parameter as `message: str`")
+                .emit();
+                self.recover_signature_entry();
+                return None;
+            }
+        };
+        if !self.eat(TokenKind::Colon) {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1017,
+                self.current_span(),
+                format!(
+                    "expected `:` after the signature parameter `{}`, found {found}",
+                    self.interner.resolve(name)
+                ),
+            )
+            .help("write the parameter as `message: str`")
+            .emit();
+            self.recover_signature_entry();
+            return None;
+        }
+        let (kind, kind_span) = match self.current_kind() {
+            TokenKind::Ident(kind) => {
+                let span = self.bump().span;
+                (kind, span)
+            }
+            _ => {
+                let found = self.describe(self.current_kind());
+                self.error(
+                    codes::E1017,
+                    self.current_span(),
+                    format!("expected a signature kind after `:`, found {found}"),
+                )
+                .help("a kind is one name, such as `expr`, `str`, or `field`")
+                .emit();
+                self.recover_signature_entry();
+                return None;
+            }
+        };
+        if self.at(TokenKind::ColonColon) {
+            self.error(
+                codes::E1017,
+                self.current_span(),
+                "a signature kind is one name",
+            )
+            .help("write the kind without `::`")
+            .emit();
+            while self.eat(TokenKind::ColonColon) {
+                if matches!(self.current_kind(), TokenKind::Ident(_)) {
+                    self.bump();
+                }
+            }
+        }
+        let marker = match self.current_kind() {
+            TokenKind::Star => {
+                self.bump();
+                SignatureMarker::Repetition
+            }
+            TokenKind::Question => {
+                self.bump();
+                SignatureMarker::Optional
+            }
+            _ => SignatureMarker::Required,
+        };
+        while matches!(self.current_kind(), TokenKind::Star | TokenKind::Question) {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1017,
+                self.current_span(),
+                format!(
+                    "a signature parameter has one cardinality marker, found `{found}` after it"
+                ),
+            )
+            .help("write either `*` (zero or more) or `?` (zero or one)")
+            .emit();
+            self.bump();
+        }
+        let span = name_span.cover(self.previous_span());
+        Some(AttributeSignatureEntry {
+            name,
+            name_span,
+            kind,
+            kind_span,
+            marker,
+            span,
+        })
+    }
+
+    /// Skips a malformed signature entry, stopping at the next separator.
+    fn recover_signature_entry(&mut self) {
+        let mut depth = 0usize;
+        while !self.is_eof() {
+            match self.current_kind() {
+                TokenKind::RParen | TokenKind::Comma if depth == 0 => break,
+                TokenKind::LParen => {
+                    depth += 1;
+                    self.bump();
+                }
+                TokenKind::RParen => {
+                    depth -= 1;
+                    self.bump();
+                }
+                _ => {
+                    self.bump();
                 }
             }
         }

@@ -11,8 +11,8 @@ use seal_symbol::{Interner, Symbol};
 use super::{args, attribute, named_str, path_value};
 use crate::{
     ArgumentError, ArgumentSpec, AttributeError, AttributeKind, AttributePhase, AttributeTarget,
-    Capability, DuplicatePolicy, MAX_HEAP_BYTES, MAX_STEPS, MacroForm, StructuredProblem,
-    SupermacroSpec, Validation, lookup, validate,
+    Capability, DuplicatePolicy, MAX_HEAP_BYTES, MAX_STEPS, MacroForm, SignatureKind,
+    StructuredProblem, SupermacroArgument, SupermacroSpec, Validation, lookup, validate,
 };
 
 fn int_value(value: u128) -> AttributeValue {
@@ -115,6 +115,38 @@ fn capabilities(interner: &Interner, names: &[&str]) -> AttributeArg {
 
 fn form(interner: &Interner, name: &str) -> AttributeArg {
     named(interner, "form", path_value(interner, name))
+}
+
+/// Builds one `signature(...)` value from `(name, kind, marker)` entries.
+fn signature_value(
+    interner: &Interner,
+    entries: &[(&str, &str, seal_ast::SignatureMarker)],
+) -> AttributeValue {
+    AttributeValue {
+        kind: seal_ast::AttributeValueKind::Signature(seal_ast::AttributeSignature {
+            entries: entries
+                .iter()
+                .map(|(name, kind, marker)| seal_ast::AttributeSignatureEntry {
+                    name: interner.intern(name),
+                    name_span: seal_span::Span::default(),
+                    kind: interner.intern(kind),
+                    kind_span: seal_span::Span::default(),
+                    marker: *marker,
+                    span: seal_span::Span::default(),
+                })
+                .collect(),
+            span: seal_span::Span::default(),
+        }),
+        span: seal_span::Span::default(),
+    }
+}
+
+/// Builds the `signature(...)` argument written positionally.
+fn signature(
+    interner: &Interner,
+    entries: &[(&str, &str, seal_ast::SignatureMarker)],
+) -> AttributeArg {
+    positional(signature_value(interner, entries))
 }
 
 #[test]
@@ -604,6 +636,209 @@ fn deriving_on_a_field_is_e2317() {
             ..
         }]
     ));
+}
+
+#[test]
+fn a_signature_declares_the_call_site_parameters() {
+    use seal_ast::SignatureMarker::{Optional, Repetition, Required};
+    let interner = Interner::new();
+    let result = run(
+        &interner,
+        supermacro(
+            &interner,
+            vec![signature(
+                &interner,
+                &[
+                    ("target", "keyword", Optional),
+                    ("message", "format", Required),
+                    ("args", "expr", Repetition),
+                    ("fields", "field", Repetition),
+                ],
+            )],
+        ),
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let declared = spec(&result)
+        .signature
+        .as_ref()
+        .expect("a declared signature");
+    let kinds: Vec<_> = declared.parameters.iter().map(|entry| entry.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            SignatureKind::Keyword,
+            SignatureKind::Format,
+            SignatureKind::Expr,
+            SignatureKind::Field
+        ]
+    );
+    assert_eq!(declared.parameters[0].marker, Optional);
+    assert_eq!(declared.parameters[2].marker, Repetition);
+    assert_eq!(
+        declared.render(&interner),
+        "target: keyword?, message: format, args: expr*, fields: field*"
+    );
+}
+
+#[test]
+fn an_empty_signature_is_not_an_absent_one() {
+    let interner = Interner::new();
+    let absent = run(&interner, supermacro(&interner, vec![]));
+    assert!(spec(&absent).signature.is_none());
+
+    let empty = run(
+        &interner,
+        supermacro(&interner, vec![signature(&interner, &[])]),
+    );
+    assert!(empty.errors.is_empty(), "{:?}", empty.errors);
+    let declared = spec(&empty)
+        .signature
+        .as_ref()
+        .expect("a declared signature");
+    assert!(declared.is_empty());
+}
+
+#[test]
+fn an_unknown_signature_kind_is_e2302() {
+    let interner = Interner::new();
+    let result = run(
+        &interner,
+        supermacro(
+            &interner,
+            vec![signature(
+                &interner,
+                &[("args", "tt", seal_ast::SignatureMarker::Required)],
+            )],
+        ),
+    );
+    assert_eq!(
+        problem(&result),
+        StructuredProblem::UnknownSignatureKind {
+            name: interner.intern("tt")
+        }
+    );
+}
+
+#[test]
+fn a_repeated_signature_parameter_is_e2302() {
+    let interner = Interner::new();
+    let result = run(
+        &interner,
+        supermacro(
+            &interner,
+            vec![signature(
+                &interner,
+                &[
+                    ("args", "expr", seal_ast::SignatureMarker::Required),
+                    ("args", "expr", seal_ast::SignatureMarker::Optional),
+                ],
+            )],
+        ),
+    );
+    assert_eq!(
+        problem(&result),
+        StructuredProblem::DuplicateSignatureParameter {
+            name: interner.intern("args")
+        }
+    );
+}
+
+#[test]
+fn a_signature_argument_must_be_a_list() {
+    let interner = Interner::new();
+    let result = run(
+        &interner,
+        supermacro(
+            &interner,
+            vec![named(&interner, "signature", path_value(&interner, "args"))],
+        ),
+    );
+    assert_eq!(problem(&result), StructuredProblem::SignatureShape);
+}
+
+#[test]
+fn a_derive_macro_has_no_call_site() {
+    let interner = Interner::new();
+    let result = run(
+        &interner,
+        supermacro(
+            &interner,
+            vec![
+                form(&interner, "derive"),
+                signature(
+                    &interner,
+                    &[("args", "expr", seal_ast::SignatureMarker::Repetition)],
+                ),
+            ],
+        ),
+    );
+    assert_eq!(problem(&result), StructuredProblem::SignatureOnDerive);
+}
+
+#[test]
+fn a_form_written_after_the_signature_still_decides_the_rejection() {
+    let interner = Interner::new();
+    let result = run(
+        &interner,
+        supermacro(
+            &interner,
+            vec![
+                signature(
+                    &interner,
+                    &[("args", "expr", seal_ast::SignatureMarker::Required)],
+                ),
+                form(&interner, "derive"),
+            ],
+        ),
+    );
+    assert_eq!(problem(&result), StructuredProblem::SignatureOnDerive);
+}
+
+#[test]
+fn an_attribute_form_macro_keeps_its_signature() {
+    let interner = Interner::new();
+    let result = run(
+        &interner,
+        supermacro(
+            &interner,
+            vec![
+                form(&interner, "attribute"),
+                signature(
+                    &interner,
+                    &[("name", "ident", seal_ast::SignatureMarker::Required)],
+                ),
+            ],
+        ),
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert!(spec(&result).signature.is_some());
+}
+
+#[test]
+fn the_signature_key_is_offered_and_read_as_an_argument() {
+    let interner = Interner::new();
+    assert!(SupermacroArgument::ALL.contains(&SupermacroArgument::Signature));
+    assert_eq!(SupermacroArgument::Signature.name(), "signature");
+    assert_eq!(
+        SupermacroArgument::parse("signature"),
+        Some(SupermacroArgument::Signature)
+    );
+    let result = run(
+        &interner,
+        supermacro(
+            &interner,
+            vec![named(
+                &interner,
+                "signature",
+                signature_value(
+                    &interner,
+                    &[("message", "str", seal_ast::SignatureMarker::Required)],
+                ),
+            )],
+        ),
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert!(spec(&result).signature.is_some());
 }
 
 #[test]

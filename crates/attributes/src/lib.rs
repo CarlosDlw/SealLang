@@ -10,6 +10,7 @@
 mod builtin;
 mod error;
 mod kind;
+mod signature;
 mod spec;
 mod supermacro;
 
@@ -22,6 +23,7 @@ pub use builtin::{
 };
 pub use error::{ArgumentError, AttributeError, StructuredProblem, ValueProblem};
 pub use kind::{Attribute, AttributeKind};
+pub use signature::{Signature, SignatureKind, SignatureMarker, SignatureParameter};
 pub use spec::{
     ArgumentSpec, AttributePhase, AttributeSpec, AttributeTarget, ConfigGate, DuplicatePolicy,
     NamedArgument, StructuredOutcome, StructuredSpec, ValueKind,
@@ -281,6 +283,9 @@ fn value_kind(value: &ast::AttributeValue) -> Option<ValueKind> {
         ast::AttributeValueKind::Path(_) => Some(ValueKind::Path),
         ast::AttributeValueKind::Cfg(_) => Some(ValueKind::Cfg),
         ast::AttributeValueKind::Call(_) => Some(ValueKind::Call),
+        // A signature list is written as a call, and only the structured
+        // parser of `@supermacro` reads it, so it reports the call kind.
+        ast::AttributeValueKind::Signature(_) => Some(ValueKind::Call),
         ast::AttributeValueKind::Attribute(_) => Some(ValueKind::AttributeName),
         ast::AttributeValueKind::Literal(
             ast::Literal::Float { .. } | ast::Literal::CStr(_) | ast::Literal::Char(_),
@@ -300,6 +305,7 @@ fn value_description(value: &ast::AttributeValue) -> &'static str {
         ast::AttributeValueKind::Path(_) => "a path",
         ast::AttributeValueKind::Cfg(_) => "a configuration expression",
         ast::AttributeValueKind::Call(_) => "a call",
+        ast::AttributeValueKind::Signature(_) => "a signature list",
         ast::AttributeValueKind::Attribute(_) => "an `@name` value",
     }
 }

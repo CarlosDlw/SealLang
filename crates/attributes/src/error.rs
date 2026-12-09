@@ -154,6 +154,20 @@ pub enum StructuredProblem {
     EmptyDerive,
     /// A derive argument is not a path.
     DerivePath,
+    /// A signature kind is not in the table.
+    UnknownSignatureKind {
+        /// The written name.
+        name: Symbol,
+    },
+    /// A signature parameter is declared twice.
+    DuplicateSignatureParameter {
+        /// The repeated name.
+        name: Symbol,
+    },
+    /// The `signature` argument is not a signature list.
+    SignatureShape,
+    /// `signature(...)` was written for a form that has no call site.
+    SignatureOnDerive,
 }
 
 /// A semantic problem in a string-valued attribute argument.

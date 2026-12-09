@@ -757,6 +757,17 @@ fn structured_message(
         ),
         Problem::EmptyDerive => "`@derive` needs at least one path".to_owned(),
         Problem::DerivePath => "a derive argument is a path such as `Clone`".to_owned(),
+        Problem::UnknownSignatureKind { name } => {
+            format!("`{}` is not a signature kind", interner.resolve(*name))
+        }
+        Problem::DuplicateSignatureParameter { name } => format!(
+            "the signature parameter `{}` is declared twice",
+            interner.resolve(*name)
+        ),
+        Problem::SignatureShape => {
+            "`signature(...)` takes entries such as `message: str`".to_owned()
+        }
+        Problem::SignatureOnDerive => "a derive macro has no call site for a signature".to_owned(),
     }
 }
 
@@ -791,6 +802,20 @@ fn argument_help(error: &ArgumentError) -> String {
         }
         Problem::EmptyDerive | Problem::DerivePath => {
             "write one or more derive names, as in `@derive(Clone, Debug)`".to_owned()
+        }
+        Problem::UnknownSignatureKind { .. } => format!(
+            "the signature kinds are {}",
+            seal_attributes::SignatureKind::ALL
+                .iter()
+                .map(|kind| format!("`{}`", kind.name()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Problem::DuplicateSignatureParameter { .. } | Problem::SignatureShape => {
+            "write one entry per parameter, as in `signature(message: str, args: expr*)`".to_owned()
+        }
+        Problem::SignatureOnDerive => {
+            "remove the signature, or use `form = bang` or `form = attribute`".to_owned()
         }
         Problem::HostName { .. } => {
             "write a namespaced operation name, as in `@host(\"token.len\")`".to_owned()

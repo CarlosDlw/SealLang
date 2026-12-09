@@ -104,6 +104,12 @@ pub(crate) struct Parser<'a> {
     /// construct and leaves the caller's remaining tokens alone. A template is
     /// validated as a whole, so there the leftover tokens are an error.
     pub(crate) fragment_trailing: bool,
+    /// Whether the argument list being parsed is a `@supermacro` list.
+    ///
+    /// A `signature(...)` value has its own entry grammar, with cardinality
+    /// markers that are not attribute values, so the parser recognizes it only
+    /// where that grammar applies.
+    pub(crate) signature_list: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -139,6 +145,7 @@ impl<'a> Parser<'a> {
             suspend: 0,
             holes: Vec::new(),
             fragment_trailing: false,
+            signature_list: false,
         }
     }
 

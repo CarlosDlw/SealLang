@@ -881,6 +881,14 @@ impl<'a> Reachability<'a> {
                 self.assert_span(name.name_span);
                 self.assert_span(name.span);
             }
+            AttributeValueKind::Signature(signature) => {
+                self.assert_span(signature.span);
+                for entry in &signature.entries {
+                    self.assert_span(entry.name_span);
+                    self.assert_span(entry.kind_span);
+                    self.assert_span(entry.span);
+                }
+            }
             AttributeValueKind::Literal(_) => {}
         }
     }
