@@ -2843,12 +2843,28 @@ impl Lowering<'_> {
         if !self.reject_source_arguments(name, args, span) {
             return ExprKind::Error;
         }
-        // A macro writes the call, so its own span names the template line. The
-        // position the caller asked for is the outermost call the caller wrote:
-        // borrowing the invocation span keeps a record's `file`, `line`, and
-        // `column` on the statement that logged, which is the only position the
-        // reader can act on.
-        let span = self.expansion_call_sites.first().copied().unwrap_or(span);
+        // A template that writes the call names its own line, so the position
+        // the caller asked for is the invocation: the outermost call the caller
+        // wrote keeps a record's `file`, `line`, and `column` on the statement
+        // that logged, which is the only position the reader can act on. A call
+        // the caller passed *through* the macro keeps the caller's tokens and
+        // therefore the caller's span, and that span is already the position of
+        // a statement the reader can act on, so it wins over the invocation.
+        let written_by_template = self
+            .self_macro
+            .and_then(|definition| self.hir.macro_def(definition))
+            .is_some_and(|macro_def| {
+                macro_def
+                    .definition
+                    .rules
+                    .iter()
+                    .any(|rule| rule.span.contains_span(span))
+            });
+        let span = if written_by_template {
+            self.expansion_call_sites.first().copied().unwrap_or(span)
+        } else {
+            span
+        };
         let (file, line, column) = self.dcx.source_position(span);
         ExprKind::CallerLocation {
             file,
