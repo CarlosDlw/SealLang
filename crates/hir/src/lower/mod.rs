@@ -2143,6 +2143,16 @@ impl<'a> Lowering<'a> {
         self.body_frame().push_expr(expr)
     }
 
+    /// Records what one macro call produced.
+    ///
+    /// The record is the only link from a call to the node it became: an
+    /// expansion replaces the call in place and the produced node carries the
+    /// fragment's spans, so nothing else in the tree points back at the call.
+    pub(super) fn record_production(&mut self, call: Span, produced: crate::Produced) {
+        self.body_frame()
+            .push_macro_production(crate::MacroProduction { call, produced });
+    }
+
     /// Returns the body being lowered, for reading.
     fn current_body(&self) -> &Body {
         self.body_frames

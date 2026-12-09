@@ -40,6 +40,7 @@ mod lints;
 mod lowering_bench;
 mod macro_calls;
 mod macro_defs;
+mod macro_productions;
 mod macros;
 mod match_advanced;
 mod match_expr;

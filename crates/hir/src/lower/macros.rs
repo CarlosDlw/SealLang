@@ -863,7 +863,9 @@ impl<'a> Lowering<'a> {
             let FragmentRoot::Expr(expr) = root else {
                 unreachable!("an expression macro expands to an expression fragment")
             };
-            this.lower_expr(expr)
+            let lowered = this.lower_expr(expr);
+            this.record_production(call.span, crate::Produced::Expr(lowered));
+            lowered
         })
     }
 
@@ -876,24 +878,28 @@ impl<'a> Lowering<'a> {
             let FragmentRoot::Type(ty) = root else {
                 unreachable!("a type macro expands to a type fragment")
             };
-            this.lower_type(ty)
+            let lowered = this.lower_type(ty);
+            this.record_production(call.span, crate::Produced::Ty(lowered));
+            lowered
         })
     }
 
     /// Lowers a pattern-position call.
-    pub(super) fn lower_macro_pattern(&mut self, call: &MacroCall) -> super::patterns::RawPattern {
-        let Some(expansion) = self.expand(call, MacroKind::Pat) else {
-            return super::patterns::RawPattern {
-                kind: super::patterns::RawPatternKind::Error,
-                span: call.span,
-            };
-        };
-        self.with_expansion_body(expansion, |this, root| {
+    ///
+    /// A pattern has no id until the arm's bindings are known, so the produced
+    /// tree comes back unmarked and the caller wraps it, which is where the
+    /// body learns what the call produced.
+    pub(super) fn lower_macro_pattern(
+        &mut self,
+        call: &MacroCall,
+    ) -> Option<super::patterns::RawPattern> {
+        let expansion = self.expand(call, MacroKind::Pat)?;
+        Some(self.with_expansion_body(expansion, |this, root| {
             let FragmentRoot::Pattern(pattern) = root else {
                 unreachable!("a pattern macro expands to a pattern fragment")
             };
             this.build_raw_pattern(pattern)
-        })
+        }))
     }
 
     /// Lowers a statement-position call into the statements it produces.
@@ -907,15 +913,24 @@ impl<'a> Lowering<'a> {
         call: &MacroCall,
     ) -> Option<Vec<crate::HirStmtId>> {
         let expansion = self.expand(call, MacroKind::Stmt)?;
-        Some(self.with_expansion_body(expansion, |this, root| {
-            let FragmentRoot::Stmts(statements) = root else {
-                unreachable!("a statement macro expands to a statement fragment")
-            };
-            statements
-                .into_iter()
-                .map(|statement| this.lower_stmt(statement))
-                .collect()
-        }))
+        let statements: Vec<crate::HirStmtId> =
+            self.with_expansion_body(expansion, |this, root| {
+                let FragmentRoot::Stmts(statements) = root else {
+                    unreachable!("a statement macro expands to a statement fragment")
+                };
+                statements
+                    .into_iter()
+                    .map(|statement| this.lower_stmt(statement))
+                    .collect()
+            });
+        // An expansion that wrote no statement produced no node, so there is
+        // nothing to link; the call still succeeded and is not an error.
+        if let Some(first) = statements.first().copied()
+            && let Ok(count) = u32::try_from(statements.len())
+        {
+            self.record_production(call.span, crate::Produced::Statements { first, count });
+        }
+        Some(statements)
     }
 }
 

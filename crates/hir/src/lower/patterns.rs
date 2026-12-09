@@ -58,6 +58,19 @@ pub(super) enum RawPatternKind {
         suffix: Vec<RawPattern>,
     },
     Or(Vec<RawPattern>),
+    /// A pattern a macro call produced, kept with the call until the tree is
+    /// instantiated.
+    ///
+    /// A raw pattern has no ids: the arm's bindings must be known before any
+    /// node exists. The marker keeps the call's span in the tree, so the point
+    /// that creates the node is also the point that records what the call
+    /// produced.
+    Produced {
+        /// The span of the call.
+        call: Span,
+        /// The pattern the expansion stands for.
+        pattern: Box<RawPattern>,
+    },
     Error,
 }
 
@@ -181,7 +194,22 @@ impl Lowering<'_> {
                     .map(|alternative| self.build_raw_pattern(alternative))
                     .collect(),
             ),
-            AstPatternKind::MacroCall(call) => return self.lower_macro_pattern(&call),
+            AstPatternKind::MacroCall(call) => {
+                let call_span = call.span;
+                return match self.lower_macro_pattern(&call) {
+                    Some(produced) => RawPattern {
+                        span: produced.span,
+                        kind: RawPatternKind::Produced {
+                            call: call_span,
+                            pattern: Box::new(produced),
+                        },
+                    },
+                    None => RawPattern {
+                        kind: RawPatternKind::Error,
+                        span: call_span,
+                    },
+                };
+            }
             AstPatternKind::Error => RawPatternKind::Error,
         };
         RawPattern { kind, span }
@@ -904,6 +932,9 @@ impl Lowering<'_> {
                     self.collect_pattern_bindings(element, out, seen);
                 }
             }
+            RawPatternKind::Produced { pattern, .. } => {
+                self.collect_pattern_bindings(pattern, out, seen);
+            }
             RawPatternKind::Or(alternatives) => {
                 let mut collected = Vec::with_capacity(alternatives.len());
                 for alternative in alternatives {
@@ -1028,6 +1059,16 @@ impl Lowering<'_> {
                     .map(|alternative| self.instantiate_pattern(alternative, bindings))
                     .collect(),
             ),
+            // The marker is transparent: the call stands for the pattern it
+            // produced, and the produced node is the one the body records.
+            RawPatternKind::Produced {
+                call,
+                pattern: produced,
+            } => {
+                let id = self.instantiate_pattern(produced, bindings);
+                self.record_production(*call, crate::Produced::Pattern(id));
+                return id;
+            }
             RawPatternKind::Error => PatternKind::Error,
         };
         self.push_pattern(Pattern {

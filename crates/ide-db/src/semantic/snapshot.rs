@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use seal_def::{DefId, DefKind, PackageId};
 use seal_diagnostics::DiagCtxt;
-use seal_hir::{BodyKind, ExprKind, Hir, Protocol, Res, lower_package_headers};
+use seal_hir::{BodyKind, ExprKind, Hir, Produced, Protocol, Res, lower_package_headers};
 use seal_index::Idx;
 use seal_layout::LayoutCtxt;
-use seal_span::SourceMap;
+use seal_span::{SourceMap, Span};
 use seal_symbol::{Interner, Symbol};
 use seal_ty::{
     CAbiProperties, GenericParamDef, Instance, TraitImplDef, TraitRef, TyCtxt, TyId, TyKind,
@@ -138,6 +138,47 @@ pub struct MacroFacts {
     pub heap_bytes: u64,
     /// The helper attributes the declaration owns, sorted by name.
     pub helpers: Vec<String>,
+    /// The call-site shape the declaration states, when it states one.
+    pub signature: Option<MacroSignatureFacts>,
+}
+
+/// The declared call-site shape of one macro.
+///
+/// A macro without a signature has no shape to render: it takes raw tokens,
+/// which is what a consumer says instead of inventing a parameter list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacroSignatureFacts {
+    /// The parameters as one line, such as `message: format, args: expr*`.
+    pub text: String,
+    /// One entry per parameter, in the order a caller writes them.
+    pub parameters: Vec<MacroParameterFacts>,
+}
+
+/// One declared call-site parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacroParameterFacts {
+    /// The name a consumer shows for this position.
+    pub name: String,
+    /// The kind name, such as `expr` or `format`.
+    pub kind: String,
+    /// The cardinality marker: `""`, `"*"`, or `"?"`.
+    pub marker: String,
+}
+
+/// The type an invocation produced.
+///
+/// The values come from the compiler's own checking of the node the expansion
+/// became, not from a declared promise, so they follow the macro's body: an
+/// inferred type (`vec![]` under an annotation) is answered exactly as the
+/// surrounding code decided it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProducedFacts {
+    /// The checked type, rendered.
+    pub ty: Option<String>,
+    /// The nominal declaration the type names, when it names one.
+    pub ty_key: Option<DeclKey>,
+    /// The compact layout of the type, when the type context knows it.
+    pub layout: Option<LayoutFacts>,
 }
 
 /// Where a generated declaration came from.
@@ -525,6 +566,12 @@ pub struct SupermacroCallFacts {
     pub diagnostics: u32,
     /// Whether the invocation refused the call.
     pub failed: bool,
+    /// What the invocation produced, when a runtime ran it.
+    ///
+    /// The editor's own lowering does not run a macro program, so a supermacro
+    /// call answered from a header-only snapshot has no production to report;
+    /// a declarative call does, because its engine needs no compiled body.
+    pub produced: Option<ProducedFacts>,
 }
 
 /// One macro call that expanded in the requested file.
@@ -546,6 +593,8 @@ pub struct CallExpansionFacts {
     pub rule: String,
     /// The macros whose expansions contain this call, outermost first.
     pub chain: Vec<String>,
+    /// What the call produced, when its body was lowered here.
+    pub produced: Option<ProducedFacts>,
 }
 
 /// One resolved method call.
@@ -1225,7 +1274,53 @@ pub(super) fn macro_facts(hir: &Hir, def: DefId, interner: &Interner) -> Option<
         step_limit: spec.budget.steps(),
         heap_bytes: spec.budget.heap_bytes(),
         helpers,
+        signature: spec
+            .signature
+            .as_ref()
+            .map(|signature| MacroSignatureFacts {
+                text: signature.render(interner),
+                parameters: signature
+                    .parameters
+                    .iter()
+                    .map(|parameter| MacroParameterFacts {
+                        name: interner.resolve(parameter.name).to_owned(),
+                        kind: parameter.kind.name().to_owned(),
+                        marker: parameter.marker_text().to_owned(),
+                    })
+                    .collect(),
+            }),
     })
+}
+
+/// Returns the facts of what one invocation produced, as the editor reports it.
+///
+/// The type is the one type checking gave the node the expansion became, so it
+/// includes what the surrounding code inferred. A pattern and a statement list
+/// have no single type of their own, and the record still says the call
+/// produced them.
+fn produced_facts(
+    hir: &Hir,
+    results: &TypeckResults,
+    body: &seal_hir::Body,
+    keys: &DeclarationKeys,
+    interner: &Interner,
+    produced: Produced,
+) -> ProducedFacts {
+    let ty = match produced {
+        // A produced node carries the template's span, so its type is the one
+        // checking recorded for it rather than a coercion result: read the
+        // produced table first and fall back to the coercion table.
+        Produced::Expr(expr) => results
+            .produced_ty(body, expr)
+            .or_else(|| results.expr_ty(body, expr)),
+        Produced::Ty(ty) => Some(ty),
+        Produced::Pattern(_) | Produced::Statements { .. } => None,
+    };
+    ProducedFacts {
+        ty: ty.map(|ty| display(interner, hir.ty_ctxt(), ty)),
+        ty_key: ty.and_then(|ty| nominal_ty_key(hir, keys, ty)),
+        layout: ty.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty)),
+    }
 }
 
 /// Returns the nominal declaration a type names after references and raw
@@ -2024,6 +2119,10 @@ fn build_file(
     let mut calls = Vec::new();
     let mut constants = Vec::new();
     let mut supermacro_calls = Vec::new();
+    // What each call produced, keyed by the call's span. The lowering recorded
+    // the link while it substituted the expansion, which is the only place the
+    // produced node and the call were both in hand.
+    let mut productions: HashMap<Span, ProducedFacts> = HashMap::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
         if files.get(data.span.file()) != file {
             continue;
@@ -2034,6 +2133,12 @@ fn build_file(
         let body = hir.body(body_id);
         if body.kind == BodyKind::Closure {
             continue;
+        }
+        for production in body.macro_productions() {
+            productions.insert(
+                production.call,
+                produced_facts(hir, results, body, keys, interner, production.produced),
+            );
         }
         let generated = data.expansion.is_some();
         for (expr_id, expr) in body.exprs().iter_enumerated() {
@@ -2305,6 +2410,7 @@ fn build_file(
                 one_line(&rule.template)
             ),
             chain: expansion_chain(hir, record.trace.as_u32(), interner),
+            produced: productions.get(&record.call_span).cloned(),
         });
     }
     for record in hir.supermacro_expansions() {
@@ -2337,6 +2443,7 @@ fn build_file(
             expansions: record.cost.expansions,
             diagnostics: record.diagnostics,
             failed: record.failed,
+            produced: productions.get(&record.call_span).cloned(),
         });
     }
     if supermacro_calls.is_empty()
@@ -2427,6 +2534,9 @@ fn collect_supermacro_calls(
             expansions: 0,
             diagnostics: 0,
             failed: false,
+            // Nothing ran: the header phase compiles no macro program, so there
+            // is no produced node to report.
+            produced: None,
         });
     };
     for expression in ast.expr_arena().iter() {

@@ -680,6 +680,14 @@ pub struct TypeckResults {
     deref_coercions: FxHashMap<ExprKey, DerefCoercion>,
     casts: FxHashMap<ExprKey, CastKind>,
     offset_paths: FxHashMap<ExprKey, Vec<usize>>,
+    /// The type of every node an invocation produced.
+    ///
+    /// A separate table, not another entry in `expr_ty`: that one records where a
+    /// coercion settled a type, and consumers read its absence as "no coercion",
+    /// so a produced node joining it would change their decisions. This table
+    /// exists to be asked about: a call answers "what did I evaluate to" through
+    /// the node its expansion became.
+    produced_ty: FxHashMap<ExprKey, TyId>,
     closure_info: FxHashMap<DefId, ClosureInfo>,
     closure_adt_owner: FxHashMap<AdtId, DefId>,
     calls: FxHashMap<ExprKey, ResolvedCall>,
@@ -689,6 +697,18 @@ impl TypeckResults {
     /// Returns the type of `expr` in `body`, if it is a value expression.
     pub fn expr_ty(&self, body: &Body, expr: HirExprId) -> Option<TyId> {
         self.expr_ty.get(&ExprKey::new(body.id(), expr)).copied()
+    }
+
+    /// Returns the type checking recorded for a node a macro produced.
+    ///
+    /// The node carries the expansion's spans instead of the call's, so this is
+    /// the only way to answer what the call evaluates to: the entry is written
+    /// where the node was inferred, whatever the macro was and however deeply
+    /// the expansion nested.
+    pub fn produced_ty(&self, body: &Body, expr: HirExprId) -> Option<TyId> {
+        self.produced_ty
+            .get(&ExprKey::new(body.id(), expr))
+            .copied()
     }
 
     /// Returns the type of a parameter or binding.
@@ -859,6 +879,7 @@ impl TypeckResults {
         self.deref_coercions.extend(other.deref_coercions);
         self.casts.extend(other.casts);
         self.offset_paths.extend(other.offset_paths);
+        self.produced_ty.extend(other.produced_ty);
         self.closure_info.extend(other.closure_info);
         self.closure_adt_owner.extend(other.closure_adt_owner);
         self.calls.extend(other.calls);
@@ -899,6 +920,7 @@ impl TypeckResults {
             deref_coercions: FxHashMap::default(),
             casts: FxHashMap::default(),
             offset_paths: FxHashMap::default(),
+            produced_ty: FxHashMap::default(),
             closure_info: FxHashMap::default(),
             closure_adt_owner: FxHashMap::default(),
             calls: FxHashMap::default(),
@@ -907,6 +929,10 @@ impl TypeckResults {
 
     pub(crate) fn record_expr(&mut self, body: BodyId, expr: HirExprId, ty: TyId) {
         self.expr_ty.insert(ExprKey::new(body, expr), ty);
+    }
+
+    pub(crate) fn record_produced(&mut self, body: BodyId, expr: HirExprId, ty: TyId) {
+        self.produced_ty.insert(ExprKey::new(body, expr), ty);
     }
 
     pub(crate) fn record_local(&mut self, local: DefId, ty: TyId) {

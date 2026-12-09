@@ -56,7 +56,9 @@ mod traits;
 #[cfg(test)]
 mod tests;
 
-pub use body::{Block, Body, BodyKind, ForSource, ParamData, Stmt, StmtKind};
+pub use body::{
+    Block, Body, BodyKind, ForSource, MacroProduction, ParamData, Produced, Stmt, StmtKind,
+};
 pub use builtin::control_flow::{ControlFlowDefs, ControlFlowVariant};
 pub use builtin::functions::BuiltinFunction;
 pub use builtin::protocols::{Protocol, ProtocolDefs, ProtocolMethod};

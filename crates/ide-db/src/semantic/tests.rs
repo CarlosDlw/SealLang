@@ -887,6 +887,168 @@ fn macro_generated_locals_are_marked_generated() {
 }
 
 #[test]
+fn a_declarative_call_reports_the_type_it_produced() {
+    // The editor lowers a declarative expansion in place, so the node the call
+    // became is type checked here: the type, its nominal identity, and its
+    // layout all come from that node, not from a declaration.
+    let text = "module app;\n\
+        public struct Pair { left: i32, right: i32 }\n\
+        func make_pair() -> Pair { Pair { left: 1, right: 2 } }\n\
+        macro pair -> expr { () => make_pair() }\n\
+        public func main() -> Pair { pair!() }\n";
+    let (db, files) = setup(&[text]);
+    let snapshot = db
+        .semantic_snapshot(files[0])
+        .expect("the snapshot is built");
+    let expansion = snapshot
+        .file
+        .expansions()
+        .first()
+        .unwrap_or_else(|| panic!("the call is recorded: {:?}", snapshot.file.expansions()));
+    let produced = expansion
+        .produced
+        .as_ref()
+        .unwrap_or_else(|| panic!("the call produced a value: {expansion:?}"));
+    assert_eq!(produced.ty.as_deref(), Some("Pair"), "{produced:?}");
+    let pair = snapshot
+        .package
+        .items()
+        .find(|(_, item)| item.name == "Pair")
+        .map(|(key, _)| *key)
+        .expect("`Pair` has facts");
+    assert_eq!(produced.ty_key, Some(pair), "{produced:?}");
+    assert_eq!(
+        produced.layout,
+        Some(crate::LayoutFacts { size: 8, align: 4 }),
+        "two `i32` fields lay out in eight bytes: {produced:?}"
+    );
+}
+
+#[test]
+fn an_annotation_the_expansion_leans_on_reaches_the_produced_type() {
+    // The expansion names a variant without its argument, so the type is the one
+    // the surrounding annotation inferred. The fact follows the compiler, which
+    // is what a hover shows for an inferred `vec![]`.
+    let text = "module app;\n\
+        public enum Maybe<T> { Some(T), None }\n\
+        macro nothing -> expr { () => Maybe::None }\n\
+        public func main() -> Maybe<i32> { nothing!() }\n";
+    let (db, files) = setup(&[text]);
+    let snapshot = db
+        .semantic_snapshot(files[0])
+        .expect("the snapshot is built");
+    let production = snapshot
+        .file
+        .expansions()
+        .first()
+        .and_then(|expansion| expansion.produced.clone())
+        .unwrap_or_else(|| {
+            panic!(
+                "the call produced a value: {:?}",
+                snapshot.file.expansions()
+            )
+        });
+    assert_eq!(
+        production.ty.as_deref(),
+        Some("Maybe<i32>"),
+        "{production:?}"
+    );
+}
+
+#[test]
+fn a_call_that_never_expanded_reports_no_production() {
+    // The only rule takes an argument, so no fragment exists and there is no
+    // checked node to describe. Nothing is invented for the call.
+    let text = "module app;\n\
+        macro echoes -> expr { ($value:expr) => $value }\n\
+        public func main() -> i32 { echoes!() }\n";
+    let (db, files) = setup(&[text]);
+    let snapshot = db
+        .semantic_snapshot(files[0])
+        .expect("the snapshot is built");
+    assert!(
+        snapshot
+            .file
+            .expansions()
+            .iter()
+            .all(|expansion| expansion.produced.is_none()),
+        "a call that never expanded produced nothing: {:?}",
+        snapshot.file.expansions()
+    );
+}
+
+#[test]
+fn a_supermacro_call_reports_its_signature_and_its_production() {
+    // The header phase compiles no macro program, so the editor reports the
+    // declared shape of the call and says it produced nothing: the field is
+    // `None` rather than a guess.
+    let text = "module app;\n\
+        public struct Invocation { a: u64 }\n\
+        public struct Expr { a: u64 }\n\
+        public struct Outcome<T> { value: T }\n\
+        @supermacro(signature(message: str, args: expr*), capabilities(emit))\n\
+        public func info(input: Invocation) -> Outcome<Expr> { }\n\
+        @supermacro(capabilities(emit))\n\
+        public func raw(input: Invocation) -> Outcome<Expr> { }\n\
+        public func main() { info!(\"a\"); }\n";
+    let (db, files) = setup(&[text]);
+    let snapshot = db
+        .semantic_snapshot(files[0])
+        .expect("the snapshot is built");
+    let call = snapshot.file.supermacro_calls().first().unwrap_or_else(|| {
+        panic!(
+            "the call is recorded: {:?}",
+            snapshot.file.supermacro_calls()
+        )
+    });
+    assert_eq!(call.macro_name, "info");
+    assert!(
+        call.produced.is_none(),
+        "no macro ran, so nothing was produced: {call:?}"
+    );
+    let info = snapshot
+        .package
+        .items()
+        .find(|(_, item)| item.name == "info")
+        .map(|(key, _)| *key)
+        .expect("`info` has facts");
+    let macro_facts = snapshot
+        .package
+        .item(&info)
+        .and_then(|item| item.macro_facts.clone())
+        .expect("the declaration carries its contract");
+    let signature = macro_facts
+        .signature
+        .clone()
+        .unwrap_or_else(|| panic!("the declaration states a shape: {macro_facts:?}"));
+    assert_eq!(signature.text, "message: str, args: expr*");
+    let kinds: Vec<(&str, &str)> = signature
+        .parameters
+        .iter()
+        .map(|parameter| (parameter.name.as_str(), parameter.marker.as_str()))
+        .collect();
+    assert_eq!(kinds, vec![("message", ""), ("args", "*")]);
+
+    // A macro that states no shape has none to render: the consumer says it
+    // takes raw tokens instead of inventing a parameter list.
+    let raw = snapshot
+        .package
+        .items()
+        .find(|(_, item)| item.name == "raw")
+        .map(|(key, _)| *key)
+        .expect("`raw` has facts");
+    let raw_facts = snapshot
+        .package
+        .item(&raw)
+        .and_then(|item| item.macro_facts.clone())
+        .expect("`raw` carries its contract");
+    assert!(
+        raw_facts.signature.is_none(),
+        "a declaration without a signature keeps none: {raw_facts:?}"
+    );
+}
+
+#[test]
 fn exports_merge_declarations_and_visible_reexports() {
     let (mut db, files) = setup(&[
         "public use shared::Thing;\n\

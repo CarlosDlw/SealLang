@@ -9,6 +9,39 @@ use crate::expr::{Expr, ExprKind};
 use crate::id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 use crate::pattern::Pattern;
 
+/// What one macro call produced inside a body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MacroProduction {
+    /// The span of the call, which is what every later phase knows it by.
+    pub call: Span,
+    /// The node the call stands for.
+    pub produced: Produced,
+}
+
+/// A node an invocation produced.
+///
+/// The variant is the position the call occupied, so a consumer reads what the
+/// call became instead of re-deriving it from the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Produced {
+    /// The expression the call stands for.
+    Expr(HirExprId),
+    /// The type the call stands for.
+    Ty(TyId),
+    /// The pattern the call stands for.
+    Pattern(HirPatternId),
+    /// The first statement the call stands for, and how many it produced.
+    ///
+    /// A statement macro expands to a list, and the list is spliced into the
+    /// enclosing block, so the records name the first of the run they wrote.
+    Statements {
+        /// The first statement of the run.
+        first: HirStmtId,
+        /// How many statements the call produced.
+        count: u32,
+    },
+}
+
 /// What an executable body belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyKind {
@@ -71,6 +104,13 @@ pub struct Body {
     stmts: IndexVec<HirStmtId, Stmt>,
     /// The expressions this body owns.
     exprs: IndexVec<HirExprId, Expr>,
+    /// The links from a macro call to the node it produced.
+    ///
+    /// Lowering substitutes an expansion in place, so the produced node carries
+    /// the fragment's spans and nothing points back at the call. The records are
+    /// what let a later phase answer "what does this call evaluate to" from the
+    /// node the compiler actually checked.
+    macro_productions: Vec<MacroProduction>,
 }
 
 impl Body {
@@ -94,6 +134,7 @@ impl Body {
             patterns: IndexVec::new(),
             stmts: IndexVec::new(),
             exprs: IndexVec::new(),
+            macro_productions: Vec::new(),
         }
     }
 
@@ -176,6 +217,16 @@ impl Body {
     /// Appends one expression to this body and returns its id.
     pub(crate) fn push_expr(&mut self, expr: Expr) -> HirExprId {
         self.exprs.push(expr)
+    }
+
+    /// Returns every link from a macro call to what it produced.
+    pub fn macro_productions(&self) -> &[MacroProduction] {
+        &self.macro_productions
+    }
+
+    /// Records what one macro call produced.
+    pub(crate) fn push_macro_production(&mut self, production: MacroProduction) {
+        self.macro_productions.push(production);
     }
 
     /// Returns the resolved type arguments attached to `expr`, if written.

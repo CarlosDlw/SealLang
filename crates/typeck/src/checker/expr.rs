@@ -101,6 +101,37 @@ impl Checker<'_> {
         flow: &mut Flow,
         mode: PlaceMode,
     ) -> TyId {
+        let ty = self.infer_expr_mode_inner(expr, expected, flow, mode);
+        // A node an invocation produced carries the fragment's spans, so nothing
+        // downstream can ask for its type by looking the call up. The type is
+        // known exactly once, here, and a later phase that answers "what does
+        // this call evaluate to" reads the record instead of re-inferring.
+        if self.is_production(expr) {
+            self.results.record_produced(self.body().id(), expr, ty);
+        }
+        ty
+    }
+
+    /// Returns whether `expr` is a node a macro call produced.
+    ///
+    /// One body has one record per macro call in it, so the scan is bounded by
+    /// the calls the author wrote; a body with none - almost every body - pays
+    /// one emptiness check.
+    fn is_production(&self, expr: HirExprId) -> bool {
+        self.body.is_some_and(|body| {
+            body.macro_productions().iter().any(|production| {
+                matches!(production.produced, seal_hir::Produced::Expr(produced) if produced == expr)
+            })
+        })
+    }
+
+    fn infer_expr_mode_inner(
+        &mut self,
+        expr: HirExprId,
+        expected: Option<TyId>,
+        flow: &mut Flow,
+        mode: PlaceMode,
+    ) -> TyId {
         let (span, kind) = {
             let expr = self.body().expr(expr);
             (expr.span, expr.kind.clone())
