@@ -6506,6 +6506,28 @@ compiler's concurrency, or raise `M_phys`. It is never reported as
 E2322, which means the macro asked for more than the language allows.",
 };
 
+/// An invocation does not match the macro's declared call-site signature.
+///
+/// A `@supermacro` declaration may state the shape of a call with
+/// `signature(...)`. The compiler matches the tokens a call passes against that
+/// list before the macro runs, so a call that writes a different shape is
+/// refused at the token that broke it, and nothing is evaluated.
+pub const E2336: ErrorCode = ErrorCode {
+    code: "E2336",
+    title: "the invocation does not match the declared signature",
+    explanation: "\
+A macro may declare its call-site signature, and the declaration is the
+contract: `signature(message: str, args: expr*)` states that a call writes one
+string literal and then any number of expressions. The check reads tokens only
+- it does not parse an expression, resolve a type, or run the macro - so an
+invocation that does not match is refused before the body starts and costs
+nothing.\n\nA parameter written with `*` accepts zero or more comma-separated values of its
+kind, and `?` accepts zero or one. The diagnostic names the parameter and the
+shape it expects, points at the token that broke the shape, and repeats the
+declared signature. Fix the call, or - when the declaration is the side that is
+wrong - change the signature on the macro's declaration.",
+};
+
 /// A syntax context was used after its session ended.
 ///
 /// A context is interned in the session that created it: the scopes, the marks,

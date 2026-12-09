@@ -23,6 +23,8 @@ mod helpers;
 mod hygiene;
 #[path = "supermacros/roundtrip.rs"]
 mod roundtrip;
+#[path = "supermacros/signature.rs"]
+mod signature;
 mod support;
 
 use std::path::PathBuf;

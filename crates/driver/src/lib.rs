@@ -30,6 +30,7 @@ mod query_host;
 mod report;
 mod scope_host;
 mod session_cache;
+mod signature;
 mod stdlib;
 mod temp;
 mod watchdog;

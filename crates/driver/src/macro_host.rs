@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use seal_attributes::MacroForm;
+use seal_attributes::{MacroForm, Signature};
 use seal_def::DefId;
 use seal_diagnostics::DiagCtxt;
 use seal_hash::{Fingerprint, FxHashSet, StableHasher, stable_hash_of};
@@ -35,6 +35,7 @@ use seal_supermacro::{
     BudgetKind, BudgetLimits, Capability, ChainBudget, ChainEnterError, ChainHandle, Form,
     MacroDef, MacroDefId, MacroTable, Mode,
 };
+use seal_symbol::Interner;
 use seal_typeck::TypeckResults;
 
 use crate::body_cache;
@@ -412,8 +413,19 @@ impl<'a> DefinitionHost<'a> {
             heap_bytes: request.spec.budget.heap_bytes(),
             ..BudgetLimits::default()
         };
-        let fingerprint =
-            definition_fingerprint(&name, form, mode, &capabilities, api, limits, bodies);
+        let fingerprint = definition_fingerprint(
+            self.session.interner(),
+            &Identity {
+                name: &name,
+                form,
+                mode,
+                capabilities: &capabilities,
+                api,
+                limits,
+                signature: request.spec.signature.as_ref(),
+                bodies,
+            },
+        );
         Some(MacroDef {
             name,
             form,
@@ -799,20 +811,46 @@ impl MacroHost for DefinitionHost<'_> {
     }
 }
 
+/// Everything the fingerprint of a definition covers.
+///
+/// One value instead of nine positional arguments of mixed types: a field added
+/// to a definition's identity is then one edit here and one at the place that
+/// builds it, and the argument order cannot put a `u32` where a span count goes.
+struct Identity<'a> {
+    /// The name a caller writes.
+    name: &'a str,
+    /// The form the call takes.
+    form: Form,
+    /// The mode its outcome produces.
+    mode: Mode,
+    /// The capabilities it may use.
+    capabilities: &'a [Capability],
+    /// The API level it was written against.
+    api: u32,
+    /// The budget it may spend.
+    limits: BudgetLimits,
+    /// The call-site shape it accepts, when it declares one.
+    signature: Option<&'a Signature>,
+    /// The bodies of the unit, its own first.
+    bodies: &'a [seal_mir::Body],
+}
+
 /// Hashes everything that makes two compilations of a definition the same macro.
 ///
 /// The bodies are hashed through their lowered form, so a comment, or an edit that
 /// leaves the MIR unchanged, keeps the fingerprint: the definition still expands
 /// to the same tokens, and a helper that changed is a different macro.
-fn definition_fingerprint(
-    name: &str,
-    form: Form,
-    mode: Mode,
-    capabilities: &[Capability],
-    api: u32,
-    limits: BudgetLimits,
-    bodies: &[seal_mir::Body],
-) -> Fingerprint {
+fn definition_fingerprint(interner: &Interner, identity: &Identity<'_>) -> Fingerprint {
+    let Identity {
+        name,
+        form,
+        mode,
+        capabilities,
+        api,
+        limits,
+        signature,
+        bodies,
+    } = *identity;
     let mut hasher = StableHasher::new();
     hasher.write_str(name);
     hasher.write_str(form.name());
@@ -823,6 +861,19 @@ fn definition_fingerprint(
     hasher.write_u32(api);
     hasher.write_u64(limits.steps);
     hasher.write_u64(limits.heap_bytes);
+    // The call-site signature decides which calls the definition accepts, so a
+    // cached expansion made under another one is a different expansion even when
+    // the body is byte for byte the same. Texts are hashed, not symbols: an
+    // interned symbol id is the session's business, and an identity that outlives
+    // one session cannot rest on it.
+    hasher.write_usize(signature.map_or(0, |signature| signature.parameters.len() + 1));
+    if let Some(signature) = signature {
+        for parameter in &signature.parameters {
+            hasher.write_str(interner.resolve(parameter.name));
+            hasher.write_str(parameter.kind.name());
+            hasher.write_str(parameter.marker_text());
+        }
+    }
     hasher.write_usize(bodies.len());
     for body in bodies {
         hasher.write_str(&without_spans(&format!("{body:?}")));

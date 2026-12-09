@@ -123,6 +123,7 @@ pub(crate) fn run(
     };
     let produced = if !check_form(dcx, definition, request.call_span, invoked)
         || !check_position(dcx, definition, &request)
+        || !check_signature(dcx, session, hir, definition, invoked, &request)
     {
         None
     } else if let Some((capability, policy_line)) = policy.denial(&definition.capabilities) {
@@ -1489,6 +1490,43 @@ fn position_of(position: InvocationPosition) -> Position {
         InvocationPosition::Stmt => Position::Stmt,
         InvocationPosition::Item => Position::Item,
     }
+}
+
+/// Checks the call against the shape its declaration states.
+///
+/// The check reads the tokens the call hands over, before the body runs and
+/// before the policy or the budget are consulted: a call the declaration does
+/// not describe is refused at the token that broke the shape, and nothing is
+/// evaluated on its behalf.
+fn check_signature(
+    dcx: &DiagCtxt,
+    session: &Session,
+    hir: &Hir,
+    definition: &MacroDef,
+    invoked: Form,
+    request: &ExpansionRequest<'_>,
+) -> bool {
+    let Some(signature) = hir
+        .supermacro_spec(request.owner)
+        .and_then(|spec| spec.signature.as_ref())
+    else {
+        return true;
+    };
+    // A derive has no argument group: its declaration is refused when the list
+    // is read, so a derive that reaches this point has nothing to match.
+    let trees = match invoked {
+        Form::Attribute => &request.attribute_arguments[..],
+        Form::Bang => request.tree,
+        Form::Derive => return true,
+    };
+    crate::signature::check(
+        dcx,
+        session.interner(),
+        definition,
+        signature,
+        trees,
+        request.call_span,
+    )
 }
 
 /// Starts an error at `span` with the given code.
