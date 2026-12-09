@@ -150,22 +150,34 @@ impl Write for Stderr {
   }
 }
 
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(message: format?, args: expr*, fields: field*)
+)
 public func print(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 1)
 }
 
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(message: format?, args: expr*, fields: field*)
+)
 public func println(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 2)
 }
 
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(message: format?, args: expr*, fields: field*)
+)
 public func eprint(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 3)
 }
 
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(message: format?, args: expr*, fields: field*)
+)
 public func eprintln(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 4)
 }

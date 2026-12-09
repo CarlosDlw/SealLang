@@ -3957,7 +3957,7 @@ fn a_stdlib_supermacro_answers_signature_help_and_hover() {
     let help = client.request(3, "textDocument/signatureHelp", params);
     assert_eq!(
         help["result"]["signatures"][0]["label"],
-        json!("println!(tokens)"),
+        json!("println!(message: format?, args: expr*, fields: field*)"),
         "{help}"
     );
 
@@ -3972,7 +3972,10 @@ fn a_stdlib_supermacro_answers_signature_help_and_hover() {
     let value = hover["result"]["contents"]["value"]
         .as_str()
         .unwrap_or_else(|| panic!("markdown contents: {hover}"));
-    assert!(value.contains("macro println(tokens)"), "{value}");
+    assert!(
+        value.contains("macro println(message: format?, args: expr*, fields: field*)"),
+        "{value}"
+    );
     finish(&mut client, 5);
 }
 

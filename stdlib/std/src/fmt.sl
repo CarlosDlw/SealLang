@@ -116,17 +116,26 @@ public func write_message_newline<W: Write>(
   }
 }
 
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(message: format?, args: expr*, fields: field*)
+)
 public func format(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 0)
 }
 
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(sink: expr, message: format?, args: expr*, fields: field*)
+)
 public func write(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 5)
 }
 
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(sink: expr, message: format?, args: expr*, fields: field*)
+)
 public func writeln(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 6)
 }

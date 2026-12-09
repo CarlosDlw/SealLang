@@ -32,7 +32,10 @@ module log;
 /// The level is the most severe one a filter can leave enabled. A record at this
 /// level describes a failure the program cannot continue past, so it is the only
 /// level a filter keeps when it narrows to a single one.
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(target: keyword?, message: format?, args: expr*, fields: field*)
+)
 public func error(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 7)
 }
@@ -41,7 +44,10 @@ public func error(input: Invocation) -> Outcome<Expr> {
 ///
 /// A warning names something that went wrong but did not stop the program: a
 /// retry that succeeded, a value that fell back to its default.
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(target: keyword?, message: format?, args: expr*, fields: field*)
+)
 public func warn(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 8)
 }
@@ -50,7 +56,10 @@ public func warn(input: Invocation) -> Outcome<Expr> {
 ///
 /// Info is the level of the events a running program is expected to report:
 /// startup, shutdown, and the milestones between them.
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(target: keyword?, message: format?, args: expr*, fields: field*)
+)
 public func info(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 9)
 }
@@ -59,7 +68,10 @@ public func info(input: Invocation) -> Outcome<Expr> {
 ///
 /// Debug records describe what the program is doing step by step. They are
 /// expected to be filtered out in production and enabled while diagnosing.
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(target: keyword?, message: format?, args: expr*, fields: field*)
+)
 public func debug(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 10)
 }
@@ -68,7 +80,10 @@ public func debug(input: Invocation) -> Outcome<Expr> {
 ///
 /// Trace is the most detailed level: it records the fine-grained events, such as
 /// each item of a loop, that debug is too coarse to show.
-@supermacro(budget(steps = 20_000_000))
+@supermacro(
+  budget(steps = 20_000_000),
+  signature(target: keyword?, message: format?, args: expr*, fields: field*)
+)
 public func trace(input: Invocation) -> Outcome<Expr> {
   formatting::format_expansion(input, 11)
 }
