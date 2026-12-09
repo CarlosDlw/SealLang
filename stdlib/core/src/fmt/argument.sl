@@ -211,6 +211,23 @@ impl Field {
   }
 }
 
+/// Formats one argument with `spec` into `sink`.
+///
+/// The result is exactly what a hole in a message writes: the presentation
+/// renders the value and the formatter applies width, alignment, fill, sign,
+/// and precision around it. A backend that renders a value outside a message
+/// uses this entry point instead of driving `Formatter` by hand, so padding and
+/// unsupported-specification diagnostics stay identical to `write!`'s.
+public func write_argument(
+  sink: *mut dyn Write,
+  argument: Argument,
+  spec: Spec,
+) -> Result<(), Error> {
+  let mut formatter = Formatter::new(sink);
+  format_argument(&mut formatter, argument, spec)?;
+  formatter.finish()
+}
+
 /// Writes every literal piece and argument of `message`.
 ///
 /// The function does not flush the sink. It returns the first formatting or
