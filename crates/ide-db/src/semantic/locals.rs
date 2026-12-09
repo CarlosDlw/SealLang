@@ -145,7 +145,7 @@ pub(crate) fn collect(
                 uses: Vec::new(),
                 name: hir_display_name(interner, data.name),
                 kind,
-                ty: checked.and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty)),
+                ty: checked.and_then(|ty| rendered_ty(hir, interner, ty)),
                 ty_key: checked.and_then(|ty| nominal_ty_key(hir, keys, ty)),
                 callable: checked.and_then(|ty| value_callable(hir, results, ty, interner)),
                 declared_ty: None,
@@ -171,7 +171,7 @@ pub(crate) fn collect(
         let body = hir.body(body_id);
         for param in &body.params {
             if let Some(facts) = locals.get_mut(&param.def) {
-                let declared = display_ty(interner, hir.ty_ctxt(), param.ty);
+                let declared = rendered_ty(hir, interner, param.ty);
                 if facts.ty.is_none() {
                     facts.ty.clone_from(&declared);
                 }
@@ -188,7 +188,7 @@ pub(crate) fn collect(
                         facts.initializer = Some(span_range(body.expr(*init).span));
                     }
                     if let Some(ty) = ty {
-                        let declared = display_ty(interner, hir.ty_ctxt(), *ty);
+                        let declared = rendered_ty(hir, interner, *ty);
                         if facts.ty.is_none() {
                             facts.ty.clone_from(&declared);
                         }
@@ -242,7 +242,7 @@ pub(crate) fn collect(
                     let checked = info
                         .map(|capture| capture.value_ty)
                         .or_else(|| results.expr_ty(body, expr_id));
-                    let ty = checked.and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty));
+                    let ty = checked.and_then(|ty| rendered_ty(hir, interner, ty));
                     let storage = info.map(|capture| capture_storage(capture.storage));
                     let facts = captures
                         .entry((*closure, *index))
@@ -297,9 +297,7 @@ fn block_value(
         .block(body.root)
         .tail
         .map(|expr| span_range(body.expr(expr).span));
-    let ty = body
-        .ret
-        .and_then(|ty| display_ty(interner, hir.ty_ctxt(), ty));
+    let ty = body.ret.and_then(|ty| rendered_ty(hir, interner, ty));
     let ty_key = body.ret.and_then(|ty| nominal_ty_key(hir, keys, ty));
     let layout = body.ret.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty));
     Some(LocalFacts {
@@ -324,6 +322,15 @@ fn block_value(
         layout,
         generated: data.expansion.is_some(),
     })
+}
+
+/// Returns a rendered type, or `None` when it names an unresolved type.
+///
+/// The compiler renders an unresolved type as `<error>`, which no editor should
+/// show: a consumer falls back to what the source spells instead.
+fn rendered_ty(hir: &Hir, interner: &Interner, ty: seal_ty::TyId) -> Option<String> {
+    let rendered = display_ty(interner, hir.ty_ctxt(), ty)?;
+    (!rendered.contains("<error>")).then_some(rendered)
 }
 
 fn binding_mode(mode: BindingMode) -> LocalBindingMode {
