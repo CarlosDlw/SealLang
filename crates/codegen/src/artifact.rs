@@ -346,8 +346,8 @@ pub(crate) fn run_linker(request: &LinkRequest<'_>) -> Result<(), CodegenError> 
             LINK_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         let guard = TempDirectory(work.clone());
-        let stub = compile_exit_stub(&work, request.target, request.linker)?;
-        objects.push(stub);
+        let stub = compile_freestanding_support(&work, request.target, request.linker)?;
+        objects.extend(stub);
         support_guard = Some(guard);
     }
     let mut link_args: Vec<OsString> = request.link_args.to_vec();
@@ -432,58 +432,73 @@ pub(crate) fn run_linker(request: &LinkRequest<'_>) -> Result<(), CodegenError> 
     }
 }
 
-/// Compiles the freestanding `exit` implementation used by `_start`.
+/// Compiles the support objects a freestanding link needs.
 ///
-/// The implementation uses the target's direct process-exit system call, so it
-/// needs no libc and no runtime archive. `SEAL_CC`, then the declared linker
-/// driver, then `CC`, then `cc` compiles it. A cross build therefore uses the
-/// same target compiler driver as the link unless `SEAL_CC` overrides it.
-fn compile_exit_stub(
+/// A freestanding link is `-nostdlib`, so nothing provides the process exit
+/// used by `_start` nor the 128-bit integer builtins LLVM emits for `u128` and
+/// `i128` arithmetic. Both use the target's own compiler driver, so neither
+/// needs a libc, a runtime archive, or a link against the host: `SEAL_CC`, then
+/// the declared linker driver, then `CC`, then `cc` compiles them. A cross
+/// build therefore uses the same target compiler driver as the link unless
+/// `SEAL_CC` overrides it.
+fn compile_freestanding_support(
     work: &Path,
     target: &str,
     linker: Option<&std::ffi::OsStr>,
-) -> Result<PathBuf, CodegenError> {
+) -> Result<Vec<PathBuf>, CodegenError> {
     std::fs::create_dir_all(work).map_err(|error| {
         CodegenError::artifact(
             work,
             format!("cannot create the freestanding support directory: {error}"),
         )
     })?;
-    let source = work.join("exit.c");
-    std::fs::write(&source, FREESTANDING_EXIT).map_err(|error| {
-        CodegenError::artifact(
-            &source,
-            format!("cannot write the freestanding exit stub: {error}"),
-        )
-    })?;
-    let object = work.join("exit.o");
     let compiler = std::env::var_os("SEAL_CC")
         .or_else(|| linker.map(std::ffi::OsStr::to_owned))
         .or_else(|| std::env::var_os("CC"))
         .unwrap_or_else(|| OsString::from("cc"));
-    let result = Command::new(&compiler)
-        .arg("-ffreestanding")
-        .arg("-fno-builtin")
-        .arg("-fno-stack-protector")
-        .arg("-c")
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .env("SOURCE_DATE_EPOCH", "0")
-        .output();
-    match result {
-        Ok(result) if result.status.success() => Ok(object),
-        Ok(result) => Err(CodegenError::linker_input(format!(
-            "cannot compile the freestanding exit stub for `{target}` with `{}`: {}; declare a C compiler for the target in `SEAL_CC`",
-            compiler.to_string_lossy(),
-            String::from_utf8_lossy(&result.stderr).trim()
-        ))),
-        Err(error) => Err(CodegenError::linker_input(format!(
-            "cannot run the C compiler `{}` for the freestanding target `{target}`: {error}",
-            compiler.to_string_lossy()
-        ))),
+    let mut objects = Vec::with_capacity(2);
+    for (name, source) in [("exit", FREESTANDING_EXIT), ("int128", FREESTANDING_INT128)] {
+        let path = work.join(format!("{name}.c"));
+        std::fs::write(&path, source).map_err(|error| {
+            CodegenError::artifact(
+                &path,
+                format!("cannot write the freestanding {name} support source: {error}"),
+            )
+        })?;
+        let object = work.join(format!("{name}.o"));
+        let result = Command::new(&compiler)
+            .arg("-ffreestanding")
+            .arg("-fno-builtin")
+            .arg("-fno-stack-protector")
+            .arg("-O2")
+            .arg("-c")
+            .arg(&path)
+            .arg("-o")
+            .arg(&object)
+            .env("SOURCE_DATE_EPOCH", "0")
+            .output();
+        match result {
+            Ok(result) if result.status.success() => objects.push(object),
+            Ok(result) => {
+                return Err(CodegenError::linker_input(format!(
+                    "cannot compile the freestanding {name} support for `{target}` with `{}`: {}; declare a C compiler for the target in `SEAL_CC`",
+                    compiler.to_string_lossy(),
+                    String::from_utf8_lossy(&result.stderr).trim()
+                )));
+            }
+            Err(error) => {
+                return Err(CodegenError::linker_input(format!(
+                    "cannot run the C compiler `{}` for the freestanding target `{target}`: {error}",
+                    compiler.to_string_lossy()
+                )));
+            }
+        }
     }
+    Ok(objects)
 }
+
+/// The 128-bit integer builtins a freestanding link provides itself.
+const FREESTANDING_INT128: &str = include_str!("../runtime/freestanding/int128.c");
 
 const FREESTANDING_EXIT: &str = r#"
 void exit(int code);

@@ -359,6 +359,18 @@ fn entry_arguments<'ctx>(
     Ok(crate::caller::Location::entry_arguments(context, module, mapper)?.to_vec())
 }
 
+/// Returns the attribute that realigns the process entry's stack.
+///
+/// The value doubles the ABI's sixteen-byte alignment so the backend cannot
+/// treat the requirement as already met; see [`emit_freestanding_wrapper`].
+fn stack_realignment_attribute(context: &Context) -> Option<Attribute> {
+    let kind = Attribute::get_named_enum_kind_id("alignstack");
+    (kind != 0).then(|| context.create_enum_attribute(kind, u64::from(PROCESS_STACK_ALIGNMENT) * 2))
+}
+
+/// The stack alignment every supported process entry receives from the system.
+const PROCESS_STACK_ALIGNMENT: u32 = 16;
+
 /// Emits the freestanding `_start` wrapper.
 ///
 /// The wrapper calls the selected Seal entry and terminates through `exit`.
@@ -390,6 +402,16 @@ pub(crate) fn emit_freestanding_wrapper<'ctx>(
     };
     let wrapper_type = context.void_type().fn_type(&[], false);
     let wrapper = module.add_function(FREESTANDING_ENTRY, wrapper_type, Some(Linkage::External));
+    // The process entry is not called: the platform hands it a stack aligned
+    // to sixteen bytes, not the `call`-shaped stack the ABI describes, so every
+    // frame this wrapper builds is off by eight and a sixteen-byte stack slot
+    // faults on the first aligned load. Asking for double the ABI alignment is
+    // what makes the prologue realign the stack: at that point the backend can
+    // no longer assume the incoming alignment, and every callee then sees the
+    // stack the ABI promises.
+    if let Some(attribute) = stack_realignment_attribute(context) {
+        wrapper.add_attribute(AttributeLoc::Function, attribute);
+    }
     let entry_block = context.append_basic_block(wrapper, "entry");
     builder.position_at_end(entry_block);
     let arguments = entry_arguments(context, module, mapper, track_caller)?;

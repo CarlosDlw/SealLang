@@ -858,6 +858,59 @@ fn a_freestanding_entry_returning_result_converts_before_exit() {
 }
 
 #[test]
+fn a_freestanding_program_divides_128_bit_integers() {
+    // A freestanding link has no libgcc, so the compiler provides the 128-bit
+    // builtins itself. The program returns a distinct status per wrong answer:
+    // every value below is the exact quotient or remainder of 2^100 + 12345.
+    let fixture = fixture("kernel-int128");
+    assert_success(&output(
+        seal()
+            .arg("new")
+            .arg(&fixture.root)
+            .arg("--template")
+            .arg("kernel")
+            .arg("--vcs")
+            .arg("none")
+            .arg("--yes"),
+    ));
+    let source = fixture.root.join("src/main.sl");
+    write(
+        &source,
+        "func _start() -> i32 {\n\
+         let base: u128 = 1u128 << 100u128;\n\
+         let value: u128 = base + 12345u128;\n\
+         if value / 10u128 != 126765060022822940149670321772u128 {\n\
+           return 1;\n\
+         }\n\
+         if value % 10u128 != 1u128 {\n\
+           return 2;\n\
+         }\n\
+         if value / base != 1u128 {\n\
+           return 3;\n\
+         }\n\
+         if value % base != 12345u128 {\n\
+           return 4;\n\
+         }\n\
+         if value >> 100u128 != 1u128 {\n\
+           return 5;\n\
+         }\n\
+         let negative: i128 = -1267650600228229401496703217721i128;\n\
+         if negative / 10i128 != -126765060022822940149670321772i128 {\n\
+           return 6;\n\
+         }\n\
+         0\n\
+         }\n",
+    );
+    let run = output(seal().arg("run").arg("--project").arg(&fixture.root));
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "the 128-bit answers are exact: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn a_compiler_template_builds_the_multi_file_pipeline() {
     let fixture = fixture("compiler");
     assert_success(&output(
