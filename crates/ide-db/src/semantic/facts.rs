@@ -13,14 +13,15 @@
 //! declaration, or an import, the facts differ and the consumers re-run.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use seal_def::{DefId, DefKind, PackageId};
 use seal_hir::{ExportTarget, Hir, ImportTarget, ModulePath, Namespace};
 use seal_index::Idx;
-use seal_symbol::Symbol;
+use seal_symbol::{Interner, Symbol};
 use seal_vfs::FileId;
 
-use super::{Declaration, ItemKey, ModuleScope};
+use super::{Declaration, ItemKey, MacroFacts, ModuleScope};
 
 /// The module each file belongs to and the declarations of every module of
 /// one package.
@@ -33,6 +34,7 @@ pub struct HeaderFacts {
     imports: BTreeMap<FileId, FileImports>,
     reexports: BTreeMap<ModulePath, Vec<Export>>,
     macro_prelude: Option<ModuleRef>,
+    supermacros: BTreeMap<ItemKey, Arc<MacroFacts>>,
     complete: bool,
 }
 
@@ -148,6 +150,7 @@ impl HeaderFacts {
             imports: BTreeMap::new(),
             reexports: BTreeMap::new(),
             macro_prelude: None,
+            supermacros: BTreeMap::new(),
             complete,
         }
     }
@@ -191,6 +194,14 @@ impl HeaderFacts {
     /// describe an imported item without lowering the package's bodies.
     pub fn declaration(&self, key: ItemKey) -> Option<&Declaration> {
         self.items.get(&key)
+    }
+
+    /// Returns the authoring contract of a `@supermacro` declaration.
+    ///
+    /// The contract is part of the header phase, so an editor can offer a
+    /// supermacro with its bang without lowering the package's bodies.
+    pub fn macro_facts(&self, key: ItemKey) -> Option<&MacroFacts> {
+        self.supermacros.get(&key).map(|facts| facts.as_ref())
     }
 
     /// Returns every module that declares at least one name, in path order.
@@ -312,7 +323,13 @@ impl SpanFiles {
 /// `package`: only its modules, files, and scopes enter the value, so a path
 /// names exactly one module. An import may still name a dependency's item; its
 /// target is a key, which carries the file and is unique across the plan.
-pub(crate) fn build(hir: &Hir, files: &SpanFiles, package: usize, complete: bool) -> HeaderFacts {
+pub(crate) fn build(
+    hir: &Hir,
+    files: &SpanFiles,
+    symbols: &Interner,
+    package: usize,
+    complete: bool,
+) -> HeaderFacts {
     let owner = PackageId::from_usize(package);
     let keys = collect_keys(hir, files);
 
@@ -343,7 +360,11 @@ pub(crate) fn build(hir: &Hir, files: &SpanFiles, package: usize, complete: bool
         .collect();
     modules.sort_by(|left, right| left.path.cmp(&right.path));
 
-    let (scopes, items) = translate_scopes(hir, owner, &keys);
+    let TranslatedScopes {
+        scopes,
+        items,
+        supermacros,
+    } = translate_scopes(hir, owner, &keys, symbols);
     let imports = collect_imports(hir, owner, files, &keys);
     let reexports = collect_reexports(hir, owner, &keys);
     let macro_prelude = hir.macro_prelude().map(|module| {
@@ -361,6 +382,7 @@ pub(crate) fn build(hir: &Hir, files: &SpanFiles, package: usize, complete: bool
         imports,
         reexports,
         macro_prelude,
+        supermacros,
         complete,
     }
 }
@@ -404,16 +426,22 @@ pub(crate) fn collect_keys(hir: &Hir, files: &SpanFiles) -> HashMap<DefId, ItemK
 }
 
 /// Translates every module scope of `owner`, keyed by module path.
+/// The module scopes of one package, with the declarations they name.
+struct TranslatedScopes {
+    scopes: BTreeMap<ModulePath, ModuleScope>,
+    items: BTreeMap<ItemKey, Declaration>,
+    supermacros: BTreeMap<ItemKey, Arc<MacroFacts>>,
+}
+
 fn translate_scopes(
     hir: &Hir,
     owner: PackageId,
     keys: &HashMap<DefId, ItemKey>,
-) -> (
-    BTreeMap<ModulePath, ModuleScope>,
-    BTreeMap<ItemKey, Declaration>,
-) {
+    symbols: &Interner,
+) -> TranslatedScopes {
     let mut scopes = BTreeMap::new();
     let mut items = BTreeMap::new();
+    let mut supermacros = BTreeMap::new();
     for (module, scope) in hir.module_scopes() {
         if hir.module(module).package != owner {
             continue;
@@ -435,11 +463,18 @@ fn translate_scopes(
                 };
                 translated.insert(namespace, name, declaration);
                 items.insert(key, declaration);
+                if let Some(facts) = super::snapshot::macro_facts(hir, def, symbols) {
+                    supermacros.insert(key, Arc::new(facts));
+                }
             }
         }
         scopes.insert(hir.module(module).path.clone(), translated);
     }
-    (scopes, items)
+    TranslatedScopes {
+        scopes,
+        items,
+        supermacros,
+    }
 }
 
 /// Translates the imports of the owner's files.

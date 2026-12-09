@@ -8,8 +8,8 @@
 
 use seal_ast::MacroKind;
 use seal_ide_db::{
-    Db, DeclKey, DeclKind, Imported, ItemKey, ModulePath, ModuleRef, Namespace, RootDatabase,
-    Visibility,
+    Db, DeclKey, DeclKind, Imported, ItemKey, MacroFacts, ModulePath, ModuleRef, Namespace,
+    RootDatabase, Visibility,
 };
 use seal_vfs::{FileId, TextRange};
 
@@ -538,7 +538,6 @@ fn macro_names(
     };
     let description = module_display(db, module);
     if let Some(scope) = facts.scope(module) {
-        let semantics = db.package_semantics(current);
         for (namespace, name, declaration) in scope.declarations() {
             if namespace == Namespace::Macro {
                 if !macro_matches(declaration.macro_kind, position) {
@@ -558,11 +557,7 @@ fn macro_names(
             if namespace != Namespace::Value {
                 continue;
             }
-            let Some(macro_facts) = semantics.as_ref().and_then(|semantics| {
-                semantics
-                    .item(&DeclKey::from_item(declaration.key))
-                    .and_then(|facts| facts.macro_facts.as_ref())
-            }) else {
+            let Some(macro_facts) = facts.macro_facts(declaration.key) else {
                 continue;
             };
             if macro_facts.form != "bang" || !supermacro_matches(macro_facts, position) {
@@ -582,22 +577,42 @@ fn macro_names(
     }
     if let Some(imports) = scopes::file_imports(db, file) {
         for import in imports {
-            if let FileImportTarget::Item {
-                namespace: Namespace::Macro,
-                key,
-            } = import.target
-                && macro_matches(macro_kind_of_import(db, key), position)
-            {
-                push(macro_candidate(
-                    import.name,
-                    position,
-                    options,
-                    Bucket::Import,
-                    crate::completion::scope::origin_of_file(db, file, key.file),
-                    None,
-                    Some(key),
-                ));
+            let FileImportTarget::Item { namespace, key } = import.target else {
+                continue;
+            };
+            if namespace == Namespace::Macro {
+                if macro_matches(macro_kind_of_import(db, key), position) {
+                    push(macro_candidate(
+                        import.name,
+                        position,
+                        options,
+                        Bucket::Import,
+                        crate::completion::scope::origin_of_file(db, file, key.file),
+                        None,
+                        Some(key),
+                    ));
+                }
+                continue;
             }
+            if namespace != Namespace::Value {
+                continue;
+            }
+            let Some(macro_facts) = bang_macro_facts(db, key) else {
+                continue;
+            };
+            if !supermacro_matches(&macro_facts, position) {
+                continue;
+            }
+            push(supermacro_candidate(
+                import.name,
+                &macro_facts,
+                position,
+                options,
+                Bucket::Import,
+                crate::completion::scope::origin_of_file(db, file, key.file),
+                None,
+                Some(key),
+            ));
         }
     }
     let Some(prelude) = &project.packages[current].prelude else {
@@ -611,23 +626,56 @@ fn macro_names(
         if !export.visibility.is_public() {
             continue;
         }
-        if let Imported::Item {
-            namespace: Namespace::Macro,
-            key,
-        } = export.target
-            && macro_matches(macro_kind_of_item(db, key), position)
-        {
-            push(macro_candidate(
-                db.symbol_name(export.name).to_owned(),
-                position,
-                options,
-                Bucket::Prelude,
-                origin_of(db, current, prelude.package),
-                Some("macro".to_owned()),
-                Some(DeclKey::from_item(key)),
-            ));
+        let Imported::Item { namespace, key } = export.target else {
+            continue;
+        };
+        if namespace == Namespace::Macro {
+            if macro_matches(macro_kind_of_item(db, key), position) {
+                push(macro_candidate(
+                    db.symbol_name(export.name).to_owned(),
+                    position,
+                    options,
+                    Bucket::Prelude,
+                    origin_of(db, current, prelude.package),
+                    Some("macro".to_owned()),
+                    Some(DeclKey::from_item(key)),
+                ));
+            }
+            continue;
         }
+        if namespace != Namespace::Value {
+            continue;
+        }
+        let Some(macro_facts) = prelude_facts.macro_facts(key) else {
+            continue;
+        };
+        if macro_facts.form != "bang" || !supermacro_matches(macro_facts, position) {
+            continue;
+        }
+        push(supermacro_candidate(
+            db.symbol_name(export.name).to_owned(),
+            macro_facts,
+            position,
+            options,
+            Bucket::Prelude,
+            origin_of(db, current, prelude.package),
+            Some("macro".to_owned()),
+            Some(DeclKey::from_item(key)),
+        ));
     }
+}
+
+/// Returns the macro facts of a `!` supermacro declaration.
+///
+/// The declaration lives in the value namespace, so its package is resolved
+/// from the file that owns it. Only header facts are read: a completion must
+/// never lower a package's bodies.
+fn bang_macro_facts(db: &RootDatabase, key: DeclKey) -> Option<MacroFacts> {
+    let item = key.item_key()?;
+    let package = db.project()?.package_of_file(key.file)?;
+    let header = db.package_facts(package)?;
+    let facts = header.macro_facts(item)?;
+    (facts.form == "bang").then(|| facts.clone())
 }
 
 /// Returns whether a supermacro's declared mode is legal at `position`.

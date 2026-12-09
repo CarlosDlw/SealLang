@@ -2095,7 +2095,12 @@ fn in_stdlib_prelude_host(source: &str) -> (AnalysisHost, FileId, u32) {
     let prelude = open(
         &mut host,
         "/core/prelude.sl",
-        "module prelude;\npublic use string::String;\npublic use matches::matches;\n",
+        "module prelude;\npublic use string::String;\npublic use matches::matches;\npublic use io::println;\n",
+    );
+    let io = open(
+        &mut host,
+        "/core/io.sl",
+        "module io;\n@supermacro(budget(steps = 1000))\npublic func println(input: Invocation) -> Outcome<Expr> {\n  Outcome::Err(FormatError::Unsupported)\n}\n",
     );
     let string = open(
         &mut host,
@@ -2107,8 +2112,8 @@ fn in_stdlib_prelude_host(source: &str) -> (AnalysisHost, FileId, u32) {
         "/core/matches.sl",
         "module matches;\npublic macro matches -> expr {\n  ($value:expr, $pattern:pat) => match $value { $pattern => true, _ => false };\n}\n",
     );
-    let mut core = package("core", &[prelude, string, matches]);
-    for module in ["prelude", "string", "matches"] {
+    let mut core = package("core", &[prelude, string, matches, io]);
+    for module in ["prelude", "string", "matches", "io"] {
         core.exposed.push(vec![module.to_owned()]);
     }
     core.stdlib = true;
@@ -2131,6 +2136,31 @@ fn in_stdlib_prelude_host(source: &str) -> (AnalysisHost, FileId, u32) {
 fn a_prelude_type_offers_the_associated_functions_of_its_impls() {
     let result = in_stdlib_prelude("func main() {\n  String::<|>\n}\n");
     assert_eq!(find(&result, "new").kind, CompletionKind::Function);
+}
+
+#[test]
+fn a_prelude_supermacro_is_offered_with_its_bang() {
+    let result = in_stdlib_prelude("func main() {\n  printl<|>\n}\n");
+    let item = find(&result, "println");
+    assert_eq!(item.kind, CompletionKind::Macro);
+    assert_eq!(item.insert.text(), "println!($0)");
+    assert_eq!(
+        labels(&result)
+            .iter()
+            .filter(|label| **label == "println")
+            .count(),
+        1,
+        "the plain call form is not offered: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
+fn an_imported_supermacro_is_offered_with_its_bang() {
+    let result = in_stdlib_prelude("use io::println;\nfunc main() {\n  printl<|>\n}\n");
+    let item = find(&result, "println");
+    assert_eq!(item.kind, CompletionKind::Macro);
+    assert_eq!(item.insert.text(), "println!($0)");
 }
 
 #[test]

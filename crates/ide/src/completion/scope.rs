@@ -128,6 +128,11 @@ impl Sources {
             if !wanted.accepts(namespace, Some(declaration.kind)) {
                 continue;
             }
+            if namespace == Namespace::Value
+                && is_bang_macro(db, DeclKey::from_item(declaration.key))
+            {
+                continue;
+            }
             push(
                 Candidate::new(
                     db.symbol_name(name).to_owned(),
@@ -170,6 +175,9 @@ impl Sources {
                         continue;
                     };
                     if !wanted.accepts(*namespace, Some(definition)) {
+                        continue;
+                    }
+                    if *namespace == Namespace::Value && is_bang_macro(db, *key) {
                         continue;
                     }
                     let description =
@@ -394,6 +402,9 @@ fn prelude_scope(
                 if !wanted.accepts(*namespace, Some(declaration.kind)) {
                     continue;
                 }
+                if *namespace == Namespace::Value && is_bang_macro(db, DeclKey::from_item(*key)) {
+                    continue;
+                }
                 push(
                     Candidate::new(label, kind_of(declaration.kind), Bucket::Prelude, origin)
                         .with_key(DeclKey::from_item(*key))
@@ -442,6 +453,25 @@ fn prelude_scope(
 }
 
 /// Returns the item kind a declaration key names.
+/// Returns whether the declaration is a `!` supermacro.
+///
+/// Such a name belongs to the value namespace but is invoked with a bang, so
+/// the macro collector offers it and this scope skips the plain call form.
+fn is_bang_macro(db: &RootDatabase, key: DeclKey) -> bool {
+    let Some(item) = key.item_key() else {
+        return false;
+    };
+    let Some(project) = db.project() else {
+        return false;
+    };
+    let Some(package) = project.package_of_file(key.file) else {
+        return false;
+    };
+    db.package_facts(package)
+        .and_then(|facts| facts.macro_facts(item).map(|facts| facts.form == "bang"))
+        .unwrap_or(false)
+}
+
 fn item_definition(kind: DeclKind) -> Option<DefKind> {
     match kind {
         DeclKind::Item(kind) => Some(kind),

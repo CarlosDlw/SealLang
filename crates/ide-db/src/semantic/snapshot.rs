@@ -1199,7 +1199,7 @@ fn build_item(
 /// reports the same form, mode, grants, and budget a call runs with. A
 /// declaration whose contract was rejected still has a form and optional API,
 /// which is what lets the editor explain the rejection at the name.
-fn macro_facts(hir: &Hir, def: DefId, interner: &Interner) -> Option<MacroFacts> {
+pub(super) fn macro_facts(hir: &Hir, def: DefId, interner: &Interner) -> Option<MacroFacts> {
     let spec = hir.supermacro_spec(def)?;
     let mut grants: Vec<String> = seal_attributes::Capability::ALL
         .iter()

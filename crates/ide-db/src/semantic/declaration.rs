@@ -120,6 +120,21 @@ impl DeclKey {
         }
     }
 
+    /// Returns the module-level key this declaration names.
+    ///
+    /// `None` for a nested declaration, which no supermacro can be.
+    pub const fn item_key(self) -> Option<ItemKey> {
+        match self.kind {
+            DeclKind::Item(kind) => Some(ItemKey {
+                file: self.file,
+                kind,
+                name: self.name,
+                ordinal: self.ordinal,
+            }),
+            DeclKind::Member(_) => None,
+        }
+    }
+
     /// Returns the key of a nested declaration.
     pub const fn member(file: FileId, kind: MemberKind, name: Symbol, ordinal: u32) -> Self {
         Self {

@@ -233,7 +233,13 @@ fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
         .iter()
         .enumerate()
         .map(|(index, _)| PackageFacts {
-            facts: Arc::new(facts::build(headers.hir(), &files, index, true)),
+            facts: Arc::new(facts::build(
+                headers.hir(),
+                &files,
+                db.symbols().as_ref(),
+                index,
+                true,
+            )),
             diagnostics: Arc::new(diagnostics[index].clone()),
         })
         .collect();

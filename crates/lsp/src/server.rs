@@ -100,6 +100,12 @@ struct CompletionAttempt {
 
 /// The budget of one completion request.
 const COMPLETION_DEADLINE: Duration = Duration::from_millis(150);
+/// The budget of the one retry a deadline-hit completion gets.
+///
+/// The first attempt stops early when the analysis it needs was never built,
+/// and a cancelled query leaves nothing behind: only a longer second attempt
+/// can warm it. One retry keeps a slow package from costing every keystroke.
+const COMPLETION_COLD_DEADLINE: Duration = Duration::from_millis(1500);
 /// The budget of one completion resolve request.
 const COMPLETION_RESOLVE_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one inlay-hint request.
@@ -1602,6 +1608,23 @@ impl Server {
                     Ok(result) if revision == self.host.revision() => {
                         self.last_completion_deadline = self.last_completion_deadline
                             && result.as_ref().is_some_and(|result| result.is_incomplete);
+                        if self.last_completion_deadline && attempts == 0 {
+                            let token =
+                                CancellationToken::new().with_deadline(COMPLETION_COLD_DEADLINE);
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
+                            return self.spawn_completion(
+                                id,
+                                CompletionAttempt {
+                                    file,
+                                    offset,
+                                    options: self.completion_options(),
+                                    token,
+                                    attempts: attempts + 1,
+                                    started,
+                                },
+                            );
+                        }
                         match result {
                             Some(result) => {
                                 let result = Arc::new(result);
