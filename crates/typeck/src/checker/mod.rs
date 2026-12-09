@@ -459,9 +459,12 @@ impl<'a> Checker<'a> {
                 }
                 None => self.unit(),
             };
+            // A parameter's own declaration is where the reader looks, so the
+            // diagnostic points at it rather than at the whole function.
             let mut params = Vec::with_capacity(declaration.params.len());
-            for ty in &declaration.params {
+            for (index, ty) in declaration.params.iter().enumerate() {
                 let ty = self.normalize(*ty);
+                let span = declaration.param_spans.get(index).copied().unwrap_or(span);
                 params.push(self.storage_ty(ty, span, "parameter"));
             }
             self.results.insert_signature(

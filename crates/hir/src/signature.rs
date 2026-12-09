@@ -10,6 +10,7 @@
 //! generic scope, and every consumer reads the same types: the declaration pass
 //! that runs before the bodies, the body check, and the macro definition check.
 
+use seal_span::Span;
 use seal_ty::TyId;
 
 /// The signature a function declaration promises.
@@ -21,6 +22,12 @@ use seal_ty::TyId;
 pub struct FunctionSignature {
     /// Parameter types, in source order.
     pub params: Vec<TyId>,
+    /// The source span of each parameter, in the same order.
+    ///
+    /// A declaration is checked before its body is lowered, so the parameter
+    /// definitions do not exist yet; the span is what lets a diagnostic about a
+    /// declared type point at the parameter that wrote it.
+    pub param_spans: Vec<Span>,
     /// The return type; `None` means `()`.
     pub ret: Option<TyId>,
     /// Whether the declaration is `unsafe func`.
