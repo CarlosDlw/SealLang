@@ -600,15 +600,15 @@ impl Structure {
       return self.element(value);
     }
     let formatter = (*self).formatter;
-    if (*self).count > 0 {
-      let _ = formatter.write_literal(",");
-    }
+    // The alternate layout separates the fields with the comma each one writes
+    // after itself, so the leading comma belongs to the inline layout only.
     if (*self).pretty {
       let _ = formatter.write_literal("\n");
       write_indent(formatter, (*self).depth);
-    } else if (*self).count == 0 {
-      let _ = formatter.write_literal(" ");
     } else {
+      if (*self).count > 0 {
+        let _ = formatter.write_literal(",");
+      }
       let _ = formatter.write_literal(" ");
     }
     let _ = formatter.write_literal(name);

@@ -11,6 +11,7 @@ public use vec::Vec;
 public use string::String;
 public use vec::vec;
 public use fmt::format;
+public use fmt::Developer;
 public use io::print;
 public use io::println;
 public use io::eprint;

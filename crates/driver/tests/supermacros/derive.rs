@@ -989,3 +989,83 @@ func main() -> i32 {
     assert_eq!(runs("derive-nested-call", &case(definitions, body)), 0);
 }
 
+#[test]
+fn the_standard_library_derive_refuses_a_union() {
+    let source = "\
+use std::fmt::Developer;
+
+@derive(Developer)
+union Bits {
+  whole: u32,
+  half: u16,
+}
+
+func main() -> i32 {
+  0
+}
+";
+    let stderr = refused("derive-union", source);
+    assert!(
+        stderr.contains("a union writes its own Format<Developer>"),
+        "the refusal names the reason: {stderr}"
+    );
+    assert!(
+        stderr.contains("reading an inactive field is undefined"),
+        "the refusal explains the undefined read: {stderr}"
+    );
+}
+
+#[test]
+fn the_standard_library_derive_leaves_a_manual_implementation_to_the_compiler() {
+    let source = "\
+use std::fmt::Developer;
+use std::fmt::Error;
+use std::fmt::Format;
+use std::fmt::Formatter;
+use std::result::Result;
+
+@derive(Developer)
+struct Point {
+  x: i32,
+}
+
+impl Format<Developer> for Point {
+  func fmt(self: *Point, f: *mut Formatter) -> Result<(), Error> {
+    f.write_literal(\"x\")
+  }
+}
+
+func main() -> i32 {
+  0
+}
+";
+    let stderr = refused("derive-duplicate", source);
+    assert!(
+        stderr.contains("error[E2021]"),
+        "the duplicate implementation is the report: {stderr}"
+    );
+    assert!(
+        stderr.contains("is already implemented for `Point`"),
+        "the diagnostic names the type: {stderr}"
+    );
+}
+
+#[test]
+fn the_prelude_names_the_derive_and_its_trait() {
+    let source = "\
+@derive(Developer)
+struct Point {
+  x: i32,
+  y: i32,
+}
+
+func main() -> i32 {
+  let point = Point { x: 1, y: 2 };
+  if format!(\"{:?}\", point).as_str() == \"Point { x: 1, y: 2 }\" {
+    return 0;
+  }
+  1
+}
+";
+    assert_eq!(runs("derive-prelude", source), 0);
+}

@@ -1,0 +1,112 @@
+// Coverage for `@derive(Developer)`: the shapes it accepts, the link between a
+// derived implementation and a manual one, and the alternate layout it leaves
+// to the structure. A refused shape is a compile error, so it lives in the
+// driver's derive suite where a failed build can be pinned.
+
+use std::fmt::Developer;
+use std::fmt::Error;
+use std::fmt::Format;
+use std::fmt::Formatter;
+use std::result::Result;
+
+@derive(Developer)
+struct Point {
+  x: i32,
+  y: i32,
+}
+
+@derive(Developer)
+struct Marker {}
+
+@derive(Developer)
+struct Pair<T> {
+  left: T,
+  right: T,
+}
+
+@derive(Developer)
+enum Shape<T> {
+  Empty,
+  Label {
+    value: T,
+    size: i32,
+  },
+  Rgb(T, T),
+}
+
+/// A struct whose rendered field is itself derived.
+@derive(Developer)
+struct Line {
+  start: Point,
+  end: Point,
+}
+
+/// The same declaration as `Point`, implemented by hand.
+struct ManualPoint {
+  x: i32,
+  y: i32,
+}
+
+impl Format<Developer> for ManualPoint {
+  func fmt(self: *ManualPoint, f: *mut Formatter) -> Result<(), Error> {
+    let mut s = f.structure("ManualPoint");
+    s.field("x", &(*self).x)?;
+    s.field("y", &(*self).y)?;
+    s.finish()
+  }
+}
+
+test func a_derived_struct_renders_its_fields_in_declaration_order() {
+  let point = Point { x: 1, y: 2 };
+  assert_eq(format!("{:?}", point).as_str(), "Point { x: 1, y: 2 }");
+}
+
+test func a_derived_unit_struct_renders_its_name() {
+  let marker = Marker {};
+  assert_eq(format!("{:?}", marker).as_str(), "Marker {}");
+}
+
+test func a_derived_generic_struct_renders_its_arguments() {
+  let pair: Pair<i32> = Pair { left: 3, right: 4 };
+  assert_eq(
+    format!("{:?}", pair).as_str(),
+    "Pair { left: 3, right: 4 }",
+  );
+}
+
+test func a_derived_enum_renders_the_active_variant() {
+  let empty: Shape<i32> = Shape::Empty;
+  let rgb: Shape<i32> = Shape::Rgb(7, 8);
+  let label = Shape::Label { value: 5, size: 6 };
+  assert_eq(format!("{:?}", empty).as_str(), "Empty");
+  assert_eq(format!("{:?}", rgb).as_str(), "Rgb(7, 8)");
+  assert_eq(
+    format!("{:?}", label).as_str(),
+    "Label { value: 5, size: 6 }",
+  );
+}
+
+test func a_derived_field_renders_through_its_own_implementation() {
+  let line = Line {
+    start: Point { x: 1, y: 2 },
+    end: Point { x: 3, y: 4 },
+  };
+  assert_eq(
+    format!("{:?}", line).as_str(),
+    "Line { start: Point { x: 1, y: 2 }, end: Point { x: 3, y: 4 } }",
+  );
+}
+
+test func a_manual_implementation_renders_the_same_text() {
+  let derived = Point { x: 1, y: 2 };
+  let manual = ManualPoint { x: 1, y: 2 };
+  assert_eq(format!("{:?}", manual).as_str(), "ManualPoint { x: 1, y: 2 }");
+  assert_eq(
+    format!("{:#?}", derived).as_str(),
+    "Point {\n    x: 1,\n    y: 2,\n}",
+  );
+  assert_eq(
+    format!("{:#?}", manual).as_str(),
+    "ManualPoint {\n    x: 1,\n    y: 2,\n}",
+  );
+}

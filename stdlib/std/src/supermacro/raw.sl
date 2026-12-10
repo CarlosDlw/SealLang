@@ -692,11 +692,11 @@ public func view_visibility(node: usize) -> usize;
 @host("view.attributes")
 public func view_attributes(node: usize) -> usize;
 
-/// Returns the node's generic parameter list, or an empty list.
+/// Returns the node's generic parameters, in declaration order.
 @host("view.generics")
 public func view_generics(node: usize) -> usize;
 
-/// Returns a struct's or union's fields, in declaration order.
+/// Returns a struct's, union's, or variant's fields, in declaration order.
 @host("view.fields")
 public func view_fields(node: usize) -> usize;
 

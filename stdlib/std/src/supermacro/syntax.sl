@@ -277,13 +277,19 @@ impl Node {
     NodeList::from_handle(view_attributes((*self).handle))
   }
 
-  /// Returns the node's generic parameter list, or an empty list.
+  /// Returns the node's generic parameters, in declaration order.
+  ///
+  /// Each entry is a parameter, so `name` reads its identifier. A declaration
+  /// that wrote no parameter list yields an empty list.
   @macro_helper
   public func generics(self: *Node) -> NodeList {
     NodeList::from_handle(view_generics((*self).handle))
   }
 
-  /// Returns a struct's or union's fields, in declaration order.
+  /// Returns a struct's, union's, or variant's fields, in declaration order.
+  ///
+  /// A named field and a positional one are both members, so a variant's
+  /// payload reads the same way whichever shape it declares.
   @macro_helper
   public func fields(self: *Node) -> NodeList {
     NodeList::from_handle(view_fields((*self).handle))

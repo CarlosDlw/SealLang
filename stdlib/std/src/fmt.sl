@@ -6,6 +6,9 @@ use core::io::WriteError;
 use core::option::Option;
 use core::result::Result;
 use core::str::from_utf8;
+use supermacro::DeriveInput;
+use supermacro::Items;
+use supermacro::Outcome;
 use string::String;
 use vec::Vec;
 
@@ -114,6 +117,32 @@ public func write_message_newline<W: Write>(
     Result::Ok(_) => Result::Ok(()),
     Result::Err(_) => Result::Err(Error::WriteFailed),
   }
+}
+
+/// Derives the developer presentation of a struct or an enum.
+///
+/// The emitted implementation renders the declaration the way a person would
+/// write it by hand: fields in declaration order under the type's own name, and
+/// the active variant under the variant's name. `Structure` and its tuple
+/// counterpart own the layout, so a derived implementation and a manual one
+/// produce identical text, alternate layout included.
+///
+/// ```seal
+/// use std::fmt::Developer;
+///
+/// @derive(Developer)
+/// struct Point {
+///   x: i32,
+///   y: i32,
+/// }
+/// ```
+///
+/// A union is refused: reading a field that was never written is undefined, so a
+/// union writes its own implementation. `Human` is never derived, because human
+/// text is a domain decision.
+@supermacro(form = derive, budget(steps = 20_000_000))
+public func Developer(input: DeriveInput) -> Outcome<Items> {
+  fmt::developer::derive(input)
 }
 
 @supermacro(
