@@ -229,42 +229,52 @@ impl Printer<'_> {
     }
 
     fn text_of(&self, token: Token) -> String {
-        match token.kind {
-            TokenKind::Ident(symbol) => self.interner.resolve(symbol).to_owned(),
-            TokenKind::Int {
-                value,
-                base,
-                suffix,
-            } => {
-                let digits = match base {
-                    NumericBase::Binary => format!("0b{value:b}"),
-                    NumericBase::Octal => format!("0o{value:o}"),
-                    NumericBase::Decimal => format!("{value}"),
-                    NumericBase::Hexadecimal => format!("0x{value:x}"),
-                };
-                match suffix {
-                    Some(suffix) => format!("{digits}{}", suffix.as_str()),
-                    None => digits,
-                }
-            }
-            TokenKind::Float { value, suffix } => {
-                let digits = format!("{value:?}");
-                match suffix {
-                    Some(suffix) => format!("{digits}{}", suffix.as_str()),
-                    None => digits,
-                }
-            }
-            TokenKind::Str(symbol) => format!("\"{}\"", escape(self.interner.resolve(symbol))),
-            TokenKind::CStr(symbol) => {
-                format!("c\"{}\"", escape(self.interner.resolve(symbol)))
-            }
-            TokenKind::Char(character) => format!("'{}'", escape_char(character)),
-            TokenKind::Byte(byte) => format!("b'{}'", escape_byte(byte)),
-            TokenKind::Backtick(symbol) => format!("`{}`", self.interner.resolve(symbol)),
-            other => self.spelling_of(other).to_owned(),
-        }
+        token_text(token, self.interner)
     }
+}
 
+/// Renders one token as the source text the lexer reads back as that token.
+///
+/// The text carries no layout: a fixed spelling is itself, a literal keeps the
+/// quotes and escapes the lexer needs, and a name is its interned text. A token
+/// the compiler generated has no source to quote, so this is what it spells
+/// wherever the spelling matters — a format literal a macro builds, for one.
+pub fn token_text(token: Token, interner: &Interner) -> String {
+    match token.kind {
+        TokenKind::Ident(symbol) => interner.resolve(symbol).to_owned(),
+        TokenKind::Int {
+            value,
+            base,
+            suffix,
+        } => {
+            let digits = match base {
+                NumericBase::Binary => format!("0b{value:b}"),
+                NumericBase::Octal => format!("0o{value:o}"),
+                NumericBase::Decimal => format!("{value}"),
+                NumericBase::Hexadecimal => format!("0x{value:x}"),
+            };
+            match suffix {
+                Some(suffix) => format!("{digits}{}", suffix.as_str()),
+                None => digits,
+            }
+        }
+        TokenKind::Float { value, suffix } => {
+            let digits = format!("{value:?}");
+            match suffix {
+                Some(suffix) => format!("{digits}{}", suffix.as_str()),
+                None => digits,
+            }
+        }
+        TokenKind::Str(symbol) => format!("\"{}\"", escape(interner.resolve(symbol))),
+        TokenKind::CStr(symbol) => format!("c\"{}\"", escape(interner.resolve(symbol))),
+        TokenKind::Char(character) => format!("'{}'", escape_char(character)),
+        TokenKind::Byte(byte) => format!("b'{}'", escape_byte(byte)),
+        TokenKind::Backtick(symbol) => format!("`{}`", interner.resolve(symbol)),
+        other => spelling(other).unwrap_or("?").to_owned(),
+    }
+}
+
+impl Printer<'_> {
     /// Writes one token, separating it from its neighbour.
     fn emit(&mut self, text: String) {
         if self.at_line_start {

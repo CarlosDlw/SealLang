@@ -13,6 +13,7 @@
 
 module supermacro::invocation;
 
+use supermacro::raw::invocation_span;
 use supermacro::stream::TokenStream;
 
 /// The tokens of one call, in the order the caller wrote them.
@@ -31,5 +32,16 @@ impl Invocation {
   /// and the commas between them.
   public func tokens(self: *Invocation) -> TokenStream {
     (*self).stream
+  }
+
+  /// Returns the span of the whole call, name through closing delimiter.
+  ///
+  /// A macro that reports at the caller's line stamps the tokens it reports
+  /// with this span: quoted tokens otherwise carry the template line that wrote
+  /// them, which is the right place for a diagnostic about the template and the
+  /// wrong place for a location the run prints.
+  @macro_helper
+  public func span(self: *Invocation) -> usize {
+    invocation_span()
   }
 }

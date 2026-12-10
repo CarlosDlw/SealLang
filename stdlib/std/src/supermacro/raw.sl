@@ -47,6 +47,14 @@ public func token_quote(text: *str) -> usize;
 @host("token.quote_int")
 public func token_quote_int(value: i128) -> usize;
 
+/// Returns a stream holding `text` as one string literal.
+///
+/// The token's content is the text itself, so a quote, a backslash, or a newline
+/// inside it is written the way the lexer writes one: the macro never spells an
+/// escape of its own. The literal is the exact value the caller passed.
+@host("token.quote_str")
+public func token_quote_str(text: *str) -> usize;
+
 /// Returns a stream holding `value` as a `u128` literal.
 @host("token.quote_uint")
 public func token_quote_uint(value: u128) -> usize;
@@ -142,6 +150,20 @@ public func token_text(token: usize) -> *str;
 /// Returns the source span a token covers.
 @host("token.span")
 public func token_span(token: usize) -> usize;
+
+/// Returns the span of the whole invocation.
+///
+/// It covers the call from its name through the closing delimiter, so a macro
+/// that reports at the caller's line stamps its tokens with it instead of the
+/// template line that wrote them.
+@host("invocation.span")
+public func invocation_span() -> usize;
+
+/// Returns `stream` with every token reporting at `span`.
+///
+/// A group is one token, so its content is respanned with it.
+@host("token.respan")
+public func token_respan(stream: usize, span: usize) -> usize;
 
 /// Returns the tokens of a stream between `start` and `end`, end exclusive.
 ///
@@ -812,6 +834,18 @@ public func items_push(list: usize, item: usize) -> bool;
 /// Concatenates the list's declarations into one stream.
 @host("items.build")
 public func items_build(list: usize) -> usize;
+
+/// Returns whether debug assertions are active in this build.
+@host("build.debug_assertions")
+public func build_debug_assertions() -> bool;
+
+/// Returns whether this instance is a test build.
+@host("build.test")
+public func build_test() -> bool;
+
+/// Returns whether this instance is a benchmark build.
+@host("build.bench")
+public func build_bench() -> bool;
 
 /// Returns one configuration value declared by the invoking package.
 ///

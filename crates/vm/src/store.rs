@@ -70,6 +70,14 @@ pub(crate) enum Cell {
         pointer: HeapPointer,
         /// The type stored at the region's start.
         ty: seal_ty::TyId,
+        /// The byte offsets the program moved out of the region.
+        ///
+        /// Bytes have no uninitialized marker of their own, so a move records
+        /// one here: the value the move copied out belongs to its new owner, and
+        /// a drop descending on the same bytes must leave them alone. A write to
+        /// an offset revives it, which is what makes a move followed by an
+        /// assignment drop the value exactly once.
+        moved: Vec<u64>,
     },
     /// A code address: a function pointer value names an instance.
     Code(Instance),
@@ -121,7 +129,11 @@ impl Store {
 
     /// Adds a heap region and returns the cell that names it.
     pub(crate) fn push_heap(&mut self, pointer: HeapPointer, ty: seal_ty::TyId) -> AllocId {
-        let id = self.cells.push(Cell::Heap { pointer, ty });
+        let id = self.cells.push(Cell::Heap {
+            pointer,
+            ty,
+            moved: Vec::new(),
+        });
         self.regions.insert(pointer.region().index(), id);
         id
     }
@@ -137,7 +149,11 @@ impl Store {
             return Err(FaultKind::InvalidPlace);
         };
         let ty = slot.ty;
-        *cell = Cell::Heap { pointer, ty };
+        *cell = Cell::Heap {
+            pointer,
+            ty,
+            moved: Vec::new(),
+        };
         self.regions.insert(pointer.region().index(), id);
         Ok(())
     }
@@ -291,6 +307,30 @@ impl Store {
     pub(crate) fn mark_moved(&mut self, id: AllocId, path: &[Step]) {
         if let Some(Cell::Slot(slot)) = self.cells.get_mut(id) {
             slot.moved.push(path.to_vec());
+        }
+    }
+
+    /// Records that a move took the value at `offset` out of a region.
+    pub(crate) fn mark_moved_offset(&mut self, id: AllocId, offset: u64) {
+        if let Some(Cell::Heap { moved, .. }) = self.cells.get_mut(id) {
+            if !moved.contains(&offset) {
+                moved.push(offset);
+            }
+        }
+    }
+
+    /// Returns whether a move took the value at `offset` out of a region.
+    pub(crate) fn is_moved_offset(&self, id: AllocId, offset: u64) -> bool {
+        match self.cells.get(id) {
+            Some(Cell::Heap { moved, .. }) => moved.contains(&offset),
+            _ => false,
+        }
+    }
+
+    /// Revives one offset of a region a write re-initialized.
+    pub(crate) fn clear_moved_offset(&mut self, id: AllocId, offset: u64) {
+        if let Some(Cell::Heap { moved, .. }) = self.cells.get_mut(id) {
+            moved.retain(|moved| *moved != offset);
         }
     }
 

@@ -25,6 +25,7 @@
 module supermacro::prelude;
 
 public use supermacro::budget as budget;
+public use supermacro::build as build;
 public use supermacro::comment as comment;
 public use supermacro::config as config;
 public use supermacro::config::Config;
@@ -201,11 +202,14 @@ public use supermacro::raw::token_quote;
 public use supermacro::raw::token_lex;
 public use supermacro::quote::quote_empty;
 public use supermacro::quote::quote_text;
+public use supermacro::quote::quote_at;
+public use supermacro::quote::quote_group;
 public use supermacro::quote::quote_join;
 public use supermacro::quote::quote_join_in_group;
 public use supermacro::quote::quote_repeat;
 public use supermacro::quote::quote_repeat_one_or_more;
 public use supermacro::quote::quote_repeat_optional;
+public use supermacro::quote::quote_string;
 public use supermacro::streams::StreamList;
 public use supermacro::raw::token_len;
 public use supermacro::raw::token_is_empty;

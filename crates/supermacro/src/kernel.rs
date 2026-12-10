@@ -319,6 +319,12 @@ pub struct Kernel<'a> {
     /// template writes resolves at the macro and stays invisible to the caller;
     /// a token the caller spliced keeps the context it arrived with.
     quote_context: Option<SyntaxContextId>,
+    /// The span of the whole invocation, name through closing delimiter.
+    ///
+    /// A macro that reports at the caller's line stamps the tokens it reports
+    /// with this span; the host call span a template writes is not the same
+    /// thing, so the two cannot be confused.
+    call_span: Option<Span>,
     source_map: Arc<SourceMap>,
     interner: &'a Interner,
     /// The front end behind the type questions.
@@ -381,6 +387,7 @@ impl<'a> Kernel<'a> {
             remaining: BudgetRemaining::default(),
             reads: None,
             quote_context: None,
+            call_span: None,
             source_map,
             interner,
             provider: None,
@@ -430,6 +437,12 @@ impl<'a> Kernel<'a> {
     /// caller's names.
     pub fn with_quote_context(mut self, ctx: SyntaxContextId) -> Self {
         self.quote_context = Some(ctx);
+        self
+    }
+
+    /// Sets the span of the whole invocation.
+    pub fn with_call_span(mut self, span: Span) -> Self {
+        self.call_span = Some(span);
         self
     }
 
@@ -523,10 +536,102 @@ impl<'a> Kernel<'a> {
 
     /// Adds a stream the invocation generated at `site`.
     fn push_generated_stream(&mut self, tokens: Vec<HostToken>, site: Span) -> HostValue {
-        self.push_stream_with(tokens, |token| Origin::Expanded {
-            site,
-            span: token.token.span,
-        })
+        HostValue::Usize(self.push_generated_handle(tokens, site).to_word())
+    }
+
+    /// Adds a stream the invocation generated at `site` and returns its handle.
+    ///
+    /// The handle is what a group needs: a group token names its content by
+    /// handle, and a macro that rebuilds one — respanning, for instance — passes
+    /// the handle rather than the value the surfaces use.
+    fn push_generated_handle(&mut self, tokens: Vec<HostToken>, site: Span) -> Handle {
+        let boundary = match tokens.first() {
+            Some(token) => self.empty_at(token.token.span),
+            None => Span::default(),
+        };
+        let handles: Vec<Handle> = tokens
+            .into_iter()
+            .map(|token| {
+                self.stats.tokens += 1;
+                let origin = Origin::Expanded {
+                    site,
+                    span: token.token.span,
+                };
+                let handle = self.tokens.insert(token);
+                self.origins.insert(handle, origin);
+                handle
+            })
+            .collect();
+        self.stats.streams += 1;
+        self.streams.insert(StreamState { handles, boundary })
+    }
+
+    /// Returns the tokens of `handles` with every span replaced by `span`.
+    ///
+    /// A macro that reports at the caller's line respans the tokens it reports
+    /// with: the span of a generated token is otherwise the template line that
+    /// wrote it, which is the right place for a diagnostic about the template
+    /// and the wrong place for a location the run prints.
+    ///
+    /// Everything that decides what a token means is kept: the context it
+    /// resolves with and the origin that says whether the caller or the template
+    /// wrote it. A group is one token, so its content is respanned with it.
+    fn respan_tokens(
+        &mut self,
+        op: &'static str,
+        handles: &[Handle],
+        span: Span,
+    ) -> Result<Vec<(HostToken, Origin)>, HostError> {
+        let mut tokens = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let token = self.token_at(op, *handle)?.clone();
+            let origin = self
+                .origins
+                .get(handle)
+                .cloned()
+                .unwrap_or(Origin::Expanded { site: span, span });
+            let group = match token.group {
+                Some(group) => {
+                    let value = HostValue::Usize(group.inner.to_word());
+                    let inner = self.stream(op, &value)?.handles.clone();
+                    let inner = self.respan_tokens(op, &inner, span)?;
+                    let inner = self.push_respan_handle(inner);
+                    Some(Group { inner, ..group })
+                }
+                None => None,
+            };
+            tokens.push((
+                HostToken {
+                    token: Token {
+                        span,
+                        ..token.token
+                    },
+                    group,
+                    trivia: token.trivia,
+                },
+                origin,
+            ));
+        }
+        Ok(tokens)
+    }
+
+    /// Inserts respanned tokens, each with the origin it already had.
+    fn push_respan_handle(&mut self, tokens: Vec<(HostToken, Origin)>) -> Handle {
+        let boundary = match tokens.first() {
+            Some((token, _)) => self.empty_at(token.token.span),
+            None => Span::default(),
+        };
+        let handles: Vec<Handle> = tokens
+            .into_iter()
+            .map(|(token, origin)| {
+                self.stats.tokens += 1;
+                let handle = self.tokens.insert(token);
+                self.origins.insert(handle, origin);
+                handle
+            })
+            .collect();
+        self.stats.streams += 1;
+        self.streams.insert(StreamState { handles, boundary })
     }
 
     /// Inserts the tokens and records the origin each one gets.
@@ -2746,6 +2851,18 @@ impl<'a> Kernel<'a> {
                 self.record_read("target");
                 Ok(HostValue::Usize(u64::from(self.target.endian)))
             }
+            "build.debug_assertions" => {
+                self.record_read("build");
+                Ok(HostValue::Bool(self.target.build.debug_assertions))
+            }
+            "build.test" => {
+                self.record_read("build");
+                Ok(HostValue::Bool(self.target.build.test))
+            }
+            "build.bench" => {
+                self.record_read("build");
+                Ok(HostValue::Bool(self.target.build.bench))
+            }
             "budget.remaining_steps" => {
                 self.record_read("budget");
                 Ok(HostValue::UInt(u128::from(self.remaining.steps)))
@@ -3044,6 +3161,21 @@ impl<'a> Kernel<'a> {
                     call_span,
                 )
             }
+            "token.quote_str" => {
+                let text = args[0].as_text().ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a value that is not text",
+                })?;
+                // The token holds the unescaped contents, so a quote or a
+                // backslash inside the text is rendered by the printer that
+                // writes source back, exactly as the lexer would read it.
+                let contents = self.interner.intern(text);
+                self.quote_tokens(
+                    spec.name,
+                    vec![Token::new(TokenKind::Str(contents), call_span, false)],
+                    call_span,
+                )
+            }
             "token.quote_int" => {
                 let value = args[0].as_int().ok_or(HostError::Invalid {
                     op: spec.name,
@@ -3164,12 +3296,30 @@ impl<'a> Kernel<'a> {
             }
             "token.text" => {
                 let handle = self.token(spec.name, &args[0])?;
-                let span = self.token_at(spec.name, handle)?.token.span;
-                Ok(HostValue::Text(self.source_text(span)))
+                let text = self.token_text(spec.name, handle)?;
+                Ok(HostValue::Text(text))
             }
             "token.span" => {
                 let handle = self.token(spec.name, &args[0])?;
                 let span = self.token_at(spec.name, handle)?.token.span;
+                Ok(self.push_span(span))
+            }
+            "token.respan" => {
+                let span = self.span_of(args[1].clone()).ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a value that is not a span",
+                })?;
+                let handles = self.stream(spec.name, &args[0])?.handles.clone();
+                let tokens = self.respan_tokens(spec.name, &handles, span)?;
+                Ok(HostValue::Usize(self.push_respan_handle(tokens).to_word()))
+            }
+            "invocation.span" => {
+                let Some(span) = self.call_span else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an invocation without a call site",
+                    });
+                };
                 Ok(self.push_span(span))
             }
             "token.slice" => {
@@ -3856,6 +4006,29 @@ impl<'a> Kernel<'a> {
     }
 
     /// Returns the source text a span covers.
+    /// Returns the text a token covers.
+    ///
+    /// A group covers its content and a comment covers its own text, so both read
+    /// the source at their span. A token the macro generated has no source of its
+    /// own: its span says where it reports — the template line that built it, or
+    /// the call it was respanned to — and the source there spells something else.
+    /// The answer is then the token's own spelling, which is what the lexer reads
+    /// back, so a format literal a macro builds still parses as a literal.
+    fn token_text(&mut self, op: &'static str, handle: Handle) -> Result<String, HostError> {
+        let token = self.token_at(op, handle)?.clone();
+        let source = self.source_text(token.token.span);
+        if token.group.is_some() || token.is_trivia() {
+            return Ok(source);
+        }
+        let spelled = self.lex_text(&source, op).is_ok_and(
+            |tokens| matches!(tokens.as_slice(), [only] if only.kind == token.token.kind),
+        );
+        if spelled {
+            return Ok(source);
+        }
+        Ok(seal_expand::token_text(token.token, self.interner))
+    }
+
     fn source_text(&self, span: Span) -> String {
         let Some(file) = self.source_map.file(span.file()) else {
             return String::new();

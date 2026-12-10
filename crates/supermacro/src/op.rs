@@ -161,6 +161,24 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Budget,
     },
     OpSpec {
+        name: "build.bench",
+        args: &[],
+        ret: ArgKind::Bool,
+        capability: Capability::Target,
+    },
+    OpSpec {
+        name: "build.debug_assertions",
+        args: &[],
+        ret: ArgKind::Bool,
+        capability: Capability::Target,
+    },
+    OpSpec {
+        name: "build.test",
+        args: &[],
+        ret: ArgKind::Bool,
+        capability: Capability::Target,
+    },
+    OpSpec {
         name: "builder.attribute",
         args: &[ArgKind::Builder, ArgKind::Stream],
         ret: ArgKind::Bool,
@@ -576,6 +594,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         ],
         ret: ArgKind::Usize,
         capability: Capability::Expand,
+    },
+    OpSpec {
+        name: "invocation.span",
+        args: &[],
+        ret: ArgKind::Span,
+        capability: Capability::Emit,
     },
     OpSpec {
         name: "items.build",
@@ -1220,6 +1244,12 @@ pub const OPERATIONS: &[OpSpec] = &[
         capability: Capability::Emit,
     },
     OpSpec {
+        name: "token.quote_str",
+        args: &[ArgKind::Text],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
         name: "token.quote_uint",
         args: &[ArgKind::UInt],
         ret: ArgKind::Stream,
@@ -1228,6 +1258,12 @@ pub const OPERATIONS: &[OpSpec] = &[
     OpSpec {
         name: "token.quote_usize",
         args: &[ArgKind::Usize],
+        ret: ArgKind::Stream,
+        capability: Capability::Emit,
+    },
+    OpSpec {
+        name: "token.respan",
+        args: &[ArgKind::Stream, ArgKind::Span],
         ret: ArgKind::Stream,
         capability: Capability::Emit,
     },

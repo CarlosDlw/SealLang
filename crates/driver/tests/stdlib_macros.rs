@@ -332,6 +332,26 @@ mod stdlib {
         assert!(vec.contains("vec![a, b, c,]"));
         let prelude = include_str!("../../../docs/language/prelude.md");
         assert!(prelude.contains("`matches!`"));
+        let panic = include_str!("../../../docs/language/stdlib/panic.md");
+        for macro_name in [
+            "`panic!`",
+            "`unreachable!`",
+            "`todo!`",
+            "`assert!`",
+            "`assert_eq!`",
+            "`assert_ne!`",
+            "`debug_assert!`",
+        ] {
+            assert!(
+                panic.contains(macro_name),
+                "panic.md does not document {macro_name}"
+            );
+        }
+        assert!(guidelines.contains("stdlib/panic.md"));
+        let readme = include_str!("../../../docs/language/stdlib/README.md");
+        assert!(readme.contains("[`panic.md`](panic.md)"));
+        assert!(readme.contains("`assert_eq!`"));
+        assert!(readme.contains("`debug_assert!`"));
     }
 
     #[test]
@@ -2353,5 +2373,218 @@ func main() -> i32 {
 }
 ";
         assert_eq!(runs("supermacro-quote-top-level-balance", source), 3);
+    }
+}
+
+mod panic {
+    //! The `panic!`, `assert!`, `assert_eq!`, `assert_ne!`, `debug_assert!`,
+    //! `unreachable!`, and `todo!` macros.
+    //!
+    //! Each case builds a real program and runs it, so the report, the process
+    //! status, and the location the run prints are what a user sees. A failure
+    //! must name the caller's line, never the template that built the call.
+
+    use std::process::{Command, Output};
+
+    use super::SourceFile;
+
+    /// Builds `source` and returns what the program wrote when it ran.
+    fn runs(name: &str, source: &str) -> Output {
+        let file = SourceFile::new(name, source);
+        let binary = file.path().with_extension("bin");
+        let build = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("build")
+            .arg(file.path())
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            build.status.success(),
+            "{name}: the program did not build:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&binary)
+            .output()
+            .expect("the built program runs");
+        let _ = std::fs::remove_file(&binary);
+        run
+    }
+
+    /// Requires `source` to fail the way `fragment` describes at `location`.
+    fn fails(name: &str, source: &str, fragment: &str, location: &str) {
+        let run = runs(name, source);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(
+            run.status.code(),
+            Some(101),
+            "{name}: expected the panic status, got {:?}: {stderr}",
+            run.status
+        );
+        assert!(
+            stderr.contains(fragment),
+            "{name}: expected {fragment:?} in: {stderr}"
+        );
+        assert!(
+            stderr.contains(location),
+            "{name}: expected the report at {location}, got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("/std/src/"),
+            "{name}: the report named the library instead of the caller: {stderr}"
+        );
+    }
+
+    /// Requires `source` to run and exit with `status`.
+    fn exits(name: &str, source: &str, status: i32) {
+        let run = runs(name, source);
+        assert_eq!(
+            run.status.code(),
+            Some(status),
+            "{name}: wrong status: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    #[test]
+    fn assert_passes_and_reports_the_condition() {
+        exits(
+            "assert-pass",
+            "func main() -> i32 {\n  assert!(1 < 2);\n  0\n}\n",
+            0,
+        );
+        fails(
+            "assert-fail",
+            "func main() -> i32 {\n  let limit = 5;\n  assert!(limit > 9);\n  0\n}\n",
+            "panic: assertion failed: limit > 9",
+            ":3:3",
+        );
+    }
+
+    #[test]
+    fn assert_reports_the_custom_message() {
+        fails(
+            "assert-message",
+            "func main() -> i32 {\n  let point = 4;\n  assert!(point > 5, \"point is {}\", point);\n  0\n}\n",
+            "panic: point is 4",
+            ":3:3",
+        );
+    }
+
+    #[test]
+    fn assert_eq_reports_both_values() {
+        fails(
+            "assert-eq",
+            "func main() -> i32 {\n  let left = 1;\n  assert_eq!(left, 2);\n  0\n}\n",
+            "assertion `left == right` failed\n  left: 1\n  right: 2",
+            ":3:3",
+        );
+        exits(
+            "assert-eq-pass",
+            "func main() -> i32 {\n  assert_eq!(1 + 1, 2, \"addition\");\n  0\n}\n",
+            0,
+        );
+    }
+
+    #[test]
+    fn assert_ne_reports_both_values() {
+        fails(
+            "assert-ne",
+            "func main() -> i32 {\n  assert_ne!(7, 7);\n  0\n}\n",
+            "assertion `left != right` failed\n  left: 7\n  right: 7",
+            ":2:3",
+        );
+        exits(
+            "assert-ne-pass",
+            "func main() -> i32 {\n  assert_ne!(7, 8, \"distinct\");\n  0\n}\n",
+            0,
+        );
+    }
+
+    #[test]
+    fn assert_eq_borrows_places_and_reads_temporaries_once() {
+        fails(
+            "assert-eq-place",
+            "func main() -> i32 {\n  let mut count = 1;\n  assert_eq!(count, 2);\n  count = 3;\n  0\n}\n",
+            "left: 1",
+            ":3:3",
+        );
+        exits(
+            "assert-eq-temporary",
+            "func twice() -> i32 { 2 }\nfunc main() -> i32 {\n  assert_eq!(twice(), 2);\n  0\n}\n",
+            0,
+        );
+    }
+
+    #[test]
+    fn panic_reports_the_message_and_the_bare_form() {
+        fails(
+            "panic-message",
+            "func main() -> i32 {\n  panic!(\"the table has {} entries\", 3);\n  0\n}\n",
+            "panic: the table has 3 entries",
+            ":2:3",
+        );
+        fails(
+            "panic-bare",
+            "func main() -> i32 {\n  panic!();\n  0\n}\n",
+            "panic: explicit panic",
+            ":2:3",
+        );
+    }
+
+    #[test]
+    fn unreachable_and_todo_report_their_defaults() {
+        fails(
+            "unreachable-default",
+            "func main() -> i32 {\n  unreachable!()\n}\n",
+            "panic: internal error: entered unreachable code",
+            ":2:3",
+        );
+        fails(
+            "unreachable-message",
+            "func main() -> i32 {\n  unreachable!(\"no arm matched {}\", 4)\n}\n",
+            "panic: no arm matched 4",
+            ":2:3",
+        );
+        fails(
+            "todo-default",
+            "func main() -> i32 {\n  todo!()\n}\n",
+            "panic: not yet implemented",
+            ":2:3",
+        );
+        fails(
+            "todo-message",
+            "func main() -> i32 {\n  todo!(\"the windowed encoder\")\n}\n",
+            "panic: the windowed encoder",
+            ":2:3",
+        );
+    }
+
+    #[test]
+    fn debug_assert_is_quiet_without_debug_assertions() {
+        // `sealc` builds without debug assertions, so the check is compiled out
+        // and the program keeps going; the condition still type-checks.
+        exits(
+            "debug-assert-off",
+            "func main() -> i32 {\n  debug_assert!(1 > 2, \"off\");\n  debug_assert!(true);\n  0\n}\n",
+            0,
+        );
+    }
+
+    #[test]
+    fn matches_decides_without_binding_the_caller() {
+        exits(
+            "matches-forms",
+            "\
+func main() -> i32 {
+  let found = matches!(Option::Some(3), Option::Some(inner) if inner > 2);
+  let any = matches!(Option::Some(3), Option::Some(_));
+  let nothing: Option<i32> = Option::None;
+  let none = matches!(nothing, Option::None);
+  if found && any && none { 0 } else { 1 }
+}
+",
+            0,
+        );
     }
 }

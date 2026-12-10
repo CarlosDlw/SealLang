@@ -35,6 +35,7 @@ the compiler.
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`time.md`](time.md) | `core::time`: `Duration` (construction from every unit, accessors, checked and saturating arithmetic, and the human and developer presentations), `Timestamp`, the ISO 8601 renderer, and the hosted `std::time::now` clock |
 | [`logging.md`](logging.md) | `std::log`: `Level` and `LevelFilter`, targets, the logger slot (`set_logger`, `with_logger`, `set_max_level`, `emit`), `Filter` parsing and matching, the `Terminal` and `Json` backends, `Multi` and `Filtered`, and the `error!`/`warn!`/`info!`/`debug!`/`trace!` macros |
+| [`panic.md`](panic.md) | `std::panic`: `panic!`, `unreachable!`, `todo!`, `assert!`, `assert_eq!`, `assert_ne!`, and `debug_assert!` — their messages, the failing path, the exit status, and the location a report names |
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation and reallocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 | [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
@@ -44,20 +45,23 @@ the compiler.
 
 ## Macros
 
-Two declarative macros are part of the library:
+Two declarative macros and the seven panic macros are part of the library:
 
 | Macro | Module | Preludes | Behavior |
 |-------|--------|----------|----------|
 | `vec![…]` | `std::vec` | std | Builds `Vec<T>` from an empty list, one value, or a comma-separated list with an optional trailing comma; values are evaluated once, in order, and the type comes from the first value |
 | `matches!(value, pattern)` | `core::matches` | std and core | `true` when `value` matches `pattern`, optionally with `if guard`; the value is evaluated once and the pattern binds nothing in the caller's scope |
 | `error!`, `warn!`, `info!`, `debug!`, `trace!` | `std::log` | std | records one log line or object at the named level; the literal and arguments work as in `println!`, a named argument is a field, and an optional `target:` prefix overrides the caller's module path |
+| `panic!`, `unreachable!`, `todo!` | `std::panic` | std | stops the run with the formatted message, `explicit panic`, `internal error: entered unreachable code`, or `not yet implemented` when the call carries none |
+| `assert!`, `assert_eq!`, `assert_ne!`, `debug_assert!` | `std::panic` | std | stops the run when the condition fails, reporting the condition as written or both operands; `debug_assert!` is dropped when debug assertions are off |
 
-Both are ordinary definitions beside the items they produce, so their
+All of them are ordinary definitions beside the items they produce, so their
 templates resolve in their own module and a caller needs no import when the
 selected [prelude](../../language/prelude.md) exports them. `matches!` is
-available in a `core` package and `vec!` only where `std` is, because `Vec`
-needs an allocator; see [`macros.md`](../macros.md) for the definition and
-hygiene rules behind them.
+available in a `core` package and the rest only where `std` is, because `Vec`
+needs an allocator and a report needs `String`; see [`macros.md`](../macros.md)
+for the definition and hygiene rules behind them and [`panic.md`](panic.md) for
+the assertion family.
 
 ```seal
 func main() -> i32 {
@@ -191,8 +195,8 @@ produces the usual unused-import warning.
 
 `core::prelude` re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`,
 and `Err`. `std::prelude` re-exports the same seven names through `core` and
-adds `Vec` from `std::vec`, `String` from `std::string`, and the five logging
-macros from `std::log`. `NonNull` and `Box`
+adds `Vec` from `std::vec`, `String` from `std::string`, the five logging
+macros from `std::log`, and the seven panic macros from `std::panic`. `NonNull` and `Box`
 are not prelude names; import them from `std::ptr` and `std::boxed`. A package
 with `implicit-prelude = true` (the default) can therefore write the core names
 without an import in both `std` and `core` modes, and the hosted-only `Vec`,
@@ -241,6 +245,8 @@ public use core::result::Result::{Ok, Err};
 public use vec::Vec;
 public use string::String;
 public use log::{debug, error, info, trace, warn};
+public use panic::{assert, assert_eq, assert_ne, debug_assert};
+public use panic::{panic, todo, unreachable};
 ```
 
 The root does not re-export `alloc`, `boxed`, `ffi`, `vec`, or `string`; those

@@ -325,6 +325,9 @@ impl<'a> Machine<'a> {
             let Some(pointer) = self.store.heap_of(*local) else {
                 continue;
             };
+            // A local whose value already moved out of its region left the
+            // region released, so the size lookup fails and there is nothing
+            // left to release.
             if let Ok(size) = self.store.heap().size_of(pointer) {
                 let _ = self.store.heap_mut().release(pointer, size);
             }

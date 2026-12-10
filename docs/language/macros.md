@@ -910,6 +910,14 @@ hygiene rules of §5: the `vector` binding inside `vec!` is private to each
 expansion, so a caller's own `vector` is unaffected. Neither macro has a
 run-time representation of its own.
 
+The library also ships seven *supermacros* — `panic!`, `unreachable!`, `todo!`,
+`assert!`, `assert_eq!`, `assert_ne!`, and `debug_assert!` — which build their
+expansion from a definition compiled like any other function. They are in
+`std::panic`, exported by the std prelude, and available in every build;
+[`stdlib/panic.md`](stdlib/panic.md) documents their messages and the location a
+report names. A supermacro reads the call as tokens, so the assertion macros can
+repeat the condition text and format the operands, which a rule cannot do.
+
 ## 10. Complete example
 
 A macro that declares a record type from a field list, plus the constructor and

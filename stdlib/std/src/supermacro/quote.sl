@@ -25,12 +25,15 @@ use supermacro::path::Path;
 use supermacro::raw::token_balanced;
 use supermacro::raw::token_concat;
 use supermacro::raw::token_empty;
+use supermacro::raw::token_group;
 use supermacro::raw::token_quote;
 use supermacro::raw::token_quote_bool;
 use supermacro::raw::token_quote_char;
 use supermacro::raw::token_quote_int;
+use supermacro::raw::token_quote_str;
 use supermacro::raw::token_quote_uint;
 use supermacro::raw::token_quote_usize;
+use supermacro::raw::token_respan;
 use supermacro::stream::TokenStream;
 use supermacro::streams::StreamList;
 use supermacro::token::Token;
@@ -50,6 +53,40 @@ public func quote_empty() -> TokenStream {
 @macro_helper
 public func quote_text(text: *str) -> TokenStream {
   TokenStream::from_handle(token_quote(text))
+}
+
+/// Returns one string literal whose content is `text`.
+///
+/// A macro that reports caller text as part of a message uses this: the literal
+/// holds the text itself, so a quote, a backslash, or a newline inside it needs no
+/// escape written by the macro, and the printed source reads back as the same
+/// value.
+@macro_helper
+public func quote_string(text: *str) -> TokenStream {
+  TokenStream::from_handle(token_quote_str(text))
+}
+
+/// Returns `stream` with every token reporting at `span`.
+///
+/// A macro that reports at the caller's line respans what it reports: a quoted
+/// token otherwise carries the template line, and the run prints that line
+/// instead of the call. Nothing else about the tokens changes — the context each
+/// one resolves with stays as it was.
+@macro_helper
+public func quote_at(stream: TokenStream, span: usize) -> TokenStream {
+  TokenStream::from_handle(token_respan(stream.handle(), span))
+}
+
+/// Returns `stream` as one parenthesized group.
+///
+/// A template that calls another macro spells the call's argument group with
+/// this: the group is one token, so the call reads as the caller wrote it even
+/// though the stream it wraps is flat. The group carries the invocation's
+/// context like every quoted token, and the tokens inside keep the contexts they
+/// arrived with.
+@macro_helper
+public func quote_group(stream: TokenStream) -> TokenStream {
+  TokenStream::from_handle(token_group(stream.handle()))
 }
 
 /// Returns the tokens of `left` followed by the tokens of `right`.

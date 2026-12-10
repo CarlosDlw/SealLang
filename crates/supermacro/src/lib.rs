@@ -88,6 +88,24 @@ pub struct TargetFacts {
     pub endian: u8,
     /// The target triple.
     pub triple: String,
+    /// The configuration this build was planned with.
+    pub build: BuildFacts,
+}
+
+/// The build configuration a macro may read.
+///
+/// These facts come from the invocation that started the build, not from the
+/// machine that runs it: the configuration selects which files the front end
+/// reads, so a macro that branches on one of them produces the expansion the
+/// selected build needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BuildFacts {
+    /// Whether debug assertions are active.
+    pub debug_assertions: bool,
+    /// Whether this instance is a test build.
+    pub test: bool,
+    /// Whether this instance is a benchmark build.
+    pub bench: bool,
 }
 
 /// How much of one chain's budget remains at a query.

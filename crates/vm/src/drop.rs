@@ -38,12 +38,22 @@ impl Machine<'_> {
     /// A value without a destructor anywhere inside it leaves nothing to do, so
     /// the statement is a move and not a traversal.
     pub(crate) fn drop_place(&mut self, place: &Resolved, span: Span) -> Result<(), VmError> {
-        // A field the program already moved out needs no destructor, and running
-        // one would release what its new owner now owns.
-        if let Resolved::Slot { alloc, path, .. } = place {
-            if !path.is_empty() && self.store.is_moved(*alloc, path) {
-                return Ok(());
+        // A place the program already moved out needs no destructor, and running
+        // one would release what its new owner now owns. A slot records the path
+        // a move took; a region records the byte offset, because its bytes carry
+        // no uninitialized marker of their own.
+        match place {
+            Resolved::Slot { alloc, path, .. } => {
+                if !path.is_empty() && self.store.is_moved(*alloc, path) {
+                    return Ok(());
+                }
             }
+            Resolved::Heap { cell, offset, .. } => {
+                if self.store.is_moved_offset(*cell, *offset) {
+                    return Ok(());
+                }
+            }
+            Resolved::Slice { .. } => {}
         }
         let ty = place.ty();
         if !self.tcx.needs_drop(ty) {

@@ -2138,9 +2138,20 @@ impl<'a> Lowering<'a> {
     }
 
     /// Returns `true` when the current module or an import names a value.
+    ///
+    /// A macro definition is not a value: it has no run-time body, no address,
+    /// and no function pointer, which is why a call written as `name(...)`
+    /// reports that the name is a macro (`E2314`). Because it is not a value, it
+    /// also never shadows a built-in: the standard library declares `panic!` as
+    /// a macro, and `panic(...)` keeps naming the built-in expression.
     pub(super) fn value_exists(&self, name: Symbol) -> bool {
-        self.value_res_lookup(name, Span::default(), SyntaxContextId::ROOT, false)
-            .is_some()
+        match self.value_res_lookup(name, Span::default(), SyntaxContextId::ROOT, false) {
+            Some(ValueRes::Item(def)) => {
+                !self.hir.is_supermacro(def) && self.hir.macro_def(def).is_none()
+            }
+            Some(_) => true,
+            None => false,
+        }
     }
 
     /// Returns `true` when the current module or an import names a type.

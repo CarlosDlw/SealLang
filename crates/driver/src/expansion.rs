@@ -452,7 +452,8 @@ fn execute(
         policy.grants(&definition.capabilities),
     )
     .with_quote_context(request.ctx)
-    .with_target(target_facts(session))
+    .with_call_span(request.call_span)
+    .with_target(target_facts(session, build_facts(hir, request.module)))
     .with_budget(remaining_budget(budget))
     .with_reads(policy.reads_handle());
     let call_span = request.call_span;
@@ -1457,7 +1458,10 @@ fn report_contract(dcx: &DiagCtxt, call_span: Span, definition: &MacroDef, detai
 }
 
 /// Returns the target facts a macro may read.
-fn target_facts(session: &Session) -> seal_supermacro::TargetFacts {
+fn target_facts(
+    session: &Session,
+    build: seal_supermacro::BuildFacts,
+) -> seal_supermacro::TargetFacts {
     let target = session.target();
     seal_supermacro::TargetFacts {
         os: target.triple().os().as_str().to_owned(),
@@ -1468,6 +1472,21 @@ fn target_facts(session: &Session) -> seal_supermacro::TargetFacts {
             seal_target::Endianness::Big => 1,
         },
         triple: target.triple().as_str().to_owned(),
+        build,
+    }
+}
+
+/// Returns the build configuration of the package that owns `module`.
+///
+/// The configuration is a fact of the invocation, like the target: the front end
+/// already selected the files to read with it, so a macro that branches on one
+/// of the flags produces the expansion that build needs.
+fn build_facts(hir: &Hir, module: seal_def::ModuleId) -> seal_supermacro::BuildFacts {
+    let cfg = &hir.package(hir.module(module).package).cfg;
+    seal_supermacro::BuildFacts {
+        debug_assertions: cfg.debug_assertions,
+        test: cfg.test,
+        bench: cfg.bench,
     }
 }
 

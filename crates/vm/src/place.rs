@@ -573,10 +573,18 @@ impl Machine<'_> {
                 Ok(())
             }
             Resolved::Heap {
-                base, offset, ty, ..
+                cell,
+                base,
+                offset,
+                ty,
             } => {
                 let ty = *ty;
-                self.store_bytes(*base, *offset, ty, &value, span)
+                let (cell, offset) = (*cell, *offset);
+                self.store_bytes(*base, offset, ty, &value, span)?;
+                // The write initialized the offset again, so a drop here owns a
+                // value once more.
+                self.store.clear_moved_offset(cell, offset);
+                Ok(())
             }
             Resolved::Slice { .. } => {
                 Err(self.unsupported("storing a slice as one value (it has no size)", span))
@@ -603,10 +611,13 @@ impl Machine<'_> {
                 self.store.mark_moved(*alloc, path);
                 Ok(value)
             }
-            Resolved::Heap { .. } => {
-                // Heap bytes have no uninitialized marker: a region is dropped as
-                // a whole, exactly as a pointee reached through a raw pointer is.
-                self.read_resolved(resolved, span)
+            Resolved::Heap { cell, offset, .. } => {
+                // Heap bytes have no uninitialized marker of their own, so the
+                // move records the offset: the bytes stay, and the drop that
+                // descends on them later must leave the value alone.
+                let value = self.read_resolved(resolved, span)?;
+                self.store.mark_moved_offset(*cell, *offset);
+                Ok(value)
             }
             Resolved::Slice { .. } => {
                 Err(self.unsupported("moving a slice out as one value (it has no size)", span))
@@ -775,7 +786,7 @@ impl Machine<'_> {
                 };
                 read_at(root, path).is_ok()
             }
-            Resolved::Heap { .. } => true,
+            Resolved::Heap { cell, offset, .. } => !self.store.is_moved_offset(*cell, *offset),
             Resolved::Slice { .. } => true,
         }
     }

@@ -19,6 +19,7 @@ expose = [
   "fmt",
   "io",
   "log",
+  "panic",
   "string",
   "time",
   "vec",
@@ -53,6 +54,7 @@ expose = [
   "supermacro::source",
   "supermacro::target",
   "supermacro::budget",
+  "supermacro::build",
   "supermacro::trace",
   "supermacro::ty",
 ]
