@@ -7,8 +7,11 @@
 
 module formatting;
 
+use core::option::Option;
 use core::result::Result;
 use supermacro::Cursor;
+use supermacro::Def;
+use supermacro::DefKind;
 use supermacro::Diagnostic;
 use supermacro::Expansion;
 use supermacro::Expr;
@@ -17,7 +20,9 @@ use supermacro::Invocation;
 use supermacro::Outcome;
 use supermacro::Token;
 use supermacro::TokenStream;
+use supermacro::TyView;
 use supermacro::fresh_ident;
+use supermacro::parse_as;
 use supermacro::parse_expr;
 use supermacro::quote::quote_empty;
 use supermacro::quote::quote_join;
@@ -871,7 +876,107 @@ func build_argument(
 /// content is.
 @macro_helper
 func is_place(value: usize) -> bool {
-  place_stream(TokenStream::from_handle(value))
+  let stream = TokenStream::from_handle(value);
+  if !place_stream(stream) {
+    return false;
+  }
+  // The syntactic walk accepts every path, but a path that names a variant or
+  // a function is a value, not storage. Resolution separates those from the
+  // declarations the HIR treats as place roots: constants and statics. A name
+  // with no declaration, such as a local, keeps the syntactic answer.
+  let path = ungrouped(stream);
+  match Def::resolve(path) {
+    Result::Ok(definition) => match definition.kind() {
+      DefKind::Const => true,
+      DefKind::Static => true,
+      _ => false,
+    },
+    // A type-qualified variant such as `Marker::Empty` is not a module path,
+    // so the whole path query refuses it. Ask the prefix for its variants
+    // instead; an associated constant or field keeps the syntactic answer.
+    Result::Err(_) => !path_is_variant(path),
+  }
+}
+
+/// Reports whether the last path segment names a variant of the enum before it.
+///
+/// The path must be exactly `Prefix::Name` with no trailing tokens. The prefix
+/// resolves as a type, which is the spelling a qualified variant uses.
+@macro_helper
+func path_is_variant(path: TokenStream) -> bool {
+  let length = path.len();
+  if length < 3 {
+    return false;
+  }
+  let separator = path.at(length - 2);
+  if separator.text() != "::" {
+    return false;
+  }
+  let name = path.at(length - 1).text();
+  let prefix = path.slice(0, length - 2);
+  let definition = match enum_definition(prefix) {
+    Option::Some(value) => value,
+    Option::None => { return false; },
+  };
+  match definition.variants() {
+    Result::Ok(variants) => {
+      let mut index: usize = 0;
+      while index < variants.len() {
+        match variants.at(index) {
+          Option::Some(variant) => {
+            if variant.name() == name {
+              return true;
+            }
+          },
+          Option::None => {},
+        }
+        index += 1;
+      }
+      false
+    },
+    Result::Err(_) => false,
+  }
+}
+
+/// Resolves a path used before `::` to the enum it names.
+///
+/// A direct enum resolves by declaration. A type alias needs the type query,
+/// which follows the alias to the nominal type the variant belongs to.
+@macro_helper
+func enum_definition(prefix: TokenStream) -> Option<Def> {
+  match Def::resolve(prefix) {
+    Result::Ok(definition) => match definition.kind() {
+      DefKind::Enum => Option::Some(definition),
+      DefKind::TypeAlias => match parse_as::<TyView>(Cursor::new(prefix)) {
+        Result::Ok(view) => match view.resolved() {
+          Result::Ok(ty) => match ty.def() {
+            Option::Some(resolved) => match resolved.kind() {
+              DefKind::Enum => Option::Some(resolved),
+              _ => Option::None,
+            },
+            Option::None => Option::None,
+          },
+          Result::Err(_) => Option::None,
+        },
+        Result::Err(_) => Option::None,
+      },
+      _ => Option::None,
+    },
+    Result::Err(_) => Option::None,
+  }
+}
+
+/// Removes the parentheses that wrap a whole path.
+///
+/// `place_stream` accepts a parenthesized base, so `(MARKER)` must resolve as
+/// `MARKER` before the declaration query runs.
+@macro_helper
+func ungrouped(stream: TokenStream) -> TokenStream {
+  if stream.len() == 1 && stream.at(0).kind() == 0 {
+    let cursor = Cursor::new(stream);
+    return ungrouped(cursor.ungroup());
+  }
+  stream
 }
 
 @macro_helper

@@ -122,6 +122,61 @@ fn assert_rejected(name: &str, source: &str, expected: &str) -> String {
 }
 
 #[test]
+fn a_unit_variant_formats_through_a_hidden_temporary() {
+    let fixture = hosted_program(
+        "unit-variant",
+        r#"use std::fmt::Developer;
+use std::fmt::Error;
+use std::fmt::Format;
+use std::fmt::Formatter;
+use std::fmt::Human;
+
+enum Marker {
+  Empty,
+}
+
+impl Format<Human> for Marker {
+  func fmt(self: *Marker, f: *mut Formatter) -> Result<(), Error> {
+    let _ = self;
+    f.write_literal("marker")
+  }
+}
+
+impl Format<Developer> for Marker {
+  func fmt(self: *Marker, f: *mut Formatter) -> Result<(), Error> {
+    let _ = self;
+    f.write_literal("Marker::Empty")
+  }
+}
+
+func main() -> i32 {
+  let human = format!("{}", Marker::Empty);
+  let developer = format!("{:?}", Marker::Empty);
+  if human.as_str() == "marker" && developer.as_str() == "Marker::Empty" {
+    0
+  } else {
+    1
+  }
+}
+"#,
+    );
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib");
+    let output = output(
+        seal()
+            .arg("run")
+            .arg("--project")
+            .arg(&fixture.root)
+            .args(["--quiet"])
+            .env("SEAL_STDLIB", stdlib),
+    );
+    assert!(
+        output.status.success(),
+        "a unit variant did not format:\n{}",
+        diagnostics(&output)
+    );
+}
+
+#[test]
 fn logging_macros_write_exact_bytes_to_each_stream() {
     let fixture = hosted_program(
         "streams",
@@ -334,7 +389,7 @@ fn malformed_literals_are_rejected_with_their_own_message() {
         (
             "sink_required",
             "std::fmt::write!();",
-            "`write!` requires a sink",
+            "expects one expression for `sink`",
         ),
         (
             "sink_comma",

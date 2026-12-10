@@ -19,7 +19,7 @@
 //! reading of it.
 
 use seal_ast::{SignatureMarker, TokenTree};
-use seal_attributes::{Signature, accepts, arguments, matches};
+use seal_attributes::{Signature, SignatureKind, accepts, arguments, matches};
 use seal_diagnostics::DiagCtxt;
 use seal_lexer::TokenKind;
 use seal_span::Span;
@@ -127,7 +127,25 @@ fn report(
             .emit();
         }
         Failure::Unexpected(argument) => {
-            let found = describe(interner, arguments.get(argument).copied().unwrap_or(&[]));
+            let written = arguments.get(argument).copied().unwrap_or(&[]);
+            if written.is_empty() && declares_format(signature) {
+                // A format macro parses its literal and its argument list
+                // together. An empty slot between commas is a malformed entry
+                // in that deeper grammar, not a value the shallow signature can
+                // describe, so the call is refused with the message the format
+                // grammar uses instead of the generic shape wording.
+                error(
+                    dcx,
+                    span_of(arguments, argument, call_span),
+                    seal_error_codes::E2336,
+                    "a format argument is empty",
+                )
+                .note(format!("the declared signature is `{listed}`"))
+                .help("write an expression between the commas, or remove one comma")
+                .emit();
+                return;
+            }
+            let found = describe(interner, written);
             error(
                 dcx,
                 span_of(arguments, argument, call_span),
@@ -139,6 +157,18 @@ fn report(
             .emit();
         }
     }
+}
+
+/// Returns whether the signature declares a format message.
+///
+/// A `format` parameter means the macro owns the grammar of the literal and
+/// the arguments after it. An empty slot in that list is therefore reported by
+/// the format grammar, not as an argument no parameter describes.
+fn declares_format(signature: &Signature) -> bool {
+    signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.kind == SignatureKind::Format)
 }
 
 /// Returns the first place the declared list and the call disagree.

@@ -32,6 +32,28 @@ impl Format<Developer> for Money {
   }
 }
 
+enum Marker {
+  Empty,
+}
+
+type MarkerAlias = Marker;
+
+impl Format<Human> for Marker {
+  func fmt(self: *Marker, f: *mut Formatter) -> Result<(), Error> {
+    let _ = self;
+    f.write_literal("marker")
+  }
+}
+
+impl Format<Developer> for Marker {
+  func fmt(self: *Marker, f: *mut Formatter) -> Result<(), Error> {
+    let _ = self;
+    f.write_literal("Marker::Empty")
+  }
+}
+
+const MARKER_LABEL: *str = "label";
+
 func tick(counter: *mut i32) -> i32 {
   *counter = *counter + 1;
   *counter
@@ -40,6 +62,23 @@ func tick(counter: *mut i32) -> i32 {
 func pick(counter: *mut i32, sink: *mut FixedBuffer) -> *mut FixedBuffer {
   *counter = *counter + 1;
   sink
+}
+
+test func unit_variants_are_temporaries_not_places() {
+  assert_eq(format!("{}", Marker::Empty).as_str(), "marker");
+  assert_eq(format!("{:?}", Marker::Empty).as_str(), "Marker::Empty");
+  assert_eq(format!("({})", (Marker::Empty)).as_str(), "(marker)");
+  assert_eq(format!("{}", MarkerAlias::Empty).as_str(), "marker");
+  assert_eq(format!("{}", MARKER_LABEL).as_str(), "label");
+}
+
+test func places_are_borrowed_not_moved() {
+  let text = match String::from_str("owned") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the test string is valid"),
+  };
+  assert_eq(format!("{}", text).as_str(), "owned");
+  assert_eq(text.as_str(), "owned");
 }
 
 test func format_returns_the_exact_message() {

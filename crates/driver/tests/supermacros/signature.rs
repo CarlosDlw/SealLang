@@ -184,6 +184,19 @@ fn a_missing_required_argument_is_refused() {
 }
 
 #[test]
+fn an_empty_format_argument_has_its_own_message() {
+    rejects(
+        "signature-format-empty",
+        &case(
+            &five("message: format?, args: expr*"),
+            "public func main() -> i32 { five!(\"{}\", 1,, 2) as i32 }\n",
+        ),
+        "E2336",
+        "a format argument is empty",
+    );
+}
+
+#[test]
 fn an_extra_argument_is_refused() {
     rejects(
         "signature-extra",
