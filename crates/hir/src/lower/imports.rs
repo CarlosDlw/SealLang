@@ -276,7 +276,7 @@ fn expand_module_glob(
     glob: usize,
     candidates: &mut Vec<(Symbol, GlobCandidate)>,
 ) {
-    for (&(item_module, name), info) in &graph.items {
+    for (&(item_module, name, _namespace), info) in &graph.items {
         if item_module != target
             || !visibility_ok(graph, package, from, item_module, info.visibility, None)
         {
@@ -296,7 +296,7 @@ fn expand_module_glob(
         ));
     }
 
-    for (&(owner, name), binding) in &graph.exports {
+    for (&(owner, name, _namespace), binding) in &graph.exports {
         if owner != target {
             continue;
         }
@@ -943,7 +943,16 @@ fn insert(
         .emit();
         return;
     }
-    if graph.items.contains_key(&(module, local)) {
+    // The conflict is per namespace: importing a trait does not collide with a
+    // macro of the same name, because the two never answer the same lookup.
+    let namespace = match target {
+        ImportTarget::Item { namespace, .. } => Some(namespace),
+        ImportTarget::Variant { .. } => Some(crate::module::Namespace::Value),
+        ImportTarget::Module { .. } => None,
+    };
+    if let Some(namespace) = namespace
+        && graph.items.contains_key(&(module, local, namespace))
+    {
         dcx.error(format!(
             "the import name `{}` conflicts with an item of this module",
             interner.resolve(local)

@@ -36,14 +36,13 @@ pub(crate) struct GenericScopes {
 impl GenericScopes {
     /// Enters one owner's scope and records its parameters.
     ///
-    /// A declaration is written in the root context; a generated declaration
-    /// will pass its own context once item expansion exists. The context in the
-    /// key is what keeps a template name from finding a caller's parameter of
-    /// the same spelling.
+    /// Each parameter keeps the context its name was written in, so a name the
+    /// declaration's own body spells finds it, and a template name never finds a
+    /// caller's parameter of the same spelling.
     pub(crate) fn push(&mut self, params: &[GenericParamDef]) {
         let mut rib = FxHashMap::default();
         for param in params {
-            rib.insert((param.name, SyntaxContextId::ROOT), param.param);
+            rib.insert((param.name, param.ctx), param.param);
         }
         self.ribs.push(rib);
     }

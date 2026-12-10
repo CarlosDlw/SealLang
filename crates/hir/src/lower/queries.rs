@@ -928,6 +928,7 @@ impl Lowering<'_> {
                 name_span: path.root_span,
                 ctx,
                 args: path.args,
+                segments: Vec::new(),
                 span: path.span,
             },
             fragment.ast,

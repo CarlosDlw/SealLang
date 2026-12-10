@@ -36,6 +36,20 @@ pub(super) struct ResolvedSegment {
     pub(super) args: Option<seal_ast::GenericArgs>,
 }
 
+/// Why a path with a module prefix did not name a trait.
+///
+/// A prefix that does not resolve has already been reported, because only the
+/// written path can be wrong. The other two carry the name for the caller, which
+/// words the refusal in the vocabulary of what it was lowering.
+pub(super) enum TraitPathMiss {
+    /// The module prefix does not resolve.
+    Path,
+    /// The last name belongs to a type.
+    Type(Symbol, Span),
+    /// The last name is not declared in the module.
+    Unknown(Symbol, Span),
+}
+
 impl Lowering<'_> {
     /// Lowers the trait path of an `impl Trait for Type` header.
     ///
@@ -46,7 +60,37 @@ impl Lowering<'_> {
         path: &TraitPath,
         self_ty: TyId,
     ) -> Option<(TraitRef, Vec<HeaderAssocBinding>)> {
-        let Some(trait_def) = self.trait_def(path.name, path.name_span, path.ctx) else {
+        let resolved = if path.segments.is_empty() {
+            self.trait_def(path.name, path.name_span, path.ctx)
+        } else {
+            match self.qualified_trait_def(path) {
+                Ok(definition) => Some(definition),
+                Err(TraitPathMiss::Path) => return None,
+                Err(TraitPathMiss::Type(name, span)) => {
+                    let name = self.interner.resolve(name);
+                    self.error(
+                        codes::E2020,
+                        span,
+                        format!("`{name}` is a type, not a trait"),
+                    )
+                    .help("write `impl Type { ... }` for an inherent implementation")
+                    .emit();
+                    return None;
+                }
+                Err(TraitPathMiss::Unknown(name, span)) => {
+                    let name = self.interner.resolve(name);
+                    self.error(
+                        codes::E2020,
+                        span,
+                        format!("cannot find trait `{name}` for this impl"),
+                    )
+                    .help("declare the trait with `trait`, then implement it")
+                    .emit();
+                    return None;
+                }
+            }
+        };
+        let Some(trait_def) = resolved else {
             let name = self.interner.resolve(path.name);
             if self.type_exists(path.name) {
                 self.error(
@@ -198,6 +242,63 @@ impl Lowering<'_> {
             });
         }
         Some(bindings)
+    }
+
+    /// Resolves the trait a qualified path names.
+    ///
+    /// The segments before the last name are modules, so the name is looked up in
+    /// the module they reach rather than in the enclosing scope. A path without a
+    /// prefix is not handled here: it resolves in the scope the author can see,
+    /// and the caller keeps that lookup's diagnostics.
+    pub(super) fn qualified_trait_def(&mut self, path: &TraitPath) -> Result<DefId, TraitPathMiss> {
+        let Some((root, prefix)) = path.segments.split_first() else {
+            return Err(TraitPathMiss::Unknown(path.name, path.name_span));
+        };
+        let Some(mut current) = self.resolve_root_module(root.name, root.name_span, root.ctx)
+        else {
+            return Err(TraitPathMiss::Path);
+        };
+        for segment in prefix {
+            let Some(child) = self.hir.child_module(current, segment.name) else {
+                self.error(
+                    codes::E2070,
+                    segment.name_span,
+                    format!(
+                        "cannot find the module `{}`",
+                        self.interner.resolve(segment.name)
+                    ),
+                )
+                .help("check the path, or declare the module with `module ...;`")
+                .emit();
+                return Err(TraitPathMiss::Path);
+            };
+            let export = self.hir.module_export(current, segment.name).copied();
+            if !self.export_reachable(export, segment.name_span) {
+                return Err(TraitPathMiss::Path);
+            }
+            if !self.module_reachable(child, segment.name_span) {
+                return Err(TraitPathMiss::Path);
+            }
+            current = child;
+        }
+        if let Some((definition, export)) =
+            self.module_item(current, path.name, crate::module::Namespace::Trait)
+        {
+            if !self.export_reachable(export, path.name_span) {
+                return Err(TraitPathMiss::Path);
+            }
+            if !self.require_visible(definition, path.name_span) {
+                return Err(TraitPathMiss::Path);
+            }
+            return Ok(definition);
+        }
+        if self
+            .module_item(current, path.name, crate::module::Namespace::Type)
+            .is_some()
+        {
+            return Err(TraitPathMiss::Type(path.name, path.name_span));
+        }
+        Err(TraitPathMiss::Unknown(path.name, path.name_span))
     }
 
     /// Returns the number of own type parameters declared by `owner`.

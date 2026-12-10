@@ -252,6 +252,56 @@ fn modules_may_import_each_other_in_a_cycle() {
 }
 
 #[test]
+fn an_impl_header_names_its_trait_through_a_module() {
+    let (fixture, hir) = lower_package_clean(&[
+        (
+            "main.sl",
+            "struct Point { x: i32 }\n\
+             impl app::util::Named for Point {\n\
+                 func name(self: *Point) -> i64 { 1 }\n\
+             }",
+        ),
+        (
+            "util.sl",
+            "module app::util;\ninternal trait Named { func name(self: *Self) -> i64; }",
+        ),
+    ]);
+    let _ = fixture;
+    assert_eq!(hir.trait_impls().len(), 1);
+}
+
+#[test]
+fn a_bound_names_its_trait_through_a_module() {
+    let (fixture, _) = lower_package_clean(&[
+        (
+            "main.sl",
+            "func takes<T: app::util::Named>(value: *T) -> i64 { value.name() }",
+        ),
+        (
+            "util.sl",
+            "module app::util;\ninternal trait Named { func name(self: *Self) -> i64; }",
+        ),
+    ]);
+    let _ = fixture;
+}
+
+#[test]
+fn a_qualified_trait_path_that_names_a_type_is_rejected() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "struct Point { x: i32 }\nimpl app::util::Point for Point {}",
+        ),
+        (
+            "util.sl",
+            "module app::util;\ninternal struct Point { x: i32 }",
+        ),
+    ]);
+    let _ = fixture.lower_package();
+    fixture.expect("E2020", "is a type, not a trait");
+}
+
+#[test]
 fn a_dependency_item_that_is_not_public_is_rejected() {
     let fixture = Fixture::from_packages(&[
         PackageSpec {

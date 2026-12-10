@@ -7,13 +7,14 @@ use seal_def::{DefData, DefId, DefKind};
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 use seal_ty::{
     AssocConstDef, AssocTypeDef, BindingsId, Bound, GenericParamDef, Generics, ParamEnv, ParamTyId,
     Sizedness, SubstsId, TraitRef, TyId, TyKind,
 };
 
 use super::Lowering;
+use super::paths::TraitPathMiss;
 
 /// A trait path lowered to its declaration, arguments, and bindings.
 ///
@@ -59,13 +60,17 @@ impl Lowering<'_> {
             let name = self.self_symbol;
             let span = self.hir.definitions().get(owner).name_span;
             names.insert(name);
-            declared.push(self.define_generic_param(owner, name, span, base).as_self());
+            declared.push(
+                self.define_generic_param(owner, name, span, SyntaxContextId::ROOT, base)
+                    .as_self(),
+            );
         }
 
         for declaration_id in &params.params {
             let declaration = self.ast.generic_param(*declaration_id);
             let name = declaration.name;
             let name_span = declaration.name_span;
+            let name_ctx = declaration.ctx;
             if !names.insert(name) {
                 let first = self
                     .generic_param_names
@@ -98,7 +103,7 @@ impl Lowering<'_> {
             }
             self.generic_param_names.entry(name).or_insert(name_span);
             let index = base + declared.len() as u32;
-            declared.push(self.define_generic_param(owner, name, name_span, index));
+            declared.push(self.define_generic_param(owner, name, name_span, name_ctx, index));
         }
 
         self.hir
@@ -116,6 +121,7 @@ impl Lowering<'_> {
         owner: DefId,
         name: Symbol,
         name_span: Span,
+        name_ctx: seal_symbol::SyntaxContextId,
         index: u32,
     ) -> GenericParamDef {
         let span = self.hir.definitions().get(owner).span;
@@ -131,7 +137,7 @@ impl Lowering<'_> {
             .hir
             .ty_ctxt_mut()
             .push_param(definition, owner, index, name);
-        GenericParamDef::new(definition, param, name, index)
+        GenericParamDef::new(definition, param, name, index).with_ctx(name_ctx)
     }
 
     /// Queues bounds until every type declaration and impl header is known.
@@ -891,7 +897,33 @@ impl Lowering<'_> {
         path: &TraitPath,
         self_ty: Option<TyId>,
     ) -> Option<LoweredTraitPath> {
-        let Some(trait_def) = self.trait_def(path.name, path.name_span, path.ctx) else {
+        let resolved = if path.segments.is_empty() {
+            self.trait_def(path.name, path.name_span, path.ctx)
+        } else {
+            match self.qualified_trait_def(path) {
+                Ok(definition) => Some(definition),
+                Err(TraitPathMiss::Path) => return None,
+                Err(TraitPathMiss::Type(name, span)) => {
+                    let name = self.interner.resolve(name);
+                    self.error(codes::E2060, span, format!("`{name}` is not a trait"))
+                        .help("declare the requirement as a trait, then implement it")
+                        .emit();
+                    return None;
+                }
+                Err(TraitPathMiss::Unknown(name, span)) => {
+                    let name = self.interner.resolve(name);
+                    self.error(
+                        codes::E2057,
+                        span,
+                        format!("cannot find trait `{name}` in this module"),
+                    )
+                    .help("declare the trait, or check its spelling")
+                    .emit();
+                    return None;
+                }
+            }
+        };
+        let Some(trait_def) = resolved else {
             let name = self.interner.resolve(path.name);
             if self.type_exists(path.name) || self.value_exists(path.name) {
                 self.error(

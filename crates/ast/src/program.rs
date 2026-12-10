@@ -438,6 +438,7 @@ impl AstBuilder {
         &mut self,
         name: Symbol,
         name_span: Span,
+        ctx: seal_symbol::SyntaxContextId,
         bounds: Vec<BoundId>,
         default: Option<TypeId>,
         span: Span,
@@ -445,6 +446,7 @@ impl AstBuilder {
         self.ast.generic_params.push(GenericParamDecl {
             name,
             name_span,
+            ctx,
             bounds,
             default,
             span,

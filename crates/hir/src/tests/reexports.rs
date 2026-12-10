@@ -637,3 +637,31 @@ fn a_cfg_disabled_reexport_is_not_part_of_the_graph() {
         fixture.codes()
     );
 }
+
+#[test]
+fn one_name_may_be_a_macro_and_a_trait_at_once() {
+    // A standard-library facade re-exports the derive and the trait it is named
+    // after, so the two share one name in different namespaces. One import of
+    // that name has to serve both.
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use api::Same;\n\
+             func takes<T: Same>(value: *T) -> i32 { 0 }\n\
+             func main() -> i32 { Same!() }",
+        ),
+        (
+            "api.sl",
+            "module api;\n\
+             public use macros::Same;\n\
+             public trait Same {}",
+        ),
+        (
+            "macros.sl",
+            "module macros;\n\
+             public macro Same -> expr { () => { 1 } }",
+        ),
+    ]);
+    let _ = fixture.lower_package_exposing(&["api", "macros"]);
+    fixture.assert_clean();
+}

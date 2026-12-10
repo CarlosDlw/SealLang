@@ -277,7 +277,8 @@ pub struct Hir {
     macro_prelude: Option<ModuleId>,
     file_modules: FxHashMap<FileId, ModuleId>,
     module_children: FxHashMap<(ModuleId, seal_symbol::Symbol), ModuleId>,
-    module_exports: FxHashMap<(ModuleId, seal_symbol::Symbol), module::ExportBinding>,
+    module_exports:
+        FxHashMap<(ModuleId, seal_symbol::Symbol, module::ExportNamespace), module::ExportBinding>,
     preludes: FxHashMap<PackageId, module::PreludeTable>,
     imports: FxHashMap<FileId, module::ImportTable>,
     attributes: FxHashMap<DefId, Vec<Attribute>>,
@@ -494,7 +495,9 @@ impl Hir {
         if let Some(module) = self.module_children.get(&(parent, name)).copied() {
             return Some(module);
         }
-        let export = self.module_exports.get(&(parent, name))?;
+        let export = self
+            .module_exports
+            .get(&(parent, name, module::ExportNamespace::Module))?;
         let module::ExportTarget::Module { module } = export.target else {
             return None;
         };
@@ -502,12 +505,19 @@ impl Hir {
     }
 
     /// Returns the re-export binding under `parent::name`, when any.
+    ///
+    /// A name may be re-exported in more than one namespace; this answers
+    /// whether one exists at all. Resolution that needs a specific target asks
+    /// for its namespace.
     pub fn module_export(
         &self,
         parent: ModuleId,
         name: seal_symbol::Symbol,
     ) -> Option<&module::ExportBinding> {
-        self.module_exports.get(&(parent, name))
+        self.module_exports
+            .iter()
+            .find(|((module, entry, _), _)| *module == parent && *entry == name)
+            .map(|(_, binding)| binding)
     }
 
     /// Returns the canonical `(enum module, enum name, variant name)` for a
@@ -517,7 +527,11 @@ impl Hir {
         parent: ModuleId,
         name: seal_symbol::Symbol,
     ) -> Option<(ModuleId, seal_symbol::Symbol, seal_symbol::Symbol)> {
-        let export = self.module_exports.get(&(parent, name))?;
+        let export = self.module_exports.get(&(
+            parent,
+            name,
+            module::ExportNamespace::Item(module::Namespace::Value),
+        ))?;
         let module::ExportTarget::Variant {
             module,
             enum_name,
@@ -535,7 +549,7 @@ impl Hir {
     ) -> impl Iterator<Item = (ModuleId, seal_symbol::Symbol, &module::ExportBinding)> + '_ {
         self.module_exports
             .iter()
-            .map(|((module, name), binding)| (*module, *name, binding))
+            .map(|((module, name, _), binding)| (*module, *name, binding))
     }
 
     /// Returns the imports of one file.
@@ -1720,7 +1734,10 @@ impl Hir {
     /// has to follow before any body or API check reads it.
     pub(crate) fn refresh_exports(
         &mut self,
-        module_exports: FxHashMap<(ModuleId, seal_symbol::Symbol), module::ExportBinding>,
+        module_exports: FxHashMap<
+            (ModuleId, seal_symbol::Symbol, module::ExportNamespace),
+            module::ExportBinding,
+        >,
     ) {
         self.module_exports = module_exports;
     }
@@ -1733,7 +1750,10 @@ impl Hir {
         file_modules: FxHashMap<FileId, ModuleId>,
         api: module::ApiTable,
         module_children: FxHashMap<(ModuleId, seal_symbol::Symbol), ModuleId>,
-        module_exports: FxHashMap<(ModuleId, seal_symbol::Symbol), module::ExportBinding>,
+        module_exports: FxHashMap<
+            (ModuleId, seal_symbol::Symbol, module::ExportNamespace),
+            module::ExportBinding,
+        >,
         preludes: FxHashMap<PackageId, module::PreludeTable>,
         imports: FxHashMap<FileId, module::ImportTable>,
         primary_package: PackageId,

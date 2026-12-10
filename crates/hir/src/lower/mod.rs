@@ -1834,13 +1834,9 @@ impl<'a> Lowering<'a> {
                 enum_name,
                 variant_name,
             } => self.imported_variant(module, enum_name, variant_name),
-            ImportTarget::Item {
-                module,
-                name,
-                namespace: Namespace::Value,
-            } => self
-                .module_name(module, Namespace::Value, name)
-                .map(|definition| self.value_res_for(definition)),
+            ImportTarget::Item { module, name, .. } => self
+                .module_item(module, name, Namespace::Value)
+                .map(|(definition, _)| self.value_res_for(definition)),
             _ => None,
         }
     }
@@ -1854,7 +1850,7 @@ impl<'a> Lowering<'a> {
         else {
             return None;
         };
-        self.module_name(module, namespace, name)
+        self.published_name(module, name, namespace, namespace)
     }
 
     /// Marks every glob that contributed the selected canonical target used.
@@ -2092,20 +2088,21 @@ impl<'a> Lowering<'a> {
     /// The module's macro table stays the authority: a declaration whose
     /// contract was rejected is never published there, and it does not resolve
     /// here either.
+    /// Resolves `name` in `wanted` for a name an import brought into scope.
+    ///
+    /// The recorded namespace is only the one the import resolver saw first: a
+    /// name may be declared or re-exported in several namespaces at once, and
+    /// one import binds all of them. The lookup therefore asks for the namespace
+    /// it needs and follows a re-export of that same namespace.
     fn published_name(
         &self,
         module: ModuleId,
         name: Symbol,
-        recorded: Namespace,
+        _recorded: Namespace,
         wanted: Namespace,
     ) -> Option<DefId> {
-        if recorded == wanted {
-            return self.module_name(module, wanted, name);
-        }
-        if wanted == Namespace::Macro && recorded == Namespace::Value {
-            return self.module_name(module, Namespace::Macro, name);
-        }
-        None
+        self.module_item(module, name, wanted)
+            .map(|(definition, _)| definition)
     }
 
     /// Checks that a re-export used by a qualified path is reachable here.
@@ -2640,10 +2637,10 @@ impl<'a> Lowering<'a> {
             crate::module::ImportTarget::Item {
                 module,
                 name: target,
-                namespace: Namespace::Value,
+                ..
             } => self
-                .module_name(module, Namespace::Value, target)
-                .map(|definition| self.value_res_for(definition)),
+                .module_item(module, target, Namespace::Value)
+                .map(|(definition, _)| self.value_res_for(definition)),
             crate::module::ImportTarget::Variant {
                 module,
                 enum_name,

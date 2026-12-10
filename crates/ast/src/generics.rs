@@ -46,6 +46,12 @@ pub struct GenericParamDecl {
     pub name: Symbol,
     /// The span of the name.
     pub name_span: Span,
+    /// The syntax context the name was written in.
+    ///
+    /// A parameter a macro expansion declares carries the expansion's context,
+    /// so the body the template wrote names it and a caller's `T` stays the
+    /// caller's.
+    pub ctx: SyntaxContextId,
     /// Inline bounds in source order.
     pub bounds: Vec<BoundId>,
     /// The default type written after `=`, or `None` when the parameter has no
@@ -157,7 +163,12 @@ pub struct TraitPath {
     pub ctx: SyntaxContextId,
     /// Explicit trait arguments, or `None` when omitted.
     pub args: Option<GenericArgs>,
-    /// The span from the name through the last argument.
+    /// The module segments written before the trait name, in source order.
+    ///
+    /// Empty when the name resolves in the enclosing scope. `core::fmt::Format`
+    /// carries `core` and `fmt` here and the trait name itself in `name`.
+    pub segments: Vec<PathSegment>,
+    /// The span from the first name through the last argument.
     pub span: Span,
 }
 
@@ -169,7 +180,18 @@ impl TraitPath {
             name_span,
             ctx: SyntaxContextId::ROOT,
             args: None,
+            segments: Vec::new(),
             span: name_span,
+        }
+    }
+
+    /// Returns the last segment of the path: the name the trait is declared by.
+    pub fn last(&self) -> PathSegment {
+        PathSegment {
+            name: self.name,
+            name_span: self.name_span,
+            ctx: self.ctx,
+            args: self.args.clone(),
         }
     }
 }

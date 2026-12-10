@@ -135,6 +135,44 @@ fn a_tuple_field_has_no_name() {
 }
 
 #[test]
+fn a_variant_view_reads_its_payload_fields() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let node = decl(
+        &mut kernel,
+        "enum E { Unit, Named { x: i32 }, Pair(i32, bool) }",
+    );
+    let variants = view_list(&mut kernel, node, "view.variants");
+
+    let named = list_at(&mut kernel, variants, 1);
+    let named_fields = view_list(&mut kernel, named, "view.fields");
+    assert_eq!(names(&mut kernel, named_fields), ["x"]);
+
+    let tuple = list_at(&mut kernel, variants, 2);
+    let fields = view_list(&mut kernel, tuple, "view.fields");
+    assert_eq!(
+        list_len(&mut kernel, fields),
+        2,
+        "both payload fields are read"
+    );
+    let first = list_at(&mut kernel, fields, 0);
+    assert_eq!(kind(&mut kernel, first), 22);
+
+    let unit = list_at(&mut kernel, variants, 0);
+    let unit_fields = view_list(&mut kernel, unit, "view.fields");
+    assert_eq!(list_len(&mut kernel, unit_fields), 0);
+}
+
+#[test]
+fn a_generics_list_reads_its_parameters() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let node = decl(&mut kernel, "struct S<T: Copy, U> { first: T, second: U }");
+    let params = view_list(&mut kernel, node, "view.generics");
+    assert_eq!(names(&mut kernel, params), ["T", "U"]);
+}
+
+#[test]
 fn a_func_view_reads_params_and_return() {
     let fixture = Fixture::new();
     let mut kernel = fixture.kernel();

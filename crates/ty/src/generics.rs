@@ -11,7 +11,7 @@
 //! trait's own arguments.
 
 use seal_def::DefId;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::id::{BindingsId, ParamTyId, SubstsId, TyId};
 use crate::kind::RefKind;
@@ -41,6 +41,12 @@ pub struct GenericParamDef {
     pub param: ParamTyId,
     /// The source-level name.
     pub name: Symbol,
+    /// The syntax context the name was written in.
+    ///
+    /// A parameter a macro expansion declares carries the expansion's context,
+    /// which is what keeps the body the template wrote naming it and a caller's
+    /// `T` naming the caller's.
+    pub ctx: SyntaxContextId,
     /// The flattened position, outermost first.
     pub index: u32,
     /// Bounds that every instantiation must satisfy.
@@ -55,12 +61,20 @@ pub struct GenericParamDef {
 }
 
 impl GenericParamDef {
+    /// Records the context the parameter's name was written in.
+    #[must_use]
+    pub fn with_ctx(mut self, ctx: SyntaxContextId) -> Self {
+        self.ctx = ctx;
+        self
+    }
+
     /// Creates a parameter definition with no bounds.
     pub fn new(def: DefId, param: ParamTyId, name: Symbol, index: u32) -> Self {
         Self {
             def,
             param,
             name,
+            ctx: SyntaxContextId::ROOT,
             index,
             bounds: Vec::new(),
             default: None,

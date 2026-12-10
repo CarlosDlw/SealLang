@@ -880,6 +880,19 @@ fn a_generated_track_caller_function_is_valid() {
 }
 
 #[test]
+fn a_generated_impl_binds_the_parameters_it_declares() {
+    // The generated impl names its own `T`: the parameter carries the template's
+    // context, so the method body the template wrote finds it.
+    let source = "struct Pair<T> { left: T, right: T }\n\
+                  macro make -> item { () => {\n\
+                      impl<T> Pair<T> { func size(self: *Pair<T>) -> i64 { 0 } }\n\
+                  } }\n\
+                  make!();\n\
+                  func main() -> i32 { 0 }";
+    let _ = lower_clean(source);
+}
+
+#[test]
 fn a_generated_extern_item_is_valid() {
     let source = "macro make -> item { () => {\n\
                       extern \"c\" { func #abs(value: i32) -> i32; }\n\

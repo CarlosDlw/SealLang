@@ -79,7 +79,7 @@ pub(crate) fn resolve_preludes(
             continue;
         };
         let mut table = PreludeTable::new(source.clone());
-        for (&(item_module, name), info) in &graph.items {
+        for (&(item_module, name, _namespace), info) in &graph.items {
             if item_module != module || info.visibility != Visibility::Public {
                 continue;
             }
@@ -97,7 +97,7 @@ pub(crate) fn resolve_preludes(
                 interner,
             );
         }
-        for (&(owner, name), binding) in &graph.exports {
+        for (&(owner, name, _namespace), binding) in &graph.exports {
             if owner != module || binding.visibility != Visibility::Public {
                 continue;
             }

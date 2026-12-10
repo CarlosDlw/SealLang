@@ -15,7 +15,8 @@ use seal_symbol::{Interner, Symbol};
 
 use super::imports::{Leaf, expand};
 use crate::module::{
-    ExportBinding, ExportTarget, ItemClass, ItemLookup, ModuleGraph, visibility_from,
+    ExportBinding, ExportNamespace, ExportTarget, ItemClass, ItemLookup, ModuleGraph, Namespace,
+    visibility_from,
 };
 
 /// One leaf of one re-export declaration.
@@ -450,7 +451,8 @@ fn insert(
         return false;
     };
 
-    if let Some(existing) = graph.exports.get(&(entry.module, name)) {
+    let namespace = ExportNamespace::of(target);
+    if let Some(existing) = graph.exports.get(&(entry.module, name, namespace)) {
         // The same declaration reaches this check more than once: a generated
         // re-export is attempted after every append and again in the final
         // pass, and re-attempting an entry that is already in place is not a
@@ -471,7 +473,15 @@ fn insert(
         .emit();
         return false;
     }
-    if graph.items.contains_key(&(entry.module, name)) {
+    // Only a declaration in the same namespace collides: a module may both
+    // declare a macro and re-export the trait it is named after.
+    let declared = match namespace {
+        ExportNamespace::Module => false,
+        ExportNamespace::Item(namespace) => {
+            graph.items.contains_key(&(entry.module, name, namespace))
+        }
+    };
+    if declared {
         dcx.error(format!(
             "the re-export name `{}` conflicts with an item of this module",
             interner.resolve(name)
@@ -501,11 +511,18 @@ fn insert(
     let target_module_data = &graph.modules[target_module];
     let target_package = target_module_data.package;
     let target_item = match target {
-        ExportTarget::Item { module, name, .. } => graph.items.get(&(module, name)).copied(),
+        ExportTarget::Item {
+            module,
+            name,
+            namespace,
+        } => graph.items.get(&(module, name, namespace)).copied(),
         // A variant inherits the enum's visibility and module reachability.
         ExportTarget::Variant {
             module, enum_name, ..
-        } => graph.items.get(&(module, enum_name)).copied(),
+        } => graph
+            .items
+            .get(&(module, enum_name, Namespace::Type))
+            .copied(),
         ExportTarget::Module { .. } => None,
     };
 

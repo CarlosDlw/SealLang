@@ -333,6 +333,17 @@ pub struct PackagePlanDependency {
     pub package: PackageId,
 }
 
+/// Every item namespace, in the order a lookup without one tries them.
+///
+/// The order is fixed so a name that declares several items reports the same
+/// one on every run.
+pub(crate) const ITEM_NAMESPACES: [Namespace; 4] = [
+    Namespace::Value,
+    Namespace::Type,
+    Namespace::Trait,
+    Namespace::Macro,
+];
+
 /// The namespace a top-level name belongs to.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Namespace {
@@ -629,6 +640,31 @@ pub enum ExportTarget {
     },
 }
 
+/// The namespace a re-export binds its name in.
+///
+/// A module is not an item, so it is its own case: a re-export of a module and
+/// a re-export of an item may share a name, and a declared item may share a name
+/// with a re-export from another namespace.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum ExportNamespace {
+    /// A module, usable as a path prefix.
+    Module,
+    /// A declared item's namespace.
+    Item(Namespace),
+}
+
+impl ExportNamespace {
+    /// Returns the namespace `target` binds its name in.
+    pub(crate) fn of(target: ExportTarget) -> Self {
+        match target {
+            ExportTarget::Module { .. } => ExportNamespace::Module,
+            ExportTarget::Item { namespace, .. } => ExportNamespace::Item(namespace),
+            // A variant is a value: it is constructed and matched as one.
+            ExportTarget::Variant { .. } => ExportNamespace::Item(Namespace::Value),
+        }
+    }
+}
+
 /// One resolved `public use` or `internal use` binding.
 ///
 /// A re-export is an alias, not a new definition: `target` always names the
@@ -722,13 +758,17 @@ pub(crate) struct ModuleGraph {
     pub(crate) file_module: FxHashMap<FileId, ModuleId>,
     pub(crate) file_package: FxHashMap<FileId, PackageId>,
     pub(crate) children: FxHashMap<(ModuleId, Symbol), ModuleId>,
-    pub(crate) items: FxHashMap<(ModuleId, Symbol), ItemInfo>,
+    /// The declarations of each module, by namespace.
+    ///
+    /// A name may name a type and a value at once, so the namespace is part of
+    /// the key.
+    pub(crate) items: FxHashMap<(ModuleId, Symbol, Namespace), ItemInfo>,
     /// Variant names of every enum, keyed by the enum's canonical module and
     /// name. An enum with no variants has an empty entry, so the key itself
     /// distinguishes an enum from a struct or a type alias.
     pub(crate) variants: FxHashMap<(ModuleId, Symbol), Vec<Symbol>>,
-    pub(crate) exports: FxHashMap<(ModuleId, Symbol), ExportBinding>,
-    pub(crate) export_order: Vec<(ModuleId, Symbol)>,
+    pub(crate) exports: FxHashMap<(ModuleId, Symbol, ExportNamespace), ExportBinding>,
+    pub(crate) export_order: Vec<(ModuleId, Symbol, ExportNamespace)>,
     /// Resolved preludes, installed after re-exports settle.
     pub(crate) preludes: FxHashMap<PackageId, PreludeTable>,
     /// API paths whose final module can only be resolved after re-exports.
@@ -847,7 +887,10 @@ impl ModuleGraph {
                 export: None,
             });
         }
-        let export = self.exports.get(&(parent, name)).copied()?;
+        let export = self
+            .exports
+            .get(&(parent, name, ExportNamespace::Module))
+            .copied()?;
         let ExportTarget::Module { module } = export.target else {
             return None;
         };
@@ -871,7 +914,10 @@ impl ModuleGraph {
     /// so a chain of aliases resolves to the same target without creating
     /// another definition.
     pub(crate) fn variant_lookup(&self, parent: ModuleId, name: Symbol) -> Option<VariantLookup> {
-        let export = self.exports.get(&(parent, name)).copied()?;
+        let export = self
+            .exports
+            .get(&(parent, name, ExportNamespace::Item(Namespace::Value)))
+            .copied()?;
         let ExportTarget::Variant {
             module,
             enum_name,
@@ -880,7 +926,10 @@ impl ModuleGraph {
         else {
             return None;
         };
-        let info = self.items.get(&(module, enum_name)).copied()?;
+        let info = self
+            .items
+            .get(&(module, enum_name, Namespace::Type))
+            .copied()?;
         debug_assert_eq!(info.class, ItemClass::Enum);
         Some(VariantLookup {
             module,
@@ -893,37 +942,58 @@ impl ModuleGraph {
 
     /// Looks up an item, falling back to a resolved item re-export.
     pub(crate) fn item_lookup(&self, parent: ModuleId, name: Symbol) -> Option<ItemLookup> {
-        if let Some(info) = self.items.get(&(parent, name)).copied() {
+        // A name may name several items at once. The first one is reported, in a
+        // fixed namespace order, so a diagnostic points at the same declaration
+        // on every run; resolution asks for the namespace it needs instead.
+        for namespace in ITEM_NAMESPACES {
+            if let Some(info) = self.items.get(&(parent, name, namespace)).copied() {
+                return Some(ItemLookup {
+                    info,
+                    export: None,
+                    module: parent,
+                    name,
+                });
+            }
+        }
+        for namespace in ITEM_NAMESPACES {
+            let Some(export) = self
+                .exports
+                .get(&(parent, name, ExportNamespace::Item(namespace)))
+                .copied()
+            else {
+                continue;
+            };
+            let ExportTarget::Item {
+                module,
+                name: target,
+                namespace: recorded,
+            } = export.target
+            else {
+                continue;
+            };
+            let Some(info) = self.items.get(&(module, target, recorded)).copied() else {
+                continue;
+            };
+            debug_assert_eq!(info.namespace, namespace);
             return Some(ItemLookup {
                 info,
-                export: None,
-                module: parent,
-                name,
+                export: Some(export),
+                module,
+                name: target,
             });
         }
-        let export = self.exports.get(&(parent, name)).copied()?;
-        let ExportTarget::Item {
-            module,
-            name: target,
-            namespace,
-        } = export.target
-        else {
-            return None;
-        };
-        let info = self.items.get(&(module, target)).copied()?;
-        debug_assert_eq!(info.namespace, namespace);
-        Some(ItemLookup {
-            info,
-            export: Some(export),
-            module,
-            name: target,
-        })
+        None
     }
 
     /// Records one re-export after its target and visibility were validated.
     pub(crate) fn insert_export(&mut self, module: ModuleId, name: Symbol, binding: ExportBinding) {
-        if self.exports.insert((module, name), binding).is_none() {
-            self.export_order.push((module, name));
+        let namespace = ExportNamespace::of(binding.target);
+        if self
+            .exports
+            .insert((module, name, namespace), binding)
+            .is_none()
+        {
+            self.export_order.push((module, name, namespace));
         }
     }
 
@@ -1144,12 +1214,14 @@ impl ModuleGraph {
             if ctx != seal_symbol::SyntaxContextId::ROOT {
                 continue;
             }
-            self.items.entry((module, name)).or_insert(ItemInfo {
-                namespace,
-                class,
-                visibility: visibility_from(item.modifiers.visibility),
-                span: item.span,
-            });
+            self.items
+                .entry((module, name, namespace))
+                .or_insert(ItemInfo {
+                    namespace,
+                    class,
+                    visibility: visibility_from(item.modifiers.visibility),
+                    span: item.span,
+                });
             if let ItemKind::Enum(declaration) = &item.kind {
                 let variants = declaration
                     .variants

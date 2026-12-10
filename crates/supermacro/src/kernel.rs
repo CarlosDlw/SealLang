@@ -1973,18 +1973,42 @@ impl<'a> Kernel<'a> {
             }
             "view.generics" => {
                 let state = self.syntax(spec.name, &args[0])?;
-                let nodes = state
+                // The list holds the parameters themselves, not the angle
+                // brackets that carry them: a caller reads a parameter's name,
+                // and the wrapper has none.
+                let mut nodes: Vec<NodeId> = Vec::new();
+                for list in self.view_children(&state, NodeKind::Generics) {
+                    nodes.extend(
+                        state
+                            .tree
+                            .children(list)
+                            .iter()
+                            .copied()
+                            .filter(|id| state.tree.kind(*id) == Some(NodeKind::GenericParam)),
+                    );
+                }
+                Ok(self.push_syntax_list(state.tree.clone(), nodes))
+            }
+            "view.fields" => {
+                let state = self.view(
+                    spec.name,
+                    &args[0],
+                    &[NodeKind::Struct, NodeKind::Union, NodeKind::Variant],
+                )?;
+                // A variant's payload is positional or named, so both member
+                // kinds are its fields; a struct or union declares named ones.
+                let nodes: Vec<NodeId> = state
                     .tree
                     .children(state.node)
                     .iter()
                     .copied()
-                    .filter(|id| state.tree.kind(*id) == Some(NodeKind::Generics))
+                    .filter(|id| {
+                        matches!(
+                            state.tree.kind(*id),
+                            Some(NodeKind::Field | NodeKind::TupleField)
+                        )
+                    })
                     .collect();
-                Ok(self.push_syntax_list(state.tree.clone(), nodes))
-            }
-            "view.fields" => {
-                let state = self.view(spec.name, &args[0], &[NodeKind::Struct, NodeKind::Union])?;
-                let nodes = self.view_children(&state, NodeKind::Field);
                 Ok(self.push_syntax_list(state.tree.clone(), nodes))
             }
             "view.variants" => {

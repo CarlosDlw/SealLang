@@ -1,13 +1,22 @@
 //! Generic parameter lists, type arguments, bounds, and where clauses.
 
 use seal_ast::{
-    BoundKind, GenericArgs, GenericParamId, GenericParams, TraitPath, TypeKind, TypePath,
-    WhereClause, WherePredicate,
+    BoundKind, GenericArgs, GenericParamId, GenericParams, PathSegment, TraitPath, TypeKind,
+    TypePath, WhereClause, WherePredicate,
 };
 use seal_error_codes as codes;
 use seal_lexer::{Token, TokenKind};
 use seal_span::Span;
-use seal_symbol::Symbol;
+use seal_symbol::{Symbol, SyntaxContextId};
+
+/// A name together with the module segments written before it.
+struct QualifiedName {
+    /// The segments before the name, in source order; empty for a bare name.
+    segments: Vec<PathSegment>,
+    name: Symbol,
+    name_span: Span,
+    ctx: SyntaxContextId,
+}
 
 use crate::parser::Parser;
 use crate::types::can_start_type;
@@ -87,7 +96,7 @@ impl Parser<'_> {
 
     /// Parses one generic parameter: its name, inline bounds, and default.
     pub(crate) fn parse_generic_param(&mut self) -> GenericParamId {
-        let (name, name_span) = self.expect_ident("a generic parameter name");
+        let (name, name_span, name_ctx) = self.expect_name("a generic parameter name");
         let bounds = if self.eat(TokenKind::Colon) {
             self.parse_bounds()
         } else {
@@ -102,7 +111,7 @@ impl Parser<'_> {
             None
         };
         self.builder
-            .push_generic_param(name, name_span, bounds, default, span)
+            .push_generic_param(name, name_span, name_ctx, bounds, default, span)
     }
 
     /// Parses an angle-bracketed type argument list when one follows.
@@ -319,14 +328,24 @@ impl Parser<'_> {
                 break;
             }
 
-            let (name, name_span, name_ctx) = self.expect_name("a bound name");
-            let args = if self.is_fn_trait_name(name) && self.at(TokenKind::LParen) {
+            let parsed = self.parse_qualified_name("a bound name");
+            let name = parsed.name;
+            let name_span = parsed.name_span;
+            let name_ctx = parsed.ctx;
+            let args = if parsed.segments.is_empty()
+                && self.is_fn_trait_name(name)
+                && self.at(TokenKind::LParen)
+            {
                 Some(self.parse_fn_trait_sugar(name_span))
             } else {
                 self.parse_optional_generic_args()
             };
             let end = args.as_ref().map_or(name_span, |args| args.span);
-            let span = name_span.cover(end);
+            let start = parsed
+                .segments
+                .first()
+                .map_or(name_span, |first| first.name_span);
+            let span = start.cover(end);
             let text = self.interner.resolve(name);
             let kind = if text == "Sized" {
                 if let Some(args) = &args {
@@ -367,6 +386,7 @@ impl Parser<'_> {
                     name_span,
                     ctx: name_ctx,
                     args,
+                    segments: parsed.segments,
                     span,
                 })
             };
@@ -586,15 +606,47 @@ impl Parser<'_> {
             .emit();
             self.bump();
         }
-        let (name, name_span, name_ctx) = self.expect_name("a trait name");
+        let parsed = self.parse_qualified_name("a trait name");
         let args = self.parse_optional_generic_args();
-        let end = args.as_ref().map_or(name_span, |args| args.span);
+        let end = args.as_ref().map_or(parsed.name_span, |args| args.span);
+        let start = parsed
+            .segments
+            .first()
+            .map_or(parsed.name_span, |first| first.name_span);
         TraitPath {
+            name: parsed.name,
+            name_span: parsed.name_span,
+            ctx: parsed.ctx,
+            args,
+            segments: parsed.segments,
+            span: start.cover(end),
+        }
+    }
+
+    /// Parses a name, plus the module segments a `::` prefix puts before it.
+    ///
+    /// The caller reads the arguments, because they belong to the last name.
+    fn parse_qualified_name(&mut self, expected: &str) -> QualifiedName {
+        let mut segments: Vec<PathSegment> = Vec::new();
+        let (mut name, mut name_span, mut name_ctx) = self.expect_name(expected);
+        while self.at(TokenKind::ColonColon) {
+            self.bump();
+            segments.push(PathSegment {
+                name,
+                name_span,
+                ctx: name_ctx,
+                args: None,
+            });
+            let (next, next_span, next_ctx) = self.expect_name(expected);
+            name = next;
+            name_span = next_span;
+            name_ctx = next_ctx;
+        }
+        QualifiedName {
+            segments,
             name,
             name_span,
             ctx: name_ctx,
-            args,
-            span: name_span.cover(end),
         }
     }
 
@@ -617,6 +669,7 @@ impl Parser<'_> {
                 name_span,
                 ctx,
                 args,
+                segments: Vec::new(),
                 span,
             },
             TypeKind::Primitive(_) => {
