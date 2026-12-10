@@ -189,6 +189,70 @@ pub(super) fn refused(name: &str, source: &str) -> String {
 }
 
 #[test]
+fn a_body_that_builds_text_reports_and_emits_it() {
+    // Building the output builds a `String`, which is a heap value: the run owns
+    // it until its last statement, and the diagnostic it reports crosses the
+    // boundary as text the body made rather than as a literal.
+    let definitions = r#"
+use std::string::String;
+use std::supermacro::partial;
+use std::supermacro::quote::quote_text;
+
+@supermacro(form = derive, capabilities(emit))
+func add_probe(input: DeriveInput) -> Outcome<Items> {
+  let name = input.target().name().text();
+  let mut body = String::new();
+  body.push_str("impl Point { func probe_size(self: *Point) -> i32 { 7 } }");
+  let mut note = String::new();
+  note.push_str("derived for ");
+  note.push_str(name);
+  let expansion: Expansion<Items> = Expansion::of(quote_text(body.as_str()));
+  partial(expansion, note.as_str())
+}
+"#;
+    // The case writes its own imports: the shared prelude's builders would be
+    // unused here, and an unused import is an error.
+    let source = format!(
+        "{definitions}{}",
+        r#"
+@derive(add_probe)
+struct Point {
+  x: i32,
+}
+
+func main() -> i32 {
+  let point = Point { x: 1 };
+  if point.probe_size() == 7 {
+    return 0;
+  }
+  1
+}
+"#
+    );
+    let file = SourceFile::new("derive-text", &source);
+    let binary = file.path().with_extension("bin");
+    let build = Command::new(env!("CARGO_BIN_EXE_sealc"))
+        .arg("build")
+        .arg(file.path())
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .expect("the compiler runs");
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        build.status.success(),
+        "the program did not build:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("derived for Point"),
+        "the warning carries the text the body built: {stderr}"
+    );
+    let run = Command::new(&binary).output().expect("the program runs");
+    let _ = std::fs::remove_file(&binary);
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
 fn derive_span_points_at_the_name_in_the_group() {
     let definitions = r#"
 use std::supermacro::FuncBuilder;
@@ -924,3 +988,4 @@ func main() -> i32 {
 "#;
     assert_eq!(runs("derive-nested-call", &case(definitions, body)), 0);
 }
+

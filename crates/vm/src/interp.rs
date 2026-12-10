@@ -413,28 +413,68 @@ impl<'a> Machine<'a> {
                 span,
             ));
         }
-        match value {
+        match &value {
             // The declared parameter type decides how the integer crosses: a
             // handle word and a `usize` travel as one word, while a 128-bit
             // argument keeps its full value, which is what a scalar splice needs.
             ConstValue::Int { bits, .. } => match self.kind(ty) {
-                TyKind::Int(IntTy::I128) => Ok(seal_supermacro::HostValue::Int(bits as i128)),
-                TyKind::Uint(UintTy::U128) => Ok(seal_supermacro::HostValue::UInt(bits)),
-                _ => Ok(seal_supermacro::HostValue::Usize(bits as u64)),
+                TyKind::Int(IntTy::I128) => Ok(seal_supermacro::HostValue::Int(*bits as i128)),
+                TyKind::Uint(UintTy::U128) => Ok(seal_supermacro::HostValue::UInt(*bits)),
+                _ => Ok(seal_supermacro::HostValue::Usize(*bits as u64)),
             },
-            ConstValue::Bool(value) => Ok(seal_supermacro::HostValue::Bool(value)),
-            ConstValue::Char(value) => Ok(seal_supermacro::HostValue::Char(value)),
-            ConstValue::Str { value, .. } => Ok(seal_supermacro::HostValue::Text(
-                self.interner.resolve(value).to_owned(),
-            )),
+            ConstValue::Bool(value) => Ok(seal_supermacro::HostValue::Bool(*value)),
+            ConstValue::Char(value) => Ok(seal_supermacro::HostValue::Char(*value)),
+            // A string argument is the text its bytes name. A literal names
+            // interned bytes, and a string the body built at run time names a
+            // heap range, so both read through the same view a string method
+            // uses instead of only the interned case crossing the boundary.
+            ConstValue::Str { .. }
+            | ConstValue::RawStr { .. }
+            | ConstValue::RawStrData { .. }
+            | ConstValue::Slice { .. }
+            | ConstValue::RawSlice { .. } => self.host_text(&value, ty, span),
             other => Err(self.fault(
                 FaultKind::ArgumentType {
                     expected: ty,
-                    found: shape(&other),
+                    found: shape(other),
                 },
                 span,
             )),
         }
+    }
+
+    /// Converts a string argument to the text it names.
+    ///
+    /// The declared parameter type is what says the argument is text; a slice of
+    /// another element type keeps the shape error.
+    fn host_text(
+        &self,
+        value: &ConstValue,
+        ty: TyId,
+        span: Span,
+    ) -> Result<seal_supermacro::HostValue, VmError> {
+        let is_text = match self.kind(ty) {
+            TyKind::Str => true,
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+                matches!(self.kind(pointee), TyKind::Str)
+            }
+            _ => false,
+        };
+        if !is_text {
+            return Err(self.fault(
+                FaultKind::ArgumentType {
+                    expected: ty,
+                    found: shape(value),
+                },
+                span,
+            ));
+        }
+        let text = self.text_of(value, span)?;
+        let length = text.len();
+        let bytes = self.text_bytes(&text, 0, length, span)?;
+        Ok(seal_supermacro::HostValue::Text(
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ))
     }
 
     /// Converts the host's result back into a VM value.

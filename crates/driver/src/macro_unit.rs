@@ -9,9 +9,12 @@
 //! The result is deterministic: names are deduplicated and ordered by definition
 //! id, so the front end lowers the same bodies in the same order on every run.
 
+use std::collections::HashSet;
+
 use seal_def::{DefId, DefKind};
 use seal_hir::{Hir, Res};
 use seal_mir::{Body, Rvalue, StatementKind};
+use seal_ty::{AdtId, SubstsId, TyCtxt, TyId, TyKind};
 
 /// Returns every definition whose body the unit of `body` needs.
 ///
@@ -48,7 +51,90 @@ pub(crate) fn callees(hir: &Hir, body: &Body) -> Vec<DefId> {
         }
     }
     expand_trait_dispatch(hir, &mut found);
+    // A destructor runs from the drop glue, which walks the value when it leaves
+    // scope; no MIR call names it, so the unit reads it from the types it drops.
+    found.extend(drop_callees(hir, body));
     finish(hir, found)
+}
+
+/// Returns every destructor the drop glue of `body` can reach.
+///
+/// The glue calls the aggregate's destructor first and then every field that has
+/// one, so the answer is the destructor of each type nested anywhere in a value
+/// the body drops. Skipping the tail would leave the run asking for a body the
+/// unit never compiled.
+fn drop_callees(hir: &Hir, body: &Body) -> Vec<DefId> {
+    let tcx = hir.ty_ctxt();
+    let mut found: Vec<DefId> = Vec::new();
+    let mut visiting: HashSet<(AdtId, SubstsId)> = HashSet::new();
+    for block in &body.blocks {
+        for statement in &block.statements {
+            match &statement.kind {
+                StatementKind::Drop { place, .. } | StatementKind::DropRemaining { place, .. } => {
+                    let Some(local) = place.local_id() else {
+                        continue;
+                    };
+                    let Some(local) = body.locals.get(local) else {
+                        continue;
+                    };
+                    collect_destructors(tcx, local.ty, &mut found, &mut visiting);
+                }
+                StatementKind::DropInPlace { ty, .. } => {
+                    collect_destructors(tcx, *ty, &mut found, &mut visiting);
+                }
+                _ => {}
+            }
+        }
+    }
+    found.sort_unstable_by_key(|definition| definition.index());
+    found.dedup();
+    found
+}
+
+/// Collects the destructors of `ty` and of everything it holds.
+fn collect_destructors(
+    tcx: &TyCtxt,
+    ty: TyId,
+    found: &mut Vec<DefId>,
+    visiting: &mut HashSet<(AdtId, SubstsId)>,
+) {
+    match tcx.kind(ty) {
+        TyKind::Adt { adt, args } => {
+            if !visiting.insert((adt, args)) {
+                return;
+            }
+            if let Some(method) = tcx.drop_method(adt) {
+                found.push(method);
+            }
+            // The fields are read into a list first: a destructor is collected
+            // while the aggregate's own declaration is still borrowed, and a
+            // nested type reads the same table.
+            let declaration = tcx.adt(adt);
+            let mut fields: Vec<TyId> = Vec::with_capacity(declaration.fields.len());
+            for field in &declaration.fields {
+                fields.push(tcx.substitute(field.ty, args));
+            }
+            for variant in &declaration.variants {
+                for field in &variant.fields {
+                    fields.push(tcx.substitute(field.ty, args));
+                }
+            }
+            for field in fields {
+                collect_destructors(tcx, field, found, visiting);
+            }
+        }
+        TyKind::Array { element, .. } | TyKind::Slice { element } => {
+            collect_destructors(tcx, element, found, visiting);
+        }
+        TyKind::Tuple(tuple) => {
+            for index in 0..tcx.tuple_len(tuple) {
+                if let Some(element) = tcx.tuple_element(tuple, index) {
+                    collect_destructors(tcx, element, found, visiting);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Returns whether the trait method `method` declares a default body.
