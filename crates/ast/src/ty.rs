@@ -4,6 +4,7 @@ use seal_span::Span;
 
 use crate::generics::{PathSegment, TraitPath, TypePath};
 use crate::id::TypeId;
+use crate::region::Region;
 
 /// A built-in type name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -260,8 +261,12 @@ pub struct Type {
 pub enum TypeKind {
     /// A built-in type.
     Primitive(PrimitiveType),
-    /// A reference to another type, written `*T` or `*mut T`.
+    /// A reference to another type, written `*T`, `*mut T`, `*'a T`, or
+    /// `*mut 'a T`.
     Pointer {
+        /// The region written after the `*`, or `None` when the source omitted
+        /// it and the declaration's elision rules decide.
+        region: Option<Region>,
         /// The referenced type.
         pointee: TypeId,
         /// `true` for `*mut T`, which permits writing through the reference.

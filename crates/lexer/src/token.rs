@@ -143,6 +143,14 @@ pub enum TokenKind {
     /// An identifier, interned.
     Ident(Symbol),
 
+    /// A region name, written `'a`, `'_`, or `'static`.
+    ///
+    /// The symbol is the name without the leading `'`. A `'` that closes a
+    /// character literal stays part of [`TokenKind::Char`]: the scanner only
+    /// produces this token when the identifier is not followed by another `'`, so
+    /// `'a'` is a character and `'a` is a region.
+    Lifetime(Symbol),
+
     /// An integer literal and its optional suffix.
     Int {
         /// Value of the digits, ignoring separators.

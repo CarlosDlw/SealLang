@@ -22,6 +22,37 @@ impl Lowering<'_> {
         self.lower_type_inner(ty, false, false)
     }
 
+    /// Resolves one written region in the current item scope.
+    ///
+    /// `'_` and `'static` are fixed meanings; every other name must be a region
+    /// parameter of the item or of an enclosing impl or trait. An undeclared name
+    /// is reported here and becomes erased, so one typo does not cascade into
+    /// every later comparison.
+    pub(super) fn lower_region(&mut self, region: Option<seal_ast::Region>) -> seal_ty::RegionKind {
+        let Some(region) = region else {
+            return seal_ty::RegionKind::Erased;
+        };
+        match self.interner.resolve(region.name) {
+            "_" => self.hir.ty_ctxt().fresh_region(),
+            "static" => seal_ty::RegionKind::Static,
+            name => match self.region_scope_param(region.name, region.ctx) {
+                Some(param) => seal_ty::RegionKind::Param(param),
+                None => {
+                    self.error(
+                        codes::E3144,
+                        region.span,
+                        format!("the region `'{name}` is not declared"),
+                    )
+                    .help(format!(
+                        "declare it in the parameter list, such as `<'{name}>`, or write `'static`"
+                    ))
+                    .emit();
+                    seal_ty::RegionKind::Erased
+                }
+            },
+        }
+    }
+
     /// Lowers a type, choosing the diagnostic for an unknown parameter name.
     ///
     /// Bound arguments use `E2054` because an unknown name there is most often a
@@ -45,13 +76,19 @@ impl Lowering<'_> {
                     .ty_ctxt_mut()
                     .intern(primitive_kind(primitive, c_abi))
             }
-            TypeKind::Pointer { pointee, mutable } => {
+            TypeKind::Pointer {
+                region,
+                pointee,
+                mutable,
+            } => {
+                let region = self.lower_region(region);
                 let pointee = self.lower_type_inner(pointee, unknown_parameter, false);
-                if mutable {
-                    self.hir.ty_ctxt().mut_ref_ty(pointee)
+                let kind = if mutable {
+                    seal_ty::RefKind::Exclusive
                 } else {
-                    self.hir.ty_ctxt().ref_ty(pointee)
-                }
+                    seal_ty::RefKind::Shared
+                };
+                self.hir.ty_ctxt().ref_ty_with_region(kind, region, pointee)
             }
             TypeKind::RawPointer { pointee, mutable } => {
                 let pointee = self.lower_type_inner(pointee, unknown_parameter, true);

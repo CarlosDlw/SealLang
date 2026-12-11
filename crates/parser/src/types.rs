@@ -39,7 +39,38 @@ impl Parser<'_> {
             if raw {
                 self.bump();
             }
+            // The canonical spelling puts the region after the reference kind:
+            // `*'a T` and `*mut 'a T`. A region before `mut` is accepted with a
+            // diagnostic so one misplaced token does not cascade, and a raw
+            // pointer never takes one.
+            let leading_region = if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+                Some(self.parse_region())
+            } else {
+                None
+            };
             let mutable = self.eat(TokenKind::Mut);
+            let region = if leading_region.is_some() {
+                if mutable {
+                    let span = start.cover(self.previous_span());
+                    self.error(codes::E1002, span, "write the region after `mut`")
+                        .help("use `*mut 'a T` instead of `*'a mut T`")
+                        .emit();
+                }
+                leading_region
+            } else if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+                Some(self.parse_region())
+            } else {
+                None
+            };
+            if raw && let Some(region) = region {
+                self.error(
+                    codes::E3148,
+                    region.span,
+                    "a raw pointer cannot carry a region",
+                )
+                .help("remove the region; the unsafe layer does not track its loans")
+                .emit();
+            }
             if raw && self.at_contextual("extern") {
                 // A C function pointer is always read-only: the pointer value
                 // names code, not mutable storage. Reject `mut` and recover as
@@ -68,7 +99,11 @@ impl Parser<'_> {
                 let kind = if raw {
                     TypeKind::RawPointer { pointee, mutable }
                 } else {
-                    TypeKind::Pointer { pointee, mutable }
+                    TypeKind::Pointer {
+                        region,
+                        pointee,
+                        mutable,
+                    }
                 };
                 self.builder.push_type(kind, span)
             }

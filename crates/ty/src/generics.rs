@@ -15,6 +15,7 @@ use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::id::{BindingsId, ParamTyId, SubstsId, TyId};
 use crate::kind::RefKind;
+use crate::region::RegionParamId;
 
 /// The identity and display data of one declared type parameter.
 ///
@@ -114,6 +115,18 @@ pub struct Generics {
     pub parent: Option<DefId>,
     /// The owner's own parameters, in declaration order.
     pub params: Vec<GenericParamDef>,
+    /// The region parameters declared by this owner, in declaration order.
+    ///
+    /// Regions are not type parameters: they are not counted by [`Generics::len`]
+    /// and never appear in a [`SubstsId`]. They are kept beside the type
+    /// parameters so one lookup answers both, and so an outlives bound can name
+    /// them.
+    pub regions: Vec<crate::region::RegionParamDef>,
+    /// Outlives bounds stated by the declaration, as `(longer, shorter)`.
+    ///
+    /// The pair promises that every loan of `longer` is a loan of `shorter`, so
+    /// a value that borrows for `longer` may be used where `shorter` is promised.
+    pub outlives: Vec<(RegionParamId, RegionParamId)>,
 }
 
 impl Generics {
@@ -123,7 +136,16 @@ impl Generics {
             owner,
             parent,
             params,
+            regions: Vec::new(),
+            outlives: Vec::new(),
         }
+    }
+
+    /// Records the region parameters this owner declares.
+    #[must_use]
+    pub fn with_regions(mut self, regions: Vec<crate::region::RegionParamDef>) -> Self {
+        self.regions = regions;
+        self
     }
 
     /// Returns the number of parameters declared by this owner.
@@ -134,6 +156,20 @@ impl Generics {
     /// Returns `true` if this owner declares no parameters of its own.
     pub fn is_empty(&self) -> bool {
         self.params.is_empty()
+    }
+
+    /// Returns the region parameter written with `name` in `ctx`, if this owner
+    /// declares it.
+    pub fn region_by_name(&self, name: Symbol, ctx: SyntaxContextId) -> Option<RegionParamId> {
+        self.regions
+            .iter()
+            .find(|region| region.id.name == name && region.ctx == ctx)
+            .map(|region| region.id)
+    }
+
+    /// Returns the region parameter with the given identity, if it belongs here.
+    pub fn region(&self, id: RegionParamId) -> Option<&crate::region::RegionParamDef> {
+        self.regions.iter().find(|region| region.id == id)
     }
 
     /// Returns the parameters written in source, excluding a trait's implicit

@@ -81,6 +81,7 @@ mod liveness;
 mod loan;
 mod loans;
 mod origins;
+mod regions;
 mod report;
 
 #[cfg(test)]

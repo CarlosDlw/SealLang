@@ -1007,7 +1007,9 @@ impl Lowering<'_> {
     fn trait_receiver_kind(&self, ty: AstTypeId) -> Option<ReceiverKind> {
         match &self.ast.ty(ty).kind {
             TypeKind::Path(path) if path.name == self.self_symbol => Some(ReceiverKind::Value),
-            TypeKind::Pointer { pointee, mutable } => {
+            TypeKind::Pointer {
+                pointee, mutable, ..
+            } => {
                 let TypeKind::Path(path) = &self.ast.ty(*pointee).kind else {
                     return None;
                 };

@@ -14,6 +14,7 @@ fn dyn_parses_behind_shared_and_exclusive_pointers() {
     let TypeKind::Pointer {
         pointee,
         mutable: false,
+        ..
     } = ast.ty(parameter.ty).kind
     else {
         panic!("expected a shared pointer parameter");
@@ -29,6 +30,7 @@ fn dyn_parses_behind_shared_and_exclusive_pointers() {
     let TypeKind::Pointer {
         pointee,
         mutable: true,
+        ..
     } = ast.ty(declaration.ret.expect("return type")).kind
     else {
         panic!("expected an exclusive pointer return type");

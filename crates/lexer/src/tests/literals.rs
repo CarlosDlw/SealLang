@@ -184,8 +184,36 @@ fn malformed_byte_literals_report_e0010() {
 fn malformed_characters_report_e0010() {
     expect_error("''", "E0010", "empty");
     expect_error("'ab'", "E0010", "exactly one");
-    expect_error("'a", "E0010", "not terminated");
-    expect_error("'a\n", "E0010", "not terminated");
+}
+
+#[test]
+fn regions_are_distinguished_from_character_literals() {
+    for (source, expected) in [
+        ("'a", "a"),
+        ("'static", "static"),
+        ("'_", "_"),
+        ("'a1", "a1"),
+        ("'a\n", "a"),
+        ("'a'", "a"),
+        ("'_'", "_"),
+    ] {
+        let fixture = Fixture::new(source);
+        let lexed = fixture.lex();
+        fixture.assert_clean();
+        match lexed.tokens[0].kind {
+            TokenKind::Lifetime(symbol) => assert_eq!(
+                fixture.symbol(symbol),
+                expected,
+                "region name in {source:?}"
+            ),
+            TokenKind::Char(character) => assert_eq!(
+                character.to_string(),
+                expected,
+                "character value in {source:?}"
+            ),
+            other => panic!("expected a region or character for {source:?}, got {other:?}"),
+        }
+    }
 }
 
 #[test]

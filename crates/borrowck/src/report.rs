@@ -323,6 +323,99 @@ impl<'a> Reporter<'a> {
             .emit();
     }
 
+    /// The returned value borrows from a region the result does not name.
+    pub(crate) fn return_region_mismatch(
+        &self,
+        region: seal_ty::RegionKind,
+        named: &[seal_ty::RegionParamId],
+        span: Span,
+        signature_span: Span,
+    ) {
+        let carried = crate::regions::region_text(self.interner, region);
+        let promises = named
+            .iter()
+            .map(|id| format!("'{}`", self.interner.resolve(id.name)))
+            .collect::<Vec<_>>()
+            .join("` or `");
+        let promised = if named.len() == 1 {
+            format!("`{promises}")
+        } else {
+            format!("one of `{promises}")
+        };
+        if region.is_inferred() || region.is_erased() {
+            self.dcx
+                .error(format!(
+                    "the returned value borrows from `{carried}`, which the result type does not name"
+                ))
+                .code(codes::E5017.diag_code())
+                .primary(span, "returned here")
+                .secondary(
+                    signature_span,
+                    format!("the result type promises {promised}"),
+                )
+                .help("return a value from a named region, or name the region it borrows from")
+                .emit();
+            return;
+        }
+        self.dcx
+            .error(format!(
+                "the returned value borrows from `{carried}`, but the result promises {promised}"
+            ))
+            .code(codes::E5018.diag_code())
+            .primary(span, "returned here")
+            .secondary(
+                signature_span,
+                format!("the result type promises {promised}"),
+            )
+            .help(format!(
+                "declare the returned region as `{carried}`, or make `{carried}` outlive the promised region"
+            ))
+            .emit();
+    }
+
+    /// A call does not satisfy one of the callee's outlives bounds.
+    pub(crate) fn call_outlives_violation(
+        &self,
+        longer: seal_ty::RegionParamId,
+        shorter: seal_ty::RegionParamId,
+        span: Span,
+        signature_span: Span,
+    ) {
+        let longer = self.interner.resolve(longer.name);
+        let shorter = self.interner.resolve(shorter.name);
+        self.dcx
+            .error(format!(
+                "this call does not satisfy `'{longer}: '{shorter}`: the argument only borrows for `'{longer}`"
+            ))
+            .code(codes::E5019.diag_code())
+            .primary(span, "the call is here")
+            .secondary(
+                signature_span,
+                format!("the callee requires `'{longer}: '{shorter}`"),
+            )
+            .help("pass an argument whose region also borrows for the shorter region")
+            .emit();
+    }
+
+    /// The result promises program lifetime, but the value borrows for a frame.
+    pub(crate) fn return_static_shorter(
+        &self,
+        region: seal_ty::RegionKind,
+        span: Span,
+        signature_span: Span,
+    ) {
+        let carried = crate::regions::region_text(self.interner, region);
+        self.dcx
+            .error(format!(
+                "the result promises `'static`, but the returned value borrows from `{carried}`"
+            ))
+            .code(codes::E5021.diag_code())
+            .primary(span, "returned here")
+            .secondary(signature_span, "the result type promises `'static`")
+            .help("return program-lifetime storage such as a string literal, or name the shorter region")
+            .emit();
+    }
+
     /// A reference to frame storage is stored into memory that outlives the
     /// frame.
     pub(crate) fn store_local_reference(&self, loan: &Loan, span: Span) {

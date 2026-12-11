@@ -232,6 +232,10 @@ fn classify(
     let kind = match token.kind {
         TokenKind::Eof | TokenKind::Error => return None,
         TokenKind::Ident(_) => return contextual(tokens, index, text, range),
+        // A region name is a generic parameter in the semantic-token model every
+        // editor already knows, so a client colors `'a` like `T` without a
+        // protocol extension.
+        TokenKind::Lifetime(_) => SemanticTokenKind::TypeParameter,
         TokenKind::Int { .. }
         | TokenKind::Float { .. }
         | TokenKind::Char(_)

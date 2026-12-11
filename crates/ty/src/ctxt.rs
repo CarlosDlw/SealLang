@@ -134,6 +134,12 @@ pub struct TyCtxt {
     kinds: RefCell<IndexVec<TyId, TyKind>>,
     interner: RefCell<FxHashMap<TyKind, TyId>>,
     adts: RefCell<IndexVec<AdtId, AdtDef>>,
+    /// The next inferred region index.
+    ///
+    /// Two inferred references in one body are different regions even when their
+    /// types erase to the same [`TyId`], so allocation cannot be derived from
+    /// interning. The counter is per context and monotonic.
+    region_counter: Cell<u32>,
     /// The aggregate reserved for each declaration, so lowering a new HIR into
     /// a reused arena keeps the `AdtId` that cached types already name.
     adt_by_def: RefCell<FxHashMap<DefId, AdtId>>,
@@ -496,6 +502,19 @@ impl TyCtxt {
         let id = self.substs_arena.borrow_mut().push(args.to_vec());
         self.substs_interner.borrow_mut().insert(args.to_vec(), id);
         id
+    }
+
+    /// Allocates a fresh inferred region.
+    ///
+    /// Two calls never return the same [`RegionVid`], so the borrow checker can
+    /// tell two inferred references apart even when their types erase to the
+    /// same [`TyId`].
+    pub fn fresh_region(&self) -> RegionKind {
+        let index = self.region_counter.get();
+        self.region_counter.set(index + 1);
+        RegionKind::Infer(
+            crate::region::RegionVid::from_u32(index).expect("region indices fit in u32"),
+        )
     }
 
     /// Returns the canonical empty substitution list.

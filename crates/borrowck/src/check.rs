@@ -136,6 +136,9 @@ pub(crate) fn check_body(
         };
         unknown |= check_terminator(index, block, &init, &context);
     }
+    // A written result region is a promise about the loans the value carries;
+    // the caller relies on it at the call site.
+    crate::regions::check_contract(hir, body, &holds, &loans, &reporter);
     BodyFacts {
         unknown,
         touches_raw: effects.touches_raw(body.owner),

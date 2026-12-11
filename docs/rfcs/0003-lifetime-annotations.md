@@ -1,8 +1,8 @@
 # RFC 0003: Region annotations
 
 - Status: Proposed
-- Implementation: phase 1 (region representation and erasure) implemented and
-  verified; phases 2-8 not started
+- Implementation: phases 1-2 (region representation and erasure; region syntax
+  and function contracts) implemented and verified; phases 3-8 not started
 - Date: 2026-12-11
 - Supersedes: none
 - Superseded by: none
@@ -703,6 +703,18 @@ monomorphization or code generation.
 
 ### Phase 2 — Region syntax and function contracts (vertical slice)
 
+**Status:** implemented and verified. `TokenKind::Lifetime` distinguishes `'a`
+from `'a'`; the AST carries `Region`, `RegionParamDecl`, `RegionOutlives`, and
+`TypeKind::Pointer.region`; the parser accepts `<'a, 'b: 'a, T>`, `*'a T`,
+`*mut 'a T`, `'_`, `'static`, and `where 'a: 'b`; HIR resolves names with
+hygiene, records `RegionParamDef` (with its span) and `Generics::outlives`, and
+reports `E3144`-`E3150`; `crates/borrowck/src/regions.rs` checks the return
+contract (`E5017`, `E5018`, `E5021`) and the call-site outlives bound
+(`E5019`), and `holds.rs` filters a call result by the regions the callee's
+signature relates to its arguments. Evidence: `crates/driver/tests/regions.rs`
+(13 tests, including the four motivating programs), `cargo test --release
+--workspace` green, `seal test --project examples/stdlib` 408 passed.
+
 **Implementation**
 
 - `crates/lexer/src/token.rs`, `scan.rs`: `TokenKind::Lifetime`; `'` followed by
@@ -718,17 +730,24 @@ monomorphization or code generation.
   `RegionParamDef` with `ctx` and index, flattened after the parent `impl`'s
   parameters; resolution in the item scope; the signature records them beside
   the type parameters.
-- `crates/typeck/src/checker/mod.rs` (signature collection) and `types.rs`:
-  resolve every written region, reject misuse, and erase at every comparison.
-- `crates/mir/src/lower.rs`: `&place` creates `RegionKind::Infer(v)` in the
-  reference type; a call substitutes the callee's region list into the result
-  type using the arguments' regions; `'_` in the body is a fresh `Infer`.
-- `crates/borrowck/src/loan.rs`: a loan records where its region comes from
-  (`Param('a)`, `Infer(v)`, `Static`). `holds.rs::rvalue_loans` filters the
-  call result by the result type's regions instead of unioning every argument.
-  `check.rs` checks the return contract. New `crates/borrowck/src/regions.rs`
-  maps `Infer` to the loans of a place and implements subset checks for
-  outlives bounds.
+- `crates/hir/src/lower/types.rs` and `generics.rs`: `lower_region` resolves
+  every written region in the item scope (`'_` allocates a fresh
+  `RegionKind::Infer`, `'static` is fixed, a declared name becomes
+  `RegionKind::Param`), `register_generics` records the region parameters and
+  rejects a duplicate or a `'static` declaration, and `lower_owner_bounds`
+  records inline and `where` outlives bounds in `Generics::outlives`.
+- `crates/hir/src/lower/bodies.rs`: the signature check reports an unused
+  region parameter (`E3146`) and `'_` on a result with several input references
+  (`E3145`).
+- `crates/borrowck/src/regions.rs`: the return contract is a forward dataflow
+  over the MIR. Each local carries the set of regions its value may hold; a
+  borrow carries the region of its reference type, a call carries the regions of
+  the arguments its signature relates to the result, and an aggregate carries
+  the union of its operands. At `Return`, every region must be named by the
+  result type, be covered by an outlives bound, or be `'static`.
+- `crates/borrowck/src/holds.rs`: a call to an annotated callee stores only the
+  loans of the arguments whose declared types mention a region the result names;
+  an unannotated callee keeps the union of every argument.
 - `crates/borrowck/src/report.rs` and `crates/error-codes/src/lib.rs`: `E3144`,
   `E3145`, `E3146`, `E3147`, `E3148`, `E3149`, `E3150`, `E5017`, `E5018`,
   `E5019`, `E5021`, each with two spans and a compiling suggestion.
@@ -750,6 +769,18 @@ monomorphization or code generation.
 
 A programmer can write a region-annotated function, get the precise call site,
 and get a checked contract; unannotated code is byte-for-byte unaffected.
+
+**Decisions taken during implementation**
+
+- The contract is checked in the borrow checker, not in the type checker: the
+  checker already computes, for every place, the loans it may hold, and the
+  region a value carries is exactly that set. The type checker only resolves the
+  written names.
+- `E5019` compares the owners the arguments borrow from, not the argument
+  positions: two arguments that borrow the same owner satisfy the bound, and two
+  arguments that borrow different owners do not.
+- `RegionParamDef` carries the declaration span, so `E3146` points at the
+  parameter the author must remove.
 
 ### Phase 3 — Aggregates, aliases, methods, and impls
 

@@ -146,6 +146,7 @@ pub fn kind_tag(kind: TokenKind) -> u64 {
         TokenKind::CStr(_) => 6,
         TokenKind::Char(_) => 7,
         TokenKind::Byte(_) => 88,
+        TokenKind::Lifetime(_) => 89,
         TokenKind::Func => 8,
         TokenKind::Struct => 9,
         TokenKind::Enum => 10,

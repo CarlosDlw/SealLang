@@ -26,7 +26,9 @@ fn functions_can_take_parameters_and_return_a_type() {
     let second = ast.param(declaration.params[1]);
     assert_eq!(fixture.symbol(second.name), "b");
     match &ast.ty(second.ty).kind {
-        TypeKind::Pointer { pointee, mutable } => {
+        TypeKind::Pointer {
+            pointee, mutable, ..
+        } => {
             assert!(!mutable);
             assert!(matches!(
                 ast.ty(*pointee).kind,
@@ -134,7 +136,9 @@ fn exclusive_references_parse() {
     let declaration = sole_function(&ast);
     let param = ast.param(declaration.params[0]);
     match &ast.ty(param.ty).kind {
-        TypeKind::Pointer { pointee, mutable } => {
+        TypeKind::Pointer {
+            pointee, mutable, ..
+        } => {
             assert!(mutable);
             assert!(matches!(
                 ast.ty(*pointee).kind,
@@ -154,10 +158,12 @@ fn exclusive_references_nest_inside_shared_ones() {
         TypeKind::Pointer {
             pointee: outer,
             mutable: false,
+            ..
         } => match &ast.ty(*outer).kind {
             TypeKind::Pointer {
                 pointee: inner,
                 mutable: true,
+                ..
             } => assert!(matches!(
                 ast.ty(*inner).kind,
                 TypeKind::Primitive(PrimitiveType::I8)

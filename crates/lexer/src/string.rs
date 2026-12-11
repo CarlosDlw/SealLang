@@ -5,7 +5,7 @@
 //! any error becomes [`TokenKind::Error`], which the parser treats as a recovery
 //! point.
 
-use seal_unicode::is_bidi_control;
+use seal_unicode::{is_bidi_control, is_ident_continue, is_ident_start};
 
 use crate::scan::Scanner;
 use crate::token::TokenKind;
@@ -106,7 +106,17 @@ impl Scanner<'_> {
         }
     }
 
+    /// Scans a character literal, or the region token a `'` introduces.
+    ///
+    /// A `'` followed by an identifier that is not terminated by a second `'` is
+    /// a region name: `'a` is a region, `'a'` is a character. An identifier
+    /// longer than one character that is closed by `'` stays a character literal
+    /// so the existing "exactly one character" diagnostic explains it, instead of
+    /// reading `'ab` as a region and leaving a stray `'` behind.
     pub(crate) fn character(&mut self) -> TokenKind {
+        if let Some(region) = self.region() {
+            return region;
+        }
         let start = self.cursor.position();
         self.cursor.bump_byte();
         let mut had_error = false;
@@ -196,6 +206,37 @@ impl Scanner<'_> {
             (Some(character), None) if !had_error => TokenKind::Char(character),
             _ => TokenKind::Error,
         }
+    }
+
+    /// Scans a region token when the cursor is on a `'` that introduces one.
+    ///
+    /// Returns `None` when the `'` starts a character literal, leaving the
+    /// cursor untouched. The region name is interned without the leading `'`.
+    fn region(&mut self) -> Option<TokenKind> {
+        let start = self.cursor.position();
+        let rest = self.cursor.rest();
+        let mut characters = rest.char_indices();
+        characters.next()?; // the `'`
+        let (first_index, first) = characters.next()?;
+        if !is_ident_start(first) {
+            return None;
+        }
+        let mut name_end = first_index + first.len_utf8();
+        for (index, character) in characters {
+            if !is_ident_continue(character) {
+                break;
+            }
+            name_end = index + character.len_utf8();
+        }
+        if rest[name_end..].starts_with('\'') {
+            return None;
+        }
+        self.cursor.bump_byte();
+        while self.cursor.position() < start + name_end {
+            self.cursor.bump_char();
+        }
+        let name = &rest[first_index..name_end];
+        Some(TokenKind::Lifetime(self.interner.intern(name)))
     }
 
     /// Scans a byte literal, written `b'x'`.

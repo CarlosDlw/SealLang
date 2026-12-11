@@ -55,6 +55,18 @@ impl Lowering<'_> {
             .map(|parameter| parameter.name)
             .collect();
         let mut declared = Vec::new();
+        let mut declared_regions = Vec::new();
+        let mut declared_region_spans: FxHashMap<Symbol, Span> = FxHashMap::default();
+        let mut region_names: FxHashSet<Symbol> = parent
+            .and_then(|parent| self.hir.generics(parent))
+            .map(|generics| {
+                generics
+                    .regions
+                    .iter()
+                    .map(|region| region.id.name)
+                    .collect()
+            })
+            .unwrap_or_default();
 
         if implicit_self {
             let name = self.self_symbol;
@@ -64,6 +76,54 @@ impl Lowering<'_> {
                 self.define_generic_param(owner, name, span, SyntaxContextId::ROOT, base)
                     .as_self(),
             );
+        }
+
+        for declaration in &params.regions {
+            let name = declaration.name;
+            let name_span = declaration.name_span;
+            if self.interner.resolve(name) == "static" {
+                self.error(
+                    codes::E3149,
+                    name_span,
+                    "`'static` cannot be declared as a region parameter",
+                )
+                .help("use `'static` directly in the type, and remove it from the parameter list")
+                .emit();
+                continue;
+            }
+            if self.interner.resolve(name) == "_" {
+                self.error(
+                    codes::E3147,
+                    name_span,
+                    "`'_` cannot be declared as a region parameter",
+                )
+                .help("write a name such as `'a`, or use `'_` directly in the type")
+                .emit();
+                continue;
+            }
+            let first = declared_region_spans.get(&name).copied();
+            if !region_names.insert(name) {
+                let first = first.unwrap_or(name_span);
+                self.error(
+                    codes::E3147,
+                    name_span,
+                    format!(
+                        "the region parameter `'{}` is declared twice in this scope",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .secondary(first, "first declared here")
+                .help("rename one of the parameters")
+                .emit();
+                continue;
+            }
+            declared_region_spans.insert(name, name_span);
+            let index = declared_regions.len() as u32;
+            declared_regions.push(seal_ty::RegionParamDef::new(
+                seal_ty::RegionParamId::new(owner, index, name),
+                declaration.ctx,
+                name_span,
+            ));
         }
 
         for declaration_id in &params.params {
@@ -108,7 +168,7 @@ impl Lowering<'_> {
 
         self.hir
             .ty_ctxt_mut()
-            .insert_generics(Generics::new(owner, parent, declared));
+            .insert_generics(Generics::new(owner, parent, declared).with_regions(declared_regions));
         self.pending_defaults.push(super::PendingDefault {
             owner,
             unit: self.current_unit,
@@ -522,6 +582,33 @@ impl Lowering<'_> {
                 .ty_ctxt_mut()
                 .set_param_sizedness(parameter.param, sizedness);
         }
+        let mut outlives: Vec<(seal_ty::RegionParamId, seal_ty::RegionParamId)> = Vec::new();
+        for declaration in &pending.params.regions {
+            let Some(longer) = generics.region_by_name(declaration.name, declaration.ctx) else {
+                continue;
+            };
+            for bound in &declaration.bounds {
+                self.lower_outlives(longer, *bound, bound.span, &mut outlives);
+            }
+        }
+        for predicate in &pending.where_clause.outlives {
+            let longer = self.lower_region(Some(predicate.longer));
+            let shorter = self.lower_region(Some(predicate.shorter));
+            match (longer.param(), shorter.param()) {
+                (Some(longer), Some(shorter)) => outlives.push((longer, shorter)),
+                (None, _) if longer.is_static() => {}
+                _ => {
+                    self.error(
+                        codes::E3150,
+                        predicate.span,
+                        "an outlives bound must relate two declared regions",
+                    )
+                    .help("write `where 'longer: 'shorter` with regions the item declares")
+                    .emit();
+                }
+            }
+        }
+        generics.outlives = outlives;
         self.validate_function_trait_results(owner, &generics);
         self.hir.ty_ctxt_mut().insert_generics(generics);
 
@@ -543,6 +630,30 @@ impl Lowering<'_> {
         self.self_ty = saved;
         self.pop_generic_scope(levels);
         self.enter_unit(previous_unit);
+    }
+
+    /// Records one inline outlives bound, reporting a malformed one.
+    fn lower_outlives(
+        &mut self,
+        longer: seal_ty::RegionParamId,
+        bound: seal_ast::Region,
+        span: Span,
+        outlives: &mut Vec<(seal_ty::RegionParamId, seal_ty::RegionParamId)>,
+    ) {
+        let shorter = self.lower_region(Some(bound));
+        match shorter.param() {
+            Some(shorter) => outlives.push((longer, shorter)),
+            None if shorter.is_static() => {}
+            None => {
+                self.error(
+                    codes::E3150,
+                    span,
+                    "an outlives bound must name a declared region",
+                )
+                .help("write a region parameter after `:`, or remove the bound")
+                .emit();
+            }
+        }
     }
 
     fn lower_bound_ids(
@@ -1362,7 +1473,8 @@ impl Lowering<'_> {
         chain.reverse();
         let count = chain.len();
         for generics in chain {
-            self.generic_scopes.push(&generics.params);
+            self.generic_scopes
+                .push(&generics.params, &generics.regions);
         }
         count
     }
@@ -1380,6 +1492,15 @@ impl Lowering<'_> {
         ctx: seal_symbol::SyntaxContextId,
     ) -> Option<ParamTyId> {
         self.generic_scopes.lookup(name, ctx)
+    }
+
+    /// Returns the region parameter `name` when it was written in `ctx`.
+    pub(super) fn region_scope_param(
+        &self,
+        name: Symbol,
+        ctx: seal_symbol::SyntaxContextId,
+    ) -> Option<seal_ty::RegionParamId> {
+        self.generic_scopes.lookup_region(name, ctx)
     }
 
     /// Returns the enclosing trait's or impl's `Self` parameter.

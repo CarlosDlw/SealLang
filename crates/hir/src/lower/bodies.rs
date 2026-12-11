@@ -2,6 +2,8 @@
 
 use seal_ast::{BlockId as AstBlockId, ItemKind, ParamId, TypeId as AstTypeId};
 use seal_def::DefId;
+use seal_error_codes as codes;
+use seal_span::Span;
 use seal_ty::TyId;
 
 use super::{ItemRef, Lowering};
@@ -218,9 +220,10 @@ impl Lowering<'_> {
             self.impl_trait_of_member.get(&owner).copied(),
         );
         self.self_ty = self_ty;
+        let ret_id = ret;
         let ret = ret.map(|ty| self.lower_type(ty));
         let mut param_spans = Vec::with_capacity(params.len());
-        let params = params
+        let params: Vec<TyId> = params
             .iter()
             .map(|param| {
                 let declaration = self.ast.param(*param);
@@ -228,6 +231,7 @@ impl Lowering<'_> {
                 self.lower_type(declaration.ty)
             })
             .collect();
+        self.validate_region_signature(owner, ret_id, ret, &params);
         self.self_ty = saved_self;
         self.current_impl_trait = saved_trait;
         self.pop_generic_scope(generic_levels);
@@ -238,6 +242,65 @@ impl Lowering<'_> {
             ret,
             is_unsafe,
             is_const,
+        }
+    }
+
+    /// Checks the region promises a signature makes against its own types.
+    ///
+    /// A declared region that no type mentions cannot be inferred at a call and
+    /// promises nothing, and `'_` on a result is ambiguous when the function has
+    /// more than one input reference. Both are reported here, where the
+    /// declaration and its lowered types are both available.
+    fn validate_region_signature(
+        &mut self,
+        owner: DefId,
+        ret_id: Option<AstTypeId>,
+        ret: Option<TyId>,
+        params: &[TyId],
+    ) {
+        let tcx = self.hir.ty_ctxt();
+        let input_count = params
+            .iter()
+            .filter(|ty| tcx.contains_reference(**ty))
+            .count();
+        if let Some(ret_ty) = ret
+            && input_count > 1
+            && let Some(region) = tcx.ref_region(ret_ty)
+            && region.is_inferred()
+        {
+            let span = ret_id.map_or_else(Span::default, |id| self.ast.ty(id).span);
+            self.error(
+                codes::E3145,
+                span,
+                "`'_` on the result is ambiguous: the function has several input regions",
+            )
+            .help("name the region the result borrows from, such as `-> *'a T`")
+            .emit();
+        }
+        let Some(generics) = self.hir.generics(owner) else {
+            return;
+        };
+        if generics.regions.is_empty() {
+            return;
+        }
+        let mut used = Vec::new();
+        for ty in params.iter().copied().chain(ret) {
+            tcx.collect_regions(ty, &mut used);
+        }
+        for region in &generics.regions {
+            if used.contains(&seal_ty::RegionKind::Param(region.id)) {
+                continue;
+            }
+            self.error(
+                codes::E3146,
+                region.span,
+                format!(
+                    "the region parameter `'{}` is unused",
+                    self.interner.resolve(region.id.name)
+                ),
+            )
+            .help("use the region in a reference or an aggregate type, or remove it")
+            .emit();
         }
     }
 

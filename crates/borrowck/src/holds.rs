@@ -306,21 +306,40 @@ pub(crate) fn analyze(
 }
 
 /// What an assignment destination can store, computed once per statement.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct DestinationInfo {
     has_reference: bool,
     holds_pointer: bool,
+    /// The written regions of the destination type.
+    ///
+    /// A destination with no written region keeps the conservative union rule;
+    /// an annotated call result carries only the regions the callee's signature
+    /// relates to its arguments.
+    regions: Vec<seal_ty::RegionKind>,
+    /// The arguments whose regions may reach a call's result.
+    ///
+    /// `None` for a call to an unannotated callee, which keeps the union of
+    /// every argument.
+    call_sources: Option<Vec<usize>>,
 }
 
 fn destination_info(hir: &Hir, body: &Body, statement: &seal_mir::Statement) -> DestinationInfo {
-    let StatementKind::Assign { place, .. } = &statement.kind else {
+    let StatementKind::Assign { place, rvalue } = &statement.kind else {
         return DestinationInfo::default();
     };
     let ty = origins::place_ty(hir, body, place);
     let has_reference = hir.ty_ctxt().contains_reference(ty);
+    let call_sources = match rvalue {
+        seal_mir::Rvalue::Call { args, target, .. } => {
+            crate::regions::call_sources(hir, args, target)
+        }
+        _ => None,
+    };
     DestinationInfo {
         has_reference,
         holds_pointer: has_reference || hir.ty_ctxt().contains_raw_pointer(ty),
+        regions: hir.ty_ctxt().regions_of(ty),
+        call_sources,
     }
 }
 
@@ -392,6 +411,42 @@ fn transfer(
                         state.assign(&place.clone().tuple_field(index as u32), loans);
                     }
                 }
+            }
+        }
+        // An annotated callee promises which arguments may feed its result, so
+        // only those arguments' loans travel with the call. A call to an
+        // unannotated function, or one whose arguments appear in the result
+        // type, keeps the conservative union.
+        Rvalue::Call { args, .. } if loan.is_none() && !destination.regions.is_empty() => {
+            let mut assigned = LoanSet::default();
+            match &destination.call_sources {
+                Some(indices) => {
+                    for index in indices {
+                        if let Some(argument) = args.get(*index) {
+                            assigned.extend(operand_loans(
+                                state,
+                                origins_before,
+                                const_locals,
+                                argument,
+                            ));
+                        }
+                    }
+                }
+                None => {
+                    for argument in args {
+                        assigned.extend(operand_loans(
+                            state,
+                            origins_before,
+                            const_locals,
+                            argument,
+                        ));
+                    }
+                }
+            }
+            if destination.has_reference {
+                state.assign(place, assigned);
+            } else {
+                state.clear(place);
             }
         }
         _ => {

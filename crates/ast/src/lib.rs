@@ -34,6 +34,7 @@ mod modifiers;
 mod module;
 mod pattern;
 mod program;
+mod region;
 mod ty;
 
 pub use attribute::{
@@ -50,7 +51,7 @@ pub use extent::{ExtentKey, Extents, TokenRange};
 pub use extern_item::{ExternBlockDecl, ExternFnDecl, ExternStaticDecl, LinkDirective, LinkName};
 pub use generics::{
     AssocBinding, Bound, BoundKind, GenericArgs, GenericParamDecl, GenericParams, PathSegment,
-    TraitPath, TypePath, WhereClause, WherePredicate,
+    RegionParamDecl, TraitPath, TypePath, WhereClause, WherePredicate,
 };
 pub use id::{
     BlockId, BoundId, CfgExprId, ExprId, FieldDeclId, GenericParamId, ItemId, ParamId, PatternId,
@@ -71,5 +72,6 @@ pub use pattern::{
     MatchArm, NamedPatternField, Pattern, PatternKind, PatternLiteral, VariantPatternFields,
 };
 pub use program::{Ast, AstBuilder, Program};
+pub use region::{Region, RegionOutlives};
 pub use seal_def::Deprecation;
 pub use ty::{PrimitiveType, Type, TypeKind};

@@ -8,7 +8,7 @@
 use seal_def::DefId;
 use seal_hash::FxHashMap;
 use seal_symbol::{Symbol, SyntaxContextId};
-use seal_ty::{GenericParamDef, Generics, ParamTyId, TyId};
+use seal_ty::{GenericParamDef, Generics, ParamTyId, RegionParamDef, RegionParamId, TyId};
 
 /// One implementation block with a nominal target.
 ///
@@ -30,7 +30,14 @@ pub struct InherentImpl {
 /// A stack of generic-parameter ribs, innermost last.
 #[derive(Debug, Default)]
 pub(crate) struct GenericScopes {
-    ribs: Vec<FxHashMap<(Symbol, SyntaxContextId), ParamTyId>>,
+    ribs: Vec<GenericRib>,
+}
+
+/// One owner's parameters, in both namespaces.
+#[derive(Debug, Default)]
+struct GenericRib {
+    types: FxHashMap<(Symbol, SyntaxContextId), ParamTyId>,
+    regions: FxHashMap<(Symbol, SyntaxContextId), RegionParamId>,
 }
 
 impl GenericScopes {
@@ -39,12 +46,28 @@ impl GenericScopes {
     /// Each parameter keeps the context its name was written in, so a name the
     /// declaration's own body spells finds it, and a template name never finds a
     /// caller's parameter of the same spelling.
-    pub(crate) fn push(&mut self, params: &[GenericParamDef]) {
-        let mut rib = FxHashMap::default();
+    pub(crate) fn push(&mut self, params: &[GenericParamDef], regions: &[RegionParamDef]) {
+        let mut rib = GenericRib::default();
         for param in params {
-            rib.insert((param.name, param.ctx), param.param);
+            rib.types.insert((param.name, param.ctx), param.param);
+        }
+        for region in regions {
+            rib.regions.insert((region.id.name, region.ctx), region.id);
         }
         self.ribs.push(rib);
+    }
+
+    /// Returns the region parameter named `name` and written in `ctx`,
+    /// searching outward.
+    pub(crate) fn lookup_region(
+        &self,
+        name: Symbol,
+        ctx: SyntaxContextId,
+    ) -> Option<RegionParamId> {
+        self.ribs
+            .iter()
+            .rev()
+            .find_map(|rib| rib.regions.get(&(name, ctx)).copied())
     }
 
     /// Leaves the innermost owner's scope.
@@ -58,7 +81,7 @@ impl GenericScopes {
         self.ribs
             .iter()
             .rev()
-            .find_map(|rib| rib.get(&(name, ctx)).copied())
+            .find_map(|rib| rib.types.get(&(name, ctx)).copied())
     }
 
     /// Returns the parameter named `name` in any context.
@@ -68,7 +91,8 @@ impl GenericScopes {
     /// `Self` (M5).
     pub(crate) fn lookup_ignoring_ctx(&self, name: Symbol) -> Option<ParamTyId> {
         self.ribs.iter().rev().find_map(|rib| {
-            rib.iter()
+            rib.types
+                .iter()
                 .find_map(|((key, _), param)| (*key == name).then_some(*param))
         })
     }
@@ -121,8 +145,8 @@ mod tests {
         );
 
         let mut scopes = GenericScopes::default();
-        scopes.push(std::slice::from_ref(&outer));
-        scopes.push(std::slice::from_ref(&inner));
+        scopes.push(std::slice::from_ref(&outer), &[]);
+        scopes.push(std::slice::from_ref(&inner), &[]);
         let root = SyntaxContextId::ROOT;
         assert_eq!(scopes.lookup(outer.name, root), Some(inner.param));
         assert_eq!(scopes.lookup_ignoring_ctx(outer.name), Some(inner.param));

@@ -79,7 +79,10 @@ fn traits_group_signatures_and_reify_self() {
     assert_eq!(area.params.len(), 1);
     let receiver = ast.param(area.params[0]);
     assert_eq!(fixture.symbol(receiver.name), "self");
-    let TypeKind::Pointer { pointee, mutable } = ast.ty(receiver.ty).kind else {
+    let TypeKind::Pointer {
+        pointee, mutable, ..
+    } = ast.ty(receiver.ty).kind
+    else {
         panic!("expected a pointer receiver");
     };
     assert!(!mutable);

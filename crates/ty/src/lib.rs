@@ -61,7 +61,7 @@ pub use init::{InitPaths, InitState, PathElem, place_type};
 pub use kind::{FloatTy, IntTy, RawPtrKind, RefKind, TyKind, UintTy};
 pub use metadata::PointerMetadata;
 pub use normalize::{MAX_NORMALIZE_DEPTH, NormalizeStatus, Normalized};
-pub use region::{RegionKind, RegionList, RegionParamId, RegionVid};
+pub use region::{RegionKind, RegionList, RegionParamDef, RegionParamId, RegionVid};
 pub use seal_target::CAbiProperties;
 pub use template::{TemplateMatch, TemplateUnifier, match_template, unify_templates};
 pub use unsize::{CoerceUnsizeError, MAX_COERCE_UNSIZE_DEPTH, UnsizePlan, UnsizeTerminal};

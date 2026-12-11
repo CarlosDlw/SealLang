@@ -948,6 +948,65 @@ fn a_binding_without_a_type_recovers() {
 }
 
 #[test]
+fn region_parameters_and_references_parse() {
+    let (fixture, ast) = parse_clean("func f<'a, 'b: 'a, T>(x: *'a T) -> *mut 'b T { x }");
+    let declaration = sole_function(&ast);
+    assert_eq!(declaration.generics.regions.len(), 2);
+    assert_eq!(fixture.symbol(declaration.generics.regions[0].name), "a");
+    assert_eq!(fixture.symbol(declaration.generics.regions[1].name), "b");
+    assert_eq!(declaration.generics.regions[1].bounds.len(), 1);
+    assert_eq!(
+        fixture.symbol(declaration.generics.regions[1].bounds[0].name),
+        "a"
+    );
+    assert_eq!(declaration.generics.params.len(), 1);
+
+    let param = ast.param(declaration.params[0]);
+    let TypeKind::Pointer {
+        region: Some(region),
+        ..
+    } = &ast.ty(param.ty).kind
+    else {
+        panic!("the parameter has a written region");
+    };
+    assert_eq!(fixture.symbol(region.name), "a");
+
+    let ret = declaration.ret.expect("the function returns a reference");
+    let TypeKind::Pointer {
+        region: Some(region),
+        mutable: true,
+        ..
+    } = &ast.ty(ret).kind
+    else {
+        panic!("the result is an exclusive reference with a region");
+    };
+    assert_eq!(fixture.symbol(region.name), "b");
+}
+
+#[test]
+fn where_clauses_accept_outlives_predicates() {
+    let (fixture, ast) = parse_clean("func f<'a, 'b>(x: *'a i32) -> *'b i32 where 'b: 'a { x }");
+    let declaration = sole_function(&ast);
+    assert_eq!(declaration.where_clause.outlives.len(), 1);
+    let predicate = declaration.where_clause.outlives[0];
+    assert_eq!(fixture.symbol(predicate.longer.name), "b");
+    assert_eq!(fixture.symbol(predicate.shorter.name), "a");
+    assert!(declaration.where_clause.predicates.is_empty());
+}
+
+#[test]
+fn a_region_before_mut_is_reported() {
+    let fixture = Fixture::new("func f<'a>(x: *'a mut i32) {}");
+    let ast = fixture.parse();
+    assert_invariants(&fixture, &ast);
+    assert!(
+        fixture.codes().iter().any(|code| code == "E1002"),
+        "the misordered region is reported: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
 fn generic_forms_terminate_on_hostile_combinations() {
     for source in [
         "func f<T",

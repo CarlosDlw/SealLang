@@ -76,6 +76,32 @@ impl RegionParamId {
     }
 }
 
+/// One declared region parameter and its outlives bounds.
+///
+/// The parameter's identity is [`RegionParamId`]; this record adds the syntax
+/// context the name was written with, so a macro-emitted name resolves only in
+/// the expansion that wrote it, and the outlives bounds the declaration states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionParamDef {
+    /// The parameter's identity and source-level name.
+    pub id: RegionParamId,
+    /// The syntax context the name was written with.
+    pub ctx: seal_symbol::SyntaxContextId,
+    /// The span of the declaration, for diagnostics that point at it.
+    pub span: seal_span::Span,
+}
+
+impl RegionParamDef {
+    /// Creates one declared region parameter.
+    pub const fn new(
+        id: RegionParamId,
+        ctx: seal_symbol::SyntaxContextId,
+        span: seal_span::Span,
+    ) -> Self {
+        Self { id, ctx, span }
+    }
+}
+
 /// What a region denotes.
 ///
 /// The variants are the whole surface: a named parameter, the inferred region of
@@ -416,6 +442,90 @@ impl TyCtxt {
             } => Some((kind, region, pointee)),
             _ => None,
         }
+    }
+
+    /// Collects every non-erased region `ty` carries, without duplicates.
+    ///
+    /// The order is the order of first appearance, which is the order a signature
+    /// wrote its regions in. A type that carries no region produces nothing, so an
+    /// unannotated signature stays distinguishable from an annotated one.
+    pub fn collect_regions(&self, ty: TyId, out: &mut Vec<RegionKind>) {
+        let push = |region: RegionKind, out: &mut Vec<RegionKind>| {
+            if !region.is_erased() && !out.contains(&region) {
+                out.push(region);
+            }
+        };
+        match self.kind(ty) {
+            TyKind::Ref {
+                region, pointee, ..
+            } => {
+                push(region, out);
+                self.collect_regions(pointee, out);
+            }
+            TyKind::RawPtr { pointee, .. } => self.collect_regions(pointee, out),
+            TyKind::Array { element, .. } | TyKind::Slice { element } => {
+                self.collect_regions(element, out)
+            }
+            TyKind::Tuple(tuple) => {
+                for element in self.tuple_elements(tuple) {
+                    self.collect_regions(element, out);
+                }
+            }
+            TyKind::Adt {
+                args,
+                regions: list,
+                ..
+            } => {
+                for region in self.region_list_items(list) {
+                    push(region, out);
+                }
+                for argument in self.substs_args(args) {
+                    self.collect_regions(argument, out);
+                }
+            }
+            TyKind::Dyn {
+                args,
+                bindings,
+                region,
+                ..
+            } => {
+                push(region, out);
+                for argument in self.substs_args(args) {
+                    self.collect_regions(argument, out);
+                }
+                for (_, bound) in self.bindings_entries(bindings) {
+                    self.collect_regions(bound, out);
+                }
+            }
+            TyKind::Projection { self_ty, args, .. } => {
+                self.collect_regions(self_ty, out);
+                for argument in self.substs_args(args) {
+                    self.collect_regions(argument, out);
+                }
+            }
+            TyKind::FnSig(id) => {
+                let signature = self.fn_sig(id);
+                for parameter in signature.params {
+                    self.collect_regions(parameter, out);
+                }
+                self.collect_regions(signature.ret, out);
+            }
+            TyKind::FnPtr(id) => {
+                let definition = self.fn_ptr_def(id);
+                for parameter in definition.params {
+                    self.collect_regions(parameter, out);
+                }
+                self.collect_regions(definition.ret, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Returns the regions `ty` carries, without duplicates.
+    pub fn regions_of(&self, ty: TyId) -> Vec<RegionKind> {
+        let mut regions = Vec::new();
+        self.collect_regions(ty, &mut regions);
+        regions
     }
 
     /// Applies an instance's region list to a type written with the instance's

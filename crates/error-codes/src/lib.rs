@@ -2722,6 +2722,78 @@ single value exists for the erased `Self`.\n\nRead the constant through a concre
 trait, where the implementation is known at compile time.",
 };
 
+/// A written region does not name a declared region parameter.
+pub const E3144: ErrorCode = ErrorCode {
+    code: "E3144",
+    title: "region name is not declared",
+    explanation: "\
+A region written in a type must be declared by the item that writes it: a
+parameter of the function, the method's `Self`, an enclosing impl or trait, or
+the reserved name `'static`.\n\nDeclare the region in the item's parameter list, or use `'_` when the region
+should be inferred.",
+};
+
+/// `'_` on a result with several input regions.
+pub const E3145: ErrorCode = ErrorCode {
+    code: "E3145",
+    title: "`'_` on the result of a function with several input regions",
+    explanation: "\
+`'_` asks the compiler to infer the region, and there is nothing to infer it
+from when a function has more than one input region: the result could borrow
+from any of them, and the intent is ambiguous.\n\nName the region the result borrows from, such as `-> *'a T`, or leave the region
+out and keep today's rule that the result may borrow from any input.",
+};
+
+/// A declared region parameter appears in no type.
+pub const E3146: ErrorCode = ErrorCode {
+    code: "E3146",
+    title: "region parameter is unused",
+    explanation: "\
+A region parameter is a promise about the loans a caller passes. A parameter
+that appears in no parameter or result type promises nothing and cannot be
+inferred at a call, so the signature says less than the author intended.\n\nUse the region in a reference or an aggregate type, or remove it from the list.",
+};
+
+/// Two region parameters share one name.
+pub const E3147: ErrorCode = ErrorCode {
+    code: "E3147",
+    title: "duplicate region parameter",
+    explanation: "\
+Two region parameters with the same name in one declaration would be two
+different promises that read as one. Region names must be distinct in an item's
+scope, exactly like type parameter names.\n\nRename one of the parameters.",
+};
+
+/// A region is written where no reference exists.
+pub const E3148: ErrorCode = ErrorCode {
+    code: "E3148",
+    title: "region written where no reference exists",
+    explanation: "\
+A region describes the loans a reference or an aggregate's fields carry. A raw
+pointer, a scalar, or an opaque type has no region, and writing one there says
+nothing about any loan.\n\nRemove the region, or use a reference when the value should carry a loan.",
+};
+
+/// `'static` is declared as a parameter.
+pub const E3149: ErrorCode = ErrorCode {
+    code: "E3149",
+    title: "`'static` cannot be a region parameter",
+    explanation: "\
+`'static` is the set of loans into program-lifetime storage. It is not a name a
+declaration can bind: a caller cannot pass a shorter region for it, and every
+use already has a meaning.\n\nUse `'static` directly in the type, and remove it from the parameter list.",
+};
+
+/// An outlives predicate is malformed or names a type.
+pub const E3150: ErrorCode = ErrorCode {
+    code: "E3150",
+    title: "malformed outlives bound",
+    explanation: "\
+An outlives bound relates two regions: `'longer: 'shorter` promises that every
+loan of the longer region is also a loan of the shorter one. Writing a type or a
+lifetime where a region is required does not express that promise.\n\nWrite `'a: 'b` with two declared regions, or remove the predicate.",
+};
+
 /// Expression types do not match.
 pub const E3001: ErrorCode = ErrorCode {
     code: "E3001",
@@ -3392,6 +3464,62 @@ and a path that stops halfway would leave a partially drop-able value behind.
 
 Build the whole value in one expression, such as `point = Point { x, y }`, or
 store the fields in separate variables.",
+};
+
+/// The result borrows from a region the signature does not name.
+pub const E5017: ErrorCode = ErrorCode {
+    code: "E5017",
+    title: "result borrows from a region the signature does not name",
+    explanation: "\
+A result with a written region promises that every loan it carries belongs to
+the regions the result names. A value that borrows from somewhere else would
+outlive what the caller is told to keep alive.\n\nReturn a value from a named region, or name the region the returned value borrows
+from in the result type.",
+};
+
+/// The result borrows from a different named region.
+pub const E5018: ErrorCode = ErrorCode {
+    code: "E5018",
+    title: "result borrows from a different named region",
+    explanation: "\
+The function's body returns a value that borrows from a region other than the
+one its result type names. The signature and the body disagree, so a caller that
+trusts the signature could use an owner the result still borrows from.\n\nReturn a value that borrows from the named region, name the region the body
+actually uses, or relate the two with an outlives bound.",
+};
+
+/// A call does not satisfy an outlives bound.
+pub const E5019: ErrorCode = ErrorCode {
+    code: "E5019",
+    title: "call does not satisfy an outlives bound",
+    explanation: "\
+An outlives bound `'longer: 'shorter` promises that the loans passed for the
+longer region are also loans of the shorter one. The regions mapped from this
+call's arguments do not satisfy that inclusion, so the result could carry a loan
+the bound promised it would not.\n\nPass arguments whose regions satisfy the bound, or relax the bound on the
+signature.",
+};
+
+/// A field is initialized with a different region.
+pub const E5020: ErrorCode = ErrorCode {
+    code: "E5020",
+    title: "field initialized with a different region",
+    explanation: "\
+An aggregate's region parameters say which owner each field borrows from. The
+operand written for a field carries a different region, so the value would
+promise one owner while borrowing another.\n\nInitialize the field with a value from the declared region, or change the
+aggregate's region parameter.",
+};
+
+/// `'static` is promised but a shorter loan is returned.
+pub const E5021: ErrorCode = ErrorCode {
+    code: "E5021",
+    title: "`'static` promised, shorter loan returned",
+    explanation: "\
+The result type promises program lifetime, and the returned value borrows from
+storage that dies with the frame. A caller would keep the value after the owner
+is gone.\n\nReturn storage with program lifetime such as a string literal, or name the
+shorter region in the result type.",
 };
 
 /// The program has no usable entry point.
@@ -6713,20 +6841,21 @@ pub static ALL: &[ErrorCode] = &[
     E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110,
     E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
     E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136,
-    E3137, E3138, E3139, E3140, E3141, E3142, E3143, E4001, E4002, E4003, E4004, E4005, E4006,
-    E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019,
-    E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033,
-    E4034, E4035, E4036, E4037, E4038, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008,
-    E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E6001, E6002, E6003, E6004, E6005,
-    E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004,
-    E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022,
-    E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035,
-    E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060,
-    E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089,
-    E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102,
-    E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122,
-    E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135,
-    E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E3137, E3138, E3139, E3140, E3141, E3142, E3143, E3144, E3145, E3146, E3147, E3148, E3149,
+    E3150, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012,
+    E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025,
+    E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E4038, E5001,
+    E5002, E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014,
+    E5015, E5016, E5017, E5018, E5019, E5020, E5021, E6001, E6002, E6003, E6004, E6005, E7001,
+    E7002, E7003, E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004, E8005,
+    E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023,
+    E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036,
+    E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061,
+    E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090,
+    E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103,
+    E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123,
+    E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136,
+    E8137, E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -7216,7 +7345,8 @@ mod tests {
                 "E3111", "E3112", "E3113", "E3114", "E3115", "E3116", "E3117", "E3118", "E3119",
                 "E3120", "E3121", "E3122", "E3123", "E3124", "E3125", "E3126", "E3127", "E3128",
                 "E3129", "E3130", "E3131", "E3132", "E3133", "E3134", "E3135", "E3136", "E3137",
-                "E3138", "E3139", "E3140", "E3141", "E3142", "E3143",
+                "E3138", "E3139", "E3140", "E3141", "E3142", "E3143", "E3144", "E3145", "E3146",
+                "E3147", "E3148", "E3149", "E3150",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is
@@ -7236,7 +7366,8 @@ mod tests {
             codes,
             [
                 "E5001", "E5002", "E5003", "E5004", "E5005", "E5006", "E5007", "E5008", "E5009",
-                "E5010", "E5011", "E5012", "E5013", "E5014", "E5015", "E5016"
+                "E5010", "E5011", "E5012", "E5013", "E5014", "E5015", "E5016", "E5017", "E5018",
+                "E5019", "E5020", "E5021"
             ]
         );
     }

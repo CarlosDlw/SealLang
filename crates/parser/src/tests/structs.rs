@@ -24,7 +24,9 @@ fn struct_declarations_keep_fields_in_source_order() {
     let y = ast.field(declaration.fields[1]);
     assert_eq!(fixture.symbol(y.name), "y");
     match &ast.ty(y.ty).kind {
-        TypeKind::Pointer { pointee, mutable } => {
+        TypeKind::Pointer {
+            pointee, mutable, ..
+        } => {
             assert!(!mutable);
             assert!(matches!(
                 ast.ty(*pointee).kind,

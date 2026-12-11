@@ -8,11 +8,17 @@ use seal_span::Span;
 use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::id::{BoundId, GenericParamId, TypeId};
+use crate::region::{Region, RegionOutlives};
 
 /// The `<...>` parameter list written after an item or method name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericParams {
-    /// Parameters in declaration order.
+    /// Region parameters in declaration order.
+    ///
+    /// Regions precede type parameters in a list, so the order inside this field
+    /// is the source order of the region declarations.
+    pub regions: Vec<RegionParamDecl>,
+    /// Type parameters in declaration order.
     pub params: Vec<GenericParamId>,
     /// The span from `<` through the matching `>`, or an empty span when the
     /// list is absent.
@@ -23,20 +29,40 @@ impl GenericParams {
     /// Creates an absent parameter list anchored at `span`.
     pub fn empty(span: Span) -> Self {
         Self {
+            regions: Vec::new(),
             params: Vec::new(),
             span,
         }
     }
 
-    /// Returns the number of declared parameters.
+    /// Returns the number of declared parameters, regions included.
     pub fn len(&self) -> usize {
-        self.params.len()
+        self.regions.len() + self.params.len()
     }
 
     /// Returns `true` when no parameter list was written.
     pub fn is_empty(&self) -> bool {
-        self.params.is_empty()
+        self.regions.is_empty() && self.params.is_empty()
     }
+}
+
+/// One declared region parameter and the outlives bounds attached inline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionParamDecl {
+    /// The parameter name, without the leading `'`.
+    pub name: Symbol,
+    /// The span from the `'` through the name, for diagnostics.
+    pub name_span: Span,
+    /// The syntax context the name was written in.
+    ///
+    /// A parameter a macro expansion declares carries the expansion's context,
+    /// so the body the template wrote names it and a caller's `'a` stays the
+    /// caller's.
+    pub ctx: SyntaxContextId,
+    /// Regions this parameter outlives, written `'a: 'b`.
+    pub bounds: Vec<Region>,
+    /// The span from the name through the last bound.
+    pub span: Span,
 }
 
 /// One declared type parameter and the bounds attached to it inline.
@@ -199,8 +225,10 @@ impl TraitPath {
 /// A `where` clause attached to an item header.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WhereClause {
-    /// Predicates in source order.
+    /// Type predicates in source order.
     pub predicates: Vec<WherePredicate>,
+    /// Region outlives predicates in source order.
+    pub outlives: Vec<RegionOutlives>,
     /// The span from `where` through the last predicate, or an empty span when
     /// the clause is absent.
     pub span: Span,
@@ -211,18 +239,19 @@ impl WhereClause {
     pub fn empty(span: Span) -> Self {
         Self {
             predicates: Vec::new(),
+            outlives: Vec::new(),
             span,
         }
     }
 
-    /// Returns the number of predicates.
+    /// Returns the number of predicates, both kinds included.
     pub fn len(&self) -> usize {
-        self.predicates.len()
+        self.predicates.len() + self.outlives.len()
     }
 
     /// Returns `true` when no `where` clause was written.
     pub fn is_empty(&self) -> bool {
-        self.predicates.is_empty()
+        self.predicates.is_empty() && self.outlives.is_empty()
     }
 }
 

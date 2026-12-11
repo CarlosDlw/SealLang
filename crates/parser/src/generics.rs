@@ -1,8 +1,8 @@
 //! Generic parameter lists, type arguments, bounds, and where clauses.
 
 use seal_ast::{
-    BoundKind, GenericArgs, GenericParamId, GenericParams, PathSegment, TraitPath, TypeKind,
-    TypePath, WhereClause, WherePredicate,
+    BoundKind, GenericArgs, GenericParamId, GenericParams, PathSegment, Region, RegionOutlives,
+    RegionParamDecl, TraitPath, TypeKind, TypePath, WhereClause, WherePredicate,
 };
 use seal_error_codes as codes;
 use seal_lexer::{Token, TokenKind};
@@ -41,18 +41,33 @@ impl Parser<'_> {
             .help("write at least one parameter, such as `<T>`")
             .emit();
             return GenericParams {
+                regions: Vec::new(),
                 params: Vec::new(),
                 span,
             };
         }
 
+        let mut regions = Vec::new();
         let mut params = Vec::new();
         loop {
             if self.at_generic_close() || self.is_eof() {
                 break;
             }
             let before = self.index;
-            params.push(self.parse_generic_param());
+            if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+                if !params.is_empty() {
+                    self.error(
+                        codes::E1002,
+                        self.current_span(),
+                        "region parameters must come before type parameters",
+                    )
+                    .help("move `<'a, ...>` before the type parameters of this list")
+                    .emit();
+                }
+                regions.push(self.parse_region_param());
+            } else {
+                params.push(self.parse_generic_param());
+            }
 
             if self.eat(TokenKind::Comma) {
                 if self.at_generic_close() || self.is_eof() {
@@ -91,7 +106,80 @@ impl Parser<'_> {
             self.current_span()
         };
         let span = start.cover(close);
-        GenericParams { params, span }
+        GenericParams {
+            regions,
+            params,
+            span,
+        }
+    }
+
+    /// Parses one region name, such as `'a`, `'_`, or `'static`.
+    ///
+    /// A malformed region is reported and replaced with a name the lowering can
+    /// still resolve, so the rest of the signature stays checkable.
+    pub(crate) fn parse_region(&mut self) -> Region {
+        let token = self.current();
+        match token.kind {
+            TokenKind::Lifetime(name) => {
+                self.bump();
+                Region {
+                    name,
+                    span: token.span,
+                    ctx: token.ctx,
+                }
+            }
+            _ => {
+                let found = self.describe(token.kind);
+                self.error(
+                    codes::E1002,
+                    token.span,
+                    format!("expected a region name, found {found}"),
+                )
+                .help("write a region such as `'a`, `'_`, or `'static`")
+                .emit();
+                Region::new(Symbol::EMPTY, token.span)
+            }
+        }
+    }
+
+    /// Parses one declared region parameter, its inline outlives bounds, and its
+    /// span.
+    fn parse_region_param(&mut self) -> RegionParamDecl {
+        let token = self.current();
+        let (name, name_span, ctx) = match token.kind {
+            TokenKind::Lifetime(name) => {
+                self.bump();
+                (name, token.span, token.ctx)
+            }
+            _ => {
+                let found = self.describe(token.kind);
+                self.error(
+                    codes::E1002,
+                    token.span,
+                    format!("expected a region parameter, found {found}"),
+                )
+                .help("write a region parameter such as `'a`")
+                .emit();
+                (Symbol::EMPTY, token.span, token.ctx)
+            }
+        };
+        let mut bounds = Vec::new();
+        if self.eat(TokenKind::Colon) {
+            loop {
+                bounds.push(self.parse_region());
+                if !self.eat(TokenKind::Plus) {
+                    break;
+                }
+            }
+        }
+        let span = name_span.cover(self.previous_span());
+        RegionParamDecl {
+            name,
+            name_span,
+            ctx,
+            bounds,
+            span,
+        }
     }
 
     /// Parses one generic parameter: its name, inline bounds, and default.
@@ -520,8 +608,53 @@ impl Parser<'_> {
         }
 
         let mut predicates = Vec::new();
+        let mut outlives = Vec::new();
         while !self.at_where_end() && !self.is_eof() {
             let before = self.index;
+            if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+                let longer = self.parse_region();
+                if !self.eat(TokenKind::Colon) {
+                    let found = self.describe(self.current_kind());
+                    self.error(
+                        codes::E1002,
+                        self.current_span(),
+                        format!("expected `:` after the region, found {found}"),
+                    )
+                    .help("write `where 'longer: 'shorter`")
+                    .emit();
+                }
+                let shorter = self.parse_region();
+                let span = longer.span.cover(shorter.span);
+                outlives.push(RegionOutlives {
+                    longer,
+                    shorter,
+                    span,
+                });
+                if self.eat(TokenKind::Comma) {
+                    if self.at_where_end() || self.is_eof() {
+                        break;
+                    }
+                    continue;
+                }
+                if self.at_where_end() || self.is_eof() {
+                    break;
+                }
+                let found = self.describe(self.current_kind());
+                self.error(
+                    codes::E1002,
+                    self.current_span(),
+                    format!("expected `,` between where predicates, found {found}"),
+                )
+                .help("separate predicates with `,`")
+                .emit();
+                if !can_start_type(self.current_kind())
+                    && !matches!(self.current_kind(), TokenKind::Lifetime(_))
+                {
+                    break;
+                }
+                self.ensure_progress(before);
+                continue;
+            }
             let ty = self.parse_type();
             if !self.eat(TokenKind::Colon) {
                 let found = self.describe(self.current_kind());
@@ -566,7 +699,11 @@ impl Parser<'_> {
         }
 
         let span = start.cover(self.previous_span());
-        WhereClause { predicates, span }
+        WhereClause {
+            predicates,
+            outlives,
+            span,
+        }
     }
 
     /// Returns `true` when the current identifier starts a trait path followed
