@@ -67,7 +67,7 @@ fn control_flow_has_break_and_continue_payloads() {
     let constructed = hir
         .ty_ctxt()
         .control_flow_ty(parameter(&hir, &generics, 0), parameter(&hir, &generics, 1));
-    let TyKind::Adt { adt, args } = hir.ty_ctxt().kind(constructed) else {
+    let TyKind::Adt { adt, args, .. } = hir.ty_ctxt().kind(constructed) else {
         panic!("ControlFlow constructor must produce an aggregate type");
     };
     assert_eq!(adt, defs.adt());
@@ -99,7 +99,7 @@ fn try_and_from_residual_have_the_locked_signatures() {
         Some((Protocol::Try, ProtocolMethod::Branch))
     );
     match hir.ty_ctxt().kind(branch.signature.ret) {
-        TyKind::Adt { adt, args } => {
+        TyKind::Adt { adt, args, .. } => {
             assert_eq!(adt, hir.control_flow_adt());
             assert_eq!(
                 hir.ty_ctxt().substs_args(args),

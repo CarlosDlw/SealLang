@@ -86,8 +86,8 @@ impl Machine<'_> {
                 }
                 Ok(ConstValue::Array(elements))
             }
-            TyKind::Adt { adt, args } => self.load_aggregate(base, offset, adt, args, span),
-            TyKind::Ref { kind, pointee } => {
+            TyKind::Adt { adt, args, .. } => self.load_aggregate(base, offset, adt, args, span),
+            TyKind::Ref { kind, pointee, .. } => {
                 let (cell, at) = self.read_pointer_at(base, offset, span)?;
                 Ok(ConstValue::Ref {
                     target: cell,
@@ -192,7 +192,7 @@ impl Machine<'_> {
                 }
                 Ok(())
             }
-            (TyKind::Adt { adt, args }, _) => {
+            (TyKind::Adt { adt, args, .. }, _) => {
                 self.store_aggregate(base, offset, adt, args, value, span)
             }
             (

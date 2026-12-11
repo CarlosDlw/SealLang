@@ -92,7 +92,7 @@ impl<'a> Interpreter<'a> {
         field: DefId,
         span: Span,
     ) -> Result<(), EvalError> {
-        let TyKind::Adt { adt, args } = self.tcx.kind(resolved.ty) else {
+        let TyKind::Adt { adt, args, .. } = self.tcx.kind(resolved.ty) else {
             return self.internal("field projection on a non-aggregate", span);
         };
         let declaration = self.tcx.adt(adt);
@@ -134,7 +134,7 @@ impl<'a> Interpreter<'a> {
         access: PlaceAccess,
         span: Span,
     ) -> Result<(), EvalError> {
-        let TyKind::Adt { adt, args } = self.tcx.kind(resolved.ty) else {
+        let TyKind::Adt { adt, args, .. } = self.tcx.kind(resolved.ty) else {
             return self.internal("union field projection on a non-aggregate", span);
         };
         if !self.tcx.adt(adt).is_union() {
@@ -171,7 +171,7 @@ impl<'a> Interpreter<'a> {
         field: DefId,
         span: Span,
     ) -> Result<(), EvalError> {
-        let TyKind::Adt { adt, args } = self.tcx.kind(resolved.ty) else {
+        let TyKind::Adt { adt, args, .. } = self.tcx.kind(resolved.ty) else {
             return self.internal("variant field projection on a non-aggregate", span);
         };
         let index = place::variant_field_index(self.tcx, adt, variant, field).ok_or_else(|| {

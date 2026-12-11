@@ -376,7 +376,7 @@ impl Checker<'_> {
     /// Splits `ControlFlow<Residual, Output>` into its break and continue
     /// payloads.
     fn control_flow_payloads(&self, ty: TyId) -> Option<(TyId, TyId)> {
-        let TyKind::Adt { adt, args } = self.hir.ty_ctxt().kind(ty) else {
+        let TyKind::Adt { adt, args, .. } = self.hir.ty_ctxt().kind(ty) else {
             return None;
         };
         if adt != self.hir.control_flow_adt() {

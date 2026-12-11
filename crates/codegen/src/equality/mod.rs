@@ -119,7 +119,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     .collect();
                 self.equal_fields(&fields, lhs, rhs, span)
             }
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 let definition = self.tcx.adt(adt);
                 match definition.kind {
                     seal_ty::AdtKind::Struct => {

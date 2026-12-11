@@ -208,6 +208,7 @@ impl Checker<'_> {
                 TyKind::Ref {
                     kind: seal_ty::RefKind::Shared,
                     pointee,
+                    ..
                 } => (pointee, true, false),
                 TyKind::Ref { pointee, .. } => (pointee, false, false),
                 TyKind::RawPtr { pointee, .. } => (pointee, false, true),

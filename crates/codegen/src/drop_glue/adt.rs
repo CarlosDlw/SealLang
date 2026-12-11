@@ -17,7 +17,7 @@ impl<'ctx> GlueBuilder<'_, 'ctx> {
     /// Emits the field drops of a struct glue.
     pub(super) fn emit_fields(&self, ty: TyId, children: &[TyId]) -> Result<(), CodegenError> {
         let tcx = self.hir.ty_ctxt();
-        let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+        let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
             return Err(CodegenError::internal(format!(
                 "a struct drop glue names `{ty:?}`"
             )));
@@ -66,7 +66,7 @@ impl<'ctx> GlueBuilder<'_, 'ctx> {
         variants: &[Vec<TyId>],
     ) -> Result<(), CodegenError> {
         let tcx = self.hir.ty_ctxt();
-        let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+        let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
             return Err(CodegenError::internal(format!(
                 "an enum drop glue names `{ty:?}`"
             )));

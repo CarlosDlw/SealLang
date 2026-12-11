@@ -253,6 +253,7 @@ impl<'a, 'ctx> ConstValues<'a, 'ctx> {
                 let TyKind::Adt {
                     adt: ty_adt,
                     args: ty_args,
+                    ..
                 } = self.tcx().kind(ty)
                 else {
                     return Err(self.mismatch("struct", ty));
@@ -293,6 +294,7 @@ impl<'a, 'ctx> ConstValues<'a, 'ctx> {
                 let TyKind::Adt {
                     adt: ty_adt,
                     args: ty_args,
+                    ..
                 } = self.tcx().kind(ty)
                 else {
                     return Err(self.mismatch("union", ty));

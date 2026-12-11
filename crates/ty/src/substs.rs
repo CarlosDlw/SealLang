@@ -31,9 +31,13 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
                 )
             })
         }
-        TyKind::Ref { kind, pointee } => {
+        TyKind::Ref {
+            kind,
+            region,
+            pointee,
+        } => {
             let pointee = substitute_args(ctxt, pointee, args);
-            ctxt.ref_ty_with(kind, pointee)
+            ctxt.ref_ty_with_region(kind, region, pointee)
         }
         TyKind::RawPtr { kind, pointee } => {
             let pointee = substitute_args(ctxt, pointee, args);
@@ -90,7 +94,11 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
                 is_unsafe: definition.is_unsafe,
             })
         }
-        TyKind::Adt { adt, args: inner } => {
+        TyKind::Adt {
+            adt,
+            args: inner,
+            regions,
+        } => {
             let inner_args = ctxt.substs_args(inner);
             let substituted: Vec<TyId> = inner_args
                 .iter()
@@ -101,12 +109,13 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
             } else {
                 ctxt.substs(&substituted)
             };
-            ctxt.adt_ty_with(adt, inner)
+            ctxt.adt_ty_with_regions(adt, inner, regions)
         }
         TyKind::Dyn {
             trait_def,
             args: inner,
             bindings,
+            region,
         } => {
             let inner_args = ctxt.substs_args(inner);
             let substituted: Vec<TyId> = inner_args
@@ -117,7 +126,12 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
             if substituted == inner_args && substituted_bindings == bindings {
                 return ty;
             }
-            ctxt.dyn_ty_with(trait_def, ctxt.substs(&substituted), substituted_bindings)
+            ctxt.dyn_ty_with_region(
+                trait_def,
+                ctxt.substs(&substituted),
+                substituted_bindings,
+                region,
+            )
         }
         TyKind::Projection {
             assoc,

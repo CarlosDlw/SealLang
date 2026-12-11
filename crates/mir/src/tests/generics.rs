@@ -7,7 +7,7 @@ use crate::operand::Operand;
 use crate::rvalue::{AggregateKind, CallTarget, Rvalue};
 use crate::statement::StatementKind;
 
-use seal_ty::{Instance, TyKind, UintTy};
+use seal_ty::{Instance, IntTy, RegionKind, RegionParamId, TyCtxt, TyId, TyKind, UintTy};
 
 use super::support::{assignment, definition, function, lower_clean};
 
@@ -307,6 +307,50 @@ fn instantiation_normalizes_every_projection_in_the_body() {
     }
     let ret = instantiated.local(Body::return_local()).ty;
     assert_eq!(hir.ty_ctxt().kind(ret), TyKind::Uint(UintTy::U8));
+}
+
+/// Replaces every reference in `ty` with one written in `region`.
+fn annotate(tcx: &TyCtxt, ty: TyId, region: RegionKind) -> TyId {
+    match tcx.kind(ty) {
+        TyKind::Ref { kind, pointee, .. } => {
+            tcx.ref_ty_with_region(kind, region, annotate(tcx, pointee, region))
+        }
+        TyKind::RawPtr { kind, pointee } => {
+            tcx.raw_ptr_ty_with(kind, annotate(tcx, pointee, region))
+        }
+        TyKind::Array { element, length } => tcx.array_ty(annotate(tcx, element, region), length),
+        TyKind::Slice { element } => tcx.slice_ty(annotate(tcx, element, region)),
+        _ => ty,
+    }
+}
+
+#[test]
+fn instantiation_erases_every_region_in_the_body() {
+    let source = "func read<T>(value: *T) -> *T { value }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let tcx = hir.ty_ctxt();
+    let mut body = function(&fixture, &hir, &mir, "read").clone();
+    let region = RegionKind::Param(RegionParamId::new(body.owner, 0, fixture.intern("a")));
+    for declaration in &mut body.locals {
+        declaration.ty = annotate(tcx, declaration.ty, region);
+    }
+    assert!(
+        body.locals
+            .iter()
+            .any(|declaration| !tcx.is_region_erased(declaration.ty)),
+        "the test body names a region before instantiation"
+    );
+    let int = tcx.int_ty(IntTy::I32);
+    let instantiated =
+        crate::instantiate_body(&hir, &body, Instance::new(body.owner, tcx.substs(&[int])));
+    for declaration in &instantiated.locals {
+        assert!(
+            tcx.is_region_erased(declaration.ty),
+            "`{}` still carries a region after monomorphization",
+            fixture.ty_text(&hir, declaration.ty)
+        );
+    }
+    assert_eq!(instantiated.local(Body::return_local()).ty, tcx.ref_ty(int));
 }
 
 #[test]

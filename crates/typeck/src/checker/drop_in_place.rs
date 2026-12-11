@@ -29,7 +29,7 @@ impl Checker<'_> {
         if self.is_error(pointer_ty) {
             return self.error_ty();
         }
-        let TyKind::Ref { kind, pointee } = self.hir.ty_ctxt().kind(pointer_ty) else {
+        let TyKind::Ref { kind, pointee, .. } = self.hir.ty_ctxt().kind(pointer_ty) else {
             self.error(
                 codes::E3075,
                 span,

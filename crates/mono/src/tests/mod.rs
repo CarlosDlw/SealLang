@@ -13,7 +13,7 @@ mod protocols;
 mod raw_views;
 mod roots;
 mod sized;
-mod support;
+pub(crate) mod support;
 mod unions;
 mod validate;
 mod vtables;

@@ -2826,7 +2826,7 @@ fn field_target(
     let ctxt = hir.ty_ctxt();
     loop {
         match ctxt.kind(ty) {
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 let definition = ctxt.adt(adt);
                 if let Some(field) = definition.field_by_name(name) {
                     let field_ty = ctxt.substitute(field.ty, args);

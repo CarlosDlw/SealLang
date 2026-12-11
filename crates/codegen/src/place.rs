@@ -112,7 +112,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     ty = pointee;
                 }
                 Projection::Field(field) => {
-                    let TyKind::Adt { adt, args } = self.tcx.kind(ty) else {
+                    let TyKind::Adt { adt, args, .. } = self.tcx.kind(ty) else {
                         return Err(CodegenError::internal(format!(
                             "cannot project a field from `{ty:?}` during code generation"
                         )));
@@ -155,7 +155,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     ty = self.tcx.substitute(definition.fields[index].ty, args);
                 }
                 Projection::UnionField(field) => {
-                    let TyKind::Adt { adt, args } = self.tcx.kind(ty) else {
+                    let TyKind::Adt { adt, args, .. } = self.tcx.kind(ty) else {
                         return Err(CodegenError::internal(format!(
                             "cannot project a union field from `{ty:?}` during code generation"
                         )));
@@ -214,7 +214,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     ty = element;
                 }
                 Projection::VariantField { variant, field } => {
-                    let TyKind::Adt { adt, args } = self.tcx.kind(ty) else {
+                    let TyKind::Adt { adt, args, .. } = self.tcx.kind(ty) else {
                         return Err(CodegenError::internal(format!(
                             "cannot project an enum field from `{ty:?}` during code generation"
                         )));
@@ -429,7 +429,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     };
                 }
                 Projection::Field(field) => {
-                    let TyKind::Adt { adt, args } = self.tcx.kind(ty) else {
+                    let TyKind::Adt { adt, args, .. } = self.tcx.kind(ty) else {
                         return Err(CodegenError::internal(format!(
                             "cannot project a field from `{ty:?}` during code generation"
                         )));
@@ -447,7 +447,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     ty = self.tcx.substitute(definition.fields[index].ty, args);
                 }
                 Projection::UnionField(field) => {
-                    let TyKind::Adt { adt, args } = self.tcx.kind(ty) else {
+                    let TyKind::Adt { adt, args, .. } = self.tcx.kind(ty) else {
                         return Err(CodegenError::internal(format!(
                             "cannot project a union field from `{ty:?}` during code generation"
                         )));
@@ -485,7 +485,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                         })?;
                 }
                 Projection::VariantField { variant, field } => {
-                    let TyKind::Adt { adt, args } = self.tcx.kind(ty) else {
+                    let TyKind::Adt { adt, args, .. } = self.tcx.kind(ty) else {
                         return Err(CodegenError::internal(format!(
                             "cannot project an enum field from `{ty:?}` during code generation"
                         )));

@@ -456,7 +456,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
         }
 
         match tcx.kind(ty) {
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 let key = (adt, args);
                 if !visiting.insert(key) {
                     return false;
@@ -513,9 +513,9 @@ pub fn place_type(tcx: &TyCtxt, root_ty: TyId, path: &[PathElem]) -> Option<TyId
     let mut ty = root_ty;
     for element in path {
         match (tcx.kind(ty), element) {
-            (TyKind::Adt { adt, args }, PathElem::Field(field))
-            | (TyKind::Adt { adt, args }, PathElem::UnionField(field)) => {
-                ty = tcx.field_ty(adt, args, *field)?;
+            (TyKind::Adt { adt, args, regions }, PathElem::Field(field))
+            | (TyKind::Adt { adt, args, regions }, PathElem::UnionField(field)) => {
+                ty = tcx.field_ty_with_regions(adt, args, regions, *field)?;
             }
             (TyKind::Tuple(tuple), PathElem::TupleField(index)) => {
                 ty = tcx.tuple_element(tuple, *index as usize)?;

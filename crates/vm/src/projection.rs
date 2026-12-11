@@ -13,7 +13,7 @@ use crate::store::Step;
 
 /// Returns a struct field's declaration index and type.
 pub(crate) fn struct_field(tcx: &TyCtxt, ty: TyId, field: DefId) -> Option<(usize, TyId)> {
-    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+    let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
     let declaration = tcx.adt(adt);
@@ -32,7 +32,7 @@ pub(crate) fn variant_field(
     variant: VariantIdx,
     field: DefId,
 ) -> Option<(usize, TyId)> {
-    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+    let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
     let declaration = tcx.adt(adt);
@@ -77,7 +77,7 @@ pub(crate) fn union_field_of(
 
 /// Returns a union field's type, given the union's own type.
 pub(crate) fn union_field(tcx: &TyCtxt, ty: TyId, field: DefId) -> Option<TyId> {
-    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+    let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
     union_field_of(tcx, adt, args, field)
@@ -107,14 +107,14 @@ pub(crate) fn offset_of_path(
     let mut offset = 0u64;
     for step in path {
         let (delta, next) = match (step, tcx.kind(current)) {
-            (Step::Field(index), TyKind::Adt { adt, args }) => {
+            (Step::Field(index), TyKind::Adt { adt, args, .. }) => {
                 let layout = layouts.field_layouts_with(adt, args).ok()?;
                 let placed = layout.get(*index)?;
                 let declaration = tcx.adt(adt);
                 let field = declaration.fields.get(*index)?;
                 (placed.offset, tcx.field_ty(adt, args, field.def)?)
             }
-            (Step::VariantField(variant, index), TyKind::Adt { adt, args }) => {
+            (Step::VariantField(variant, index), TyKind::Adt { adt, args, .. }) => {
                 let layout = layouts.enum_layout_with(adt, args).ok()?;
                 let active = layout.variants.get(variant.index() as usize)?;
                 let placed = active.fields.get(*index)?;
@@ -139,7 +139,7 @@ pub(crate) fn offset_of_path(
                 let stride = layouts.layout_of(element).ok()?.size();
                 (index.checked_mul(stride)?, element)
             }
-            (Step::UnionField(field), TyKind::Adt { adt, args }) => {
+            (Step::UnionField(field), TyKind::Adt { adt, args, .. }) => {
                 (0, tcx.field_ty(adt, args, *field)?)
             }
             _ => return None,

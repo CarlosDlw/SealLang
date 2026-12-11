@@ -40,7 +40,7 @@ fn a_pointer_target_keeps_its_pointee_and_mutability() {
     let (fixture, hir) = lower_clean("func f(value: *i32) -> *mut u8 { value as *mut u8 }");
     let (_, body) = function(&fixture, &hir, "f");
     let (_, ty) = tail_cast(body);
-    let TyKind::Ref { pointee, kind } = hir.ty_ctxt().kind(ty) else {
+    let TyKind::Ref { pointee, kind, .. } = hir.ty_ctxt().kind(ty) else {
         panic!(
             "expected a pointer target, got {:?}",
             hir.ty_ctxt().kind(ty)

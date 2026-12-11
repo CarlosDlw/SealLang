@@ -195,7 +195,7 @@ impl Lowering<'_> {
     /// parameters in order, without specializing or adding any.
     fn impl_covers_declaration(&self, implementation: &TraitImplDef) -> bool {
         let tcx = self.hir.ty_ctxt();
-        let TyKind::Adt { adt, args } = tcx.kind(implementation.trait_ref.self_ty) else {
+        let TyKind::Adt { adt, args, .. } = tcx.kind(implementation.trait_ref.self_ty) else {
             return false;
         };
         let declaration = tcx.adt(adt).def;
@@ -260,7 +260,7 @@ impl Lowering<'_> {
         environment: &ParamEnv,
     ) -> Option<(String, TyId)> {
         let tcx = self.hir.ty_ctxt();
-        let TyKind::Adt { adt, args } = tcx.kind(self_ty) else {
+        let TyKind::Adt { adt, args, .. } = tcx.kind(self_ty) else {
             return None;
         };
         let definition = tcx.adt(adt);

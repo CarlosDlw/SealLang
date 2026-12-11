@@ -151,6 +151,11 @@ impl Fixture {
         self.interner.resolve(symbol).to_owned()
     }
 
+    /// Interns a name with the fixture's interner.
+    pub(crate) fn intern(&self, name: &str) -> Symbol {
+        self.interner.intern(name)
+    }
+
     /// Displays `ty` with the test interner, so parameters show their names.
     pub(crate) fn ty_text(&self, hir: &Hir, ty: TyId) -> String {
         hir.ty_ctxt().display_with(ty, &self.interner).to_string()

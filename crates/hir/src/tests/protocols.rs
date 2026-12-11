@@ -242,6 +242,7 @@ fn index_signatures_return_references_to_the_output_projection() {
         let TyKind::Ref {
             kind: return_kind,
             pointee,
+            ..
         } = hir.ty_ctxt().kind(method.signature.ret)
         else {
             panic!("expected a pointer return");
@@ -283,7 +284,7 @@ fn deref_declares_an_unsized_target_and_pointer_receivers() {
         })
     );
     assert!(method.signature.params.is_empty());
-    let TyKind::Ref { kind, pointee } = hir.ty_ctxt().kind(method.signature.ret) else {
+    let TyKind::Ref { kind, pointee, .. } = hir.ty_ctxt().kind(method.signature.ret) else {
         panic!("Deref::deref must return a pointer");
     };
     assert_eq!(kind, RefKind::Shared);
@@ -312,7 +313,7 @@ fn deref_mut_inherits_the_deref_target() {
             reference: Some(RefKind::Exclusive)
         })
     );
-    let TyKind::Ref { kind, pointee } = hir.ty_ctxt().kind(method.signature.ret) else {
+    let TyKind::Ref { kind, pointee, .. } = hir.ty_ctxt().kind(method.signature.ret) else {
         panic!("DerefMut::deref_mut must return a pointer");
     };
     assert_eq!(kind, RefKind::Exclusive);

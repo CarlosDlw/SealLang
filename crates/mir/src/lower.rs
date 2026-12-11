@@ -996,7 +996,7 @@ impl<'a> BodyLowering<'a> {
             TyKind::Ref { pointee, .. } => pointee,
             _ => ty,
         };
-        if let TyKind::Adt { adt, args } = self.hir.ty_ctxt().kind(ty) {
+        if let TyKind::Adt { adt, args, .. } = self.hir.ty_ctxt().kind(ty) {
             if self.hir.closure_for_adt(adt) != Some(closure) {
                 panic!("closure {closure:?} names a different aggregate; this is a compiler bug");
             }
@@ -1018,7 +1018,7 @@ impl<'a> BodyLowering<'a> {
         span: Span,
     ) {
         let closure_ty = self.expr_ty(expr);
-        let TyKind::Adt { adt, args } = self.hir.ty_ctxt().kind(closure_ty) else {
+        let TyKind::Adt { adt, args, .. } = self.hir.ty_ctxt().kind(closure_ty) else {
             panic!("closure {closure:?} has no aggregate type; this is a compiler bug");
         };
         let definition = self.hir.ty_ctxt().adt(adt).def;
@@ -1085,8 +1085,9 @@ impl<'a> BodyLowering<'a> {
                     && let TyKind::Ref {
                         kind: RefKind::Shared,
                         pointee,
+                        ..
                     } = self.hir.ty_ctxt().kind(source_ty)
-                    && pointee == value_ty
+                    && self.hir.ty_ctxt().same_type(pointee, value_ty)
                 {
                     return Operand::Copy(place);
                 }
@@ -3492,8 +3493,11 @@ impl<'a> BodyLowering<'a> {
                     ty = pointee;
                 }
                 PlaceProjection::Field(field) => {
-                    if let TyKind::Adt { adt, args } = self.hir.ty_ctxt().kind(ty)
-                        && let Some(field_ty) = self.hir.ty_ctxt().field_ty(adt, args, *field)
+                    if let TyKind::Adt { adt, args, regions } = self.hir.ty_ctxt().kind(ty)
+                        && let Some(field_ty) = self
+                            .hir
+                            .ty_ctxt()
+                            .field_ty_with_regions(adt, args, regions, *field)
                     {
                         ty = field_ty;
                     }
@@ -3501,8 +3505,11 @@ impl<'a> BodyLowering<'a> {
                     projections.push(Projection::Field(*field));
                 }
                 PlaceProjection::UnionField(field) => {
-                    if let TyKind::Adt { adt, args } = self.hir.ty_ctxt().kind(ty)
-                        && let Some(field_ty) = self.hir.ty_ctxt().field_ty(adt, args, *field)
+                    if let TyKind::Adt { adt, args, regions } = self.hir.ty_ctxt().kind(ty)
+                        && let Some(field_ty) = self
+                            .hir
+                            .ty_ctxt()
+                            .field_ty_with_regions(adt, args, regions, *field)
                     {
                         ty = field_ty;
                     }

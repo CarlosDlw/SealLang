@@ -202,6 +202,7 @@ fn enum_kinds_are_available_to_type_annotations() {
         TyKind::Adt {
             adt,
             args: hir.ty_ctxt().empty_substs(),
+            regions: hir.ty_ctxt().empty_region_list(),
         }
     );
     assert!(hir.ty_ctxt().is_sized(hir.ty_ctxt().adt_ty(adt)));

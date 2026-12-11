@@ -133,6 +133,7 @@ impl Checker<'_> {
             && let TyKind::Ref {
                 kind: expected_kind,
                 pointee,
+                ..
             } = self.hir.ty_ctxt().kind(expected)
             && expected_kind == kind
             && let Some(expected_element) = self.slice_parts(pointee)

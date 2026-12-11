@@ -327,7 +327,7 @@ impl<'a> LayoutCtxt<'a> {
         let mut offset = 0u64;
         for &index in path {
             let (field_offset, field_ty) = match self.tcx.kind(current) {
-                TyKind::Adt { adt, args } => {
+                TyKind::Adt { adt, args, .. } => {
                     let field_ty = {
                         let definition = self.tcx.adt(adt);
                         let field = definition
@@ -469,7 +469,7 @@ impl<'a> LayoutCtxt<'a> {
                 Some(definition) => self.layout_inner(definition, stack)?,
                 None => return Err(LayoutError::Projection(ty)),
             },
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 let definition = self.tcx.adt(adt);
                 match definition.kind {
                     // A closure environment is the product of its captures, so it
@@ -807,6 +807,49 @@ mod tests {
         assert_eq!(
             LayoutCtxt::new(&ctxt, 64).layout_of(normalized.ty),
             Ok(Layout::new(4, 4))
+        );
+    }
+
+    #[test]
+    fn a_region_list_never_changes_a_layout() {
+        use seal_ty::{RefKind, RegionKind, RegionParamId};
+
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let held = ctxt.push_adt(def(70), interner.intern("Held"), AdtKind::Struct);
+        let first = RegionKind::Param(RegionParamId::new(def(70), 0, interner.intern("a")));
+        let second = RegionKind::Param(RegionParamId::new(def(70), 1, interner.intern("b")));
+        ctxt.fill_adt(
+            held,
+            vec![FieldDef {
+                def: def(71),
+                name: Some(interner.intern("value")),
+                ty: ctxt.ref_ty_with_region(RefKind::Shared, first, int),
+            }],
+        );
+        let plain = ctxt.adt_ty_with_regions(held, ctxt.empty_substs(), ctxt.empty_region_list());
+        let annotated = ctxt.adt_ty_with_regions(
+            held,
+            ctxt.empty_substs(),
+            ctxt.region_list(&[first, second]),
+        );
+        let layouts = LayoutCtxt::new(&ctxt, 64);
+        assert_eq!(
+            layouts
+                .layout_of(annotated)
+                .expect("the annotated aggregate lays out"),
+            layouts
+                .layout_of(plain)
+                .expect("the plain aggregate lays out")
+        );
+        assert_eq!(
+            layouts
+                .layout_of(ctxt.ref_ty_with_region(RefKind::Shared, first, int))
+                .expect("the annotated reference lays out"),
+            layouts
+                .layout_of(ctxt.ref_ty(int))
+                .expect("the plain reference lays out")
         );
     }
 
@@ -1884,7 +1927,7 @@ mod tests {
         let interner = Interner::new();
         let int = ctxt.int_ty(IntTy::I32);
         let bare = generic_tail_struct(&ctxt, &interner, 30, "Bare", &[]);
-        let TyKind::Adt { adt, args } = ctxt.kind(bare) else {
+        let TyKind::Adt { adt, args, .. } = ctxt.kind(bare) else {
             panic!("the test type is an aggregate");
         };
         let layouts = LayoutCtxt::new(&ctxt, 64);
@@ -1908,6 +1951,7 @@ mod tests {
         let TyKind::Adt {
             adt: inner_adt,
             args: inner_args,
+            ..
         } = ctxt.kind(inner)
         else {
             panic!("the nested tail is an aggregate");

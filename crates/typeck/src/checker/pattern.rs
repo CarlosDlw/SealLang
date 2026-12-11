@@ -180,6 +180,7 @@ impl Checker<'_> {
                     TyKind::Adt {
                         adt: expected_adt,
                         args,
+                        ..
                     } if expected_adt == adt_id => Some(args),
                     _ => None,
                 };
@@ -229,6 +230,7 @@ impl Checker<'_> {
                     TyKind::Adt {
                         adt: expected_adt,
                         args,
+                        ..
                     } if expected_adt == adt_id => Some(args),
                     _ => None,
                 };
@@ -564,7 +566,7 @@ impl Checker<'_> {
     /// limits the access even if the inner reference is exclusive.
     fn deref_pattern_expected(&self, mut ty: TyId) -> (TyId, Option<RefKind>) {
         let mut through_reference = None;
-        while let TyKind::Ref { pointee, kind } = self.hir.ty_ctxt().kind(ty) {
+        while let TyKind::Ref { pointee, kind, .. } = self.hir.ty_ctxt().kind(ty) {
             ty = pointee;
             through_reference = Some(match (through_reference, kind) {
                 (Some(RefKind::Shared), _) | (_, RefKind::Shared) => RefKind::Shared,

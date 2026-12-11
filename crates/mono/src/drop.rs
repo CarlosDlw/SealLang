@@ -99,7 +99,7 @@ pub(crate) fn glue_shape(hir: &Hir, ty: TyId) -> Option<DropGlue> {
         return None;
     }
     match tcx.kind(ty) {
-        TyKind::Adt { adt, args } => {
+        TyKind::Adt { adt, args, .. } => {
             let destructor = tcx
                 .drop_method(adt)
                 .map(|method| Instance::new(method, args));

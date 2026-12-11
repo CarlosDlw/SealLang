@@ -126,6 +126,13 @@ pub fn vtable_name(hir: &Hir, interner: &Interner, key: &VtableKey) -> String {
     )
 }
 
+/// Hashes one type by structure.
+///
+/// Regions are deliberately not hashed: they name a contract about loans and
+/// never change the layout, the ABI, or the address of an instance, so two types
+/// that differ only in a region must share one symbol. Monomorphization erases
+/// them before a body arrives here; ignoring the field as well keeps the
+/// fingerprint stable even if a region-bearing type reaches this function.
 fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
     match tcx.kind(ty) {
         TyKind::Bool => hasher.write_u8(0),
@@ -146,7 +153,7 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
             hasher.write_u8(8);
             hasher.write_u8(float as u8);
         }
-        TyKind::Ref { kind, pointee } => {
+        TyKind::Ref { kind, pointee, .. } => {
             hasher.write_u8(9);
             hasher.write_u8(u8::from(kind.is_exclusive()));
             hash_type(tcx, pointee, hasher);
@@ -173,7 +180,7 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
                 hash_type(tcx, element, hasher);
             }
         }
-        TyKind::Adt { adt, args } => {
+        TyKind::Adt { adt, args, .. } => {
             hasher.write_u8(13);
             hasher.write_usize(adt.index() as usize);
             let arguments = tcx.substs_args(args);
@@ -186,6 +193,7 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
             trait_def,
             args,
             bindings,
+            ..
         } => {
             hasher.write_u8(16);
             hasher.write_usize(trait_def.index() as usize);
@@ -243,5 +251,32 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
             hasher.write_u8(15);
             hasher.write_usize(variable.index() as usize);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use seal_def::DefId;
+    use seal_ty::{IntTy, RefKind, RegionKind, RegionParamId};
+
+    use crate::tests::support::collect_clean;
+
+    #[test]
+    fn a_region_never_changes_a_type_fingerprint() {
+        let (fixture, hir, _mir, _program) = collect_clean("func main() -> i32 { 0 }");
+        let tcx = hir.ty_ctxt();
+        let int = tcx.int_ty(IntTy::I32);
+        let region = RegionKind::Param(RegionParamId::new(
+            DefId::from_u32(0).expect("zero is a test definition"),
+            0,
+            fixture.interner().intern("a"),
+        ));
+        let annotated = tcx.ref_ty_with_region(RefKind::Shared, region, int);
+        let plain = tcx.ref_ty(int);
+        assert_ne!(annotated, plain);
+        assert_eq!(
+            super::type_hash(&hir, annotated),
+            super::type_hash(&hir, plain)
+        );
     }
 }

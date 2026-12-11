@@ -448,7 +448,7 @@ impl BodyLowering<'_> {
                     length: self.constant_length(length),
                 }
             }
-            TyKind::Ref { kind, pointee } => match self.hir.ty_ctxt().kind(pointee) {
+            TyKind::Ref { kind, pointee, .. } => match self.hir.ty_ctxt().kind(pointee) {
                 TyKind::Array { element, length } => SequenceSource {
                     subject: self.hir.ty_ctxt().ref_ty_with(kind, element),
                     reference: Some(kind),

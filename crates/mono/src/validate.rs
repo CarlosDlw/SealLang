@@ -47,6 +47,13 @@ pub enum MonoValidationError {
         /// The type that names the projection.
         ty: TyId,
     },
+    /// A type still carries a region contract.
+    RegionType {
+        /// The instance whose body contains it.
+        instance: Instance,
+        /// The type that names the region.
+        ty: TyId,
+    },
     /// A value local has a type with no compile-time size.
     UnsizedValue {
         /// The instance whose body contains it.
@@ -198,6 +205,10 @@ impl fmt::Display for MonoValidationError {
             Self::ProjectionType { instance, ty } => write!(
                 f,
                 "instance {instance:?} still contains the unresolved associated type {ty:?}"
+            ),
+            Self::RegionType { instance, ty } => write!(
+                f,
+                "instance {instance:?} still carries a region contract in {ty:?}"
             ),
             Self::ProjectionConst { instance, constant } => write!(
                 f,
@@ -352,6 +363,18 @@ pub(crate) enum ConcreteDefect {
         /// The local's declaration span.
         span: Span,
     },
+    /// A type still carries a region contract.
+    ///
+    /// Specialization erases every region, because a region names a set of
+    /// loans and never a machine value. A surviving region means a phase forgot
+    /// to erase at the boundary; code generation would otherwise distinguish two
+    /// types that one layout must serve.
+    Region {
+        /// The type that names the region.
+        ty: TyId,
+        /// The local's declaration span.
+        span: Span,
+    },
 }
 
 impl ConcreteDefect {
@@ -368,6 +391,7 @@ impl ConcreteDefect {
             Self::Parameter { .. } => MonoValidationError::TypeParameter { instance },
             Self::Inference { .. } => MonoValidationError::InferenceVariable { instance },
             Self::Projection { ty, .. } => MonoValidationError::ProjectionType { instance, ty },
+            Self::Region { ty, .. } => MonoValidationError::RegionType { instance, ty },
         }
     }
 }
@@ -409,6 +433,9 @@ fn check_concrete_type(
     if !visited.insert(ty) {
         return Ok(());
     }
+    if !tcx.is_region_erased(ty) {
+        return Err(ConcreteDefect::Region { ty, span });
+    }
     match tcx.kind(ty) {
         TyKind::Param(_) => Err(ConcreteDefect::Parameter { ty, span }),
         TyKind::Infer(_) => Err(ConcreteDefect::Inference { ty, span }),
@@ -440,7 +467,7 @@ fn check_concrete_type(
             }
             Ok(())
         }
-        TyKind::Adt { adt, args } => {
+        TyKind::Adt { adt, args, .. } => {
             for argument in tcx.substs_args(args) {
                 check_concrete_type(tcx, argument, span, visited)?;
             }

@@ -81,7 +81,7 @@ impl<'a, 'ctx> RuntimeLayout<'a, 'ctx> {
                 let align = self.load_vtable_word(vtable_type, table, VtableSlot::ALIGN)?;
                 Ok((size, align))
             }
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 if self.tcx.is_custom_dst(ty) {
                     let dst = self.mapper.dst_layout(adt, args)?;
                     return self.custom_dst_layout(&dst, metadata);

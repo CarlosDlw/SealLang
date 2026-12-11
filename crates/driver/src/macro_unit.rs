@@ -99,7 +99,7 @@ fn collect_destructors(
     visiting: &mut HashSet<(AdtId, SubstsId)>,
 ) {
     match tcx.kind(ty) {
-        TyKind::Adt { adt, args } => {
+        TyKind::Adt { adt, args, .. } => {
             if !visiting.insert((adt, args)) {
                 return;
             }

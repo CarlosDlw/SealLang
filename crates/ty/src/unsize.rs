@@ -95,6 +95,7 @@ impl TyCtxt {
                     trait_def,
                     args: trait_args,
                     bindings,
+                    ..
                 },
             ) => Some(UnsizePlan {
                 path: path.clone(),
@@ -109,10 +110,12 @@ impl TyCtxt {
                 TyKind::Adt {
                     adt: source_adt,
                     args: source_args,
+                    ..
                 },
                 TyKind::Adt {
                     adt: target_adt,
                     args: target_args,
+                    ..
                 },
             ) if source_adt == target_adt => {
                 let target_tail = self.unsized_tail(target_adt, target_args)?;
@@ -193,10 +196,12 @@ impl TyCtxt {
             TyKind::Adt {
                 adt: source_adt,
                 args: source_args,
+                ..
             },
             TyKind::Adt {
                 adt: target_adt,
                 args: target_args,
+                ..
             },
         ) = (self.kind(source), self.kind(target))
         else {
@@ -284,7 +289,7 @@ enum PointerShape {
 /// Returns a pointer's shape and its pointee.
 fn pointer_parts(tcx: &TyCtxt, ty: TyId) -> Option<(PointerShape, TyId)> {
     match tcx.kind(ty) {
-        TyKind::Ref { kind, pointee } => Some((PointerShape::Ref(kind), pointee)),
+        TyKind::Ref { kind, pointee, .. } => Some((PointerShape::Ref(kind), pointee)),
         TyKind::RawPtr { kind, pointee } => Some((PointerShape::Raw(kind), pointee)),
         _ => None,
     }

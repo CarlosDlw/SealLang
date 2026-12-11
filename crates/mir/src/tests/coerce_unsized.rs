@@ -213,6 +213,7 @@ fn malformed_target(hir: &seal_hir::Hir, target: seal_ty::TyId) -> seal_ty::TyId
     let TyKind::Adt {
         adt: owner,
         args: owner_args,
+        ..
     } = tcx.kind(target)
     else {
         panic!("the target is an owning wrapper");

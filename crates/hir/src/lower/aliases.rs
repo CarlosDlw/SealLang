@@ -159,7 +159,7 @@ impl Lowering<'_> {
 
     fn nominal_parts(&mut self, target: TyId, alias: DefId) -> Option<(DefId, Option<SubstsId>)> {
         match self.hir.ty_ctxt().kind(target) {
-            TyKind::Adt { adt, args } => Some((self.hir.ty_ctxt().adt(adt).def, Some(args))),
+            TyKind::Adt { adt, args, .. } => Some((self.hir.ty_ctxt().adt(adt).def, Some(args))),
             TyKind::Error => None,
             _ => {
                 self.report_non_nominal_alias(alias, self.hir.definitions().get(alias).span);

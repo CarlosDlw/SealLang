@@ -150,13 +150,17 @@ impl<'a> Normalizer<'a> {
                 self_ty,
                 args,
             } => self.resolve(assoc, self_ty, args, depth),
-            TyKind::Ref { kind, pointee } => {
+            TyKind::Ref {
+                kind,
+                region,
+                pointee,
+            } => {
                 let normalized = self.normalize(pointee, depth + 1);
                 Normalized {
                     ty: if normalized.ty == pointee {
                         ty
                     } else {
-                        self.ctxt.ref_ty_with(kind, normalized.ty)
+                        self.ctxt.ref_ty_with_region(kind, region, normalized.ty)
                     },
                     status: normalized.status,
                 }
@@ -206,14 +210,15 @@ impl<'a> Normalizer<'a> {
                     status,
                 }
             }
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, regions } => {
                 let arguments = self.ctxt.substs_args(args);
                 let (resolved, status) = self.normalize_list(arguments.clone(), depth + 1);
                 Normalized {
                     ty: if resolved == arguments {
                         ty
                     } else {
-                        self.ctxt.adt_ty_with(adt, self.ctxt.substs(&resolved))
+                        self.ctxt
+                            .adt_ty_with_regions(adt, self.ctxt.substs(&resolved), regions)
                     },
                     status,
                 }
@@ -222,6 +227,7 @@ impl<'a> Normalizer<'a> {
                 trait_def,
                 args,
                 bindings,
+                region,
             } => {
                 let arguments = self.ctxt.substs_args(args);
                 let (resolved, args_status) = self.normalize_list(arguments.clone(), depth + 1);
@@ -239,7 +245,9 @@ impl<'a> Normalizer<'a> {
                     self.ctxt.substs(&resolved)
                 };
                 Normalized {
-                    ty: self.ctxt.dyn_ty_with(trait_def, args, resolved_bindings),
+                    ty: self
+                        .ctxt
+                        .dyn_ty_with_region(trait_def, args, resolved_bindings, region),
                     status: args_status.combine(bindings_status),
                 }
             }

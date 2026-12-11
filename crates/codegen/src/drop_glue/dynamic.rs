@@ -71,7 +71,7 @@ impl<'ctx> GlueBuilder<'_, 'ctx> {
         metadata: BasicValueEnum<'ctx>,
     ) -> Result<(), CodegenError> {
         let tcx = self.hir.ty_ctxt();
-        let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+        let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
             return Err(CodegenError::internal(format!(
                 "a custom DST drop glue names `{ty:?}`"
             )));

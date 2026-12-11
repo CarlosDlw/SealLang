@@ -39,10 +39,12 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             TyKind::Adt {
                 adt: source_adt,
                 args: source_args,
+                ..
             },
             TyKind::Adt {
                 adt: target_adt,
                 args: target_args,
+                ..
             },
         ) = (self.tcx.kind(source_ty), self.tcx.kind(target_ty))
         else {

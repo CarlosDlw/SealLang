@@ -58,7 +58,7 @@ pub fn match_template(
     match (ctxt.kind(pattern), ctxt.kind(actual)) {
         (TyKind::Error, _) | (_, TyKind::Error) => true,
         (TyKind::Param(param), _) => match mapping.get(&param).copied() {
-            Some(previous) => previous == actual,
+            Some(previous) => ctxt.same_type(previous, actual),
             None => {
                 if matches!(ctxt.kind(actual), TyKind::Infer(_)) {
                     return false;
@@ -71,10 +71,12 @@ pub fn match_template(
             TyKind::Ref {
                 kind: pattern_kind,
                 pointee: pattern_pointee,
+                ..
             },
             TyKind::Ref {
                 kind: actual_kind,
                 pointee: actual_pointee,
+                ..
             },
         ) if pattern_kind == actual_kind => {
             match_template(ctxt, pattern_pointee, actual_pointee, mapping)
@@ -124,10 +126,12 @@ pub fn match_template(
             TyKind::Adt {
                 adt: pattern_adt,
                 args: pattern_args,
+                ..
             },
             TyKind::Adt {
                 adt: actual_adt,
                 args: actual_args,
+                ..
             },
         ) if pattern_adt == actual_adt => {
             let patterns = ctxt.substs_args(pattern_args);
@@ -143,11 +147,13 @@ pub fn match_template(
                 trait_def: pattern_trait,
                 args: pattern_args,
                 bindings: pattern_bindings,
+                ..
             },
             TyKind::Dyn {
                 trait_def: actual_trait,
                 args: actual_args,
                 bindings: actual_bindings,
+                ..
             },
         ) if pattern_trait == actual_trait => {
             let patterns = ctxt.substs_args(pattern_args);
@@ -317,10 +323,12 @@ impl TemplateUnifier<'_> {
                 TyKind::Ref {
                     kind: left_kind,
                     pointee: left_pointee,
+                    ..
                 },
                 TyKind::Ref {
                     kind: right_kind,
                     pointee: right_pointee,
+                    ..
                 },
             ) if left_kind == right_kind => self.unify(left_pointee, right_pointee),
             (
@@ -364,10 +372,12 @@ impl TemplateUnifier<'_> {
                 TyKind::Adt {
                     adt: left_adt,
                     args: left_args,
+                    ..
                 },
                 TyKind::Adt {
                     adt: right_adt,
                     args: right_args,
+                    ..
                 },
             ) if left_adt == right_adt => {
                 let lefts = self.ctxt.substs_args(left_args);
@@ -383,11 +393,13 @@ impl TemplateUnifier<'_> {
                     trait_def: left_trait,
                     args: left_args,
                     bindings: left_bindings,
+                    ..
                 },
                 TyKind::Dyn {
                     trait_def: right_trait,
                     args: right_args,
                     bindings: right_bindings,
+                    ..
                 },
             ) if left_trait == right_trait => {
                 let lefts = self.ctxt.substs_args(left_args);

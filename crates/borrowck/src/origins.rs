@@ -1233,16 +1233,17 @@ pub(crate) fn place_ty(hir: &Hir, body: &Body, place: &Place) -> TyId {
             },
             Projection::Field(field) | Projection::UnionField(field) => {
                 match hir.ty_ctxt().kind(ty) {
-                    TyKind::Adt { adt, args } => {
-                        hir.ty_ctxt().field_ty(adt, args, *field).unwrap_or(ty)
-                    }
+                    TyKind::Adt { adt, args, regions } => hir
+                        .ty_ctxt()
+                        .field_ty_with_regions(adt, args, regions, *field)
+                        .unwrap_or(ty),
                     _ => ty,
                 }
             }
             Projection::VariantField { variant, field } => match hir.ty_ctxt().kind(ty) {
-                TyKind::Adt { adt, args } => hir
+                TyKind::Adt { adt, args, regions } => hir
                     .ty_ctxt()
-                    .variant_field_ty(adt, args, *variant, *field)
+                    .variant_field_ty_with_regions(adt, args, regions, *variant, *field)
                     .unwrap_or(ty),
                 _ => ty,
             },

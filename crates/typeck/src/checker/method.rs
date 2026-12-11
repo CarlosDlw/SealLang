@@ -337,7 +337,7 @@ impl Checker<'_> {
                 return None;
             }
 
-            if let TyKind::Ref { kind, pointee } = self.hir.ty_ctxt().kind(current) {
+            if let TyKind::Ref { kind, pointee, .. } = self.hir.ty_ctxt().kind(current) {
                 if seen.contains(&pointee) {
                     self.report_autoderef_cycle(receiver_ty, &chain, name, span);
                     return None;
@@ -1542,10 +1542,11 @@ impl Checker<'_> {
         receiver_kind: ReceiverKind,
         name: Symbol,
     ) -> ReceiverAdjust {
-        if receiver_ty == expected {
+        let tcx = self.hir.ty_ctxt();
+        if tcx.same_type(receiver_ty, expected) {
             return ReceiverAdjust::None;
         }
-        if receiver_ty == base_ty {
+        if tcx.same_type(receiver_ty, base_ty) {
             return match receiver_kind {
                 ReceiverKind::Value => ReceiverAdjust::None,
                 ReceiverKind::Shared => ReceiverAdjust::SharedBorrow,
@@ -1554,13 +1555,14 @@ impl Checker<'_> {
         }
         if receiver_kind == ReceiverKind::Shared
             && matches!(
-                self.hir.ty_ctxt().kind(receiver_ty),
+                tcx.kind(receiver_ty),
                 TyKind::Ref {
                     kind: RefKind::Exclusive,
                     pointee,
-                } if pointee == base_ty
+                    ..
+                } if tcx.same_type(pointee, base_ty)
             )
-            && expected == self.ref_ty(RefKind::Shared, base_ty)
+            && tcx.same_type(expected, self.ref_ty(RefKind::Shared, base_ty))
         {
             return ReceiverAdjust::SharedReborrow;
         }
@@ -1655,7 +1657,7 @@ impl Checker<'_> {
         let mut slice_ref_kind = None;
         let (owner, base_ty, form) = loop {
             match self.hir.ty_ctxt().kind(ty) {
-                TyKind::Ref { kind, pointee } => {
+                TyKind::Ref { kind, pointee, .. } => {
                     if let TyKind::Slice { element: _ } = self.hir.ty_ctxt().kind(pointee) {
                         slice_ref_kind = Some(kind);
                         break (MethodOwner::Slice, pointee, ReceiverForm::Value);

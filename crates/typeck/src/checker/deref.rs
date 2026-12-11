@@ -228,7 +228,7 @@ impl Checker<'_> {
         };
         let mut candidate = None;
         loop {
-            while let TyKind::Ref { kind, pointee } = self.hir.ty_ctxt().kind(current) {
+            while let TyKind::Ref { kind, pointee, .. } = self.hir.ty_ctxt().kind(current) {
                 let pointee = self.resolve_deep(pointee);
                 if seen.contains(&pointee) {
                     self.report_field_cycle(base_ty, &steps, target, span);

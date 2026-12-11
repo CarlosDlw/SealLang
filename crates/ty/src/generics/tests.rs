@@ -167,6 +167,7 @@ fn adt_instantiation_is_structural_and_keeps_empty_substs_canonical() {
         TyKind::Adt {
             adt: pair,
             args: ctxt.substs(&[int, bool_ty]),
+            regions: ctxt.empty_region_list(),
         }
     );
 }

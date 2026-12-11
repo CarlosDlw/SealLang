@@ -821,17 +821,19 @@ impl Checker<'_> {
             exclusive,
             span,
             |checker, layer_ty| match checker.hir.ty_ctxt().kind(layer_ty) {
-                TyKind::Adt { adt, args } => match checker.hir.ty_ctxt().field_by_name(adt, name) {
-                    Some(field) => {
-                        let field_ty = checker.hir.ty_ctxt().substitute(field.ty, args);
-                        let field_def = field.def;
-                        let _ = checker.require_item_visible(field_def, name_span);
-                        checker.warn_deprecated(field_def, name_span);
-                        let is_union = checker.hir.ty_ctxt().adt(adt).is_union();
-                        FieldProbe::Found((field_ty, field_def, is_union))
+                TyKind::Adt { adt, args, .. } => {
+                    match checker.hir.ty_ctxt().field_by_name(adt, name) {
+                        Some(field) => {
+                            let field_ty = checker.hir.ty_ctxt().substitute(field.ty, args);
+                            let field_def = field.def;
+                            let _ = checker.require_item_visible(field_def, name_span);
+                            checker.warn_deprecated(field_def, name_span);
+                            let is_union = checker.hir.ty_ctxt().adt(adt).is_union();
+                            FieldProbe::Found((field_ty, field_def, is_union))
+                        }
+                        None => FieldProbe::Missing(layer_ty),
                     }
-                    None => FieldProbe::Missing(layer_ty),
-                },
+                }
                 TyKind::Error => FieldProbe::Failed,
                 _ => FieldProbe::Skip,
             },
@@ -1383,7 +1385,7 @@ impl Checker<'_> {
         let mut base_ty = self.infer_expr_mode(base, None, flow, mode);
         self.checking_place_base = saved;
         let mut auto_deref = None;
-        if let TyKind::Ref { kind, pointee } = self.hir.ty_ctxt().kind(base_ty)
+        if let TyKind::Ref { kind, pointee, .. } = self.hir.ty_ctxt().kind(base_ty)
             && matches!(
                 self.hir.ty_ctxt().kind(pointee),
                 TyKind::Array { .. } | TyKind::Slice { .. }
@@ -1832,8 +1834,8 @@ fn projection_type(tcx: &TyCtxt, root_ty: TyId, projections: &[PlaceProjection])
     let mut ty = root_ty;
     for projection in projections {
         ty = match (tcx.kind(ty), projection) {
-            (TyKind::Adt { adt, args }, PlaceProjection::Field(field))
-            | (TyKind::Adt { adt, args }, PlaceProjection::UnionField(field)) => {
+            (TyKind::Adt { adt, args, .. }, PlaceProjection::Field(field))
+            | (TyKind::Adt { adt, args, .. }, PlaceProjection::UnionField(field)) => {
                 tcx.field_ty(adt, args, *field)?
             }
             (TyKind::Tuple(tuple), PlaceProjection::TupleField(index)) => {

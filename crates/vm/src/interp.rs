@@ -683,6 +683,7 @@ impl<'a> Machine<'a> {
                     trait_def,
                     args,
                     bindings,
+                    ..
                 } => {
                     return Ok(TraitRef::new(trait_def, concrete, args).with_bindings(bindings));
                 }
@@ -880,7 +881,7 @@ impl<'a> Machine<'a> {
             .map(|declaration| declaration.ty)
             .ok_or_else(|| self.fault(FaultKind::MissingLocal { local: 1 }, span))?;
         let (kind, pointee) = match self.kind(receiver_ty) {
-            TyKind::Ref { kind, pointee } => (Some(kind), pointee),
+            TyKind::Ref { kind, pointee, .. } => (Some(kind), pointee),
             TyKind::Adt { .. } => (None, receiver_ty),
             _ => {
                 return Err(self.unsupported(
@@ -889,7 +890,7 @@ impl<'a> Machine<'a> {
                 ));
             }
         };
-        let TyKind::Adt { adt, args } = self.kind(pointee) else {
+        let TyKind::Adt { adt, args, .. } = self.kind(pointee) else {
             return Err(self.unsupported(
                 "function pointer to a closure with a non-aggregate environment",
                 span,
@@ -973,7 +974,10 @@ impl<'a> Machine<'a> {
             let instance = self.code_instance(&callee, span)?;
             return self.call_indirect(instance, args[1..].to_vec(), span);
         }
-        let TyKind::Adt { adt, args: substs } = self.kind(self_ty) else {
+        let TyKind::Adt {
+            adt, args: substs, ..
+        } = self.kind(self_ty)
+        else {
             return Err(self.unsupported(
                 "call through a function-trait bound whose self type is not a closure",
                 span,
@@ -1533,7 +1537,7 @@ impl<'a> Machine<'a> {
                 ];
                 match self.kind(*result_ty) {
                     TyKind::Tuple(_) => Ok(ConstValue::Tuple(values)),
-                    TyKind::Adt { adt, args } => {
+                    TyKind::Adt { adt, args, .. } => {
                         let fields = self
                             .tcx
                             .adt(adt)

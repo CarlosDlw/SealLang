@@ -339,7 +339,7 @@ fn alias_defaults_expand_and_compose_with_a_nominal_alias() {
         hir.ty_ctxt().kind(fields[0].ty),
         TyKind::Int(IntTy::I32)
     ));
-    let TyKind::Adt { adt, args } = hir.ty_ctxt().kind(fields[1].ty) else {
+    let TyKind::Adt { adt, args, .. } = hir.ty_ctxt().kind(fields[1].ty) else {
         panic!("PairAlias expands to Pair");
     };
     assert_eq!(

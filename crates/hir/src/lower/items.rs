@@ -2529,7 +2529,7 @@ impl Lowering<'_> {
                 .emit();
                 continue;
             }
-            let TyKind::Adt { adt, args } = self.hir.ty_ctxt().kind(self_ty) else {
+            let TyKind::Adt { adt, args, .. } = self.hir.ty_ctxt().kind(self_ty) else {
                 unreachable!("a nominal implementation target is an ADT");
             };
             let declaration = self.hir.ty_ctxt().adt(adt).def;
@@ -3010,18 +3010,21 @@ impl Lowering<'_> {
 
     fn receiver_kind(&mut self, ty: seal_ast::TypeId, self_ty: TyId) -> Option<ReceiverKind> {
         let receiver = self.lower_type(ty);
-        if receiver == self_ty {
+        let tcx = self.hir.ty_ctxt();
+        if tcx.same_type(receiver, self_ty) {
             return Some(ReceiverKind::Value);
         }
-        match self.hir.ty_ctxt().kind(receiver) {
+        match tcx.kind(receiver) {
             TyKind::Ref {
                 kind: RefKind::Shared,
                 pointee,
-            } if pointee == self_ty => Some(ReceiverKind::Shared),
+                ..
+            } if tcx.same_type(pointee, self_ty) => Some(ReceiverKind::Shared),
             TyKind::Ref {
                 kind: RefKind::Exclusive,
                 pointee,
-            } if pointee == self_ty => Some(ReceiverKind::Exclusive),
+                ..
+            } if tcx.same_type(pointee, self_ty) => Some(ReceiverKind::Exclusive),
             _ => None,
         }
     }

@@ -257,7 +257,7 @@ impl<'a> Interpreter<'a> {
                 ];
                 match self.tcx.kind(*result_ty) {
                     TyKind::Tuple(_) => Ok(ConstValue::Tuple(values)),
-                    TyKind::Adt { adt, args } => {
+                    TyKind::Adt { adt, args, .. } => {
                         let fields = self
                             .tcx
                             .adt(adt)

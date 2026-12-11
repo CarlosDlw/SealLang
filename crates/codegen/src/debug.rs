@@ -545,7 +545,7 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
                     )
                     .as_type()
             }
-            TyKind::Adt { adt, args } => self.adt_type(adt, args)?,
+            TyKind::Adt { adt, args, .. } => self.adt_type(adt, args)?,
             TyKind::Str => self.basic_type(ty, "str", 0, encoding::UNSIGNED)?,
             TyKind::Slice { .. } => self.basic_type(ty, "slice", 0, encoding::UNSIGNED)?,
             // A bare `dyn Trait` is unsized and never a value, but debug

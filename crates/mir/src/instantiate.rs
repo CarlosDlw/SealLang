@@ -25,9 +25,16 @@ trait Specialize {
 }
 
 impl Specialize for TyCtxt {
+    /// Substitutes, normalizes, and erases every region.
+    ///
+    /// This is the monomorphization boundary: a region is a contract about loans
+    /// that no machine value carries, so a specialized body names types whose
+    /// regions are all erased. The borrow checker ran before this point, when the
+    /// contract was still visible.
     fn specialize(&self, ty: TyId, substs: SubstsId) -> TyId {
         let substituted = self.substitute(ty, substs);
-        self.normalize(substituted, &ParamEnv::new()).ty
+        let normalized = self.normalize(substituted, &ParamEnv::new()).ty;
+        self.erase_regions(normalized)
     }
 }
 

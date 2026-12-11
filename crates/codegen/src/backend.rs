@@ -732,7 +732,7 @@ fn add_reference_attributes<'ctx>(
     noalias: bool,
 ) {
     for (index, parameter) in body.args().enumerate() {
-        let TyKind::Ref { kind, pointee } = hir.ty_ctxt().kind(parameter.ty) else {
+        let TyKind::Ref { kind, pointee, .. } = hir.ty_ctxt().kind(parameter.ty) else {
             continue;
         };
         if hir.ty_ctxt().pointer_metadata(pointee) != PointerMetadata::Thin {

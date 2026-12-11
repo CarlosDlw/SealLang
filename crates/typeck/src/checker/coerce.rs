@@ -249,7 +249,7 @@ impl Checker<'_> {
                 return Err(());
             }
             let layer = match self.hir.ty_ctxt().kind(current) {
-                TyKind::Ref { kind, pointee } => Some((kind, pointee)),
+                TyKind::Ref { kind, pointee, .. } => Some((kind, pointee)),
                 _ => None,
             };
             if let Some((kind, pointee)) = layer {
@@ -379,6 +379,7 @@ impl Checker<'_> {
                 trait_def,
                 args,
                 bindings,
+                ..
             } => Some((trait_def, args, bindings)),
             _ => None,
         };
@@ -523,6 +524,7 @@ impl Checker<'_> {
             trait_def,
             args,
             bindings,
+            ..
         } = tcx.kind(target_pointee)
         else {
             return Ok(false);
@@ -1023,7 +1025,7 @@ impl Checker<'_> {
         loop {
             match self.hir.ty_ctxt().kind(pointee) {
                 TyKind::Dyn { .. } => return Some(pointee),
-                TyKind::Adt { adt, args } => {
+                TyKind::Adt { adt, args, .. } => {
                     pointee = self.hir.ty_ctxt().unsized_tail(adt, args)?.field_ty;
                 }
                 _ => return None,
@@ -1330,7 +1332,7 @@ fn adt_parts(
     ty: seal_ty::TyId,
 ) -> Option<(seal_ty::AdtId, seal_ty::SubstsId)> {
     match tcx.kind(ty) {
-        TyKind::Adt { adt, args } => Some((adt, args)),
+        TyKind::Adt { adt, args, .. } => Some((adt, args)),
         _ => None,
     }
 }
@@ -1361,7 +1363,7 @@ fn pointer_family(
     ty: seal_ty::TyId,
 ) -> Option<(PointerFamily, seal_ty::TyId)> {
     match tcx.kind(ty) {
-        TyKind::Ref { kind, pointee } => Some((PointerFamily::Reference(kind), pointee)),
+        TyKind::Ref { kind, pointee, .. } => Some((PointerFamily::Reference(kind), pointee)),
         TyKind::RawPtr { kind, pointee } => Some((PointerFamily::Raw(kind), pointee)),
         _ => None,
     }

@@ -70,6 +70,7 @@ impl TyCtxt {
                 TyKind::Ref {
                     kind: source_kind,
                     pointee: source_pointee,
+                    ..
                 },
                 TyKind::RawPtr {
                     kind: raw_kind,
@@ -180,8 +181,9 @@ impl TyCtxt {
                 trait_def,
                 args,
                 bindings,
+                ..
             } => Some((trait_def, args, bindings)),
-            TyKind::Adt { adt, args } => self
+            TyKind::Adt { adt, args, .. } => self
                 .unsized_tail(adt, args)
                 .and_then(|tail| self.vtable_metadata(tail.field_ty)),
             _ => None,
@@ -226,7 +228,7 @@ impl TyKind {
 #[cfg(test)]
 mod tests {
     use crate::kind::{FloatTy, IntTy, RefKind, TyKind, UintTy};
-    use crate::{InferCtxt, NumericCastKind, TyCtxt};
+    use crate::{InferCtxt, NumericCastKind, RegionKind, TyCtxt};
 
     #[test]
     fn every_numeric_family_is_classified() {
@@ -302,6 +304,7 @@ mod tests {
             ctxt.kind(pointer_target),
             TyKind::Ref {
                 kind: RefKind::Shared,
+                region: RegionKind::Erased,
                 pointee: i32
             }
         );

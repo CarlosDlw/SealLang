@@ -7,6 +7,7 @@ use seal_symbol::Interner;
 use crate::ctxt::TyCtxt;
 use crate::id::{BindingsId, SubstsId, TyId};
 use crate::kind::TyKind;
+use crate::region::{RegionKind, RegionList};
 
 impl TyCtxt {
     /// Returns a display adapter that renders `ty` in Seal syntax.
@@ -53,8 +54,17 @@ impl fmt::Display for TyDisplay<'_> {
             TyKind::Int(int) => fmt::Display::fmt(&int, f),
             TyKind::Uint(uint) => fmt::Display::fmt(&uint, f),
             TyKind::Float(float) => fmt::Display::fmt(&float, f),
-            TyKind::Ref { kind, pointee } => {
-                write!(f, "{}{}", kind.prefix(), self.display(pointee))
+            TyKind::Ref {
+                kind,
+                region,
+                pointee,
+            } => {
+                f.write_str(kind.prefix())?;
+                self.write_region(f, region)?;
+                if !region.is_erased() {
+                    f.write_str(" ")?;
+                }
+                write!(f, "{}", self.display(pointee))
             }
             TyKind::RawPtr { kind, pointee } => {
                 write!(f, "{}{}", kind.prefix(), self.display(pointee))
@@ -66,17 +76,18 @@ impl fmt::Display for TyDisplay<'_> {
                 Some(interner) => f.write_str(interner.resolve(name)),
                 None => f.write_str("<opaque>"),
             },
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, regions } => {
                 match self.interner {
                     Some(interner) => f.write_str(interner.resolve(self.ctxt.adt(adt).name))?,
                     None => write!(f, "<struct#{}>", adt.index())?,
                 }
-                self.write_arguments(f, args, BindingsId::EMPTY)
+                self.write_arguments(f, regions, args, BindingsId::EMPTY)
             }
             TyKind::Dyn {
                 trait_def,
                 args,
                 bindings,
+                region,
             } => {
                 f.write_str("dyn ")?;
                 match (self.ctxt.trait_def(trait_def), self.interner) {
@@ -85,7 +96,12 @@ impl fmt::Display for TyDisplay<'_> {
                     }
                     _ => write!(f, "<trait#{}>", trait_def.index())?,
                 }
-                self.write_arguments(f, args, bindings)
+                self.write_arguments(f, self.ctxt.empty_region_list(), args, bindings)?;
+                if !region.is_erased() {
+                    f.write_str(" + ")?;
+                    self.write_region(f, region)?;
+                }
+                Ok(())
             }
             TyKind::Projection {
                 assoc,
@@ -106,7 +122,7 @@ impl fmt::Display for TyDisplay<'_> {
                         None => f.write_str("<trait>")?,
                     },
                 }
-                self.write_arguments(f, args, BindingsId::EMPTY)?;
+                self.write_arguments(f, self.ctxt.empty_region_list(), args, BindingsId::EMPTY)?;
                 f.write_str(">::")?;
                 match (self.ctxt.assoc_type_def(assoc), self.interner) {
                     (Some(declaration), Some(interner)) => {
@@ -193,24 +209,49 @@ impl TyDisplay<'_> {
         }
     }
 
-    /// Writes `<args, Name = Type>` when the list is non-empty.
+    /// Writes one region in source spelling, without a trailing space.
     ///
-    /// Type arguments come first, in declaration order, and every binding follows
-    /// in the canonical order of the binding list. A list with neither renders
-    /// nothing, so a non-generic trait keeps its bare name.
+    /// An erased region writes nothing: the reference keeps the spelling it had
+    /// before annotations existed, and `*i32` never becomes `*'_ i32`.
+    fn write_region(&self, f: &mut fmt::Formatter<'_>, region: RegionKind) -> fmt::Result {
+        match region {
+            RegionKind::Erased => Ok(()),
+            RegionKind::Static => f.write_str("'static"),
+            RegionKind::Infer(_) => f.write_str("'_"),
+            RegionKind::Param(param) => match self.interner {
+                Some(interner) => write!(f, "'{}", interner.resolve(param.name)),
+                None => write!(f, "'r{}", param.index),
+            },
+        }
+    }
+
+    /// Writes `<regions, args, Name = Type>` when the list is non-empty.
+    ///
+    /// Regions come first, in declaration order, then the type arguments, then
+    /// every binding in the canonical order of the binding list. A list with
+    /// none renders nothing, so a non-generic trait keeps its bare name.
     fn write_arguments(
         &self,
         f: &mut fmt::Formatter<'_>,
+        regions: RegionList,
         args: SubstsId,
         bindings: BindingsId,
     ) -> fmt::Result {
+        let region_items = self.ctxt.region_list_items(regions);
         let arguments = self.ctxt.substs_args(args);
         let entries = self.ctxt.bindings_entries(bindings);
-        if arguments.is_empty() && entries.is_empty() {
+        if region_items.is_empty() && arguments.is_empty() && entries.is_empty() {
             return Ok(());
         }
         f.write_str("<")?;
         let mut first = true;
+        for region in region_items {
+            if !first {
+                f.write_str(", ")?;
+            }
+            first = false;
+            self.write_region(f, region)?;
+        }
         for argument in arguments {
             if !first {
                 f.write_str(", ")?;

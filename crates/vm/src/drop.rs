@@ -114,7 +114,7 @@ impl Machine<'_> {
             return Ok(());
         }
         match self.kind(ty) {
-            TyKind::Adt { adt, args } => self.drop_adt(place, adt, args, span),
+            TyKind::Adt { adt, args, .. } => self.drop_adt(place, adt, args, span),
             TyKind::Array { element, length } => {
                 for index in 0..length {
                     let child = self.element_place(place, index, element, span)?;
@@ -263,7 +263,7 @@ impl Machine<'_> {
                 pointee,
                 mutable: true,
             },
-            TyKind::Ref { kind, pointee } => ConstValue::Ref {
+            TyKind::Ref { kind, pointee, .. } => ConstValue::Ref {
                 target,
                 offset,
                 pointee,

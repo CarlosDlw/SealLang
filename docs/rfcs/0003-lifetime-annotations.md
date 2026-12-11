@@ -1,7 +1,8 @@
 # RFC 0003: Region annotations
 
 - Status: Proposed
-- Implementation: not started
+- Implementation: phase 1 (region representation and erasure) implemented and
+  verified; phases 2-8 not started
 - Date: 2026-12-11
 - Supersedes: none
 - Superseded by: none
@@ -614,7 +615,7 @@ The matrix is by concern and by layer. Every row names the layer that proves it.
 | Contract rejected | borrowck integration | body returns the other parameter (`E5018`) |
 | `'static` contract | borrowck integration | return static (ok), return local (`E5004`/`E5021`) |
 | Call-site precision | end to end | the four false-positive programs in Motivation now compile and run |
-| Compatibility | end to end | whole existing suite; `examples/stdlib` 406 tests |
+| Compatibility | end to end | whole existing suite; `examples/stdlib` 408 tests |
 | Struct contract | typeck + borrowck | `Held<'a>` construction, field read, wrong region (`E5020`) |
 | Outlives bound | borrowck + end to end | `'b: 'a` accepted, call-site subset failure (`E5019`) |
 | Trait object | end to end | `dyn Trait + 'a` dispatch, contract preserved |
@@ -645,18 +646,33 @@ phase makes correct.
 
 ### Phase 1 — Region representation and erasure (no surface)
 
+**Status:** implemented and verified. `crates/ty/src/region.rs` owns
+`RegionKind`, `RegionParamId`, `RegionVid`, `RegionList`, `erase_regions`,
+`same_type`, `substitute_regions` and `is_region_erased`; `TyKind::Ref`,
+`TyKind::Adt` and `TyKind::Dyn` carry their region or region list; substitution,
+normalization and inference preserve regions on rebuild and ignore them on
+comparison; monomorphization erases at `Specialize::specialize`, validation
+rejects a surviving region (`MonoValidationError::RegionType`), and code
+generation asserts erasure. Evidence: `cargo test --release --workspace` green,
+`seal test --project examples/stdlib` 408 passed, `stdlib verify` matches.
+
 **Implementation**
 
 - New `crates/ty/src/region.rs`: `RegionKind { Static, Param(RegionParamId),
-  Infer(RegionVid), Erased }`, `RegionParamId { def, index }`, `RegionVid`,
-  and the interned `RegionList` used by aggregates and object types.
+  Infer(RegionVid), Erased }`, `RegionParamId { def, index, name }`,
+  `RegionVid`, and the interned `RegionList` used by aggregates and object
+  types. The name is carried for rendering only and is the identifier without
+  the leading `'`, exactly as `ParamTy` carries its declared name.
 - `crates/ty/src/kind.rs`: `Ref { kind, region, pointee }`, `Adt { adt, args,
   regions }`, `Dyn { trait_def, args, bindings, region }`.
-- `crates/ty/src/ctxt.rs`: `ref_ty_with` takes a region; `adt_ty` and `dyn_ty`
-  take a region list; new `erase_regions(TyId)`, `same_type(TyId, TyId)`,
-  `erase_list(RegionList)`; `substitute` preserves regions. Until phase 2
-  opens the surface, every reference the compiler builds internally uses
-  `RegionKind::Erased`, so nothing observable changes.
+- `crates/ty/src/ctxt.rs`: new `ref_ty_with_region`, `adt_ty_with_regions`,
+  `dyn_ty_with_region`, `region_list`/`region_list_items`, and the
+  region-bearing field accessors; `ref_ty_with`, `adt_ty_with`, and
+  `dyn_ty_with` keep their signatures and build the erased form, so the 186
+  existing construction sites are untouched. New `erase_regions(TyId)`,
+  `same_type(TyId, TyId)`, `substitute_regions`; `substitute` preserves
+  regions. Until phase 2 opens the surface, every reference the compiler builds
+  internally uses `RegionKind::Erased`, so nothing observable changes.
 - `crates/ty/src/infer.rs`: `unify` compares `same_type` and never relates
   regions; `template.rs` and `normalize.rs` key their tables by erased type.
 - `crates/ty/src/display.rs`: print `'static`, a named region by its index, and
@@ -682,7 +698,7 @@ phase makes correct.
 **Exit criteria**
 
 `cargo test --release --workspace` green, `seal test --project examples/stdlib`
-406 passed, no observable change in any artifact, and no region reaches
+408 passed, no observable change in any artifact, and no region reaches
 monomorphization or code generation.
 
 ### Phase 2 — Region syntax and function contracts (vertical slice)

@@ -3,7 +3,7 @@
 use seal_hash::FxHashMap;
 use seal_index::{Idx, IndexVec};
 use seal_mir::{Body, CallTarget, Rvalue, StatementKind, ValidationError};
-use seal_ty::{CastKind, NumericCastKind};
+use seal_ty::{CastKind, IntTy, NumericCastKind, RefKind, RegionKind, RegionParamId};
 use seal_ty::{InferTyId, Instance};
 
 use crate::tests::support::collect_clean;
@@ -70,6 +70,31 @@ fn a_leftover_type_parameter_is_rejected() {
         malformed.validate(&hir),
         Err(MonoValidationError::TypeParameter {
             instance: mono_instance(&malformed)
+        })
+    );
+}
+
+#[test]
+fn a_region_that_survives_monomorphization_is_rejected() {
+    let (fixture, hir, _mir, program) = collect_clean(
+        "func identity<T>(value: T) -> T { value }\
+         func main() -> i32 { identity(1) }",
+    );
+    let mut mono = instance(&program, "identity<i32>", &hir, fixture.interner());
+    let tcx = hir.ty_ctxt();
+    let region = RegionKind::Param(RegionParamId::new(
+        mono.instance.def,
+        0,
+        fixture.interner().intern("a"),
+    ));
+    let annotated = tcx.ref_ty_with_region(RefKind::Shared, region, tcx.int_ty(IntTy::I32));
+    mono.body.locals[Body::return_local()].ty = annotated;
+    let malformed = program_with(mono);
+    assert_eq!(
+        malformed.validate(&hir),
+        Err(MonoValidationError::RegionType {
+            instance: mono_instance(&malformed),
+            ty: annotated,
         })
     );
 }

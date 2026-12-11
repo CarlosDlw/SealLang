@@ -86,7 +86,9 @@ impl Checker<'_> {
     pub(super) fn contains_mut_ref(&self, ty: TyId) -> bool {
         let tcx = self.hir.ty_ctxt();
         match tcx.kind(ty) {
-            TyKind::Ref { kind, pointee } => kind.is_exclusive() || self.contains_mut_ref(pointee),
+            TyKind::Ref { kind, pointee, .. } => {
+                kind.is_exclusive() || self.contains_mut_ref(pointee)
+            }
             TyKind::Array { element, .. } | TyKind::Slice { element } => {
                 self.contains_mut_ref(element)
             }

@@ -1241,7 +1241,7 @@ impl PointerFamily {
 /// Returns the family, mutability, and pointee of a pointer type.
 fn pointer_family(tcx: &seal_ty::TyCtxt, ty: TyId) -> Option<(PointerFamily, TyId)> {
     match tcx.kind(ty) {
-        TyKind::Ref { kind, pointee } => Some((PointerFamily::Reference(kind), pointee)),
+        TyKind::Ref { kind, pointee, .. } => Some((PointerFamily::Reference(kind), pointee)),
         TyKind::RawPtr { kind, pointee } => Some((PointerFamily::Raw(kind), pointee)),
         _ => None,
     }
@@ -1351,7 +1351,7 @@ fn check_dynamic_call(
 
 fn dyn_pointer(tcx: &seal_ty::TyCtxt, ty: TyId) -> Option<(bool, TyId, TraitRef)> {
     let (exclusive, pointee) = match tcx.kind(ty) {
-        TyKind::Ref { kind, pointee } => (kind.is_exclusive(), pointee),
+        TyKind::Ref { kind, pointee, .. } => (kind.is_exclusive(), pointee),
         TyKind::RawPtr { kind, pointee } => (kind.is_mut(), pointee),
         _ => return None,
     };
@@ -1407,12 +1407,14 @@ pub(crate) fn place_ty_with(hir: &Hir, place: &Place, local_ty: impl Fn(LocalId)
             },
             crate::place::Projection::Field(field)
             | crate::place::Projection::UnionField(field) => match tcx.kind(ty) {
-                TyKind::Adt { adt, args } => tcx.field_ty(adt, args, *field).unwrap_or(ty),
+                TyKind::Adt { adt, args, regions } => tcx
+                    .field_ty_with_regions(adt, args, regions, *field)
+                    .unwrap_or(ty),
                 _ => ty,
             },
             crate::place::Projection::VariantField { variant, field } => match tcx.kind(ty) {
-                TyKind::Adt { adt, args } => tcx
-                    .variant_field_ty(adt, args, *variant, *field)
+                TyKind::Adt { adt, args, regions } => tcx
+                    .variant_field_ty_with_regions(adt, args, regions, *variant, *field)
                     .unwrap_or(ty),
                 _ => ty,
             },

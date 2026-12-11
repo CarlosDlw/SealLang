@@ -76,7 +76,7 @@ impl Checker<'_> {
                 }
                 Ok(())
             }
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 let definition = tcx.adt(adt);
                 match definition.kind {
                     AdtKind::Struct => {

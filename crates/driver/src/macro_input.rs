@@ -209,7 +209,7 @@ pub(crate) fn stream_value(
     handle: u64,
 ) -> Option<ConstValue> {
     let tcx = hir.ty_ctxt();
-    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+    let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
     let declaration = tcx.adt(adt);
@@ -254,7 +254,7 @@ pub(crate) fn attribute_value(
     inputs: AttributeInputs,
 ) -> Option<ConstValue> {
     let tcx = hir.ty_ctxt();
-    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+    let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
     let declaration = tcx.adt(adt);
@@ -312,7 +312,7 @@ pub(crate) fn derive_value(
     inputs: DeriveInputs,
 ) -> Option<ConstValue> {
     let tcx = hir.ty_ctxt();
-    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+    let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
     let declaration = tcx.adt(adt);
@@ -354,7 +354,7 @@ pub(crate) fn derive_value(
 /// has to build the value with the declaration's own field id and type.
 fn handle_value(hir: &Hir, ty: TyId, handle: u64) -> Option<ConstValue> {
     let tcx = hir.ty_ctxt();
-    let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+    let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
     let declaration = tcx.adt(adt);

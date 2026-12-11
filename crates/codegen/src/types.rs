@@ -188,7 +188,16 @@ impl<'ctx> TypeMapper<'ctx> {
     }
 
     /// Returns the LLVM type of `ty`.
+    ///
+    /// A region is a contract about loans and never part of a representation, so
+    /// no type that still names one may reach this function. Monomorphization
+    /// erases every region; the assertion below catches a phase that missed the
+    /// boundary before it can create two LLVM types for one layout.
     pub(crate) fn basic(&self, ty: TyId) -> Result<BasicTypeEnum<'ctx>, CodegenError> {
+        debug_assert!(
+            self.tcx.is_region_erased(ty),
+            "a type that still carries a region reached code generation"
+        );
         let basic = match self.tcx.kind(ty) {
             // Monomorphization normalizes every type an instance body names, but
             // an aggregate field keeps the projection its definition declares.
@@ -226,7 +235,7 @@ impl<'ctx> TypeMapper<'ctx> {
                 })?;
                 BasicTypeEnum::ArrayType(self.basic(element)?.array_type(length))
             }
-            TyKind::Adt { adt, args } => BasicTypeEnum::StructType(self.adt(adt, args)?),
+            TyKind::Adt { adt, args, .. } => BasicTypeEnum::StructType(self.adt(adt, args)?),
             TyKind::Tuple(tuple) => {
                 let cached = self.tuples.borrow().get(&tuple).copied();
                 let tuple_type = match cached {

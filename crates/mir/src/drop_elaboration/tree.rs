@@ -46,7 +46,7 @@ fn collect(tcx: &TyCtxt, ty: TyId, place: Place, nodes: &mut Vec<Place>, depth: 
         return;
     }
     match tcx.kind(ty) {
-        TyKind::Adt { adt, args } => {
+        TyKind::Adt { adt, args, .. } => {
             let definition = tcx.adt(adt);
             // A declared destructor answers for the whole aggregate, an enum's
             // glue selects the active variant, and a union's fields are dropless,

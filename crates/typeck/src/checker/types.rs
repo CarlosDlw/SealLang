@@ -85,6 +85,7 @@ impl Checker<'_> {
         let str_ty = self.interned(TyKind::Str);
         self.interned(TyKind::Ref {
             kind: RefKind::Shared,
+            region: seal_ty::RegionKind::Erased,
             pointee: str_ty,
         })
     }

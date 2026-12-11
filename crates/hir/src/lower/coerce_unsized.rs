@@ -189,7 +189,7 @@ impl Lowering<'_> {
 /// Returns the aggregate and arguments of a struct instantiation.
 fn adt_parts(tcx: &TyCtxt, ty: TyId) -> Option<(AdtId, seal_ty::SubstsId)> {
     match tcx.kind(ty) {
-        TyKind::Adt { adt, args } if tcx.adt(adt).is_struct() => Some((adt, args)),
+        TyKind::Adt { adt, args, .. } if tcx.adt(adt).is_struct() => Some((adt, args)),
         _ => None,
     }
 }

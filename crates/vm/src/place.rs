@@ -293,7 +293,7 @@ impl Machine<'_> {
             Resolved::Heap {
                 cell, base, offset, ..
             } => {
-                let TyKind::Adt { adt, args } = self.kind(ty) else {
+                let TyKind::Adt { adt, args, .. } = self.kind(ty) else {
                     return Err(self.projection_fault("field", span));
                 };
                 let layouts = self
@@ -338,7 +338,7 @@ impl Machine<'_> {
             Resolved::Heap {
                 cell, base, offset, ..
             } => {
-                let TyKind::Adt { adt, args } = self.kind(ty) else {
+                let TyKind::Adt { adt, args, .. } = self.kind(ty) else {
                     return Err(self.projection_fault("variant field", span));
                 };
                 let layout = self

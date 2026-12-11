@@ -22,6 +22,7 @@ use crate::id::{
 };
 use crate::kind::{FloatTy, IntTy, RawPtrKind, RefKind, TyKind, UintTy};
 use crate::metadata::PointerMetadata;
+use crate::region::{RegionKind, RegionList};
 
 /// The trailing unsized field of a legal custom dynamically sized struct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -171,6 +172,12 @@ pub struct TyCtxt {
     param_sizedness: RefCell<FxHashMap<ParamTyId, Sizedness>>,
     substs_arena: RefCell<IndexVec<SubstsId, Vec<TyId>>>,
     substs_interner: RefCell<FxHashMap<Vec<TyId>, SubstsId>>,
+    /// Canonical region lists, one per written aggregate or object instance.
+    ///
+    /// Entry zero is reserved for [`RegionList::EMPTY`], so every type with no
+    /// region shares one handle and erasure always lands on it.
+    region_lists: RefCell<IndexVec<RegionList, Vec<RegionKind>>>,
+    region_list_interner: RefCell<FxHashMap<Vec<RegionKind>, RegionList>>,
     /// Canonical associated-type binding lists.
     ///
     /// Entry zero is reserved for [`BindingsId::EMPTY`]; every other list is
@@ -363,7 +370,7 @@ impl TyCtxt {
                     Sizedness::MaybeUnsized => PointerMetadata::Dependent(pointee),
                 },
             },
-            TyKind::Adt { adt, args } => match self.unsized_tail(adt, args) {
+            TyKind::Adt { adt, args, .. } => match self.unsized_tail(adt, args) {
                 Some(tail) => self.pointer_metadata(tail.field_ty),
                 None if self.is_sized(pointee) => PointerMetadata::Thin,
                 None => PointerMetadata::Unknown,
@@ -431,7 +438,7 @@ impl TyCtxt {
                 Some(definition) => self.is_legal_tail_inner(definition, visiting),
                 None => self.assoc_type_sizedness(assoc) == Sizedness::MaybeUnsized,
             },
-            TyKind::Adt { adt, args } => self.unsized_tail_inner(adt, args, visiting).is_some(),
+            TyKind::Adt { adt, args, .. } => self.unsized_tail_inner(adt, args, visiting).is_some(),
             _ => false,
         }
     }
@@ -440,7 +447,7 @@ impl TyCtxt {
     pub fn is_custom_dst(&self, ty: TyId) -> bool {
         matches!(
             self.kind(ty),
-            TyKind::Adt { adt, args } if self.unsized_tail(adt, args).is_some()
+            TyKind::Adt { adt, args, .. } if self.unsized_tail(adt, args).is_some()
         )
     }
 
@@ -459,7 +466,7 @@ impl TyCtxt {
             | TyKind::Dyn { .. }
             | TyKind::Param(_)
             | TyKind::Projection { .. } => true,
-            TyKind::Adt { adt, args } if self.unsized_tail(adt, args).is_some() => true,
+            TyKind::Adt { adt, args, .. } if self.unsized_tail(adt, args).is_some() => true,
             TyKind::Opaque { .. }
             | TyKind::FnSig(_)
             | TyKind::Never
@@ -509,6 +516,54 @@ impl TyCtxt {
     /// Returns the number of interned substitution lists.
     pub fn substs_len_total(&self) -> usize {
         self.substs_arena.borrow().len()
+    }
+
+    /// Interns an ordered list of regions.
+    ///
+    /// The empty list is canonical and shared by every non-generic aggregate, so
+    /// erasing a list always lands on the same [`RegionList`].
+    pub fn region_list(&self, regions: &[RegionKind]) -> RegionList {
+        if regions.is_empty() {
+            return RegionList::EMPTY;
+        }
+        if let Some(&id) = self.region_list_interner.borrow().get(regions) {
+            return id;
+        }
+        let mut arena = self.region_lists.borrow_mut();
+        if arena.is_empty() {
+            // Reserve the canonical empty list so `RegionList::EMPTY` keeps
+            // naming the first slot for the whole compilation.
+            arena.push(Vec::new());
+        }
+        let id = arena.push(regions.to_vec());
+        drop(arena);
+        self.region_list_interner
+            .borrow_mut()
+            .insert(regions.to_vec(), id);
+        id
+    }
+
+    /// Returns the canonical list with no regions.
+    pub fn empty_region_list(&self) -> RegionList {
+        RegionList::EMPTY
+    }
+
+    /// Returns the regions in `list`, in declaration order.
+    pub fn region_list_items(&self, list: RegionList) -> Vec<RegionKind> {
+        self.region_lists
+            .borrow()
+            .get(list)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Returns the number of regions in `list`.
+    pub fn region_list_len(&self, list: RegionList) -> usize {
+        self.region_lists
+            .borrow()
+            .get(list)
+            .map(Vec::len)
+            .unwrap_or(0)
     }
 
     /// Interns a canonical list of associated-type bindings.
@@ -1000,12 +1055,31 @@ impl TyCtxt {
 
     /// Returns the trait object `dyn trait_def<args>` with `bindings`.
     ///
+    /// The object carries no written region. Use
+    /// [`TyCtxt::dyn_ty_with_region`] for `dyn Trait + 'a`.
+    ///
     /// # Panics
     ///
     /// Panics if `args` does not match the declaration's generic arity. This is
     /// an internal invariant: lowering rejects an arity mismatch before any
     /// semantic type is built.
     pub fn dyn_ty_with(&self, trait_def: DefId, args: SubstsId, bindings: BindingsId) -> TyId {
+        self.dyn_ty_with_region(trait_def, args, bindings, RegionKind::Erased)
+    }
+
+    /// Returns the trait object `dyn trait_def<args> + 'region` with `bindings`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `args` does not match the declaration's generic arity, for the
+    /// same reason as [`TyCtxt::dyn_ty_with`].
+    pub fn dyn_ty_with_region(
+        &self,
+        trait_def: DefId,
+        args: SubstsId,
+        bindings: BindingsId,
+        region: RegionKind,
+    ) -> TyId {
         if let Some(definition) = self.trait_def(trait_def) {
             let expected = definition.generics.params.len().saturating_sub(1);
             let found = self.substs_len(args);
@@ -1018,6 +1092,7 @@ impl TyCtxt {
             trait_def,
             args,
             bindings,
+            region,
         })
     }
 
@@ -1165,7 +1240,7 @@ impl TyCtxt {
         self.adt_ty_with(adt, self.empty_substs())
     }
 
-    /// Returns the type naming `adt` with `args`.
+    /// Returns the type naming `adt` with `args` and no written regions.
     ///
     /// # Panics
     ///
@@ -1173,13 +1248,27 @@ impl TyCtxt {
     /// an internal invariant: HIR and type checking reject an arity mismatch
     /// before any semantic type is built.
     pub fn adt_ty_with(&self, adt: AdtId, args: SubstsId) -> TyId {
+        self.adt_ty_with_regions(adt, args, RegionList::EMPTY)
+    }
+
+    /// Returns the type naming `adt` with `args` and the written `regions`.
+    ///
+    /// The region list is a contract, not a type argument: it carries one entry
+    /// per declared region parameter and never changes layout, type identity, or
+    /// the monomorphic instance.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `args` does not match the declaration's generic arity, for the
+    /// same reason as [`TyCtxt::adt_ty_with`].
+    pub fn adt_ty_with_regions(&self, adt: AdtId, args: SubstsId, regions: RegionList) -> TyId {
         let expected = self.adt_generic_count(adt) as usize;
         let found = self.substs_len(args);
         assert_eq!(
             found, expected,
             "aggregate {adt:?} expects {expected} type arguments, but received {found}"
         );
-        self.intern(TyKind::Adt { adt, args })
+        self.intern(TyKind::Adt { adt, args, regions })
     }
 
     /// Records the aggregate installed for the compiler-provided `ControlFlow`.
@@ -1379,6 +1468,23 @@ impl TyCtxt {
             .map(|field| self.substitute(field.ty, args))
     }
 
+    /// Returns the instantiated type of a struct field with the instance's
+    /// regions applied.
+    ///
+    /// The field template names the aggregate's region parameters; the instance
+    /// supplies one region per parameter, so the field's contract is the one the
+    /// value was built with.
+    pub fn field_ty_with_regions(
+        &self,
+        adt: AdtId,
+        args: SubstsId,
+        regions: RegionList,
+        def: DefId,
+    ) -> Option<TyId> {
+        self.field(adt, def)
+            .map(|field| self.apply_region_list(self.substitute(field.ty, args), regions))
+    }
+
     /// Returns the instantiated type of a struct field selected by name.
     pub fn field_by_name_ty(&self, adt: AdtId, args: SubstsId, name: Symbol) -> Option<TyId> {
         self.field_by_name(adt, name)
@@ -1408,6 +1514,20 @@ impl TyCtxt {
     ) -> Option<TyId> {
         self.variant_field(adt, variant, def)
             .map(|field| self.substitute(field.ty, args))
+    }
+
+    /// Returns the instantiated type of an enum variant field with the
+    /// instance's regions applied.
+    pub fn variant_field_ty_with_regions(
+        &self,
+        adt: AdtId,
+        args: SubstsId,
+        regions: RegionList,
+        variant: VariantIdx,
+        def: DefId,
+    ) -> Option<TyId> {
+        self.variant_field(adt, variant, def)
+            .map(|field| self.apply_region_list(self.substitute(field.ty, args), regions))
     }
 
     /// Returns the number of interned types.
@@ -1475,15 +1595,32 @@ impl TyCtxt {
         self.ref_ty_with(RefKind::Exclusive, pointee)
     }
 
-    /// Returns the reference type with `kind`.
+    /// Returns the reference type with `kind` and no written region.
     pub fn ref_ty_with(&self, kind: RefKind, pointee: TyId) -> TyId {
-        self.intern(TyKind::Ref { kind, pointee })
+        self.intern(TyKind::Ref {
+            kind,
+            region: RegionKind::Erased,
+            pointee,
+        })
+    }
+
+    /// Returns the reference type `*'region T` or `*mut 'region T`.
+    pub fn ref_ty_with_region(&self, kind: RefKind, region: RegionKind, pointee: TyId) -> TyId {
+        self.intern(TyKind::Ref {
+            kind,
+            region,
+            pointee,
+        })
     }
 
     /// Returns the kind and pointee of `ty` when it is a reference.
+    ///
+    /// The region is deliberately not part of the answer: callers that do not
+    /// carry a contract see the same pair they always did. Use
+    /// [`TyCtxt::ref_parts_with_region`] when the annotation matters.
     pub fn ref_parts(&self, ty: TyId) -> Option<(RefKind, TyId)> {
         match self.kind(ty) {
-            TyKind::Ref { kind, pointee } => Some((kind, pointee)),
+            TyKind::Ref { kind, pointee, .. } => Some((kind, pointee)),
             _ => None,
         }
     }
@@ -1581,7 +1718,7 @@ impl TyCtxt {
                     .assoc_type_def(assoc)
                     .is_some_and(|declaration| declaration.has_copy()),
             },
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 // A closure is not a user aggregate: its environment is Copy
                 // exactly when type checking recorded that every capture is.
                 if self.adts.borrow()[adt].kind == AdtKind::Closure {
@@ -1661,7 +1798,7 @@ impl TyCtxt {
                 .tuple_elements(tuple)
                 .iter()
                 .all(|element| self.is_sized_inner(*element, visiting)),
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 let key = (adt, args);
                 if !visiting.insert(key) {
                     // A by-value cycle has no finite size; type checking reports
@@ -1788,7 +1925,7 @@ impl TyCtxt {
                 .tuple_elements(tuple)
                 .iter()
                 .any(|element| self.needs_drop_inner(*element, env, visiting)),
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 // A compiler-marked wrapper owns no value to drop: its bytes
                 // belong to the caller, so neither its fields nor a declared
                 // destructor run. The HIR refuses a `Drop` implementation on
@@ -1899,7 +2036,7 @@ impl TyCtxt {
                     .any(|parameter| self.contains_reference_inner(*parameter, visiting))
                     || self.contains_reference_inner(definition.ret, visiting)
             }
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 let key = (adt, args);
                 if !visiting.insert(key) {
                     return false;
@@ -1957,7 +2094,7 @@ impl TyCtxt {
                     .any(|parameter| self.contains_exclusive_reference_inner(*parameter, visiting))
                     || self.contains_exclusive_reference_inner(definition.ret, visiting)
             }
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 let key = (adt, args);
                 if !visiting.insert(key) {
                     return false;
@@ -2009,7 +2146,7 @@ impl TyCtxt {
                 .substs_args(args)
                 .into_iter()
                 .any(|argument| self.contains_raw_pointer_inner(argument, visiting)),
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, .. } => {
                 let key = (adt, args);
                 if !visiting.insert(key) {
                     return false;
@@ -2040,7 +2177,7 @@ mod tests {
     use seal_symbol::Interner;
 
     use super::TyCtxt;
-    use crate::{Abi, Bound, FnSigDef, ParamEnv, PointerMetadata, Sizedness, TyId};
+    use crate::{Abi, Bound, FnSigDef, ParamEnv, PointerMetadata, RegionKind, Sizedness, TyId};
 
     fn def(index: u32) -> DefId {
         DefId::from_u32(index).expect("test definitions are small")
@@ -2111,6 +2248,7 @@ mod tests {
             ctxt.kind(ptr),
             TyKind::Ref {
                 kind: RefKind::Shared,
+                region: RegionKind::Erased,
                 pointee: int
             }
         );
@@ -2133,6 +2271,7 @@ mod tests {
             ctxt.kind(nested),
             TyKind::Ref {
                 kind: RefKind::Shared,
+                region: RegionKind::Erased,
                 pointee: first
             }
         );
@@ -2274,6 +2413,7 @@ mod tests {
                 trait_def: def(0),
                 args: ctxt.empty_substs(),
                 bindings: ctxt.empty_bindings(),
+                region: RegionKind::Erased,
             }
         );
 
@@ -2683,7 +2823,7 @@ mod tests {
         assert!(!ctxt.is_sized(ty));
         assert!(ctxt.reference_pointee_supported(ty));
         assert_eq!(ctxt.pointer_metadata(ty), PointerMetadata::Length);
-        let TyKind::Adt { adt, args } = ctxt.kind(ty) else {
+        let TyKind::Adt { adt, args, .. } = ctxt.kind(ty) else {
             panic!("the test type is an aggregate");
         };
         let tail = ctxt

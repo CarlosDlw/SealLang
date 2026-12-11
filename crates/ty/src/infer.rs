@@ -89,10 +89,12 @@ impl InferCtxt {
                 TyKind::Ref {
                     kind: expected_kind,
                     pointee: expected,
+                    ..
                 },
                 TyKind::Ref {
                     kind: found_kind,
                     pointee: found,
+                    ..
                 },
             ) if expected_kind == found_kind => self.unify(ctxt, expected, found),
             (
@@ -142,10 +144,12 @@ impl InferCtxt {
                 TyKind::Adt {
                     adt: expected_adt,
                     args: expected_args,
+                    ..
                 },
                 TyKind::Adt {
                     adt: found_adt,
                     args: found_args,
+                    ..
                 },
             ) if expected_adt == found_adt => {
                 let expected_arguments = ctxt.substs_args(expected_args);
@@ -165,11 +169,13 @@ impl InferCtxt {
                     trait_def: expected_trait,
                     args: expected_args,
                     bindings: expected_bindings,
+                    ..
                 },
                 TyKind::Dyn {
                     trait_def: found_trait,
                     args: found_args,
                     bindings: found_bindings,
+                    ..
                 },
             ) if expected_trait == found_trait => {
                 let expected_arguments = ctxt.substs_args(expected_args);
@@ -227,10 +233,14 @@ impl InferCtxt {
     pub fn resolve_deep(&mut self, ctxt: &TyCtxt, ty: TyId) -> TyId {
         let shallow = self.resolve_shallow(ctxt, ty);
         match ctxt.kind(shallow) {
-            TyKind::Ref { kind, pointee } => {
+            TyKind::Ref {
+                kind,
+                region,
+                pointee,
+            } => {
                 let resolved = self.resolve_deep(ctxt, pointee);
                 if resolved != pointee {
-                    return ctxt.ref_ty_with(kind, resolved);
+                    return ctxt.ref_ty_with_region(kind, region, resolved);
                 }
             }
             TyKind::RawPtr { kind, pointee } => {
@@ -266,7 +276,7 @@ impl InferCtxt {
                     return ctxt.tuple_ty(&resolved);
                 }
             }
-            TyKind::Adt { adt, args } => {
+            TyKind::Adt { adt, args, regions } => {
                 let arguments = ctxt.substs_args(args);
                 let mut changed = false;
                 let resolved: Vec<TyId> = arguments
@@ -278,13 +288,14 @@ impl InferCtxt {
                     })
                     .collect();
                 if changed {
-                    return ctxt.adt_ty_with(adt, ctxt.substs(&resolved));
+                    return ctxt.adt_ty_with_regions(adt, ctxt.substs(&resolved), regions);
                 }
             }
             TyKind::Dyn {
                 trait_def,
                 args,
                 bindings,
+                region,
             } => {
                 let arguments = ctxt.substs_args(args);
                 let mut changed = false;
@@ -298,7 +309,12 @@ impl InferCtxt {
                     .collect();
                 let bindings = self.resolve_bindings_deep(ctxt, bindings, &mut changed);
                 if changed {
-                    return ctxt.dyn_ty_with(trait_def, ctxt.substs(&resolved), bindings);
+                    return ctxt.dyn_ty_with_region(
+                        trait_def,
+                        ctxt.substs(&resolved),
+                        bindings,
+                        region,
+                    );
                 }
             }
             TyKind::Projection {

@@ -32,7 +32,7 @@ fn annotations_lower_to_interned_types() {
 fn exclusive_annotations_lower_to_exclusive_references() {
     let (fixture, hir) = lower_clean("func f(p: *mut i32) -> *mut i32 { p }");
     let (_, body) = function(&fixture, &hir, "f");
-    let TyKind::Ref { kind, pointee } = hir.ty_ctxt().kind(body.params[0].ty) else {
+    let TyKind::Ref { kind, pointee, .. } = hir.ty_ctxt().kind(body.params[0].ty) else {
         panic!("parameter type must be a reference");
     };
     assert!(kind.is_exclusive());

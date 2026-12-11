@@ -227,6 +227,7 @@ fn resolve_dynamic_call(
         trait_def,
         args: dyn_args,
         bindings,
+        ..
     } = tcx.kind(self_ty)
     else {
         return None;
@@ -619,7 +620,7 @@ pub(crate) fn resolve_fn_trait(
         self_type: display_type(tcx, interner, trait_ref.self_ty),
     };
     match tcx.kind(trait_ref.self_ty) {
-        TyKind::Adt { adt, args } => {
+        TyKind::Adt { adt, args, .. } => {
             let Some(closure) = hir.closure_for_adt(adt) else {
                 return Err(missing());
             };

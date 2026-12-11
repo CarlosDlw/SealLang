@@ -355,6 +355,7 @@ impl Checker<'_> {
             && let TyKind::Adt {
                 adt: expected_adt,
                 args,
+                ..
             } = self.hir.ty_ctxt().kind(expected)
             && expected_adt == adt
         {

@@ -8,6 +8,7 @@ use seal_symbol::Symbol;
 use crate::id::{
     AdtId, BindingsId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId,
 };
+use crate::region::{RegionKind, RegionList};
 
 /// A signed integer type.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -261,10 +262,18 @@ pub enum TyKind {
     Uint(UintTy),
     /// A floating-point type.
     Float(FloatTy),
-    /// A non-owning reference, written `*T` or `*mut T`.
+    /// A non-owning reference, written `*T`, `*mut T`, `*'a T`, or `*mut 'a T`.
+    ///
+    /// The region is a contract about which loans the value may carry; it is
+    /// never part of type identity. Every comparison erases it, so `*'a T` and
+    /// `*'b T` are one type for unification, layout, and monomorphization, and
+    /// an unannotated reference keeps the erased region.
     Ref {
         /// Whether the reference permits writing through it.
         kind: RefKind,
+        /// The region the reference was written with, or
+        /// [`RegionKind::Erased`].
+        region: RegionKind,
         /// The referenced type.
         pointee: TyId,
     },
@@ -308,6 +317,13 @@ pub enum TyKind {
         adt: AdtId,
         /// The ordered type arguments, one per declared parameter.
         args: SubstsId,
+        /// The regions the instance was written with, one per declared region
+        /// parameter.
+        ///
+        /// The list is empty for a declaration with no region parameter, and it
+        /// is erased from type identity: `Held<'a>` and `Held<'b>` are one type
+        /// for every check and share one layout and one monomorphic instance.
+        regions: RegionList,
     },
     /// A declared type parameter used as a type, such as `T`.
     ///
@@ -315,11 +331,14 @@ pub enum TyKind {
     /// by [`TyCtxt::substitute`](crate::TyCtxt::substitute) when a declaration is
     /// instantiated.
     Param(ParamTyId),
-    /// A trait object, written `dyn Trait` or `dyn Trait<Args>`.
+    /// A trait object, written `dyn Trait`, `dyn Trait<Args>`, or
+    /// `dyn Trait + 'a`.
     ///
     /// The object is unsized. Its identity is the trait declaration plus the
     /// trait's own type arguments; the concrete implementing type is erased and
-    /// only appears behind a fat pointer such as `*dyn Trait`.
+    /// only appears behind a fat pointer such as `*dyn Trait`. The region is the
+    /// contract of the data reachable through the object, and it is erased from
+    /// identity and from vtable keys.
     Dyn {
         /// The principal trait declaration.
         trait_def: DefId,
@@ -332,6 +351,8 @@ pub enum TyKind {
         /// that differ only in a binding are different types with different
         /// method signatures and different vtables.
         bindings: BindingsId,
+        /// The region the object was written with, or [`RegionKind::Erased`].
+        region: RegionKind,
     },
     /// The type one implementation chooses for an associated type, such as
     /// `<T as Iterator>::Item`.

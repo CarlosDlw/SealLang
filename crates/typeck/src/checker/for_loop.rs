@@ -149,7 +149,7 @@ impl Checker<'_> {
     fn for_element_ty(&mut self, ty: TyId, span: Span) -> TyId {
         match self.hir.ty_ctxt().kind(ty) {
             TyKind::Array { element, .. } => element,
-            TyKind::Ref { kind, pointee } => match self.hir.ty_ctxt().kind(pointee) {
+            TyKind::Ref { kind, pointee, .. } => match self.hir.ty_ctxt().kind(pointee) {
                 TyKind::Array { element, .. } | TyKind::Slice { element } => {
                     self.hir.ty_ctxt().ref_ty_with(kind, element)
                 }

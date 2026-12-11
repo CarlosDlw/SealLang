@@ -173,7 +173,7 @@ pub(crate) fn locate_view(
         return Some(Vec::new());
     }
     match (tcx.kind(container), root) {
-        (TyKind::Adt { adt, args }, ConstValue::Union { field, value, .. }) => {
+        (TyKind::Adt { adt, args, .. }, ConstValue::Union { field, value, .. }) => {
             // Every union field starts at offset zero, so a view into the union
             // always starts inside its active field.
             let field_ty = tcx.field_ty(adt, args, *field)?;
@@ -181,7 +181,7 @@ pub(crate) fn locate_view(
             path.extend(locate_view(tcx, layout, value, field_ty, view, offset)?);
             Some(path)
         }
-        (TyKind::Adt { adt, args }, ConstValue::Struct { fields, .. }) => {
+        (TyKind::Adt { adt, args, .. }, ConstValue::Struct { fields, .. }) => {
             let layouts = layout.field_layouts_with(adt, args).ok()?;
             let declaration = tcx.adt(adt);
             // A member whose declared type is the view is the exact answer.
@@ -213,7 +213,7 @@ pub(crate) fn locate_view(
             None
         }
         (
-            TyKind::Adt { adt, args },
+            TyKind::Adt { adt, args, .. },
             ConstValue::Variant {
                 variant, fields, ..
             },

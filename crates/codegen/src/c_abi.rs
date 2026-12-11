@@ -52,7 +52,7 @@ impl CAbi {
         layouts: &LayoutCtxt<'_>,
         ty: TyId,
     ) -> Result<CAggregate, CodegenError> {
-        let TyKind::Adt { adt, args } = tcx.kind(ty) else {
+        let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
             return Ok(CAggregate::Direct);
         };
         let definition = tcx.adt(adt);
@@ -247,7 +247,7 @@ fn mark_type(
             slot.sse = true;
             slot.floats.push(float);
         }
-        TyKind::Adt { adt, args } => {
+        TyKind::Adt { adt, args, .. } => {
             let definition = tcx.adt(adt);
             if definition.is_struct() {
                 mark_struct(tcx, layouts, adt, args, offset, eightbytes)?;

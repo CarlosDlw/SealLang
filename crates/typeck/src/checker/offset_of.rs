@@ -63,7 +63,7 @@ impl Checker<'_> {
                     let field = {
                         let tcx = self.hir.ty_ctxt();
                         match tcx.kind(current) {
-                            TyKind::Adt { adt, args } => {
+                            TyKind::Adt { adt, args, .. } => {
                                 let definition = tcx.adt(adt);
                                 if definition.kind == AdtKind::Enum {
                                     Err(OffsetFailure::Enum(current))
