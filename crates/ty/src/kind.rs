@@ -351,6 +351,12 @@ pub enum TyKind {
         /// that differ only in a binding are different types with different
         /// method signatures and different vtables.
         bindings: BindingsId,
+        /// The regions the object names for the trait's region parameters.
+        ///
+        /// The list is positional and empty for a trait that declares no region
+        /// parameter. It is a contract about loans and erased from identity, so
+        /// `dyn Fetch<'a>` and `dyn Fetch<'b>` share one vtable.
+        regions: RegionList,
         /// The region the object was written with, or [`RegionKind::Erased`].
         region: RegionKind,
     },

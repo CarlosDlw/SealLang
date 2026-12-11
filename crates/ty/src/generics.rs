@@ -15,7 +15,7 @@ use seal_symbol::{Symbol, SyntaxContextId};
 
 use crate::id::{BindingsId, ParamTyId, SubstsId, TyId};
 use crate::kind::RefKind;
-use crate::region::RegionParamId;
+use crate::region::{RegionList, RegionParamId};
 
 /// The identity and display data of one declared type parameter.
 ///
@@ -316,7 +316,7 @@ impl AssocConstDef {
 /// `Self` is stored separately in [`TraitRef::self_ty`] and is not part of
 /// `args`. This keeps `impl<T> Trait<T> for Pair<T>` unambiguous: the trait has
 /// one own argument, while `Self` is `Pair<T>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub struct TraitRef {
     /// The trait declaration.
     pub trait_def: DefId,
@@ -329,6 +329,14 @@ pub struct TraitRef {
     /// An empty list means the reference constrains no associated type, which is
     /// what an unconstrained bound and every implementation header use.
     pub bindings: BindingsId,
+    /// The regions the reference names for the trait's region parameters.
+    ///
+    /// The list is positional, exactly like
+    /// [`TyKind::Adt`](crate::TyKind::Adt)'s region list, and it is empty for a
+    /// trait that declares no region parameter. It is a contract about loans and
+    /// never part of identity: two references that differ only in this list
+    /// select the same implementation and share one vtable.
+    pub regions: RegionList,
 }
 
 impl TraitRef {
@@ -339,6 +347,7 @@ impl TraitRef {
             self_ty,
             args,
             bindings: BindingsId::EMPTY,
+            regions: RegionList::EMPTY,
         }
     }
 
@@ -346,6 +355,37 @@ impl TraitRef {
     pub fn with_bindings(mut self, bindings: BindingsId) -> Self {
         self.bindings = bindings;
         self
+    }
+
+    /// Records the regions this reference names.
+    pub fn with_regions(mut self, regions: RegionList) -> Self {
+        self.regions = regions;
+        self
+    }
+}
+
+/// Compares two references by identity, which excludes the region list.
+///
+/// Regions are a contract about loans, never part of type identity, so a
+/// reference that names one region is the same reference as one that names
+/// another. Selection, coherence, and vtable lookup all compare this way.
+impl PartialEq for TraitRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.trait_def == other.trait_def
+            && self.self_ty == other.self_ty
+            && self.args == other.args
+            && self.bindings == other.bindings
+    }
+}
+
+impl Eq for TraitRef {}
+
+impl std::hash::Hash for TraitRef {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.trait_def.hash(state);
+        self.self_ty.hash(state);
+        self.args.hash(state);
+        self.bindings.hash(state);
     }
 }
 

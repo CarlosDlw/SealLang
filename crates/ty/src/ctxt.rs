@@ -1083,20 +1083,31 @@ impl TyCtxt {
     /// an internal invariant: lowering rejects an arity mismatch before any
     /// semantic type is built.
     pub fn dyn_ty_with(&self, trait_def: DefId, args: SubstsId, bindings: BindingsId) -> TyId {
-        self.dyn_ty_with_region(trait_def, args, bindings, RegionKind::Erased)
+        self.dyn_ty_with_regions(
+            trait_def,
+            args,
+            bindings,
+            RegionList::EMPTY,
+            RegionKind::Erased,
+        )
     }
 
-    /// Returns the trait object `dyn trait_def<args> + 'region` with `bindings`.
+    /// Returns the trait object `dyn trait_def<args, regions> + 'region`.
+    ///
+    /// `regions` names the trait's own region parameters and `region` is the
+    /// region of the data the object reaches. Both are contracts about loans and
+    /// never part of identity.
     ///
     /// # Panics
     ///
-    /// Panics if `args` does not match the declaration's generic arity, for the
-    /// same reason as [`TyCtxt::dyn_ty_with`].
-    pub fn dyn_ty_with_region(
+    /// Panics if `args` or `regions` does not match the declaration's arity, for
+    /// the same reason as [`TyCtxt::dyn_ty_with`].
+    pub fn dyn_ty_with_regions(
         &self,
         trait_def: DefId,
         args: SubstsId,
         bindings: BindingsId,
+        regions: RegionList,
         region: RegionKind,
     ) -> TyId {
         if let Some(definition) = self.trait_def(trait_def) {
@@ -1107,12 +1118,32 @@ impl TyCtxt {
                 "trait {trait_def:?} expects {expected} type arguments, but received {found}"
             );
         }
+        if let Some(generics) = self.generics(trait_def) {
+            assert_eq!(
+                self.region_list_len(regions),
+                generics.regions.len(),
+                "trait {trait_def:?} expects {} region argument(s)",
+                generics.regions.len()
+            );
+        }
         self.intern(TyKind::Dyn {
             trait_def,
             args,
             bindings,
+            regions,
             region,
         })
+    }
+
+    /// Returns the trait object `dyn trait_def<args> + 'region`.
+    pub fn dyn_ty_with_region(
+        &self,
+        trait_def: DefId,
+        args: SubstsId,
+        bindings: BindingsId,
+        region: RegionKind,
+    ) -> TyId {
+        self.dyn_ty_with_regions(trait_def, args, bindings, RegionList::EMPTY, region)
     }
 
     /// Returns the principal trait and arguments of `ty` when it is a trait object.
@@ -1176,7 +1207,8 @@ impl TyCtxt {
         let mut seen = FxHashSet::default();
         let mut active = FxHashSet::default();
         let principal = TraitRef::new(trait_def, ty, args)
-            .with_bindings(self.dyn_bindings(ty).unwrap_or(BindingsId::EMPTY));
+            .with_bindings(self.dyn_bindings(ty).unwrap_or(BindingsId::EMPTY))
+            .with_regions(self.dyn_regions(ty));
         self.collect_dyn_trait_refs(principal, &mut refs, &mut seen, &mut active);
         refs
     }
@@ -2434,6 +2466,7 @@ mod tests {
                 trait_def: def(0),
                 args: ctxt.empty_substs(),
                 bindings: ctxt.empty_bindings(),
+                regions: crate::RegionList::EMPTY,
                 region: RegionKind::Erased,
             }
         );

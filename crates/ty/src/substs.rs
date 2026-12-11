@@ -115,6 +115,7 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
             trait_def,
             args: inner,
             bindings,
+            regions,
             region,
         } => {
             let inner_args = ctxt.substs_args(inner);
@@ -126,10 +127,11 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
             if substituted == inner_args && substituted_bindings == bindings {
                 return ty;
             }
-            ctxt.dyn_ty_with_region(
+            ctxt.dyn_ty_with_regions(
                 trait_def,
                 ctxt.substs(&substituted),
                 substituted_bindings,
+                regions,
                 region,
             )
         }

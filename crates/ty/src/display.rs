@@ -87,6 +87,7 @@ impl fmt::Display for TyDisplay<'_> {
                 trait_def,
                 args,
                 bindings,
+                regions,
                 region,
             } => {
                 f.write_str("dyn ")?;
@@ -96,7 +97,7 @@ impl fmt::Display for TyDisplay<'_> {
                     }
                     _ => write!(f, "<trait#{}>", trait_def.index())?,
                 }
-                self.write_arguments(f, self.ctxt.empty_region_list(), args, bindings)?;
+                self.write_arguments(f, regions, args, bindings)?;
                 if !region.is_erased() {
                     f.write_str(" + ")?;
                     self.write_region(f, region)?;

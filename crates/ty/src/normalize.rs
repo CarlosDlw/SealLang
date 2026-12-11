@@ -227,6 +227,7 @@ impl<'a> Normalizer<'a> {
                 trait_def,
                 args,
                 bindings,
+                regions,
                 region,
             } => {
                 let arguments = self.ctxt.substs_args(args);
@@ -245,9 +246,13 @@ impl<'a> Normalizer<'a> {
                     self.ctxt.substs(&resolved)
                 };
                 Normalized {
-                    ty: self
-                        .ctxt
-                        .dyn_ty_with_region(trait_def, args, resolved_bindings, region),
+                    ty: self.ctxt.dyn_ty_with_regions(
+                        trait_def,
+                        args,
+                        resolved_bindings,
+                        regions,
+                        region,
+                    ),
                     status: args_status.combine(bindings_status),
                 }
             }

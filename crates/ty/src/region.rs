@@ -231,6 +231,7 @@ impl TyCtxt {
                 trait_def,
                 args,
                 bindings,
+                regions,
                 region,
             } => {
                 let arguments = self.substs_args(args);
@@ -244,10 +245,21 @@ impl TyCtxt {
                     self.substs(&erased_arguments)
                 };
                 let erased_bindings = self.erase_binding_types(bindings);
-                if erased_args == args && erased_bindings == bindings && region.is_erased() {
+                let erased_regions = self.erased_region_list(regions);
+                if erased_args == args
+                    && erased_bindings == bindings
+                    && erased_regions == regions
+                    && region.is_erased()
+                {
                     ty
                 } else {
-                    self.dyn_ty_with(trait_def, erased_args, erased_bindings)
+                    self.dyn_ty_with_regions(
+                        trait_def,
+                        erased_args,
+                        erased_bindings,
+                        erased_regions,
+                        RegionKind::Erased,
+                    )
                 }
             }
             TyKind::Projection {
@@ -314,6 +326,38 @@ impl TyCtxt {
     }
 
     /// Erases the regions of every type in a binding list.
+    /// Returns `list` with every entry erased.
+    ///
+    /// The length stays the same: one erased entry still says the instance
+    /// promises nothing at that position.
+    fn erased_region_list(&self, list: RegionList) -> RegionList {
+        let items = self.region_list_items(list);
+        if items.iter().all(|region| region.is_erased()) {
+            return list;
+        }
+        let erased = vec![RegionKind::Erased; items.len()];
+        self.region_list(&erased)
+    }
+
+    /// Replaces the region parameters of `owner` inside a region list.
+    fn replaced_region_list(
+        &self,
+        owner: DefId,
+        list: RegionList,
+        regions: &[RegionKind],
+    ) -> RegionList {
+        let items = self.region_list_items(list);
+        let replaced: Vec<RegionKind> = items
+            .iter()
+            .map(|region| resolve_region(owner, *region, regions))
+            .collect();
+        if replaced == items {
+            list
+        } else {
+            self.region_list(&replaced)
+        }
+    }
+
     fn erase_binding_types(&self, bindings: BindingsId) -> BindingsId {
         if bindings == BindingsId::EMPTY {
             return bindings;
@@ -370,10 +414,15 @@ impl TyCtxt {
             TyKind::Dyn {
                 args,
                 bindings,
+                regions,
                 region,
                 ..
             } => {
                 region.is_erased()
+                    && self
+                        .region_list_items(regions)
+                        .into_iter()
+                        .all(|entry| entry.is_erased())
                     && self
                         .substs_args(args)
                         .into_iter()
@@ -423,6 +472,14 @@ impl TyCtxt {
         match self.kind(ty) {
             TyKind::Dyn { region, .. } => Some(region),
             _ => None,
+        }
+    }
+
+    /// Returns the regions an object type names for its trait's parameters.
+    pub fn dyn_regions(&self, ty: TyId) -> RegionList {
+        match self.kind(ty) {
+            TyKind::Dyn { regions, .. } => regions,
+            _ => RegionList::EMPTY,
         }
     }
 
@@ -488,10 +545,14 @@ impl TyCtxt {
             TyKind::Dyn {
                 args,
                 bindings,
+                regions: list,
                 region,
                 ..
             } => {
                 push(region, out);
+                for entry in self.region_list_items(list) {
+                    push(entry, out);
+                }
                 for argument in self.substs_args(args) {
                     self.collect_regions(argument, out);
                 }
@@ -642,6 +703,7 @@ impl TyCtxt {
                 trait_def,
                 args,
                 bindings,
+                regions: list,
                 region,
             } => {
                 let arguments = self.substs_args(args);
@@ -656,17 +718,20 @@ impl TyCtxt {
                 };
                 let substituted_bindings =
                     self.substitute_region_bindings(owner, bindings, regions);
+                let substituted_list = self.replaced_region_list(owner, list, regions);
                 let substituted_region = resolve_region(owner, region, regions);
                 if substituted_args == args
                     && substituted_bindings == bindings
+                    && substituted_list == list
                     && substituted_region == region
                 {
                     ty
                 } else {
-                    self.dyn_ty_with_region(
+                    self.dyn_ty_with_regions(
                         trait_def,
                         substituted_args,
                         substituted_bindings,
+                        substituted_list,
                         substituted_region,
                     )
                 }
@@ -783,7 +848,7 @@ mod tests {
     use seal_index::Idx;
     use seal_symbol::Interner;
 
-    use super::{RegionKind, RegionParamId};
+    use super::{RegionKind, RegionList, RegionParamId};
     use crate::{IntTy, RefKind, RegionVid, TyCtxt, TyKind};
 
     fn def(index: u32) -> DefId {
@@ -1013,6 +1078,97 @@ mod tests {
             ctxt.region_list(&[outer_region, RegionKind::Static]),
         );
         assert_eq!(substituted, held, "the inner instance keeps its region");
+    }
+
+    #[test]
+    fn two_trait_references_that_differ_only_in_region_are_equal() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let owner = def(31);
+        let int = ctxt.int_ty(IntTy::I32);
+        let trait_def = def(32);
+        let args = ctxt.empty_substs();
+        let first = RegionKind::Param(RegionParamId::new(owner, 0, interner.intern("a")));
+        let second = RegionKind::Param(RegionParamId::new(owner, 1, interner.intern("b")));
+        let left =
+            crate::TraitRef::new(trait_def, int, args).with_regions(ctxt.region_list(&[first]));
+        let right =
+            crate::TraitRef::new(trait_def, int, args).with_regions(ctxt.region_list(&[second]));
+        assert_eq!(left, right, "a region is not part of trait identity");
+        let mut set = std::collections::HashSet::new();
+        set.insert(left);
+        set.insert(right);
+        assert_eq!(set.len(), 1, "the hash agrees with the equality");
+    }
+
+    #[test]
+    fn erasing_an_object_keeps_its_region_list_length() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let owner = def(33);
+        let param = RegionKind::Param(RegionParamId::new(owner, 0, interner.intern("a")));
+        let object = ctxt.dyn_ty_with_regions(
+            def(34),
+            ctxt.empty_substs(),
+            crate::BindingsId::EMPTY,
+            ctxt.region_list(&[param]),
+            param,
+        );
+        let erased = ctxt.erase_regions(object);
+        let TyKind::Dyn {
+            regions, region, ..
+        } = ctxt.kind(erased)
+        else {
+            panic!("the object stays an object");
+        };
+        let items = ctxt.region_list_items(regions);
+        assert_eq!(items.len(), 1, "the list keeps one entry per parameter");
+        assert!(items[0].is_erased());
+        assert!(region.is_erased(), "the object's own region is erased too");
+        assert!(ctxt.is_region_erased(erased));
+    }
+
+    #[test]
+    fn substitution_replaces_an_owner_region_inside_an_object() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let owner = def(35);
+        let param = RegionKind::Param(RegionParamId::new(owner, 0, interner.intern("a")));
+        let object = ctxt.dyn_ty_with_regions(
+            def(36),
+            ctxt.empty_substs(),
+            crate::BindingsId::EMPTY,
+            ctxt.region_list(&[param]),
+            param,
+        );
+        let substituted = ctxt.substitute_regions(owner, object, &[RegionKind::Static]);
+        let TyKind::Dyn {
+            regions, region, ..
+        } = ctxt.kind(substituted)
+        else {
+            panic!("the object stays an object");
+        };
+        assert_eq!(ctxt.region_list_items(regions), vec![RegionKind::Static]);
+        assert_eq!(region, RegionKind::Static);
+    }
+
+    #[test]
+    fn an_object_without_regions_interning_is_unchanged() {
+        let ctxt = TyCtxt::new();
+        let trait_def = def(37);
+        let args = ctxt.empty_substs();
+        let bindings = crate::BindingsId::EMPTY;
+        assert_eq!(
+            ctxt.dyn_ty_with(trait_def, args, bindings),
+            ctxt.dyn_ty_with_regions(
+                trait_def,
+                args,
+                bindings,
+                RegionList::EMPTY,
+                RegionKind::Erased
+            ),
+            "the old constructor and an empty list are the same type"
+        );
     }
 
     #[test]

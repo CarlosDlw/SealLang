@@ -295,6 +295,7 @@ impl InferCtxt {
                 trait_def,
                 args,
                 bindings,
+                regions,
                 region,
             } => {
                 let arguments = ctxt.substs_args(args);
@@ -309,10 +310,11 @@ impl InferCtxt {
                     .collect();
                 let bindings = self.resolve_bindings_deep(ctxt, bindings, &mut changed);
                 if changed {
-                    return ctxt.dyn_ty_with_region(
+                    return ctxt.dyn_ty_with_regions(
                         trait_def,
                         ctxt.substs(&resolved),
                         bindings,
+                        regions,
                         region,
                     );
                 }

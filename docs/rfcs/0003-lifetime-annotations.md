@@ -868,8 +868,9 @@ and at every field write, and consumes at field access, with no layout change.
 
 ### Phase 4 — Traits, trait objects, function pointers, closures
 
-**Status:** not started. Split into slices 4a-4f below, in dependency order.
-Each slice ends implemented, tested, and committed on its own.
+**Status:** slice 4a implemented and verified; slices 4b-4f not started. The
+phase is split into slices 4a-4f below, in dependency order. Each slice ends
+implemented, tested, and committed on its own.
 
 **Already true when the phase starts** (verified against the compiler at the
 end of phase 3): `trait Fetch<'a> { ... }` registers `'a` in the trait's
@@ -892,6 +893,21 @@ and the call sites.
   slice 4b.
 
 #### Slice 4a — Region lists on trait references and objects
+
+**Status:** implemented and verified. `TraitRef` and `TyKind::Dyn` carry the
+list, every region operation handles it, and every producer still writes an
+empty list, so no behavior changed.
+
+**Decisions**
+
+- `TraitRef` compares and hashes by `trait_def`, `self_ty`, `args`, and
+  `bindings` only, in a manual `PartialEq`/`Eq`/`Hash`. Deriving the traits would
+  put the region list in the identity of selection, coherence, and vtables; the
+  manual form keeps those region-blind by construction instead of by discipline.
+- The list keeps its length when erased: one erased entry says the instance
+  promises nothing at that position, which is what a field or method type reads.
+- `collect_regions` reports the object's own region and the entries of its list,
+  because both describe the data the value reaches.
 
 **Implementation**
 
