@@ -1,6 +1,6 @@
 # RFC 0003: Region annotations
 
-- Status: Proposed
+- Status: Proposed (phases 1-3 implemented and verified)
 - Implementation: phases 1-2 (region representation and erasure; region syntax
   and function contracts) implemented and verified; phases 3-8 not started
 - Date: 2026-12-11
@@ -298,13 +298,18 @@ This is the compatibility guarantee and it is a single branch in
 ### Aggregate contracts
 
 - Construction binds each declared field region to the region of the operand
-  that initializes it; a mismatch is `E5020`.
+  that initializes it; a mismatch is `E5020`. An assignment that writes one field
+  is held to the same contract, because the field keeps its promise for the whole
+  life of the value.
 - Reading a field yields the field's instantiated region; the loan it carries
   comes from the value, so no new analysis is needed.
-- `enum` payloads, `union` fields, tuple elements, and array elements follow the
-  same rule.
+- `enum` payloads and `union` fields follow the same rule. Tuple and array
+  elements are not named by a region list and keep the region of whatever they
+  hold.
 - A type alias `type View<'a> = *'a T` is transparent: the alias is expanded
   before resolution of its regions.
+- Region arguments are written before type arguments (`Pair<'a, T>`), and a
+  turbofish or a qualified member takes type arguments only: `E3152`.
 
 ### Layout, ABI, and monomorphization
 
@@ -404,10 +409,11 @@ tokens written by hand, with the expansion's context.
 | `E3149` | `'static` declared as a parameter |
 | `E3150` | malformed outlives bound |
 | `E3151` | function-pointer type captures an outer region |
+| `E3152` | region argument count or position is wrong |
 | `E5017` | result borrows from a region the signature does not name |
 | `E5018` | result borrows from a different named region |
 | `E5019` | call does not satisfy an outlives bound |
-| `E5020` | field initialized with a different region |
+| `E5020` | field holds a value from another region |
 | `E5021` | `'static` promised, shorter loan returned |
 | `E5022` | trait method region does not match its declaration |
 
@@ -616,7 +622,7 @@ The matrix is by concern and by layer. Every row names the layer that proves it.
 | `'static` contract | borrowck integration | return static (ok), return local (`E5004`/`E5021`) |
 | Call-site precision | end to end | the four false-positive programs in Motivation now compile and run |
 | Compatibility | end to end | whole existing suite; `examples/stdlib` 408 tests |
-| Struct contract | typeck + borrowck | `Held<'a>` construction, field read, wrong region (`E5020`) |
+| Struct contract | typeck + borrowck | `Held<'a>` construction, field read, wrong initializer and wrong assignment (`E5020`) |
 | Outlives bound | borrowck + end to end | `'b: 'a` accepted, call-site subset failure (`E5019`) |
 | Trait object | end to end | `dyn Trait + 'a` dispatch, contract preserved |
 | Function pointer | end to end | `func(*'a T) -> *'a T` call, implicit `for<'a>`, captured region (`E3151`) |
@@ -784,33 +790,81 @@ and get a checked contract; unannotated code is byte-for-byte unaffected.
 
 ### Phase 3 — Aggregates, aliases, methods, and impls
 
+**Status:** implemented and verified. An aggregate, a union, an enum, and a type
+alias declare region parameters; every occurrence of the type names its region
+list positionally, `Held<'a>` being one entry and `Pair<'a, 'b>` two. A struct
+literal, a variant call, and a union literal bind the list from three sources in
+order: written arguments (`Held::<'a> { ... }`), then the expected type of the
+binding, then the regions of the initializers. Region arguments may not appear
+in a turbofish or after the member of a qualified path; that is `E3152`, the same
+code a wrong argument count uses, because `E3151` stays reserved for the
+function-pointer binder of the phase that introduces it.
+
 **Implementation**
 
-- Parse region parameters and region arguments on `struct`, `enum`, `union`,
-  `impl`, `trait`, and `type`; `Held<'a>` in any type position.
-- `crates/hir/src/lower/items.rs`, `generics.rs`: region parameters of an
-  aggregate, field types that mention them, `Self` substitution.
-- `crates/mir/src/lower.rs`: construction binds each declared field region to
-  the operand's region; field access instantiates the field type with the
-  aggregate's region list; a mismatch is `E5020`.
-- Type aliases expand before region resolution; a region on a `union` field is
-  accepted and participates in the same binding (the union remains dropless).
-- `crates/borrowck/src/check.rs`: a drop remains a use, so a field's loan stays
-  live through the destructor (proved by a test, not by a parametric rule).
+- `crates/ast/src/generics.rs`: `GenericArgs` stores the region list ahead of
+  the type arguments and bindings, matching the declaration order.
+- `crates/parser/src/generics.rs`: region arguments parse before type arguments
+  and are `E1002` after them, so the positional reading is the only one.
+- `crates/hir/src/lower/generics.rs`: `lower_region_arguments` resolves written
+  regions, `instance_region_arguments` fills an instance whose arguments are not
+  written with one erased region per parameter, `report_region_argument_count` is
+  `E3152`, and `check_region_parameters_used` is `E3146` for an aggregate field
+  and for an alias target.
+- `crates/hir/src/lower/aliases.rs`: expansion applies the written region list to
+  the alias target, so `type View<'a> = *'a i32` yields `*'a i32` and the field
+  that names it keeps the contract.
+- `crates/ty/src/region.rs`: `substitute_regions` and `apply_region_list` replace
+  a parameter only when the parameter belongs to the type being substituted, so
+  a nested aggregate keeps its own list; `is_region_erased` treats an instance
+  list of erased entries as erased.
+- `crates/typeck/src/checker/aggregate_regions.rs`: the checker binds the literal's
+  list, keeping the written regions and filling the rest from the expected type
+  and then from the initializers, where a literal or a constant is `'static`.
+- `crates/borrowck/src/regions.rs`: `check_aggregate` proves each initializer
+  against the field's declared region (`E5020`) and `check_field_write` proves
+  the same for an assignment that writes one field, because a field keeps its
+  promise for the whole life of the value. A field read yields the field's own
+  region, and a destructor keeps that region live to the drop site.
+- `crates/mono/src/validate.rs`: a monomorphic aggregate erases its field types
+  before validation, since an instance carries no contract and its fields cannot
+  either.
+
+**Decisions**
+
+- The contract is checked in the borrow checker, not in MIR lowering: MIR
+  lowering emits no diagnostics, and the region of an initializer is a fact the
+  borrow checker already computes. The check therefore lives where the data it
+  needs lives.
+- An instance whose arguments are not written carries one erased region per
+  declared parameter instead of the declaration's parameters, so no type names a
+  parameter that is not its own. Substitution is owner-aware for the same reason.
+- A field write through a place is checked as well as a construction. Without it
+  a field could hold a borrow its type never promised, and the precise field read
+  this phase introduces would trust a broken promise.
+- A write into one field of a local joins the field's regions with what the
+  local already carried: the analysis tracks a local as a whole, so the join is
+  the sound over-approximation.
 
 **Tests**
 
-- `Held<'a>` construction, field read, wrong operand region (`E5020`), two
-  independent regions in one struct, enum payload, union field, alias.
-- A method `func get(self: *'a Self) -> *'a T` and a generic
-  `struct Pair<'a, T>`; a destructor that reads a reference field and runs
-  before the owner dies.
+- `crates/driver/tests/regions.rs`: construction, field read, wrong initializer
+  (`E5020`), wrong assignment (`E5020`), two independent regions, a `'static`
+  promise satisfied by a literal and violated by a frame borrow, an enum payload,
+  a union field, an alias, a method of `impl<'a>`, a generic `Pair<'a, T>`, a
+  region argument count mismatch (`E3152`), an unused aggregate parameter
+  (`E3146`), a turbofish region (`E3152`), and a destructor that keeps the borrow
+  live (`E5001`).
+- `crates/parser/src/tests/generics.rs`: region arguments before type arguments,
+  rejected after them.
+- `crates/ty/src/region.rs`: owner-aware substitution, an instance list of erased
+  regions.
 - The full suite and the stdlib.
 
 **Exit criteria**
 
 Every aggregate form carries a contract that the checker proves at construction
-and consumes at field access, with no layout change.
+and at every field write, and consumes at field access, with no layout change.
 
 ### Phase 4 — Traits, trait objects, function pointers, closures
 

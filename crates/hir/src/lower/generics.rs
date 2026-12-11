@@ -787,6 +787,34 @@ impl Lowering<'_> {
         ))
     }
 
+    /// Reports a region argument written on a trait path.
+    ///
+    /// A trait reference stores its type arguments and bindings only, so a
+    /// written region would be dropped. Traits gain region parameters as a
+    /// contract of their own in the phase that adds `dyn Trait + 'a`; until then
+    /// the argument is reported where it is written instead of disappearing.
+    fn reject_trait_region_arguments(&mut self, path: &TraitPath) {
+        let Some(args) = &path.args else {
+            return;
+        };
+        if args.regions.is_empty() {
+            return;
+        }
+        let name = self.interner.resolve(path.name);
+        for region in &args.regions {
+            self.error(
+                codes::E3152,
+                region.span,
+                format!("the trait `{name}` cannot be given a region argument here"),
+            )
+            .help(
+                "write the region on a reference type, such as `*'a T`, or on the aggregate that \
+                 implements the trait",
+            )
+            .emit();
+        }
+    }
+
     /// Lowers the associated-type bindings of a trait path.
     ///
     /// Every name must be declared by the trait itself: a supertrait's
@@ -1061,6 +1089,7 @@ impl Lowering<'_> {
             return None;
         };
         self.warn_deprecated(trait_def, path.name_span);
+        self.reject_trait_region_arguments(path);
         let bindings = if self_ty.is_none() {
             self.lower_object_bindings(trait_def, path.args.as_ref())
         } else {
@@ -1665,6 +1694,163 @@ impl Lowering<'_> {
         self.complete_type_arguments(owner, &[], Some(args), false, span)
     }
 
+    /// Lowers the region arguments an argument list writes for `owner`.
+    ///
+    /// `None` means the list wrote no region argument, so the caller decides
+    /// whether an omitted region is inferred or erased. `Some` has exactly one
+    /// entry per declared region parameter; a wrong count is reported as
+    /// `E3152` and also yields `None`, so the rest of the type stays usable.
+    pub(super) fn lower_region_arguments(
+        &mut self,
+        owner: DefId,
+        args: Option<&GenericArgs>,
+        span: Span,
+    ) -> Option<seal_ty::RegionList> {
+        let args = args?;
+        if args.regions.is_empty() {
+            return None;
+        }
+        let declared = self
+            .hir
+            .generics(owner)
+            .map_or(0, |generics| generics.regions.len());
+        if args.regions.len() != declared {
+            self.report_region_argument_count(owner, &args.regions, declared, span);
+            return None;
+        }
+        let lowered: Vec<seal_ty::RegionKind> = args
+            .regions
+            .iter()
+            .map(|region| self.lower_region(Some(*region)))
+            .collect();
+        Some(self.hir.ty_ctxt().region_list(&lowered))
+    }
+
+    /// Returns the region list of one aggregate or alias instantiation.
+    ///
+    /// A written list is lowered as written. An omitted list becomes one erased
+    /// region per declared parameter, so a field type never keeps a parameter of
+    /// a declaration the value is not an instance of: erasure is the exact
+    /// meaning of a type that writes no contract.
+    pub(super) fn instance_region_arguments(
+        &mut self,
+        owner: DefId,
+        args: Option<&GenericArgs>,
+        span: Span,
+    ) -> seal_ty::RegionList {
+        if let Some(list) = self.lower_region_arguments(owner, args, span) {
+            return list;
+        }
+        let declared = self
+            .hir
+            .generics(owner)
+            .map_or(0, |generics| generics.regions.len());
+        if declared == 0 {
+            return seal_ty::RegionList::EMPTY;
+        }
+        let erased = vec![seal_ty::RegionKind::Erased; declared];
+        self.hir.ty_ctxt().region_list(&erased)
+    }
+
+    /// Reports a declared region parameter that no type of its owner mentions.
+    ///
+    /// A region parameter is a promise about the loans a caller passes. On an
+    /// aggregate it says which owner a field borrows from, and on an alias it
+    /// says which owner the alias writes into its target. A parameter no type
+    /// mentions promises nothing, so `E3146` names the declaration to remove.
+    pub(super) fn check_region_parameters_used(&mut self, owner: DefId, types: &[TyId]) {
+        let Some(generics) = self.hir.generics(owner) else {
+            return;
+        };
+        let owner_name = self.hir.definitions().name(owner);
+        let regions = generics.regions.clone();
+        for region in regions {
+            let used = types.iter().any(|ty| {
+                self.hir
+                    .ty_ctxt()
+                    .regions_of(*ty)
+                    .contains(&seal_ty::RegionKind::Param(region.id))
+            });
+            if used {
+                continue;
+            }
+            let name = self.interner.resolve(region.id.name).to_owned();
+            self.error(
+                codes::E3146,
+                region.span,
+                format!(
+                    "the region parameter `'{name}` is not used by any type of `{}`",
+                    self.interner.resolve(owner_name)
+                ),
+            )
+            .help(if self.hir.definitions().kind(owner) == DefKind::TypeAlias {
+                "write the region in the alias target, or remove it from the parameter list"
+            } else {
+                "write the region on a field's reference type, or remove it from the parameter list"
+            })
+            .emit();
+        }
+    }
+
+    /// Reports a region argument list that does not match the declaration.
+    fn report_region_argument_count(
+        &mut self,
+        owner: DefId,
+        written: &[seal_ast::Region],
+        declared: usize,
+        span: Span,
+    ) {
+        let name = self.interner.resolve(self.hir.definitions().name(owner));
+        let list_span = written
+            .first()
+            .map(|region| region.span.cover(written[written.len() - 1].span))
+            .unwrap_or(span);
+        let parameters = if declared == 0 {
+            "no region parameter".to_owned()
+        } else {
+            format!("{declared} region parameter(s)")
+        };
+        self.error(
+            codes::E3152,
+            list_span,
+            format!(
+                "`{name}` declares {parameters}, but {} region argument(s) were supplied",
+                written.len()
+            ),
+        )
+        .help(if declared == 0 {
+            "remove the region from the argument list".to_owned()
+        } else {
+            "write exactly one region per declared parameter, such as `<'a>` for a single \
+             parameter"
+                .to_owned()
+        })
+        .emit();
+    }
+
+    /// Reports a region argument written where an expression names arguments.
+    ///
+    /// A turbofish and an associated-function qualifier name type arguments
+    /// only: the region of a value comes from the signature the expression
+    /// calls, so a written region there could not be checked against anything.
+    pub(super) fn reject_expression_region_arguments(&mut self, args: Option<&GenericArgs>) {
+        let Some(args) = args else {
+            return;
+        };
+        for region in &args.regions {
+            self.error(
+                codes::E3152,
+                region.span,
+                "a region argument cannot be written in an expression",
+            )
+            .help(
+                "write the region in the signature the expression calls, or on the type of a \
+                   binding",
+            )
+            .emit();
+        }
+    }
+
     /// Reports `Name = Type` bindings written where only type arguments fit.
     ///
     /// A binding constrains an associated type, which only a bound, a trait
@@ -1697,6 +1883,7 @@ impl Lowering<'_> {
     ) -> Option<seal_ty::SubstsId> {
         let args = args?;
         self.reject_assoc_bindings(Some(args), "in a turbofish");
+        self.reject_expression_region_arguments(Some(args));
         let valid = args.args.len() == expected;
         if !valid {
             self.report_argument_count(args, expected);

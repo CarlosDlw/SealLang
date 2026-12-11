@@ -251,21 +251,29 @@ impl<'a> Rendering<'a> {
                 self.span(*index_span)
             ),
             ExprKind::Tuple { elements } => format!("Tuple([{}])", self.exprs(body, elements)),
-            ExprKind::Struct { adt, args, fields } => format!(
-                "Struct({}, args={}, fields=[{}])",
+            ExprKind::Struct {
+                adt,
+                args,
+                regions,
+                fields,
+            } => format!(
+                "Struct({}, args={}, regions={}, fields=[{}])",
                 self.def(*adt),
                 args.is_some(),
+                regions.is_some(),
                 self.field_values(body, fields)
             ),
             ExprKind::Variant {
                 adt,
                 variant,
                 args,
+                regions,
                 fields,
             } => format!(
-                "Variant({}, {variant:?}, args={}, fields=[{}])",
+                "Variant({}, {variant:?}, args={}, regions={}, fields=[{}])",
                 self.def(*adt),
                 args.is_some(),
+                regions.is_some(),
                 self.field_values(body, fields)
             ),
             ExprKind::Array { elements } => format!("Array([{}])", self.exprs(body, elements)),

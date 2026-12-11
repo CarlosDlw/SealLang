@@ -169,6 +169,11 @@ impl Lowering<'_> {
             }
 
             self.pop_generic_scope(levels);
+            let types: Vec<seal_ty::TyId> = variants
+                .iter()
+                .flat_map(|variant| variant.fields.iter().map(|field| field.ty))
+                .collect();
+            self.check_region_parameters_used(definition, &types);
             let adt = self
                 .hir
                 .adt(definition)

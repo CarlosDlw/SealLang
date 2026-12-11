@@ -1117,6 +1117,7 @@ impl Lowering<'_> {
             .emit();
             return self.hir.ty_ctxt().error_ty();
         }
+        let regions = self.instance_region_arguments(definition, args, name_span);
         let adt = self
             .hir
             .adt(definition)
@@ -1125,7 +1126,7 @@ impl Lowering<'_> {
         else {
             return self.hir.ty_ctxt().error_ty();
         };
-        self.hir.ty_ctxt().adt_ty_with(adt, args)
+        self.hir.ty_ctxt().adt_ty_with_regions(adt, args, regions)
     }
 
     /// Reports `ty` when a function pointer parameter or result is unsized.

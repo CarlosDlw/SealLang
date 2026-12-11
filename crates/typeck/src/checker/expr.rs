@@ -35,6 +35,7 @@ struct StructLiteral<'a> {
     expr: HirExprId,
     definition: seal_def::DefId,
     explicit: Option<seal_ty::SubstsId>,
+    regions: Option<seal_ty::RegionList>,
     fields: &'a [(seal_def::DefId, HirExprId)],
     expected: Option<TyId>,
     span: Span,
@@ -46,6 +47,7 @@ struct VariantLiteral<'a> {
     definition: seal_def::DefId,
     variant: seal_ty::VariantIdx,
     explicit: Option<seal_ty::SubstsId>,
+    regions: Option<seal_ty::RegionList>,
     fields: &'a [(seal_def::DefId, HirExprId)],
     expected: Option<TyId>,
     span: Span,
@@ -233,11 +235,17 @@ impl Checker<'_> {
                 index_span,
             } => self.check_tuple_field(expr, base, index, index_span, flow, mode),
             ExprKind::Tuple { elements } => self.check_tuple(&elements, expected, flow),
-            ExprKind::Struct { adt, args, fields } => self.check_struct_literal(
+            ExprKind::Struct {
+                adt,
+                args,
+                regions,
+                fields,
+            } => self.check_struct_literal(
                 StructLiteral {
                     expr,
                     definition: adt,
                     explicit: args,
+                    regions,
                     fields: &fields,
                     expected,
                     span,
@@ -248,6 +256,7 @@ impl Checker<'_> {
                 adt,
                 variant,
                 args,
+                regions,
                 fields,
             } => self.check_variant_literal(
                 VariantLiteral {
@@ -255,6 +264,7 @@ impl Checker<'_> {
                     definition: adt,
                     variant,
                     explicit: args,
+                    regions,
                     fields: &fields,
                     expected,
                     span,
@@ -1503,6 +1513,7 @@ impl Checker<'_> {
             expr,
             definition,
             explicit,
+            regions,
             fields,
             expected,
             span,
@@ -1543,7 +1554,8 @@ impl Checker<'_> {
             };
             self.check_expr(*value, field_ty, flow);
         }
-        let ty = self.hir.ty_ctxt().adt_ty_with(adt, substs);
+        let regions = self.aggregate_regions(adt, regions, expected, fields, None);
+        let ty = self.hir.ty_ctxt().adt_ty_with_regions(adt, substs, regions);
         if let Some(expected) = expected {
             self.mismatch(span, expected, ty);
         }
@@ -1554,7 +1566,7 @@ impl Checker<'_> {
         };
         self.hir
             .ty_ctxt()
-            .adt_ty_with(adt, self.hir.ty_ctxt().substs(&args))
+            .adt_ty_with_regions(adt, self.hir.ty_ctxt().substs(&args), regions)
     }
 
     /// Checks a constructed enum variant against its declared fields.
@@ -1564,6 +1576,7 @@ impl Checker<'_> {
             definition,
             variant,
             explicit,
+            regions,
             fields,
             expected,
             span,
@@ -1598,7 +1611,8 @@ impl Checker<'_> {
             };
             self.check_expr(*value, field_ty, flow);
         }
-        let ty = self.hir.ty_ctxt().adt_ty_with(adt, substs);
+        let regions = self.aggregate_regions(adt, regions, expected, fields, Some(variant));
+        let ty = self.hir.ty_ctxt().adt_ty_with_regions(adt, substs, regions);
         if let Some(expected) = expected {
             self.mismatch(span, expected, ty);
         }
@@ -1609,7 +1623,7 @@ impl Checker<'_> {
         };
         self.hir
             .ty_ctxt()
-            .adt_ty_with(adt, self.hir.ty_ctxt().substs(&args))
+            .adt_ty_with_regions(adt, self.hir.ty_ctxt().substs(&args), regions)
     }
 
     /// Checks that `condition` has type `bool`.

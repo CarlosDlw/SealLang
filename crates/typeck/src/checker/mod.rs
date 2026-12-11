@@ -1,5 +1,6 @@
 //! The checker context and per-body driver.
 
+mod aggregate_regions;
 mod borrow;
 mod builtins;
 mod call;

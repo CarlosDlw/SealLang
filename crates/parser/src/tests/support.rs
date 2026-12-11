@@ -780,6 +780,9 @@ impl<'a> Reachability<'a> {
 
     fn check_generic_args(&mut self, args: &GenericArgs) {
         self.assert_span(args.span);
+        for region in &args.regions {
+            self.assert_span(region.span);
+        }
         for arg in &args.args {
             self.check_type(*arg);
         }

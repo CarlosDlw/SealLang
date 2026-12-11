@@ -579,6 +579,66 @@ fn generic_spans_cover_each_delimiter_and_name() {
 }
 
 #[test]
+fn region_arguments_precede_type_arguments_and_keep_their_spans() {
+    let (fixture, ast) = parse_clean(
+        "struct Held<'a, T> { value: *'a T } \
+         func f(value: Held<'a, i32>) -> Held<'static, i32> { value }",
+    );
+    let declaration = struct_decl(&ast, 0);
+    assert_eq!(declaration.generics.regions.len(), 1);
+    assert_eq!(
+        fixture.text(declaration.generics.regions[0].name_span),
+        "'a"
+    );
+
+    let function = function(&ast, 1);
+    let value = ast.param(function.params[0]);
+    let type_args = args(&ast, value.ty);
+    assert_eq!(type_args.regions.len(), 1);
+    assert_eq!(fixture.text(type_args.regions[0].span), "'a");
+    assert_eq!(type_args.args.len(), 1);
+    assert_eq!(fixture.text(ast.ty(type_args.args[0]).span), "i32");
+
+    let ret = function.ret.expect("the function returns a type");
+    let ret_args = args(&ast, ret);
+    assert_eq!(fixture.text(ret_args.regions[0].span), "'static");
+    assert_eq!(fixture.text(ast.ty(ret_args.args[0]).span), "i32");
+}
+
+#[test]
+fn a_region_argument_after_a_type_argument_is_reported_once() {
+    let fixture = Fixture::new("func f(value: Held<i32, 'a>) {}");
+    let ast = fixture.parse();
+    fixture.expect("E1002", "region arguments must come before type arguments");
+    let declaration = sole_function(&ast);
+    let parameter = ast.param(declaration.params[0]);
+    let arguments = args(&ast, parameter.ty);
+    assert_eq!(arguments.regions.len(), 1);
+    assert_eq!(arguments.args.len(), 1);
+    assert_eq!(fixture.diagnostics().len(), 1);
+}
+
+#[test]
+fn a_region_argument_parses_in_a_turbofish() {
+    let (fixture, ast) = parse_clean("func f() { let value = wrap::<'a>(1); }");
+    let declaration = sole_function(&ast);
+    let init = let_init(&ast, declaration, 0);
+    let ExprKind::Call { callee, .. } = &ast.expr(init).kind else {
+        panic!("expected a call");
+    };
+    let ExprKind::Path {
+        args: Some(type_args),
+        ..
+    } = &ast.expr(*callee).kind
+    else {
+        panic!("expected a generic path");
+    };
+    assert_eq!(type_args.regions.len(), 1);
+    assert_eq!(fixture.text(type_args.regions[0].span), "'a");
+    assert!(type_args.args.is_empty());
+}
+
+#[test]
 fn empty_generic_parameter_and_argument_lists_are_rejected_once() {
     let fixture = Fixture::new("func f<>(x: i32) {}");
     let ast = fixture.parse();

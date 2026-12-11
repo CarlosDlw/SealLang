@@ -13,8 +13,11 @@
 use std::collections::VecDeque;
 
 use seal_hir::Hir;
-use seal_mir::{Body, CallTarget, Operand, Place, Rvalue, StatementKind, TerminatorKind};
-use seal_ty::{RegionKind, RegionParamId};
+use seal_mir::{
+    AggregateKind, Body, CallTarget, Operand, Place, Rvalue, StatementKind, TerminatorKind,
+};
+use seal_span::Span;
+use seal_ty::{RegionKind, RegionParamId, TyKind};
 
 use crate::report::Reporter;
 
@@ -75,16 +78,16 @@ pub(crate) fn check_contract(
     // Outlives bounds are checked at every call, including one whose own
     // result carries no region.
     check_call_bounds(hir, body, holds, loans, reporter);
-    let Some(ret) = signature.ret else {
-        return;
-    };
     let tcx = hir.ty_ctxt();
-    let allowed = tcx.regions_of(ret);
-    if allowed.is_empty() {
-        return;
-    }
-    let named: Vec<RegionParamId> = allowed.iter().filter_map(|region| region.param()).collect();
-    let static_only = named.is_empty();
+    let promised: Vec<RegionKind> = signature
+        .ret
+        .map(|ret| tcx.regions_of(ret))
+        .unwrap_or_default();
+    let named: Vec<RegionParamId> = promised
+        .iter()
+        .filter_map(|region| region.param())
+        .collect();
+    let static_only = !promised.is_empty() && named.is_empty();
     let outlives: Vec<(RegionParamId, RegionParamId)> = hir
         .generics(body.owner)
         .map(|generics| generics.outlives)
@@ -110,13 +113,46 @@ pub(crate) fn check_contract(
             let StatementKind::Assign { place, rvalue } = &statement.kind else {
                 continue;
             };
+            check_aggregate(
+                hir,
+                body,
+                rvalue,
+                place,
+                &state,
+                &outlives,
+                reporter,
+                statement.span,
+            );
+            check_field_write(
+                hir,
+                body,
+                place,
+                rvalue,
+                &state,
+                &outlives,
+                reporter,
+                statement.span,
+            );
             let Some(local) = place.local_id() else {
                 continue;
             };
             let carried = value_regions(hir, body, rvalue, place, &state);
-            state[local.index() as usize] = carried;
+            let slot = &mut state[local.index() as usize];
+            if place.projections.is_empty() {
+                *slot = carried;
+            } else if place.projections.iter().all(is_storage_field) {
+                // A write into one field replaces that field's regions. The
+                // analysis tracks a local as a whole, so the field's regions
+                // join what the other fields still carry: an over-approximation
+                // the contract check rejects soundly, never accepts wrongly.
+                for region in carried {
+                    if !slot.contains(&region) {
+                        slot.push(region);
+                    }
+                }
+            }
         }
-        if matches!(block.terminator.kind, TerminatorKind::Return) {
+        if !promised.is_empty() && matches!(block.terminator.kind, TerminatorKind::Return) {
             let carried = &state[Body::return_local().index() as usize];
             let mut seen: Vec<RegionKind> = Vec::new();
             for region in carried {
@@ -247,6 +283,209 @@ fn check_call_bounds(
     }
 }
 
+/// Checks every initializer of an aggregate against the field's contract.
+///
+/// The instance's region list is written on the destination type, so each
+/// field's declared type names the region its value must carry. The check reads
+/// the region the initializer actually carries: a borrow of this frame, a
+/// parameter's region, or program lifetime. A mismatch is `E5020`, because the
+/// value would promise one owner while borrowing another.
+#[allow(clippy::too_many_arguments)]
+fn check_aggregate(
+    hir: &Hir,
+    body: &Body,
+    rvalue: &Rvalue,
+    destination: &Place,
+    state: &[Vec<RegionKind>],
+    outlives: &[(RegionParamId, RegionParamId)],
+    reporter: &Reporter<'_>,
+    span: Span,
+) {
+    let Rvalue::Aggregate { kind, fields } = rvalue else {
+        return;
+    };
+    let tcx = hir.ty_ctxt();
+    let destination_ty = crate::origins::place_ty(hir, body, destination);
+    let TyKind::Adt { adt, args, regions } = tcx.kind(destination_ty) else {
+        return;
+    };
+    if tcx.region_list_len(regions) == 0 {
+        return;
+    }
+    let variant = match kind {
+        AggregateKind::Variant { variant, .. } => Some(*variant),
+        AggregateKind::Struct { .. } | AggregateKind::Union { .. } => None,
+    };
+    let adt_span = hir.definitions().get(tcx.adt(adt).def).name_span;
+    for (field, operand) in fields {
+        let field_ty = match variant {
+            Some(variant) => tcx.variant_field_ty_with_regions(adt, args, regions, variant, *field),
+            None => tcx.field_ty_with_regions(adt, args, regions, *field),
+        };
+        let Some(field_ty) = field_ty else {
+            continue;
+        };
+        let declared = tcx.regions_of(field_ty);
+        let named: Vec<RegionParamId> = declared
+            .iter()
+            .copied()
+            .filter_map(RegionKind::param)
+            .collect();
+        let static_declared = declared.iter().any(|region| region.is_static());
+        if named.is_empty() && !static_declared {
+            continue;
+        }
+        let field_name = reporter
+            .interner()
+            .resolve(hir.definitions().get(*field).name)
+            .to_owned();
+        let promised = match declared.as_slice() {
+            [region] => region_text(reporter.interner(), *region),
+            regions => regions
+                .iter()
+                .map(|region| region_text(reporter.interner(), *region))
+                .collect::<Vec<_>>()
+                .join(" or "),
+        };
+        for region in operand_regions(hir, body, operand, state) {
+            if admissible(region, &named, outlives) {
+                continue;
+            }
+            reporter.field_region_mismatch(
+                &field_name,
+                region,
+                &promised,
+                !named.is_empty(),
+                "initialized here",
+                span,
+                adt_span,
+            );
+            break;
+        }
+    }
+}
+
+/// Returns whether a projection names storage inside the value itself.
+fn is_storage_field(projection: &seal_mir::Projection) -> bool {
+    !matches!(
+        projection,
+        seal_mir::Projection::Deref
+            | seal_mir::Projection::RawDeref
+            | seal_mir::Projection::Index { .. }
+    )
+}
+
+/// Checks a write into one field against the field's contract.
+///
+/// Construction is not the only way a field receives a value: an assignment
+/// writes one too, and the field's type keeps promising the same region. A value
+/// from another region is `E5020` here for the same reason it is at
+/// construction: the aggregate would claim one owner while borrowing another.
+#[allow(clippy::too_many_arguments)]
+fn check_field_write(
+    hir: &Hir,
+    body: &Body,
+    place: &Place,
+    rvalue: &Rvalue,
+    state: &[Vec<RegionKind>],
+    outlives: &[(RegionParamId, RegionParamId)],
+    reporter: &Reporter<'_>,
+    span: Span,
+) {
+    if place.projections.is_empty() {
+        return;
+    }
+    let tcx = hir.ty_ctxt();
+    let declared = tcx.regions_of(crate::origins::place_ty(hir, body, place));
+    let named: Vec<RegionParamId> = declared
+        .iter()
+        .copied()
+        .filter_map(RegionKind::param)
+        .collect();
+    let static_declared = declared.iter().any(|region| region.is_static());
+    if named.is_empty() && !static_declared {
+        return;
+    }
+    let (field_name, field_span) = field_label(hir, reporter, place);
+    let promised = promise_text(reporter, &declared);
+    for region in value_regions(hir, body, rvalue, place, state) {
+        if admissible(region, &named, outlives) {
+            continue;
+        }
+        reporter.field_region_mismatch(
+            &field_name,
+            region,
+            &promised,
+            !named.is_empty(),
+            "assigned here",
+            span,
+            field_span,
+        );
+        break;
+    }
+}
+
+/// Returns the name and span of the field `place` writes.
+fn field_label(hir: &Hir, reporter: &Reporter<'_>, place: &Place) -> (String, Span) {
+    let interner = reporter.interner();
+    let last = place.projections.last();
+    let field = match last {
+        Some(seal_mir::Projection::Field(field))
+        | Some(seal_mir::Projection::UnionField(field)) => Some(*field),
+        Some(seal_mir::Projection::VariantField { field, .. }) => Some(*field),
+        Some(seal_mir::Projection::TupleField(index)) => {
+            return (format!("#{index}"), Span::default());
+        }
+        Some(_) | None => None,
+    };
+    let Some(field) = field else {
+        return ("field".to_owned(), Span::default());
+    };
+    let data = hir.definitions().get(field);
+    (interner.resolve(data.name).to_owned(), data.name_span)
+}
+
+/// Returns the source spelling of a field's declared region list.
+fn promise_text(reporter: &Reporter<'_>, declared: &[RegionKind]) -> String {
+    declared
+        .iter()
+        .map(|region| region_text(reporter.interner(), *region))
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// Returns the regions the value one operand reads may carry.
+///
+/// A projected place is exact: the construction and every field write proved
+/// that the field carries the region its type names, so the type answers
+/// directly. A whole local keeps the regions the dataflow recorded, which is the
+/// only answer when its type writes no contract. A literal or a constant has
+/// program lifetime, so it carries `'static`.
+fn operand_regions(
+    hir: &Hir,
+    body: &Body,
+    operand: &Operand,
+    state: &[Vec<RegionKind>],
+) -> Vec<RegionKind> {
+    let Some(place) = operand.place() else {
+        return vec![RegionKind::Static];
+    };
+    let ty = crate::origins::place_ty(hir, body, &place);
+    if !place.projections.is_empty() {
+        let regions = hir.ty_ctxt().regions_of(ty);
+        if !regions.is_empty() {
+            return regions;
+        }
+    }
+    if let Some(local) = place.local_id() {
+        let carried = &state[local.index() as usize];
+        if !carried.is_empty() {
+            return carried.clone();
+        }
+    }
+    carried_regions(hir.ty_ctxt(), ty)
+}
+
 /// A stable index for a region, used to report one diagnostic per region.
 fn region_index(region: RegionKind) -> usize {
     match region {
@@ -290,12 +529,7 @@ fn value_regions(
     let mut regions = Vec::new();
     match rvalue {
         Rvalue::Use(operand) => {
-            if let Some(source) = operand.place()
-                && let Some(local) = source.local_id()
-            {
-                let mut carried = state[local.index() as usize].clone();
-                regions.append(&mut carried);
-            }
+            regions = operand_regions(hir, body, operand, state);
         }
         Rvalue::Ref { .. } => {
             // A borrow of a place carries the region its reference type names,
@@ -340,8 +574,18 @@ fn value_regions(
             push_operand_regions(hir, body, operand, state, &mut regions);
         }
         Rvalue::Aggregate { fields, .. } => {
-            for (_, operand) in fields {
-                push_operand_regions(hir, body, operand, state, &mut regions);
+            // A value whose type names regions carries exactly those regions:
+            // the aggregate check proved every initializer belongs to one of
+            // them. A type that writes no contract keeps the union of the
+            // initializers, which is what the checker assumed before regions
+            // could be written.
+            let declared = tcx.regions_of(crate::origins::place_ty(hir, body, destination));
+            if declared.is_empty() {
+                for (_, operand) in fields {
+                    push_operand_regions(hir, body, operand, state, &mut regions);
+                }
+            } else {
+                regions = declared;
             }
         }
         Rvalue::Tuple { elements, .. } | Rvalue::Array { elements, .. } => {
@@ -384,24 +628,9 @@ fn push_operand_regions(
     state: &[Vec<RegionKind>],
     regions: &mut Vec<RegionKind>,
 ) {
-    let Some(place) = operand.place() else {
-        return;
-    };
-    let carried = if let Some(local) = place.local_id() {
-        state[local.index() as usize].clone()
-    } else {
-        Vec::new()
-    };
-    for region in carried {
+    for region in operand_regions(hir, body, operand, state) {
         if !regions.contains(&region) {
             regions.push(region);
-        }
-    }
-    if regions.is_empty() {
-        for region in carried_regions(hir.ty_ctxt(), crate::origins::place_ty(hir, body, &place)) {
-            if !regions.contains(&region) {
-                regions.push(region);
-            }
         }
     }
 }

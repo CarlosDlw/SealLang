@@ -293,12 +293,12 @@ impl Lowering<'_> {
             return RawPatternKind::Error;
         };
 
-        let Some((definition, _)) =
-            self.nominal_type_for_path(definition, None, type_span, type_span)
+        let Some(nominal) = self.nominal_type_for_path(definition, None, type_span, type_span)
         else {
             self.discard_variant_fields(fields);
             return RawPatternKind::Error;
         };
+        let definition = nominal.definition;
         let adt = self
             .hir
             .adt(definition)
@@ -627,14 +627,14 @@ impl Lowering<'_> {
             return RawPatternKind::Error;
         };
 
-        let Some((definition, _)) =
-            self.nominal_type_for_path(definition, None, name_span, name_span)
+        let Some(nominal) = self.nominal_type_for_path(definition, None, name_span, name_span)
         else {
             for field in fields {
                 self.build_raw_pattern(field.pattern);
             }
             return RawPatternKind::Error;
         };
+        let definition = nominal.definition;
         let adt = self
             .hir
             .adt(definition)

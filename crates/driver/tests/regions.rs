@@ -335,3 +335,386 @@ func main() -> i32 {
         "a raw pointer cannot carry a region",
     );
 }
+
+// An aggregate lists its regions positionally, and every field promises the
+// region at its position. These cases pin the read of a field, the two ways a
+// field receives a value, and the region shapes the phase covers: a struct, an
+// enum payload, a union field, an alias, and a method of an annotated `impl`.
+
+#[test]
+fn a_field_borrow_is_read_through_the_aggregate_region() {
+    let status = run(
+        "held_field",
+        r#"
+struct Held<'a> {
+  value: *'a i32,
+}
+
+func wrap<'a>(value: *'a i32) -> Held<'a> {
+  Held { value: value }
+}
+
+func read<'a>(held: *'a Held<'a>) -> *'a i32 {
+  (*held).value
+}
+
+func main() -> i32 {
+  let mut x = 7;
+  let held = wrap(&x);
+  *read(&held)
+}
+"#,
+    );
+    assert_eq!(status, 7, "the field carries the aggregate's region");
+}
+
+#[test]
+fn a_field_initialized_from_another_region_is_rejected() {
+    let output = reject(
+        "held_wrong_field",
+        r#"
+struct Held<'a> {
+  value: *'a i32,
+}
+
+func bad<'a>(v: *'a i32) -> Held<'a> {
+  let mut local = 3;
+  Held { value: &local }
+}
+
+func main() -> i32 {
+  let mut a = 1;
+  let h = bad(&a);
+  *h.value
+}
+"#,
+        "E5020",
+        "holds a borrow the aggregate does not name",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("this value promises 'a"),
+        "the diagnostic names the promise: {stderr}"
+    );
+}
+
+#[test]
+fn a_field_assigned_from_another_region_is_rejected() {
+    let output = reject(
+        "held_field_write",
+        r#"
+struct Held<'a> {
+  value: *'a i32,
+}
+
+func overwrite<'a, 'b>(x: *'a i32, y: *'b i32) -> *'a i32 {
+  let mut h = Held { value: x };
+  h.value = y;
+  h.value
+}
+
+func main() -> i32 {
+  let mut a = 1;
+  let mut b = 2;
+  *overwrite(&a, &b)
+}
+"#,
+        "E5020",
+        "assigned here",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("holds a value from `'b`"),
+        "the diagnostic names the borrow the assignment carries: {stderr}"
+    );
+}
+
+#[test]
+fn a_promised_static_field_accepts_a_literal_and_rejects_a_frame_borrow() {
+    let status = run(
+        "static_field_ok",
+        r#"
+struct Name<'a> {
+  text: *'a str,
+}
+
+func name_of<'a>(other: *'a i32) -> Name<'static> {
+  Name::<'static> { text: "constant" }
+}
+
+func main() -> i32 {
+  let mut other = 4;
+  let name = name_of(&other);
+  other = 9;
+  name.text.len() as i32 - 8
+}
+"#,
+    );
+    assert_eq!(
+        status, 0,
+        "a literal satisfies the promise and freezes nothing"
+    );
+
+    let output = reject(
+        "static_field_bad",
+        r#"
+struct Held<'a> {
+  value: *'a i32,
+}
+
+func bad() -> Held<'static> {
+  let mut local = 1;
+  Held::<'static> { value: &local }
+}
+
+func main() -> i32 {
+  let h = bad();
+  *h.value
+}
+"#,
+        "E5020",
+        "this value promises 'static",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("such as a literal or a constant"),
+        "the help names what satisfies a static promise: {stderr}"
+    );
+}
+
+#[test]
+fn field_regions_stay_independent() {
+    let status = run(
+        "pair_regions",
+        r#"
+struct Pair<'a, 'b> {
+  first: *'a i32,
+  second: *'b i32,
+}
+
+func first_only<'a, 'b>(x: *'a i32, y: *'b i32) -> *'a i32 {
+  let pair = Pair { first: x, second: y };
+  pair.first
+}
+
+func main() -> i32 {
+  let mut a = 1;
+  let mut b = 2;
+  let p = first_only(&a, &b);
+  b = 20;
+  *p
+}
+"#,
+    );
+    assert_eq!(status, 1, "the read names `'a` only, so `b` stays free");
+}
+
+#[test]
+fn reading_the_other_field_region_is_rejected() {
+    reject(
+        "pair_wrong_field",
+        r#"
+struct Pair<'a, 'b> {
+  first: *'a i32,
+  second: *'b i32,
+}
+
+func wrong<'a, 'b>(x: *'a i32, y: *'b i32) -> *'a i32 {
+  let pair = Pair { first: x, second: y };
+  pair.second
+}
+
+func main() -> i32 {
+  let mut a = 1;
+  let mut b = 2;
+  *wrong(&a, &b)
+}
+"#,
+        "E5018",
+        "borrows from `'b`",
+    );
+}
+
+#[test]
+fn an_enum_payload_carries_the_enum_region() {
+    let status = run(
+        "enum_region",
+        r#"
+enum Slot<'a> {
+  Empty,
+  Full(*'a i32),
+}
+
+func take<'a>(value: *'a i32) -> Slot<'a> {
+  Slot::<'a>::Full(value)
+}
+
+func first<'a>(slot: Slot<'a>) -> *'a i32 {
+  match slot {
+    Slot::Full(value) => value,
+    Slot::Empty => panic("empty"),
+  }
+}
+
+func main() -> i32 {
+  let mut x = 6;
+  *first(take(&x))
+}
+"#,
+    );
+    assert_eq!(status, 6, "the payload carries the enum's region");
+}
+
+#[test]
+fn a_union_field_carries_the_union_region() {
+    let status = run(
+        "union_region",
+        r#"
+union Bits<'a> {
+  number: *'a i32,
+}
+
+func main() -> i32 {
+  let mut x = 9;
+  let bits = Bits { number: &x };
+  *bits.number
+}
+"#,
+    );
+    assert_eq!(status, 9);
+}
+
+#[test]
+fn an_alias_expands_to_a_region_aggregate() {
+    let status = run(
+        "alias_region",
+        r#"
+type View<'a> = *'a i32;
+
+struct Holder<'a> {
+  value: View<'a>,
+}
+
+impl<'a> Holder<'a> {
+  func get(self: *'a Holder<'a>) -> View<'a> {
+    (*self).value
+  }
+}
+
+func main() -> i32 {
+  let mut x = 5;
+  let holder = Holder { value: &x };
+  *(&holder).get()
+}
+"#,
+    );
+    assert_eq!(status, 5, "the alias and the method keep the region");
+}
+
+#[test]
+fn a_region_argument_count_must_match_the_declaration() {
+    reject(
+        "aggregate_arity",
+        r#"
+struct Held<'a> {
+  value: *'a i32,
+}
+
+func main() -> i32 {
+  let mut a = 1;
+  let h: Held<'a, 'a> = Held { value: &a };
+  *h.value
+}
+"#,
+        "E3152",
+        "region argument(s) were supplied",
+    );
+}
+
+#[test]
+fn an_unused_aggregate_region_parameter_is_rejected() {
+    reject(
+        "aggregate_unused",
+        r#"
+struct Plain<'a> {
+  value: i32,
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+        "E3146",
+        "is not used by any type of `Plain`",
+    );
+}
+
+#[test]
+fn a_destructor_keeps_the_field_borrow_live() {
+    reject(
+        "drop_region",
+        r#"
+struct Watched<'a> {
+  value: *'a i32,
+}
+
+impl<'a> Drop for Watched<'a> {
+  func drop(self: *mut Watched<'a>) {
+    let mut read = *(*self).value;
+    read = read + 1;
+  }
+}
+
+func main() -> i32 {
+  let mut x = 1;
+  let h = Watched { value: &x };
+  x = 2;
+  *h.value
+}
+"#,
+        "E5001",
+        "cannot assign to `x`",
+    );
+}
+
+#[test]
+fn a_region_argument_cannot_be_written_in_a_turbofish() {
+    reject(
+        "turbofish_region",
+        r#"
+func f<'a, T>(value: T) -> T {
+  value
+}
+
+func main() -> i32 {
+  f::<'a, i32>(1)
+}
+"#,
+        "E3152",
+        "a region argument cannot be written in an expression",
+    );
+}
+
+#[test]
+fn a_generic_field_type_keeps_its_region() {
+    let status = run(
+        "generic_field",
+        r#"
+struct Pair<'a, T> {
+  first: *'a T,
+  second: T,
+}
+
+func make<'a, T>(first: *'a T, second: T) -> Pair<'a, T> {
+  Pair { first: first, second: second }
+}
+
+func main() -> i32 {
+  let mut number = 8;
+  let pair = make(&number, 4);
+  *pair.first + pair.second - 8
+}
+"#,
+    );
+    assert_eq!(status, 4);
+}

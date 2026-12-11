@@ -472,12 +472,16 @@ fn check_concrete_type(
                 check_concrete_type(tcx, argument, span, visited)?;
             }
             let definition = tcx.adt(adt);
+            // This instance carries no contract, so neither does a field: the
+            // declared field type names the declaration's regions, and a
+            // monomorphic instance has none left to name.
+            let field_ty = |ty| tcx.erase_regions(tcx.substitute(ty, args));
             for field in &definition.fields {
-                check_concrete_type(tcx, tcx.substitute(field.ty, args), span, visited)?;
+                check_concrete_type(tcx, field_ty(field.ty), span, visited)?;
             }
             for variant in &definition.variants {
                 for field in &variant.fields {
-                    check_concrete_type(tcx, tcx.substitute(field.ty, args), span, visited)?;
+                    check_concrete_type(tcx, field_ty(field.ty), span, visited)?;
                 }
             }
             Ok(())

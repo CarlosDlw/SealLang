@@ -715,6 +715,30 @@ impl Reachability<'_> {
         }
     }
 
+    fn check_optional_regions(&mut self, regions: Option<seal_ty::RegionList>) {
+        let Some(regions) = regions else {
+            return;
+        };
+        let tcx = self.hir.ty_ctxt();
+        for region in tcx.region_list_items(regions) {
+            let seal_ty::RegionKind::Param(param) = region else {
+                continue;
+            };
+            let data = self.hir.definitions().get(param.def);
+            assert!(
+                !data.kind.is_local(),
+                "a region argument names a declaration, not a local"
+            );
+            let declared = tcx
+                .generics(param.def)
+                .map_or(0, |generics| generics.regions.len());
+            assert!(
+                (param.index as usize) < declared,
+                "the region argument belongs to its owner's parameter list"
+            );
+        }
+    }
+
     fn check_block(&mut self, id: HirBlockId) {
         if !self.blocks.insert(id) {
             return;
@@ -929,11 +953,17 @@ impl Reachability<'_> {
             | ExprKind::Drop { operand }
             | ExprKind::Forget { operand }
             | ExprKind::DropInPlace { pointer: operand } => self.check_expr(operand),
-            ExprKind::Struct { adt, args, fields } => {
+            ExprKind::Struct {
+                adt,
+                args,
+                regions,
+                fields,
+            } => {
                 let data = self.hir.definitions().get(adt);
                 assert_eq!(data.kind, DefKind::Struct);
                 self.assert_span(data.span);
                 self.check_optional_substs(args);
+                self.check_optional_regions(regions);
                 for (field, value) in fields {
                     let field_data = self.hir.definitions().get(field);
                     assert_eq!(field_data.kind, DefKind::Field);
@@ -945,11 +975,13 @@ impl Reachability<'_> {
                 adt,
                 variant,
                 args,
+                regions,
                 fields,
             } => {
                 let data = self.hir.definitions().get(adt);
                 assert_eq!(data.kind, DefKind::Enum);
                 self.check_optional_substs(args);
+                self.check_optional_regions(regions);
                 let aggregate = self.hir.adt(adt).expect("an enum reserves an aggregate");
                 let variant_def = self
                     .hir

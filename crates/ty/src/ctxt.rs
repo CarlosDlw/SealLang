@@ -1500,8 +1500,9 @@ impl TyCtxt {
         regions: RegionList,
         def: DefId,
     ) -> Option<TyId> {
+        let owner = self.adt(adt).def;
         self.field(adt, def)
-            .map(|field| self.apply_region_list(self.substitute(field.ty, args), regions))
+            .map(|field| self.apply_region_list(owner, self.substitute(field.ty, args), regions))
     }
 
     /// Returns the instantiated type of a struct field selected by name.
@@ -1545,8 +1546,9 @@ impl TyCtxt {
         variant: VariantIdx,
         def: DefId,
     ) -> Option<TyId> {
+        let owner = self.adt(adt).def;
         self.variant_field(adt, variant, def)
-            .map(|field| self.apply_region_list(self.substitute(field.ty, args), regions))
+            .map(|field| self.apply_region_list(owner, self.substitute(field.ty, args), regions))
     }
 
     /// Returns the number of interned types.

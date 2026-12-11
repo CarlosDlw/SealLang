@@ -9,9 +9,23 @@ use seal_ast::{GenericArgs, ItemKind};
 use seal_def::{DefId, DefKind};
 use seal_error_codes as codes;
 use seal_span::Span;
-use seal_ty::{SubstsId, TyId, TyKind};
+use seal_ty::{RegionList, SubstsId, TyId, TyKind};
 
 use super::{ItemRef, Lowering};
+
+/// A path that names one nominal aggregate, with the arguments it wrote.
+///
+/// The region arguments travel beside the type arguments because a literal must
+/// name the instance's regions before its fields are checked: `Held<'a> { ... }`
+/// declares a contract, and an omitted list leaves the regions to be inferred.
+pub(super) struct NominalPath {
+    /// The aggregate the path names, after alias expansion.
+    pub(super) definition: DefId,
+    /// The written type arguments, or `None` for inference.
+    pub(super) args: Option<SubstsId>,
+    /// The written region arguments, or `None` when the source wrote none.
+    pub(super) regions: Option<RegionList>,
+}
 
 impl Lowering<'_> {
     /// Lowers every declared alias target once, in source order.
@@ -96,6 +110,7 @@ impl Lowering<'_> {
         self.type_alias_stack.push(definition);
         let levels = self.push_generic_scope(definition);
         let target = self.lower_type(declaration.ty);
+        self.check_region_parameters_used(definition, &[target]);
         self.pop_generic_scope(levels);
         self.type_alias_stack.pop();
         self.enter_unit(previous_unit);
@@ -115,12 +130,16 @@ impl Lowering<'_> {
         name_span: Span,
         use_span: Span,
     ) -> TyId {
+        let regions = self.instance_region_arguments(definition, args, name_span);
         let target = self.ensure_type_alias_target(definition, use_span);
         let Some(substs) = self.complete_type_arguments(definition, &[], args, false, name_span)
         else {
             return self.hir.ty_ctxt_mut().error_ty();
         };
-        self.hir.ty_ctxt().substitute(target, substs)
+        let substituted = self.hir.ty_ctxt().substitute(target, substs);
+        self.hir
+            .ty_ctxt()
+            .apply_region_list(definition, substituted, regions)
     }
 
     /// Resolves a path that must name one nominal struct or enum.
@@ -135,10 +154,15 @@ impl Lowering<'_> {
         args: Option<&GenericArgs>,
         name_span: Span,
         use_span: Span,
-    ) -> Option<(DefId, Option<SubstsId>)> {
+    ) -> Option<NominalPath> {
         if self.hir.definitions().kind(definition) != DefKind::TypeAlias {
+            let regions = self.lower_region_arguments(definition, args, name_span);
             let args = self.complete_expr_arguments(definition, args, name_span);
-            return Some((definition, args));
+            return Some(NominalPath {
+                definition,
+                args,
+                regions,
+            });
         }
 
         if let Some(args) = args {
@@ -148,7 +172,11 @@ impl Lowering<'_> {
 
         let target = self.ensure_type_alias_target(definition, use_span);
         match self.hir.ty_ctxt().kind(target) {
-            TyKind::Adt { adt, .. } => Some((self.hir.ty_ctxt().adt(adt).def, None)),
+            TyKind::Adt { adt, .. } => Some(NominalPath {
+                definition: self.hir.ty_ctxt().adt(adt).def,
+                args: None,
+                regions: None,
+            }),
             TyKind::Error => None,
             _ => {
                 self.report_non_nominal_alias(definition, use_span);
@@ -157,9 +185,15 @@ impl Lowering<'_> {
         }
     }
 
-    fn nominal_parts(&mut self, target: TyId, alias: DefId) -> Option<(DefId, Option<SubstsId>)> {
+    fn nominal_parts(&mut self, target: TyId, alias: DefId) -> Option<NominalPath> {
         match self.hir.ty_ctxt().kind(target) {
-            TyKind::Adt { adt, args, .. } => Some((self.hir.ty_ctxt().adt(adt).def, Some(args))),
+            TyKind::Adt { adt, args, regions } => Some(NominalPath {
+                definition: self.hir.ty_ctxt().adt(adt).def,
+                args: Some(args),
+                // The alias expansion already applied the list, so the literal
+                // names concrete regions rather than the alias's parameters.
+                regions: (self.hir.ty_ctxt().region_list_len(regions) > 0).then_some(regions),
+            }),
             TyKind::Error => None,
             _ => {
                 self.report_non_nominal_alias(alias, self.hir.definitions().get(alias).span);

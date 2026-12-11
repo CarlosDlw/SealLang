@@ -60,6 +60,11 @@ impl<'a> Reporter<'a> {
         }
     }
 
+    /// Returns the interner the diagnostics resolve names with.
+    pub(crate) fn interner(&self) -> &'a Interner {
+        self.interner
+    }
+
     /// A write conflicts with a live shared loan of the same place.
     pub(crate) fn assign_while_borrowed(&self, place: &Place, span: Span, loan: &Loan) {
         let name = self.place_text(place);
@@ -370,6 +375,48 @@ impl<'a> Reporter<'a> {
             .help(format!(
                 "declare the returned region as `{carried}`, or make `{carried}` outlive the promised region"
             ))
+            .emit();
+    }
+
+    /// A field is initialized with a value from a region the aggregate does not
+    /// name.
+    ///
+    /// `verb` spells the operation that writes the field, so construction and
+    /// assignment read differently in the same diagnostic, and `named` tells
+    /// whether the promise is a region parameter the writer could retarget.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn field_region_mismatch(
+        &self,
+        field: &str,
+        region: seal_ty::RegionKind,
+        promised: &str,
+        named: bool,
+        verb: &str,
+        span: Span,
+        aggregate_span: Span,
+    ) {
+        let carried = crate::regions::region_text(self.interner, region);
+        let message = if region.is_inferred() || region.is_erased() {
+            format!("the field `{field}` holds a borrow the aggregate does not name")
+        } else {
+            format!(
+                "the field `{field}` holds a value from `{carried}`, which the aggregate does not \
+                 name"
+            )
+        };
+        self.dcx
+            .error(message)
+            .code(codes::E5020.diag_code())
+            .primary(span, verb)
+            .secondary(aggregate_span, format!("this value promises {promised}"))
+            .help(if named {
+                format!(
+                    "write a value from {promised}, or name the borrowed region in the aggregate's \
+                     region list"
+                )
+            } else {
+                format!("write a value from {promised}, such as a literal or a constant")
+            })
             .emit();
     }
 

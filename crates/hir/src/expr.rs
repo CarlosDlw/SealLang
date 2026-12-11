@@ -4,7 +4,7 @@ use seal_ast::{AssignOp, BinaryOp, Literal, UnaryOp, UpdateOp};
 use seal_def::DefId;
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{SubstsId, TyId};
+use seal_ty::{RegionList, SubstsId, TyId};
 
 use crate::id::{HirBlockId, HirExprId, HirPatternId};
 use crate::pattern::MatchArm;
@@ -223,6 +223,11 @@ pub enum ExprKind {
         adt: DefId,
         /// Explicit type arguments, or `None` for inference.
         args: Option<SubstsId>,
+        /// Written region arguments, or `None` when the literal writes none.
+        ///
+        /// The list names the instance's regions, which the checker binds or
+        /// checks against the fields; an omitted list leaves them to inference.
+        regions: Option<RegionList>,
         /// Initializers in source order, one per valid source field.
         fields: Vec<(DefId, HirExprId)>,
     },
@@ -237,6 +242,8 @@ pub enum ExprKind {
         variant: seal_ty::VariantIdx,
         /// Explicit type arguments, or `None` for inference.
         args: Option<SubstsId>,
+        /// Written region arguments, or `None` when the literal writes none.
+        regions: Option<RegionList>,
         /// Initializers in source order, one per valid variant field.
         fields: Vec<(DefId, HirExprId)>,
     },

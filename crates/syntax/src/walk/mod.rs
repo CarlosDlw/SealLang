@@ -347,7 +347,7 @@ impl Collector<'_> {
     }
 
     fn walk_generics(&mut self, owner: ItemId, generics: &GenericParams) {
-        if generics.params.is_empty() {
+        if generics.is_empty() {
             return;
         }
         self.push(
@@ -422,6 +422,9 @@ impl Collector<'_> {
         }
     }
 
+    // A region argument has no arena node: its tokens lie inside the name, the
+    // type, or the path that wrote the argument list, and that node already
+    // covers them.
     fn walk_generic_args(&mut self, args: &GenericArgs) {
         for arg in &args.args {
             self.walk_type(*arg);

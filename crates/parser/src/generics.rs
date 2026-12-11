@@ -241,6 +241,7 @@ impl Parser<'_> {
             return Some(GenericArgs::new(Vec::new(), span));
         }
 
+        let mut regions = Vec::new();
         let mut args = Vec::new();
         let mut bindings = Vec::new();
         let mut reported_separator = false;
@@ -250,7 +251,18 @@ impl Parser<'_> {
                 break;
             }
             let before = self.index;
-            if self.at_assoc_binding() {
+            if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+                if !args.is_empty() || seen_binding {
+                    self.error(
+                        codes::E1002,
+                        self.current_span(),
+                        "region arguments must come before type arguments",
+                    )
+                    .help("move `<'a, ...>` before the type arguments of this list")
+                    .emit();
+                }
+                regions.push(self.parse_region());
+            } else if self.at_assoc_binding() {
                 seen_binding = true;
                 bindings.push(self.parse_assoc_binding());
             } else if self.at_assoc_bound_misuse() {
@@ -317,6 +329,7 @@ impl Parser<'_> {
         };
         let span = start.cover(close);
         Some(GenericArgs {
+            regions,
             args,
             bindings,
             span,

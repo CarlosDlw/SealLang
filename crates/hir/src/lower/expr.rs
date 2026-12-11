@@ -29,6 +29,30 @@ enum QualifiedRoot {
     Missing,
 }
 
+/// A `path::to::Type::member` path with every solved part.
+///
+/// The parts travel together because each consumer needs a different subset: a
+/// variant construction needs the type arguments and regions, an associated
+/// function needs the member name and its own arguments.
+struct ResolvedTypeMember {
+    /// The aggregate the type segment names, after alias expansion.
+    definition: DefId,
+    /// The name of the type segment, for diagnostics.
+    type_name: Symbol,
+    /// The span of the type segment.
+    type_span: Span,
+    /// The written type arguments of the aggregate.
+    type_args: Option<seal_ty::SubstsId>,
+    /// The written region arguments of the aggregate.
+    regions: Option<seal_ty::RegionList>,
+    /// The name of the member after the type segment.
+    member_name: Symbol,
+    /// The span of the member name.
+    member_span: Span,
+    /// The arguments written on the member itself.
+    member_args: Option<seal_ast::GenericArgs>,
+}
+
 impl Lowering<'_> {
     /// Resolves the first segment of a `Type::name` path.
     ///
@@ -621,7 +645,11 @@ impl Lowering<'_> {
         name: Symbol,
         name_span: Span,
         ctx: seal_symbol::SyntaxContextId,
-        resolved_type: Option<(DefId, Option<seal_ty::SubstsId>)>,
+        resolved_type: Option<(
+            DefId,
+            Option<seal_ty::SubstsId>,
+            Option<seal_ty::RegionList>,
+        )>,
     ) -> ExprKind {
         if resolved_type.is_none() {
             if type_name == self.self_symbol {
@@ -663,10 +691,10 @@ impl Lowering<'_> {
                 );
             }
         }
-        let (type_def, type_args) = match resolved_type {
-            Some((type_def, type_args)) => {
+        let (type_def, type_args, regions) = match resolved_type {
+            Some((type_def, type_args, regions)) => {
                 self.warn_deprecated(type_def, type_span);
-                (type_def, type_args)
+                (type_def, type_args, regions)
             }
             None => {
                 let site = self.resolve_site(ctx);
@@ -687,12 +715,12 @@ impl Lowering<'_> {
                     QualifiedRoot::Missing => return ExprKind::Error,
                 };
                 self.warn_deprecated(type_def, type_span);
-                let Some((type_def, type_args)) =
+                let Some(nominal) =
                     self.nominal_type_for_path(type_def, type_args, type_span, type_span)
                 else {
                     return ExprKind::Error;
                 };
-                (type_def, type_args)
+                (nominal.definition, nominal.args, nominal.regions)
             }
         };
 
@@ -727,6 +755,7 @@ impl Lowering<'_> {
                 adt: type_def,
                 variant,
                 args: type_args,
+                regions,
                 fields: Vec::new(),
             };
         }
@@ -1638,6 +1667,7 @@ impl Lowering<'_> {
                     args,
                     name_span,
                     None,
+                    None,
                 ))
             }
             AstExprKind::PathQualified {
@@ -1654,12 +1684,13 @@ impl Lowering<'_> {
                 if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
                     self.warn_deprecated(definition, type_span);
                 }
-                let (definition, type_args) = self.nominal_type_for_path(
+                let nominal = self.nominal_type_for_path(
                     definition,
                     type_args.as_ref(),
                     type_span,
                     type_span,
                 )?;
+                let definition = nominal.definition;
                 let adt = self.hir.adt(definition)?;
                 let adt_def = self.hir.ty_ctxt().adt(adt);
                 if !adt_def.is_enum() {
@@ -1677,7 +1708,8 @@ impl Lowering<'_> {
                     &path,
                     args,
                     name_span,
-                    type_args,
+                    nominal.args,
+                    nominal.regions,
                 ))
             }
             AstExprKind::PathMulti {
@@ -1700,15 +1732,13 @@ impl Lowering<'_> {
                 {
                     return None;
                 }
-                if let Some((definition, type_name, _, type_args, name, name_span, _)) = self
-                    .with_resolve_site(site, |this| {
-                        this.resolve_multi_type_member(root, root_span, &segments, ctx)
-                    })
-                {
-                    let variant = self.hir.variant(definition, name)?;
+                if let Some(member) = self.with_resolve_site(site, |this| {
+                    this.resolve_multi_type_member(root, root_span, &segments, ctx)
+                }) {
+                    let variant = self.hir.variant(member.definition, member.member_name)?;
                     let adt = self
                         .hir
-                        .adt(definition)
+                        .adt(member.definition)
                         .expect("every enum definition reserves an aggregate");
                     let variant_def = self
                         .hir
@@ -1718,17 +1748,18 @@ impl Lowering<'_> {
                         .clone();
                     let path = format!(
                         "{}::{}",
-                        self.interner.resolve(type_name),
-                        self.interner.resolve(name)
+                        self.interner.resolve(member.type_name),
+                        self.interner.resolve(member.member_name)
                     );
                     return Some(self.lower_variant_arguments(
-                        definition,
+                        member.definition,
                         variant,
                         &variant_def,
                         &path,
                         args,
-                        name_span,
-                        type_args,
+                        member.member_span,
+                        member.type_args,
+                        member.regions,
                     ));
                 }
                 let Some((module, Some(last))) =
@@ -1768,6 +1799,7 @@ impl Lowering<'_> {
                     &path,
                     args,
                     last.name_span,
+                    None,
                     None,
                 ))
             }
@@ -1832,6 +1864,7 @@ impl Lowering<'_> {
             adt,
             variant,
             args: None,
+            regions: None,
             fields: Vec::new(),
         })
     }
@@ -1850,6 +1883,7 @@ impl Lowering<'_> {
         args: &[AstExprId],
         name_span: Span,
         type_args: Option<seal_ty::SubstsId>,
+        regions: Option<seal_ty::RegionList>,
     ) -> ExprKind {
         if variant_def.is_unit() {
             let code = if args.is_empty() {
@@ -1917,6 +1951,7 @@ impl Lowering<'_> {
             adt,
             variant,
             args: type_args,
+            regions,
             fields,
         }
     }
@@ -2965,22 +3000,13 @@ impl Lowering<'_> {
     /// member names a type in that module. Only a direct module root can start
     /// this form: a bare `Type::member` path is handled by the single-segment
     /// branch, and a missing module is reported by the ordinary path lowering.
-    #[allow(clippy::type_complexity)]
     fn resolve_multi_type_member(
         &mut self,
         root: Symbol,
         root_span: Span,
         segments: &[seal_ast::PathSegment],
         ctx: seal_symbol::SyntaxContextId,
-    ) -> Option<(
-        DefId,
-        Symbol,
-        Span,
-        Option<seal_ty::SubstsId>,
-        Symbol,
-        Span,
-        Option<seal_ast::GenericArgs>,
-    )> {
+    ) -> Option<ResolvedTypeMember> {
         let (member, rest) = segments.split_last()?;
         let (type_segment, module_segments) = rest.split_last()?;
         if self.interner.resolve(root) != "root"
@@ -3008,21 +3034,22 @@ impl Lowering<'_> {
         if !self.require_visible(definition, type_segment.name_span) {
             return None;
         }
-        let (definition, type_args) = self.nominal_type_for_path(
+        let nominal = self.nominal_type_for_path(
             definition,
             type_segment.args.as_ref(),
             type_segment.name_span,
             type_segment.name_span,
         )?;
-        Some((
-            definition,
-            type_segment.name,
-            type_segment.name_span,
-            type_args,
-            member.name,
-            member.name_span,
-            member.args.clone(),
-        ))
+        Some(ResolvedTypeMember {
+            definition: nominal.definition,
+            type_name: type_segment.name,
+            type_span: type_segment.name_span,
+            type_args: nominal.args,
+            regions: nominal.regions,
+            member_name: member.name,
+            member_span: member.name_span,
+            member_args: member.args.clone(),
+        })
     }
 
     /// Lowers a module-qualified value path such as `a::b::run`.
@@ -3037,20 +3064,19 @@ impl Lowering<'_> {
             .last()
             .map_or(seal_symbol::SyntaxContextId::ROOT, |segment| segment.ctx);
         let site = self.resolve_site(ctx);
-        if let Some((type_def, type_name, type_span, type_args, name, name_span, function_args)) =
-            self.with_resolve_site(site, |this| {
-                this.resolve_multi_type_member(root, root_span, segments, ctx)
-            })
-        {
+        if let Some(member) = self.with_resolve_site(site, |this| {
+            this.resolve_multi_type_member(root, root_span, segments, ctx)
+        }) {
+            self.reject_expression_region_arguments(member.member_args.as_ref());
             return self.lower_qualified_path_at(
-                type_name,
-                type_span,
+                member.type_name,
+                member.type_span,
                 None,
-                function_args.as_ref(),
-                name,
-                name_span,
+                member.member_args.as_ref(),
+                member.member_name,
+                member.member_span,
                 ctx,
-                Some((type_def, type_args)),
+                Some((member.definition, member.type_args, member.regions)),
             );
         }
         if let [last] = segments {
@@ -3154,6 +3180,7 @@ impl Lowering<'_> {
                 adt,
                 variant,
                 args: None,
+                regions: None,
                 fields: Vec::new(),
             };
         }
@@ -3314,12 +3341,18 @@ impl Lowering<'_> {
         if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
             self.warn_deprecated(definition, name_span);
         }
-        let Some((definition, type_args)) =
-            self.nominal_type_for_path(definition, type_args, name_span, name_span)
+        let Some(nominal) = self.nominal_type_for_path(definition, type_args, name_span, name_span)
         else {
             return ExprKind::Error;
         };
-        self.lower_struct_value(definition, name, name_span, type_args, initializers)
+        self.lower_struct_value(
+            nominal.definition,
+            name,
+            name_span,
+            nominal.args,
+            nominal.regions,
+            initializers,
+        )
     }
 
     fn lower_struct_literal(
@@ -3373,12 +3406,18 @@ impl Lowering<'_> {
         if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
             self.warn_deprecated(definition, name_span);
         }
-        let Some((definition, type_args)) =
-            self.nominal_type_for_path(definition, type_args, name_span, name_span)
+        let Some(nominal) = self.nominal_type_for_path(definition, type_args, name_span, name_span)
         else {
             return ExprKind::Error;
         };
-        self.lower_struct_value(definition, name, name_span, type_args, initializers)
+        self.lower_struct_value(
+            nominal.definition,
+            name,
+            name_span,
+            nominal.args,
+            nominal.regions,
+            initializers,
+        )
     }
 
     /// Lowers a struct literal whose type already resolved to `definition`.
@@ -3388,6 +3427,7 @@ impl Lowering<'_> {
         name: Symbol,
         name_span: Span,
         type_args: Option<seal_ty::SubstsId>,
+        regions: Option<seal_ty::RegionList>,
         initializers: Vec<(Symbol, Span, HirExprId)>,
     ) -> ExprKind {
         self.warn_deprecated(definition, name_span);
@@ -3423,6 +3463,7 @@ impl Lowering<'_> {
             return ExprKind::Struct {
                 adt: definition,
                 args: type_args,
+                regions,
                 fields: resolved,
             };
         }
@@ -3439,6 +3480,7 @@ impl Lowering<'_> {
         ExprKind::Struct {
             adt: definition,
             args: type_args,
+            regions,
             fields: resolved,
         }
     }
@@ -3594,11 +3636,13 @@ impl Lowering<'_> {
         };
 
         self.warn_deprecated(definition, type_span);
-        let Some((definition, type_args)) =
-            self.nominal_type_for_path(definition, type_args, type_span, type_span)
+        let Some(nominal) = self.nominal_type_for_path(definition, type_args, type_span, type_span)
         else {
             return ExprKind::Error;
         };
+        let definition = nominal.definition;
+        let type_args = nominal.args;
+        let regions = nominal.regions;
         let adt = self
             .hir
             .adt(definition)
@@ -3665,6 +3709,7 @@ impl Lowering<'_> {
                     adt: definition,
                     variant,
                     args: type_args,
+                    regions,
                     fields: Vec::new(),
                 };
             }
@@ -3698,6 +3743,7 @@ impl Lowering<'_> {
             adt: definition,
             variant,
             args: type_args,
+            regions,
             fields: resolved,
         }
     }

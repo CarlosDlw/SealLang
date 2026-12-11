@@ -359,7 +359,9 @@ impl TyCtxt {
                 .into_iter()
                 .all(|element| self.is_region_erased(element)),
             TyKind::Adt { args, regions, .. } => {
-                self.region_list_len(regions) == 0
+                self.region_list_items(regions)
+                    .iter()
+                    .all(|region| region.is_erased())
                     && self
                         .substs_args(args)
                         .into_iter()
@@ -531,33 +533,38 @@ impl TyCtxt {
     /// Applies an instance's region list to a type written with the instance's
     /// region parameters.
     ///
-    /// The list is positional: entry `i` replaces the parameter whose `index` is
-    /// `i`. An empty list leaves the type untouched, so an instance that writes
-    /// no region costs nothing.
-    pub fn apply_region_list(&self, ty: TyId, regions: RegionList) -> TyId {
+    /// The list is positional: entry `i` replaces the parameter `owner` declares
+    /// at position `i`. An empty list leaves the type untouched, so an instance
+    /// that writes no region costs nothing.
+    pub fn apply_region_list(&self, owner: DefId, ty: TyId, regions: RegionList) -> TyId {
         if self.region_list_len(regions) == 0 {
             return ty;
         }
         let items = self.region_list_items(regions);
-        self.substitute_regions(ty, &items)
+        self.substitute_regions(owner, ty, &items)
     }
 
-    /// Replaces every region parameter in `ty` with the region at its position.
+    /// Replaces the region parameters of `owner` in `ty` with the regions at
+    /// their positions.
     ///
     /// The caller supplies one region for each parameter of the instance that
     /// `ty` names. A parameter outside the list is replaced by
     /// [`RegionKind::Erased`] rather than read out of bounds; a type that
     /// mentions a region the instance does not carry already failed the
     /// declaration check.
-    pub fn substitute_regions(&self, ty: TyId, regions: &[RegionKind]) -> TyId {
+    ///
+    /// Only parameters declared by `owner` are replaced: a type argument may
+    /// itself be an aggregate instantiated by an enclosing item, and its regions
+    /// belong to that item, not to the aggregate being substituted.
+    pub fn substitute_regions(&self, owner: DefId, ty: TyId, regions: &[RegionKind]) -> TyId {
         match self.kind(ty) {
             TyKind::Ref {
                 kind,
                 region,
                 pointee,
             } => {
-                let resolved = resolve_region(region, regions);
-                let substituted = self.substitute_regions(pointee, regions);
+                let resolved = resolve_region(owner, region, regions);
+                let substituted = self.substitute_regions(owner, pointee, regions);
                 if resolved == region && substituted == pointee {
                     ty
                 } else {
@@ -565,7 +572,7 @@ impl TyCtxt {
                 }
             }
             TyKind::RawPtr { kind, pointee } => {
-                let substituted = self.substitute_regions(pointee, regions);
+                let substituted = self.substitute_regions(owner, pointee, regions);
                 if substituted == pointee {
                     ty
                 } else {
@@ -573,7 +580,7 @@ impl TyCtxt {
                 }
             }
             TyKind::Array { element, length } => {
-                let substituted = self.substitute_regions(element, regions);
+                let substituted = self.substitute_regions(owner, element, regions);
                 if substituted == element {
                     ty
                 } else {
@@ -581,7 +588,7 @@ impl TyCtxt {
                 }
             }
             TyKind::Slice { element } => {
-                let substituted = self.substitute_regions(element, regions);
+                let substituted = self.substitute_regions(owner, element, regions);
                 if substituted == element {
                     ty
                 } else {
@@ -592,7 +599,7 @@ impl TyCtxt {
                 let elements = self.tuple_elements(tuple);
                 let substituted: Vec<TyId> = elements
                     .iter()
-                    .map(|element| self.substitute_regions(*element, regions))
+                    .map(|element| self.substitute_regions(owner, *element, regions))
                     .collect();
                 if substituted == elements {
                     ty
@@ -608,7 +615,7 @@ impl TyCtxt {
                 let arguments = self.substs_args(args);
                 let substituted: Vec<TyId> = arguments
                     .iter()
-                    .map(|argument| self.substitute_regions(*argument, regions))
+                    .map(|argument| self.substitute_regions(owner, *argument, regions))
                     .collect();
                 let substituted_args = if substituted == arguments {
                     args
@@ -618,7 +625,7 @@ impl TyCtxt {
                 let items = self.region_list_items(list);
                 let substituted_items: Vec<RegionKind> = items
                     .iter()
-                    .map(|region| resolve_region(*region, regions))
+                    .map(|region| resolve_region(owner, *region, regions))
                     .collect();
                 let substituted_list = if substituted_items == items {
                     list
@@ -640,15 +647,16 @@ impl TyCtxt {
                 let arguments = self.substs_args(args);
                 let substituted: Vec<TyId> = arguments
                     .iter()
-                    .map(|argument| self.substitute_regions(*argument, regions))
+                    .map(|argument| self.substitute_regions(owner, *argument, regions))
                     .collect();
                 let substituted_args = if substituted == arguments {
                     args
                 } else {
                     self.substs(&substituted)
                 };
-                let substituted_bindings = self.substitute_region_bindings(bindings, regions);
-                let substituted_region = resolve_region(region, regions);
+                let substituted_bindings =
+                    self.substitute_region_bindings(owner, bindings, regions);
+                let substituted_region = resolve_region(owner, region, regions);
                 if substituted_args == args
                     && substituted_bindings == bindings
                     && substituted_region == region
@@ -668,11 +676,11 @@ impl TyCtxt {
                 self_ty,
                 args,
             } => {
-                let substituted_self = self.substitute_regions(self_ty, regions);
+                let substituted_self = self.substitute_regions(owner, self_ty, regions);
                 let arguments = self.substs_args(args);
                 let substituted: Vec<TyId> = arguments
                     .iter()
-                    .map(|argument| self.substitute_regions(*argument, regions))
+                    .map(|argument| self.substitute_regions(owner, *argument, regions))
                     .collect();
                 let substituted_args = if substituted == arguments {
                     args
@@ -687,8 +695,8 @@ impl TyCtxt {
             }
             TyKind::FnSig(id) => {
                 let signature = self.fn_sig(id);
-                let params = self.substitute_region_list(&signature.params, regions);
-                let ret = self.substitute_regions(signature.ret, regions);
+                let params = self.substitute_region_list(owner, &signature.params, regions);
+                let ret = self.substitute_regions(owner, signature.ret, regions);
                 if params == signature.params && ret == signature.ret {
                     ty
                 } else {
@@ -702,8 +710,8 @@ impl TyCtxt {
             }
             TyKind::FnPtr(id) => {
                 let definition = self.fn_ptr_def(id);
-                let params = self.substitute_region_list(&definition.params, regions);
-                let ret = self.substitute_regions(definition.ret, regions);
+                let params = self.substitute_region_list(owner, &definition.params, regions);
+                let ret = self.substitute_regions(owner, definition.ret, regions);
                 if params == definition.params && ret == definition.ret {
                     ty
                 } else {
@@ -719,16 +727,22 @@ impl TyCtxt {
     }
 
     /// Replaces region parameters in every type of a list.
-    fn substitute_region_list(&self, types: &[TyId], regions: &[RegionKind]) -> Vec<TyId> {
+    fn substitute_region_list(
+        &self,
+        owner: DefId,
+        types: &[TyId],
+        regions: &[RegionKind],
+    ) -> Vec<TyId> {
         types
             .iter()
-            .map(|ty| self.substitute_regions(*ty, regions))
+            .map(|ty| self.substitute_regions(owner, *ty, regions))
             .collect()
     }
 
     /// Replaces region parameters in every type of a binding list.
     fn substitute_region_bindings(
         &self,
+        owner: DefId,
         bindings: BindingsId,
         regions: &[RegionKind],
     ) -> BindingsId {
@@ -738,7 +752,7 @@ impl TyCtxt {
         let entries = self.bindings_entries(bindings);
         let substituted: Vec<(DefId, TyId)> = entries
             .iter()
-            .map(|(assoc, ty)| (*assoc, self.substitute_regions(*ty, regions)))
+            .map(|(assoc, ty)| (*assoc, self.substitute_regions(owner, *ty, regions)))
             .collect();
         if substituted == entries {
             bindings
@@ -748,14 +762,18 @@ impl TyCtxt {
     }
 }
 
-/// Maps one region parameter to the region at its position.
-fn resolve_region(region: RegionKind, regions: &[RegionKind]) -> RegionKind {
+/// Maps one region parameter of `owner` to the region at its position.
+///
+/// A parameter another declaration owns is left alone: an aggregate used as a
+/// type argument carries the regions of the item that wrote it, and substituting
+/// the instance's own list must not rewrite them.
+fn resolve_region(owner: DefId, region: RegionKind, regions: &[RegionKind]) -> RegionKind {
     match region.param() {
-        Some(param) => regions
+        Some(param) if param.def == owner => regions
             .get(param.index as usize)
             .copied()
             .unwrap_or(RegionKind::Erased),
-        None => region,
+        Some(_) | None => region,
     }
 }
 
@@ -949,15 +967,16 @@ mod tests {
     fn region_substitution_replaces_parameters_by_position() {
         let ctxt = TyCtxt::new();
         let interner = Interner::new();
-        let first = param(&interner, 0);
-        let second = param(&interner, 1);
+        let owner = def(11);
+        let first = RegionKind::Param(RegionParamId::new(owner, 0, interner.intern("a")));
+        let second = RegionKind::Param(RegionParamId::new(owner, 1, interner.intern("b")));
         let int = ctxt.int_ty(IntTy::I32);
-        let adt = ctxt.push_adt(def(11), interner.intern("Pair"), crate::AdtKind::Struct);
+        let adt = ctxt.push_adt(owner, interner.intern("Pair"), crate::AdtKind::Struct);
         ctxt.set_generic_count(adt, 1);
         let list = ctxt.region_list(&[first, second]);
         let reference = ctxt.ref_ty_with_region(RefKind::Shared, first, int);
         let aggregate = ctxt.adt_ty_with_regions(adt, ctxt.substs(&[reference]), list);
-        let substituted = ctxt.substitute_regions(aggregate, &[RegionKind::Static, second]);
+        let substituted = ctxt.substitute_regions(owner, aggregate, &[RegionKind::Static, second]);
         let TyKind::Adt { args, regions, .. } = ctxt.kind(substituted) else {
             panic!("the aggregate stays an aggregate");
         };
@@ -968,6 +987,47 @@ mod tests {
         assert_eq!(
             ctxt.region_list_items(regions),
             vec![RegionKind::Static, second]
+        );
+    }
+
+    #[test]
+    fn substitution_leaves_regions_of_another_owner_alone() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let outer = def(20);
+        let inner = def(21);
+        let outer_region = RegionKind::Param(RegionParamId::new(outer, 0, interner.intern("a")));
+        let inner_region = RegionKind::Param(RegionParamId::new(inner, 0, interner.intern("b")));
+        let int = ctxt.int_ty(IntTy::I32);
+        let inner_adt = ctxt.push_adt(inner, interner.intern("Held"), crate::AdtKind::Struct);
+        ctxt.set_generic_count(inner_adt, 1);
+        let reference = ctxt.ref_ty_with_region(RefKind::Shared, inner_region, int);
+        let held = ctxt.adt_ty_with_regions(
+            inner_adt,
+            ctxt.substs(&[reference]),
+            ctxt.region_list(&[inner_region]),
+        );
+        let substituted = ctxt.apply_region_list(
+            outer,
+            held,
+            ctxt.region_list(&[outer_region, RegionKind::Static]),
+        );
+        assert_eq!(substituted, held, "the inner instance keeps its region");
+    }
+
+    #[test]
+    fn an_instance_list_of_erased_regions_is_erased() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let adt = ctxt.push_adt(def(30), interner.intern("Held"), crate::AdtKind::Struct);
+        ctxt.set_generic_count(adt, 1);
+        let list = ctxt.region_list(&[RegionKind::Erased]);
+        let erased = ctxt.adt_ty_with_regions(adt, ctxt.substs(&[int]), list);
+        assert!(ctxt.is_region_erased(erased));
+        assert_eq!(
+            ctxt.erase_regions(erased),
+            ctxt.adt_ty_with(adt, ctxt.substs(&[int]))
         );
     }
 }

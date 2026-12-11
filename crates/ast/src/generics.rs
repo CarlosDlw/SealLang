@@ -88,13 +88,18 @@ pub struct GenericParamDecl {
     pub span: Span,
 }
 
-/// The `<...>` type arguments written after a type or trait name.
+/// The `<...>` arguments written after a type or trait name.
 ///
 /// A trait path may also bind associated types with `Name = Type`. The bindings
 /// are kept beside the positional arguments, because they are not type
-/// arguments and must not change the argument count.
+/// arguments and must not change the argument count. Region arguments are a
+/// third list for the same reason: `Held<'a, T>` names one region and one type,
+/// and neither list may shift the other.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericArgs {
+    /// Positional region arguments in source order, written before every type
+    /// argument.
+    pub regions: Vec<Region>,
     /// Positional type arguments in source order.
     pub args: Vec<TypeId>,
     /// Associated-type bindings in source order.
@@ -104,9 +109,20 @@ pub struct GenericArgs {
 }
 
 impl GenericArgs {
-    /// Creates an argument list with no associated-type bindings.
+    /// Creates an argument list with no region arguments and no bindings.
     pub fn new(args: Vec<TypeId>, span: Span) -> Self {
         Self {
+            regions: Vec::new(),
+            args,
+            bindings: Vec::new(),
+            span,
+        }
+    }
+
+    /// Creates an argument list with region and type arguments.
+    pub fn with_regions(regions: Vec<Region>, args: Vec<TypeId>, span: Span) -> Self {
+        Self {
+            regions,
             args,
             bindings: Vec::new(),
             span,
