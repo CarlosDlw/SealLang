@@ -1,0 +1,928 @@
+# RFC 0003: Region annotations
+
+- Status: Proposed
+- Implementation: not started
+- Date: 2026-12-11
+- Supersedes: none
+- Superseded by: none
+
+## Summary
+
+Seal infers every region today. This RFC lets a programmer **name** a region in
+a signature and in an aggregate declaration, so a function can say which
+argument its result borrows from, a struct can say which owner its fields
+borrow from, and the compiler can check the body against that promise. The
+annotation is additive: an unannotated signature keeps exactly today's
+inference, including today's conservative call site, so no existing program
+changes meaning and no edition is needed.
+
+## Motivation
+
+The borrow checker reasons about a call through the callee's signature, and the
+signature cannot say which parameter the result borrows from. The checker
+therefore gives the result the union of the loans of every reference argument
+(`crates/borrowck/src/holds.rs:587`). Four valid programs are rejected by that
+single rule today:
+
+```sl
+func second(x: *i32, y: *i32) -> *i32 { y }
+
+func main() -> i32 {
+  let mut a = 1;
+  let mut b = 2;
+  let p = second(&a, &b);
+  a = 5;                 // E5001: cannot assign to `a` because it is borrowed
+  *p
+}
+```
+
+`a` is not borrowed by `second` at all. The same shape appears through a
+method receiver:
+
+```sl
+impl Holder {
+  func pick(self: *Holder, other: *i32) -> *i32 { &(*self).value }
+}
+
+let p = h.pick(&other);
+other = 9;               // E5001: `other` is frozen by a borrow it never had
+```
+
+The worst case is a result that borrows nothing:
+
+```sl
+func name_of(other: *i32) -> *str { "constant" }
+
+let s = name_of(&other);
+other = 9;               // E5001: the result is `'static`, yet `other` is frozen
+```
+
+An exclusive parameter freezes an unrelated exclusive argument the same way
+(`E5008`). Each case forces a rewrite of a correct program — a redundant `let`,
+a copy, or a second function — and the rewrite hides the ownership intent from
+the next reader.
+
+The opposite direction is equally wrong: the callee is unconstrained. A function
+declared to return its first parameter may return the second, and the compiler
+accepts it. Nothing records the intent, so nothing can check it, and every
+caller pays for the missing information.
+
+The cost is not only rejected programs. A signature is the only part of a
+function a caller sees; without region names it cannot express — in source, in
+hover, in generated documentation, or in a diagnostic — which owner a returned
+reference keeps alive. Rust reached the same conclusion for `impl Trait` and
+made the capture set part of the signature (`+ use<'a>` in Rust 2024) precisely
+because "callers must be able to figure this out based solely on the type
+signature, without looking at the function body".
+
+Regions are also invisible to every tool: there is no answer to "what does this
+reference borrow from?" in a hover, an inlay hint, or a signature help entry.
+
+## Guide-level explanation
+
+### The problem the syntax solves
+
+A function that returns a reference borrows from one of its arguments. Write the
+name of that argument's region after the `*`, and declare the name in the
+parameter list:
+
+```sl
+func first<'a>(x: *'a i32, y: *i32) -> *'a i32 {
+  x
+}
+```
+
+`'a` is a **region parameter**. It is not a type: it names the set of loans the
+caller passes in the arguments that mention it. The return type says the result
+borrows from `x` and from nothing else, so a caller may use `y`'s owner freely:
+
+```sl
+func main() -> i32 {
+  let mut a = 1;
+  let mut b = 2;
+  let p = first(&a, &b);
+  b = 5;                 // fine: the result does not borrow from `b`
+  a = 7;                 // error: `a` is the owner the result borrows
+  *p
+}
+```
+
+An argument the result cannot borrow from needs no region at all. When the
+result may borrow from either of two arguments, both name the same region:
+
+```sl
+func either<'a>(x: *'a i32, y: *'a i32, take_x: bool) -> *'a i32 {
+  if take_x { x } else { y }
+}
+```
+
+Now both arguments are frozen while the result is live, which is exactly what
+the body does. Independent inputs get independent names, and an aggregate names
+one region per field, so it can record which owner each field uses:
+
+```sl
+struct Held<'a> {
+  value: *'a i32,
+}
+
+func wrap<'a>(value: *'a i32) -> Held<'a> {
+  Held { value: value }
+}
+```
+
+The declaration says the field borrows from the region the struct is
+instantiated with. `Held<'a>` is not a different type for any type check: the
+region is a contract, not a type argument, and it is erased before layout and
+code generation.
+
+### What elision keeps meaning
+
+Everything that compiles today keeps compiling with its current meaning. An
+omitted region on a parameter is a fresh inferred region. An omitted region on
+the **result** means "may borrow from any input" — exactly what the compiler
+assumes today. An annotation narrows that promise; it never widens it and never
+turns an accepted program into a rejected one.
+
+```sl
+func pick(x: *i32, y: *i32) -> *i32 { x }   // unchanged: result may borrow both
+func pick<'a>(x: *'a i32, y: *i32) -> *'a i32 { x }  // narrowed to `x`
+```
+
+`'_` writes an inferred region explicitly. In a parameter it is the inferred
+region of the body; on the result of a function with exactly one input region it
+is that region, with no input region it is `'static`, and with several inputs it
+is an error, because the intent is ambiguous.
+
+### Errors
+
+Returning a reference that does not belong to the declared region is a compile
+error:
+
+```sl
+func first<'a, 'b>(x: *'a i32, y: *'b i32) -> *'a i32 {
+  y                       // error[E5018]: `y` borrows from `'b`, but the result
+}                         //                promises `'a`
+```
+
+The diagnostic points at the expression and at the signature, and its
+suggestion writes the signature the body implements:
+
+```
+help: declare the returned region as `'b`, or make `'b` outlive `'a`
+```
+
+### Outlives bounds
+
+A function may return a `'b` reference as `'a` when `'b` outlives `'a`:
+
+```sl
+func widen<'a, 'b: 'a>(x: *'a i32, y: *'b i32) -> *'a i32 {
+  y
+}
+```
+
+At a call site, `'b: 'a` means the loans passed for `'b` are a subset of the
+loans passed for `'a`; the checker verifies that inclusion.
+
+### Concepts
+
+- **Region**: a name for a set of loans. `'static` is the set of loans into
+  program-lifetime storage. `'_` is an inferred region.
+- **Region parameter**: a name declared in a function, aggregate, trait, impl,
+  or alias, scoped to that item; a macro-emitted name is hygienic.
+- **Contract**: the statement a signature makes about which loans may reach the
+  result, checked in the callee and consumed at every call site.
+- **Erasure**: regions are removed from the type before layout, ABI, and
+  monomorphization; they never change representation.
+
+## Reference-level explanation
+
+### Grammar
+
+```
+RegionParam    := "'" Ident
+Region         := "'" Ident | "'_" | "'static"
+LifetimeList   := "<" RegionParam ("," RegionParam)* ("," TypeParam)* ">"
+Type           := "*" Region? Type
+                | "*mut" Region? Type
+                | "*raw" Type
+                | "*raw" "mut" Type
+                | Path ("<" RegionArgs "," TypeArgs ">")?
+                | "dyn" TraitPath ("+" Region)?
+Function       := "func" Ident LifetimeList? "(" Parameters ")" ("->" Type)?
+Aggregate      := ("struct"|"enum"|"union") Ident LifetimeList? ...
+```
+
+Regions precede type parameters in a list. A `where` clause accepts
+`Region ":" Region` predicates beside type predicates. `*raw` never takes a
+region. `'static` is a reserved region name and cannot be declared. A region
+name is tokenized as one token (`'a`), disambiguated from a character literal
+by the closing `'`: `'a'` is a character; `'a` is a region.
+
+### Name resolution and typing
+
+- A region name resolves in the item's scope: the item's own region parameters,
+  the enclosing `impl`'s, and `'static`. Every name carries the
+  `SyntaxContextId` it was written with, exactly like a type parameter
+  (`GenericParamDef.ctx`), so a macro template's `'a` cannot capture a caller's
+  `'a`.
+- A region parameter that appears in no parameter or result type is `E3146`. A
+  duplicate name is `E3147`. An undeclared name is `E3144`.
+- A region in a position that has no reference (`*raw`, a scalar, an opaque
+  type) is `E3148`.
+- Types are interned with their regions: `TyKind::Ref { kind, region, pointee }`,
+  `TyKind::Adt { adt, args, regions }`, `TyKind::Dyn { trait_def, args,
+  bindings, region }`. `regions` is the empty list for a non-generic
+  declaration.
+- **Every structural comparison erases regions first**
+  (`TyCtxt::erase_regions`): unification, trait selection, method lookup,
+  `Copy`/`Sized`/`needs_drop`, layout, template matching, and monomorphization
+  keys. `*'a T` and `*'b T` are the same type for all of them. Equality of
+  types is therefore independent of regions, and no variance or subtyping
+  relation is introduced.
+- A region annotation never changes which values type check. It changes which
+  loans the borrow checker associates with which place.
+
+### Region semantics
+
+A region denotes a set of loans:
+
+- `'a` on a parameter `x` denotes the loans that the caller's argument carries.
+  Inside the callee the set is symbolic (`RegionSym('a)`): a parameter's own
+  loan is a pointee loan, outside the frame, and the region labels it so the
+  contract can talk about it.
+- `'_` on a parameter is a region variable of the body; the checker resolves it
+  to the loans that reach the place, using the existing may-hold and liveness
+  analyses.
+- `'static` denotes loans into program-lifetime storage: `static`, `const`, and
+  promoted constants.
+- An aggregate instance `Held<'a>` maps each field's declared region through the
+  instance's region list; a construction `Held { value: &x }` binds the
+  instance's `'a` to the region of the operand.
+- A function-pointer type quantifies its free regions universally: `func(*'a T)
+  -> *'a T` is `for<'a> func(*'a T) -> *'a T`. `for<'a>` may be written
+  explicitly; a region bound from an enclosing scope inside a function-pointer
+  type is `E3151`.
+
+### Contract checking in the callee
+
+The returned value may carry only loans that belong to a region named by the
+result type, directly or through an outlives bound:
+
+```
+loans(return) ⊆ ⋃{ loans('a) | 'a named by the result } ∪ loans('static)
+```
+
+`'b: 'a` makes `loans('b) ⊆ loans('a)`, so a `'b` loan is admissible where `'a`
+is promised. A violation is `E5018` (wrong region) or `E5021` (`'static`
+promised, shorter loan returned). The diagnostic always carries the expression
+span and the signature span that disagree, and a suggestion that compiles.
+
+### Call-site mapping
+
+For a call to a region-annotated function:
+
+1. For each region parameter `'a`, collect the region of every argument type
+   that mentions `'a` (through `Ref.region` or `Adt.regions`). This is the
+   caller-side meaning of `'a`.
+2. Substitute those regions into the callee's result type. The call's
+   destination type therefore names the caller's real regions, and the value
+   carries exactly the loans those regions carry.
+3. Check every outlives bound as an inclusion of the mapped sets (`E5019`).
+
+An unannotated result keeps today's rule: the union of every argument's loans.
+This is the compatibility guarantee and it is a single branch in
+`holds.rs::rvalue_loans`.
+
+### Aggregate contracts
+
+- Construction binds each declared field region to the region of the operand
+  that initializes it; a mismatch is `E5020`.
+- Reading a field yields the field's instantiated region; the loan it carries
+  comes from the value, so no new analysis is needed.
+- `enum` payloads, `union` fields, tuple elements, and array elements follow the
+  same rule.
+- A type alias `type View<'a> = *'a T` is transparent: the alias is expanded
+  before resolution of its regions.
+
+### Layout, ABI, and monomorphization
+
+Regions never reach layout, ABI, vtables, or code generation. The region list
+of an aggregate is erased before instantiation, so `Held<'a>` and `Held<'b>`
+produce one monomorphic instance and one layout. `size_of`, `align_of`,
+`offset_of`, FFI lowering, and debug info are unchanged. A debug assertion in
+codegen rejects a type that still carries a non-erased region.
+
+### Constant evaluation
+
+A `const` or `static` value has program lifetime. A reference stored in one has
+region `'static`. A `const` cannot produce a reference with a shorter region;
+that is already `E4028`-class behavior and is reported as `E5021` when a
+region annotation makes the promise explicit.
+
+### FFI
+
+An `extern "c"` function may write regions in its pointee types; they are
+accepted, erased, and **not checked**, because C makes no guarantee the checker
+can rely on. Documentation states this. A region does not change the C ABI.
+
+### Traits and trait objects
+
+- A trait may declare region parameters and methods may use them.
+- `dyn Trait + 'a` states the region of the object's data. Because `*dyn Trait`
+  is already a reference, `+ 'a` is redundant for the borrow itself; it is
+  accepted and checked when it constrains data reachable through the object.
+- A method with a region that is not a parameter of the trait is universally
+  quantified at the call, like a function-pointer binder.
+- Regions are erased from vtable identity, so object safety is unchanged.
+
+### Lending built-in traits: `Deref`, `DerefMut`, `Index`
+
+These traits are built into the compiler rather than declared in the standard
+library (`crates/hir/src/builtin`), so there is no written trait signature to
+annotate. Their **implementations** are written in the library and gain the
+region that says the result borrows the pointee:
+
+```sl
+impl<T: ?Sized> Deref for *T {
+  type Target = T;
+  func deref<'a>(self: *'a *T) -> *'a T { *self }
+}
+```
+
+The result borrows the pointee, not the outer reference. `Index` follows the
+same shape (`-> *'a Output`). The checker already treats a canonical
+`Deref`/`DerefMut` call as a view of the receiver's pointee; the annotation makes
+that rule a checked contract on the implementation (`E5022` when an
+implementation disagrees with the built-in shape), and the call site carries
+only the pointee's loan.
+
+### Built-in functions
+
+Compiler-intrinsic functions have internal signatures, use `RegionKind::Erased`,
+and cannot carry a written region; the language surface for them is unchanged.
+
+### Closures
+
+A closure has no written signature in this RFC, so it has no written regions.
+A capture by reference gives the environment a fresh inferred region, and the
+loan stays with the environment exactly as it does today. Calling a closure
+whose result borrows from an argument is precise only when the closure's type is
+written as a function pointer (the previous section); a bare closure value keeps
+today's inferred precision. An explicit `for<'a>` binder on a closure is left to
+a later RFC and does not change this model.
+
+### Supermacros
+
+A region is a name with the same hygiene rules as a type parameter: the token a
+template emits carries the template's `SyntaxContextId`, so `'a` written inside
+a macro definition cannot capture a caller's `'a`, and `'a` written at the call
+site stays the caller's. `supermacro::Ty` remains an opaque handle; nothing in
+its accessor set changes:
+
+- `Ty::name` and `Ty::to_stream` print a region as written and print `'_` for
+  an inferred one, so a macro that rewrites an annotation keeps the contract.
+- `raw::query_ty_name` and `raw::query_ty_source` are the only operations that
+  observe a region; no new `ty.*` operation is required.
+- `@supermacro(signature(...))` describes fragments (`format?`, `expr*`,
+  `field*`), not type parameters; it does not gain a region form.
+
+A macro that emits a whole signature (`internal func f<'a>(...)`) writes the
+region tokens into the expansion, and the HIR resolution treats them exactly as
+tokens written by hand, with the expansion's context.
+
+### Diagnostics
+
+| Code | Meaning |
+|---|---|
+| `E3144` | region name is not declared |
+| `E3145` | `'_` on the result of a function with several input regions |
+| `E3146` | region parameter is unused |
+| `E3147` | duplicate region parameter |
+| `E3148` | region written where no reference exists |
+| `E3149` | `'static` declared as a parameter |
+| `E3150` | malformed outlives bound |
+| `E3151` | function-pointer type captures an outer region |
+| `E5017` | result borrows from a region the signature does not name |
+| `E5018` | result borrows from a different named region |
+| `E5019` | call does not satisfy an outlives bound |
+| `E5020` | field initialized with a different region |
+| `E5021` | `'static` promised, shorter loan returned |
+| `E5022` | trait method region does not match its declaration |
+
+Every contract diagnostic carries two spans and a machine-checked suggestion.
+`sealc explain` gains the new codes.
+
+### Tooling
+
+- Hover renders `*'a T` and marks `'_` as inferred.
+- Signature help shows the declared regions and, for an unannotated signature,
+  says that the result may borrow from any input.
+- An inlay hint shows the inferred region of a reference when it is not written;
+  the hint is off by default in `release` builds of the IDE and on by default in
+  development.
+- Completion offers `'a` names in scope and `'static`.
+- A diagnostic at a call site that is only blocked by a conservative signature
+  names the signature and offers the annotation that would unblock it.
+
+## Drawbacks
+
+- **Syntax and a new concept.** Every function signature now has a place to
+  write a region, and a reader must learn that a region names a set of loans.
+  The concept is small but real; the guide must teach it without borrowing
+  Rust's vocabulary of "lifetime as a scope".
+- **Compiler surface.** `TyKind::Ref` gains a field (186 occurrences,
+  tests included), `TyKind::Adt` and `TyKind::Dyn` gain a region list, and every
+  structural
+  comparison must go through erasure. Regions also multiply interned types: the
+  same `Held` written with two regions is two `TyId`s. Interning already dedups
+  structurally; the cost is bounded by the number of distinct region
+  combinations in a crate, and phase 1 measures it before the surface exists.
+- **Risk of noise.** An annotation that is more restrictive than necessary turns
+  a valid program into a rejected one. The elision rules are chosen to avoid
+  that, but a careless author can still write `-> *'a T` where the body needs
+  `'b`. The compiler's suggestion must be exact.
+- **No subtyping and no variance.** Because regions do not participate in type
+  identity, a value of `Held<'long>` is accepted where `Held<'short>` is
+  expected; soundness does not rest on a subtype relation but on the loans the
+  value actually carries, which the checker follows into and out of memory.
+  A reference to callee frame storage written into caller storage is still
+  rejected at the store (`E5004`). Diagnostics therefore speak in loans rather
+  than in region subtyping, which is a different mental model from Rust's.
+- **Not a fix for everything.** A closure still captures a whole local, two
+  methods that touch disjoint fields still borrow all of `self` (the callee
+  sees only the signature), and a self-referential struct is still impossible.
+  This RFC does not claim otherwise.
+
+## Rationale and alternatives
+
+**Chosen: regions are names for loan sets, checked where loans are visible.**
+The checker already computes, for every place, the set of loans it may hold, and
+its analysis is flow sensitive. A region is a name for one of those sets. This
+keeps the feature inside the phase that can prove it, needs no subtyping, and
+cannot reproduce the class of unsoundness that variance introduces.
+
+**Rejected: regions in type identity with Rust-style subtyping and variance.**
+That design needs a subtyping relation, variance inference, placeholder
+regions, a leak check, and a canonicalization step; it is where Rust's worst
+soundness bug lives (variance plus implied bounds on nested references,
+rust-lang/rust#25860). Seal has no owning pointer, no `Box<dyn>` default, no
+auto traits and no GATs, so the machinery would buy nothing the loan set does
+not already provide.
+
+**Rejected: annotations only on functions.** A struct that stores a reference is
+an API boundary too; without `Held<'a>` the field's contract is invisible and
+every function that passes a `Held` falls back to the union rule.
+
+**Rejected: mandatory annotations.** Requiring a region on every signature
+would reject 132 standard-library functions and every existing program. The
+feature has to be additive to be adoptable.
+
+**Rejected: Rust's rule that eliding an output region with several inputs is an
+error.** That rule exists because Rust has no sound default; Seal has one — the
+union — and it is what the compiler already assumes. Keeping it is both the
+compatibility guarantee and the honest description of today's behavior.
+
+**Rejected: fixing only the analysis (Polonius-style) without syntax.** The
+analysis is already flow sensitive; the remaining gap is informational and
+inter-procedural. No analysis can invent which parameter the callee's body
+borrowed from; only the signature can say it.
+
+**Rejected: `borrow(x)` or keyword-based naming instead of `'a`.** It reads
+worse in a type (`*borrow(x) T`), does not compose with `&`-less reference
+syntax, and has no ecosystem precedent. `'a` is the market standard, is one
+token, and the lexer already distinguishes it from a character literal.
+
+**Rejected: regions as type parameters.** It would make `Held<'a>` and
+`Held<'b>` different instantiations for monomorphization and layout, which is
+useless work and a source of code-size blowup.
+
+**Rejected: no outlives bounds.** Without `'b: 'a`, a function whose result may
+borrow from either of two arguments cannot be written at all; the two cases
+would need two functions.
+
+## Prior art
+
+**Rust.** The closest system, and the source of every lesson this design uses.
+Non-lexical lifetimes made regions flow-sensitive only inside a body; Polonius
+alpha (nightly, 2026) extends that to outlives relationships, while Seal's
+checker is already flow sensitive over loans. Rust's elision rules (three rules,
+with `&self` preferred) are the origin of the miselision reports (internals
+6205, rust-lang/rust#42287), which this RFC avoids by never preferring `self`.
+Rust's variance rules (`&'a T` covariant, `&'a mut T` covariant in `'a` and
+invariant in `T`, `dyn Trait + 'a` covariant in `'a`, `fn(T)` contravariant)
+are the specification this RFC deliberately does not need. Drop check
+(RFC 769, RFC 1238) and `PhantomData`/`#[may_dangle]` are the price of a
+generic `Drop`; Seal's drop is already a use of the value, so the loan stays
+live through the destructor without a parametric rule. Higher-ranked bounds
+(RFC 387, RFC 3216) exist to quantify over caller-chosen regions in function
+pointers and closures; this RFC adopts implicit universal quantification for
+function-pointer types and keeps explicit `for<'a>` available. Return-position
+`impl Trait` capture rules in Rust 2024 (`+ use<'a>`) are the clean statement of
+the principle that a signature must be self-describing. Rust's lifetime
+usability studies (Coblenz et al. 2021; arXiv 2301.02308; REVIS arXiv
+2309.06640) motivate the two-span diagnostics and the inlay hints.
+
+**Cyclone.** A region-based language with explicit region names and
+region-polymorphic functions, where regions are used to reclaim memory rather
+than to prove aliasing. It establishes that named regions compose, but its
+regions are allocation lifetimes, not loan sets, so the typing rules do not
+transfer.
+
+**Polonius.** The formulation "origins are sets of loans, related by subset" is
+the formal core this RFC borrows; the contract check is a subset check between
+named sets.
+
+## Unresolved questions
+
+None blocking. The decisions below are recorded so review can challenge them
+explicitly rather than rediscover them:
+
+1. **Region-list position in `TyKind::Adt`.** Chosen: a dedicated `regions`
+   list beside type `args`. Alternative: a hybrid `Substs` holding both. The
+   dedicated list keeps `SubstsId` (and therefore monomorphization) untouched.
+2. **`for<'a>` surface.** Chosen: free regions in a function-pointer type are
+   universally quantified implicitly; explicit `for<'a>` is accepted and
+   printed by the IDE when it helps. Alternative: require `for<'a>` always;
+   rejected as noise for the common case.
+3. **`dyn Trait + 'a`.** Chosen: accepted and checked only when it constrains
+   data reachable through the object; it never becomes a silent `'static`
+   default.
+4. **Trait region parameters.** Chosen: allowed, since generic associated types
+   do not exist yet and a trait that lends data needs a place to name the
+   region. Object safety is unchanged because regions are erased from vtable
+   identity.
+5. **FFI.** Chosen: regions are accepted, erased and not checked in an
+   `extern "c"` signature; documented as documentation-only.
+6. **Closure signature binders.** Chosen: out of scope for this RFC; closures
+   keep inferred signatures. A later RFC can add `for<'a> |...|` without
+   changing the region model, because a closure type is an ordinary aggregate.
+
+## Edition and deprecation impact
+
+No new edition and no deprecation. An unannotated program keeps its exact
+meaning, so the feature is edition independent. The memory model's decision D5
+("regions are inferred") is rewritten to "regions are inferred by default and
+may be named by the programmer"; that is a documentation change that follows
+the implementation, not an edition boundary. No existing surface is removed.
+
+## Compatibility and migration
+
+- **Source.** Every existing program compiles with its current meaning. The 132
+  standard-library signatures that return references are untouched unless a
+  later phase chooses to annotate them for precision; annotation is a separate,
+  reviewable change.
+- **Manifest, lockfile, compile plan, registry, ABI.** Unchanged. Regions are
+  erased before layout and monomorphization, so no artifact changes shape.
+- **Migration.** Optional and incremental. A user who hits a conservative call
+  site annotates the callee; the compiler's suggestion writes the annotation.
+  Removing the annotation restores today's behavior, so rollback is deleting
+  text.
+- **Tooling.** The IDE renders regions; an old tool that ignores them reads the
+  signature exactly as it does today (regions are trailing metadata in the
+  rendered type).
+
+## Security and safety
+
+This feature does not add `unsafe`, I/O, network, process, or secret handling.
+The safe-code guarantee is unchanged:
+
+- An unannotated signature keeps today's conservative rule, so no program gains
+  a weaker check.
+- An annotated signature is checked in the callee, so a wrong annotation is
+  rejected instead of being trusted by callers. The call site can only become
+  *less* restrictive than the union when the callee proved the corresponding
+  region does not reach the result.
+- Erasure cannot hide a loan: regions are erased from types, never from the
+  loan table. The checker still sees every loan, every live place, and every
+  conflict.
+- FFI regions are not a guarantee; they are documentation, and the RFC says so
+  in the guide and in the reference.
+
+## Testing and acceptance
+
+The matrix is by concern and by layer. Every row names the layer that proves it.
+
+| Concern | Layer | Evidence |
+|---|---|---|
+| `'a` token versus character literal | lexer unit | `'a'`, `'\''`, `'a`, `'a1`, `'_'`, `'_` |
+| Region grammar and spans | parser unit | each form above, malformed lists, round trip |
+| Name resolution and hygiene | HIR unit | declared, undeclared, duplicate, unused, macro-emitted `'a`, shadowing |
+| Erasure and type equality | ty unit | `*'a T` vs `*'b T` equal; `Adt` with regions equal; layout equal |
+| Guards on erasure | mono/codegen unit | codegen receives no non-erased region |
+| Contract accepted | borrowck integration | body returns the named parameter |
+| Contract rejected | borrowck integration | body returns the other parameter (`E5018`) |
+| `'static` contract | borrowck integration | return static (ok), return local (`E5004`/`E5021`) |
+| Call-site precision | end to end | the four false-positive programs in Motivation now compile and run |
+| Compatibility | end to end | whole existing suite; `examples/stdlib` 406 tests |
+| Struct contract | typeck + borrowck | `Held<'a>` construction, field read, wrong region (`E5020`) |
+| Outlives bound | borrowck + end to end | `'b: 'a` accepted, call-site subset failure (`E5019`) |
+| Trait object | end to end | `dyn Trait + 'a` dispatch, contract preserved |
+| Function pointer | end to end | `func(*'a T) -> *'a T` call, implicit `for<'a>`, captured region (`E3151`) |
+| Lending trait | end to end | `Deref`/`Index` implementation checked against `-> *'a Target`, and the returned view keeps only the pointee's loan |
+| Closure capture | end to end | capture by reference and a result that borrows from the environment |
+| Supermacro | driver | a macro that emits `'a` cannot capture the caller's `'a`; `to_stream` prints the region |
+| FFI | typeck + codegen | region accepted, ABI identical, no contract check |
+| Determinism | driver | byte-identical output across runs and across clean/incremental builds |
+| IDE | ide unit | hover, signature help, inlay hint, completion |
+| Docs | doc test | `docs/language/lifetimes.md` examples compile; explain pages exist |
+
+A test that only compiles is not evidence of behavior: every contract row
+asserts the exact diagnostic code, both spans, and the suggestion text, and
+every accepted row runs the program and checks its result.
+
+Acceptance is the Definition of Done of the implementation plan below, plus a
+clean `cargo fmt`, `cargo clippy --release --workspace --all-targets` and
+`cargo test --release --workspace`, the stdlib suite, and `seal stdlib verify`
+with an updated digest.
+
+## Implementation plan
+
+Eight phases in dependency order. Each phase names the files and symbols it
+touches, the tests that prove it, and the state that lets the next phase start.
+No phase leaves a `TODO`, a stub, a crash, or a public surface that a later
+phase makes correct.
+
+### Phase 1 — Region representation and erasure (no surface)
+
+**Implementation**
+
+- New `crates/ty/src/region.rs`: `RegionKind { Static, Param(RegionParamId),
+  Infer(RegionVid), Erased }`, `RegionParamId { def, index }`, `RegionVid`,
+  and the interned `RegionList` used by aggregates and object types.
+- `crates/ty/src/kind.rs`: `Ref { kind, region, pointee }`, `Adt { adt, args,
+  regions }`, `Dyn { trait_def, args, bindings, region }`.
+- `crates/ty/src/ctxt.rs`: `ref_ty_with` takes a region; `adt_ty` and `dyn_ty`
+  take a region list; new `erase_regions(TyId)`, `same_type(TyId, TyId)`,
+  `erase_list(RegionList)`; `substitute` preserves regions. Until phase 2
+  opens the surface, every reference the compiler builds internally uses
+  `RegionKind::Erased`, so nothing observable changes.
+- `crates/ty/src/infer.rs`: `unify` compares `same_type` and never relates
+  regions; `template.rs` and `normalize.rs` key their tables by erased type.
+- `crates/ty/src/display.rs`: print `'static`, a named region by its index, and
+  `'_` for `Infer`/`Erased`.
+- `crates/mono/src/substitute.rs` and `crates/codegen/src/*`: call
+  `erase_regions` at the boundary; debug-assert that no `Param`/`Infer` region
+  reaches codegen.
+- Every `TyKind::Ref`/`Adt`/`Dyn` match outside the new module adds the new
+  fields (matching `..` where the region is not read).
+
+**Tests**
+
+- Unit tests in `crates/ty/src/tests` for: interning keeps `*'a T` and `*'b T`
+  distinct while `same_type` is true; layout, `is_copy`, `is_sized`,
+  `needs_drop` and `contains_reference` ignore regions; erase is idempotent and
+  commutes with substitution; an aggregate with two region lists has one layout.
+- A `seal-mono` test builds a generic function with a region-bearing reference
+  and asserts exactly one instance and one layout, with no region in
+  `MonoMir`.
+- The whole existing suite, plus the determinism tests in
+  `crates/driver/src/tests/determinism.rs`.
+
+**Exit criteria**
+
+`cargo test --release --workspace` green, `seal test --project examples/stdlib`
+406 passed, no observable change in any artifact, and no region reaches
+monomorphization or code generation.
+
+### Phase 2 — Region syntax and function contracts (vertical slice)
+
+**Implementation**
+
+- `crates/lexer/src/token.rs`, `scan.rs`: `TokenKind::Lifetime`; `'` followed by
+  an identifier that is not terminated by `'` is a region token; `'a'`,
+  `'\''`, `'\u{1F600}'` remain characters.
+- `crates/ast/src/ty.rs`, `generics.rs`: `Region { name, ctx, span }`,
+  `TypeKind::Pointer { region, pointee, mutable }`, region parameters in
+  `GenericParams`, `RegionParamDecl { name, ctx, bounds, span }`,
+  `WherePredicate::Outlives { longer, shorter, span }`.
+- `crates/parser/src/types.rs`, `generics.rs`: parse `<'a, 'b: 'a, T>`, `*'a T`,
+  `*mut 'a T`, `'_`, `'static`, `where 'a: 'b`; precise spans for E3144–E3150.
+- `crates/hir/src/generics.rs`, `lower/generics.rs`, `signature.rs`: a
+  `RegionParamDef` with `ctx` and index, flattened after the parent `impl`'s
+  parameters; resolution in the item scope; the signature records them beside
+  the type parameters.
+- `crates/typeck/src/checker/mod.rs` (signature collection) and `types.rs`:
+  resolve every written region, reject misuse, and erase at every comparison.
+- `crates/mir/src/lower.rs`: `&place` creates `RegionKind::Infer(v)` in the
+  reference type; a call substitutes the callee's region list into the result
+  type using the arguments' regions; `'_` in the body is a fresh `Infer`.
+- `crates/borrowck/src/loan.rs`: a loan records where its region comes from
+  (`Param('a)`, `Infer(v)`, `Static`). `holds.rs::rvalue_loans` filters the
+  call result by the result type's regions instead of unioning every argument.
+  `check.rs` checks the return contract. New `crates/borrowck/src/regions.rs`
+  maps `Infer` to the loans of a place and implements subset checks for
+  outlives bounds.
+- `crates/borrowck/src/report.rs` and `crates/error-codes/src/lib.rs`: `E3144`,
+  `E3145`, `E3146`, `E3147`, `E3148`, `E3149`, `E3150`, `E5017`, `E5018`,
+  `E5019`, `E5021`, each with two spans and a compiling suggestion.
+
+**Tests**
+
+- Lexer and parser units for every form and every malformed variant, including
+  `'a'` versus `'a`, `'_'` versus `'_`, and a character literal that contains
+  an identifier-like character.
+- HIR: declared, undeclared, duplicate, unused, macro-emitted `'a`, shadowing.
+- Driver end to end: the four Motivation programs compile and return the
+  expected value; the contract violations produce exactly `E5017`, `E5018`,
+  `E5019`, `E5021` with the documented spans; an unannotated signature keeps
+  its union behavior; `'_` on the result of a multi-input function is `E3145`.
+- `cargo test --release -p seal-driver --test stdlib_macros` (macros that emit
+  signatures keep working), and `seal test --project examples/stdlib`.
+
+**Exit criteria**
+
+A programmer can write a region-annotated function, get the precise call site,
+and get a checked contract; unannotated code is byte-for-byte unaffected.
+
+### Phase 3 — Aggregates, aliases, methods, and impls
+
+**Implementation**
+
+- Parse region parameters and region arguments on `struct`, `enum`, `union`,
+  `impl`, `trait`, and `type`; `Held<'a>` in any type position.
+- `crates/hir/src/lower/items.rs`, `generics.rs`: region parameters of an
+  aggregate, field types that mention them, `Self` substitution.
+- `crates/mir/src/lower.rs`: construction binds each declared field region to
+  the operand's region; field access instantiates the field type with the
+  aggregate's region list; a mismatch is `E5020`.
+- Type aliases expand before region resolution; a region on a `union` field is
+  accepted and participates in the same binding (the union remains dropless).
+- `crates/borrowck/src/check.rs`: a drop remains a use, so a field's loan stays
+  live through the destructor (proved by a test, not by a parametric rule).
+
+**Tests**
+
+- `Held<'a>` construction, field read, wrong operand region (`E5020`), two
+  independent regions in one struct, enum payload, union field, alias.
+- A method `func get(self: *'a Self) -> *'a T` and a generic
+  `struct Pair<'a, T>`; a destructor that reads a reference field and runs
+  before the owner dies.
+- The full suite and the stdlib.
+
+**Exit criteria**
+
+Every aggregate form carries a contract that the checker proves at construction
+and consumes at field access, with no layout change.
+
+### Phase 4 — Traits, trait objects, function pointers, closures
+
+**Implementation**
+
+- Trait region parameters, methods with region parameters, `impl<'a>`, and
+  `dyn Trait + 'a`; erase regions from vtable identity.
+- `crates/ast/src/ty.rs`, `parser/src/types.rs`: `for<'a>` in a function-pointer
+  type and the implicit binder for free regions; `E3151` for an outer region
+  captured by a pointer type.
+- `crates/typeck/src/checker/call.rs`, `method.rs`, `dynamic.rs`: substitute
+  regions at direct, trait-method, and dynamic calls.
+- `crates/mir/src/lower.rs`: a call through `Rvalue::FnPtr` maps regions like a
+  direct call; `FnPtrDef` keeps its parameter and result types with regions.
+- Closures keep inferred signatures; a capture by reference gets a fresh region
+  and its loan stays with the closure environment.
+- `stdlib/core/src/ptr.sl`, `boxed.sl`, `string.sl`, `vec.sl`: the `Deref`,
+  `DerefMut`, and `Index` implementations are the first annotated call sites, so
+  a canonical view is a written contract rather than a built-in exception.
+
+**Tests**
+
+- Dynamic dispatch with a contract (`*dyn Trait + 'a`), a region-bearing trait
+  method, a function pointer with `for<'a>` and one without, a closure that
+  returns a reference captured from its environment, and a negative test for a
+  pointer type that captures an outer region.
+- Soundness cases: a dynamic call cannot free an argument that the result uses;
+  a function pointer called twice with different regions keeps each call's
+  loans separate.
+
+**Exit criteria**
+
+All dispatch forms and function-pointer types carry and check regions, with
+object safety and vtable layout unchanged.
+
+### Phase 5 — `'static`, globals, FFI, and the raw layer
+
+**Implementation**
+
+- `'static` in every type position, including aggregate fields and function
+  pointers; a `static` or `const` value has `'static` regions.
+- `crates/const-eval`: a reference in a constant is `'static`; a shorter region
+  in a `const` is rejected with `E5021`.
+- `crates/typeck/src/checker/ffi.rs`: a region in an `extern "c"` signature is
+  accepted, erased, and not checked; documented in `docs/language/ffi.md`.
+- `*raw T` rejects a region with `E3148`; `static mut` keeps `E5012`.
+
+**Tests**
+
+- Returning a static (accepted), returning a local (`E5004`/`E5021`), a const
+  holding a reference, an `extern "c"` signature with a region and an unchanged
+  ABI, a raw pointer with a region (`E3148`), and `static mut` return.
+
+**Exit criteria**
+
+Program lifetime is expressible and checked everywhere it is meaningful, and
+neither FFI nor raw pointers gain a guarantee they did not have.
+
+### Phase 6 — Tooling
+
+**Implementation**
+
+- `crates/ty/src/display.rs` and `crates/ide/src/{hover,signature,inlay_hints,completion}`:
+  render `*'a T`, mark `'_`, show the contract in signature help, offer region
+  names in completion, and add an inlay hint for an inferred region.
+- `crates/lsp/src/convert.rs`: the same through the protocol.
+- `sealc explain`: the new codes with the guide-level text.
+
+**Tests**
+
+- IDE snapshot tests for hover, signature help, inlay hints, completion and
+  rename; LSP conversion tests; `sealc explain E5018` and friends.
+
+**Exit criteria**
+
+The contract is visible wherever a type is shown, and an inferred region is
+discoverable without reading the body.
+
+### Phase 7 — Standard library annotations, documentation, and specification
+
+**Implementation**
+
+- Annotate the standard-library signatures where the contract matters, starting
+  with `core::mem`, `core::slice`, `std::vec`, `std::string`, `std::fmt`,
+  `std::io`, and `std::boxed`; each annotation is reviewed as a contract, and
+  the digest in `stdlib/stdlib.toml` is updated.
+- New `docs/language/lifetimes.md`; rewrite D5 in `docs/memory-model.md`,
+  S16/S42 in `docs/spec/static-semantics.md`, the table in
+  `docs/language/overview.md`, the reference in `docs/types.md`, and the
+  grammar entry; set this RFC's status to `Implemented` with evidence.
+- A stdlib example (`examples/stdlib/tests/lifetimes.sl`) and a doc test that
+  compiles every example in the new chapter.
+
+**Tests**
+
+The whole suite, `seal test --project examples/stdlib`, `seal stdlib verify`,
+the doc tests, and a diff review that no annotated signature changed a behavior
+(a program that compiled before still compiles and returns the same value).
+
+**Exit criteria**
+
+The language is documented end to end, the standard library uses the feature
+where it matters, and the memory model and spec no longer claim that regions
+cannot be written.
+
+### Phase 8 — Diagnostics hardening and regression corpus
+
+**Implementation**
+
+- The actionable suggestion: when `E5001`/`E5008` fires at a call site whose
+  callee is unannotated and has several reference inputs, the diagnostic names
+  the signature and writes the annotation that would unblock the program.
+- Compile-fail corpus for every new code, with exact spans and suggestions;
+  snapshot tests in the driver; `sealc explain` pages reviewed.
+- A fuzzing pass over the parser for region tokens and malformed lists.
+
+**Tests**
+
+Compile-fail snapshots, the fuzz target, the suggestion compiles, and the full
+suite.
+
+**Exit criteria**
+
+Every new diagnostic is documented, stable, and actionable; no accepted program
+emits a misleading region message.
+
+### Definition of done
+
+- [ ] All eight phases implemented, tested and committed, each with its exit
+      criteria met.
+- [ ] `cargo fmt --all -- --check` and
+      `cargo clippy --release --workspace --all-targets -- -D warnings` clean.
+- [ ] `cargo test --release --workspace` green.
+- [ ] `seal test --project examples/stdlib` green and `seal stdlib verify`
+      matches the recorded digest.
+- [ ] The four Motivation programs compile, run and return the documented
+      values, and the contract violations are rejected with the documented
+      codes, spans and suggestions.
+- [ ] Unannotated code is unchanged: no existing test, example, or stdlib
+      signature changed meaning.
+- [ ] No region reaches layout, ABI, vtable identity, monomorphization or code
+      generation (asserted in code and in a test).
+- [ ] Documentation, spec, grammar, memory model, `seal explain`, hover,
+      signature help and inlay hints all describe the shipped behavior.
+- [ ] The RFC status is `Implemented` with the evidence above.
+
+## Future possibilities
+
+- **Generic associated types and lending iteration.** Regions in associated
+  types are the natural next step; the region list on `Projection` is reserved
+  for it, and the model (loans, not points) already supports the check.
+- **Closure binders.** `for<'a> |x: *'a T| ...` can be added without touching
+  the region representation, because a closure type is an ordinary aggregate.
+- **Self-referential types.** Out of scope: they need pinning or an `unsafe`
+  construction contract, not a region name.
+- **Region canonicalization.** If interned region combinations prove costly in a
+  large crate, a canonical erased key for query caches is a pure optimization
+  behind `same_type`; it changes no surface.
+- **Explicit variance annotations.** Not needed by this design. If a future
+  owning pointer or a trait-object coercion requires subtyping, the erasure
+  boundary is the place to introduce a relation without changing the syntax
+  already shipped.

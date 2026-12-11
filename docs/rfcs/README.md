@@ -153,3 +153,4 @@ The full policy is in
 |-----|-------|--------|
 | [0001](0001-editions-and-deprecation.md) | Editions and deprecation | Accepted |
 | [0002](0002-postfix-propagation.md) | Postfix propagation | Implemented |
+| [0003](0003-lifetime-annotations.md) | Region annotations | Proposed |
