@@ -150,6 +150,25 @@ func main() -> i32 {
 }
 
 #[test]
+fn a_parameter_without_a_region_cannot_satisfy_a_named_result() {
+    reject(
+        "unnamed_parameter",
+        r#"
+func f<'a>(x: *i32) -> *'a i32 {
+  x
+}
+
+func main() -> i32 {
+  let mut a = 1;
+  *f(&a)
+}
+"#,
+        "E5017",
+        "which the result type does not name",
+    );
+}
+
+#[test]
 fn promising_static_while_returning_a_shorter_region_is_rejected() {
     reject(
         "static_promise",

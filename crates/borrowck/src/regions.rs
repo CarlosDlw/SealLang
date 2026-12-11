@@ -95,7 +95,7 @@ pub(crate) fn check_contract(
     let first: Vec<Vec<RegionKind>> = body
         .locals
         .iter()
-        .map(|declaration| tcx.regions_of(declaration.ty))
+        .map(|declaration| carried_regions(tcx, declaration.ty))
         .collect();
     entry[body.entry.index() as usize] = Some(first);
     let mut queue = VecDeque::from([body.entry]);
@@ -300,7 +300,7 @@ fn value_regions(
         Rvalue::Ref { .. } => {
             // A borrow of a place carries the region its reference type names,
             // which lowering allocated as a fresh inferred region.
-            regions = tcx.regions_of(crate::origins::place_ty(hir, body, destination));
+            regions = carried_regions(tcx, crate::origins::place_ty(hir, body, destination));
         }
         Rvalue::Call { args, target, .. } => {
             let selected = call_sources(hir, args, target);
@@ -358,8 +358,21 @@ fn value_regions(
             push_operand_regions(hir, body, source, state, &mut regions);
         }
         _ => {
-            regions = tcx.regions_of(crate::origins::place_ty(hir, body, destination));
+            regions = carried_regions(tcx, crate::origins::place_ty(hir, body, destination));
         }
+    }
+    regions
+}
+
+/// Returns the regions a value of `ty` carries, including an unnamed one.
+///
+/// A reference written without a region carries a region the signature does not
+/// name, which is exactly what a contract violation looks like; erasure alone
+/// would hide it. A type with no reference carries nothing.
+fn carried_regions(tcx: &seal_ty::TyCtxt, ty: seal_ty::TyId) -> Vec<RegionKind> {
+    let mut regions = tcx.regions_of(ty);
+    if regions.is_empty() && tcx.contains_reference(ty) {
+        regions.push(RegionKind::Erased);
     }
     regions
 }
@@ -385,10 +398,7 @@ fn push_operand_regions(
         }
     }
     if regions.is_empty() {
-        for region in hir
-            .ty_ctxt()
-            .regions_of(crate::origins::place_ty(hir, body, &place))
-        {
+        for region in carried_regions(hir.ty_ctxt(), crate::origins::place_ty(hir, body, &place)) {
             if !regions.contains(&region) {
                 regions.push(region);
             }
