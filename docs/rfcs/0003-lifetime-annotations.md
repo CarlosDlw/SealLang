@@ -868,37 +868,207 @@ and at every field write, and consumes at field access, with no layout change.
 
 ### Phase 4 — Traits, trait objects, function pointers, closures
 
+**Status:** not started. Split into slices 4a-4f below, in dependency order.
+Each slice ends implemented, tested, and committed on its own.
+
+**Already true when the phase starts** (verified against the compiler at the
+end of phase 3): `trait Fetch<'a> { ... }` registers `'a` in the trait's
+`Generics` and parses; `impl<'a> Fetch<'a> for Data` lowers and matches the
+implementation; region parameters on methods of an impl already work. What is
+missing is every consumer of that list: bounds, trait objects, pointer types,
+and the call sites.
+
+**Known defects to fix inside this phase**
+
+- D1: `trait_types_compatible` (`crates/hir/src/lower/items.rs`) compares two
+  `TyId`s with `==` instead of `TyCtxt::same_type`, so an implementation whose
+  signature is identical to the declaration still reports `E2024`. Reproduced
+  with `impl<'a> Fetch<'a> for Data` in phase 3.
+- D2: `reject_trait_region_arguments` (`crates/hir/src/lower/generics.rs`)
+  reports `E3152` for `T: Fetch<'a>`. Slice 4b replaces it with the lowering the
+  bound needs.
+- D3: `E5022` is documented here but has no constant in
+  `crates/error-codes/src/lib.rs` yet; the code and its `ALL` entry arrive with
+  slice 4b.
+
+#### Slice 4a — Region lists on trait references and objects
+
 **Implementation**
 
-- Trait region parameters, methods with region parameters, `impl<'a>`, and
-  `dyn Trait + 'a`; erase regions from vtable identity.
-- `crates/ast/src/ty.rs`, `parser/src/types.rs`: `for<'a>` in a function-pointer
-  type and the implicit binder for free regions; `E3151` for an outer region
-  captured by a pointer type.
-- `crates/typeck/src/checker/call.rs`, `method.rs`, `dynamic.rs`: substitute
-  regions at direct, trait-method, and dynamic calls.
-- `crates/mir/src/lower.rs`: a call through `Rvalue::FnPtr` maps regions like a
-  direct call; `FnPtrDef` keeps its parameter and result types with regions.
-- Closures keep inferred signatures; a capture by reference gets a fresh region
-  and its loan stays with the closure environment.
-- `stdlib/core/src/ptr.sl`, `boxed.sl`, `string.sl`, `vec.sl`: the `Deref`,
-  `DerefMut`, and `Index` implementations are the first annotated call sites, so
-  a canonical view is a written contract rather than a built-in exception.
+- `crates/ty/src/generics.rs`: `TraitRef` gains `regions: RegionList`, with
+  `new` keeping `RegionList::EMPTY`, `with_regions`, and a manual
+  `PartialEq`/`Eq`/`Hash` that ignores the list, so selection, coherence, and
+  vtable lookup stay region-blind by construction.
+- `crates/ty/src/kind.rs`: `TyKind::Dyn` gains `regions: RegionList` beside the
+  existing `region`, which stays the region of the reachable data.
+- `crates/ty/src/ctxt.rs`: `dyn_ty_with_regions(trait_def, args, bindings,
+  regions, region)` is the constructor; `dyn_ty_with` and `dyn_ty_with_region`
+  delegate with an empty list. `dyn_trait_refs` and `instantiate_supertrait`
+  carry the list into the `TraitRef` they build.
+- `crates/ty/src/region.rs`: `erase_regions`, `is_region_erased`,
+  `collect_regions`, and `substitute_regions` handle the new list, through two
+  helpers: `erase_region_list` and `substitute_region_list`. `same_type` keeps
+  comparing erased forms.
+- `crates/ty/src/{display,infer,normalize,substs}.rs`: every match on
+  `TyKind::Dyn` that destructures fields adds the list and passes it on; display
+  renders `dyn Trait<'a> + 'b`.
 
 **Tests**
 
-- Dynamic dispatch with a contract (`*dyn Trait + 'a`), a region-bearing trait
-  method, a function pointer with `for<'a>` and one without, a closure that
-  returns a reference captured from its environment, and a negative test for a
-  pointer type that captures an outer region.
-- Soundness cases: a dynamic call cannot free an argument that the result uses;
-  a function pointer called twice with different regions keeps each call's
-  loans separate.
+- `crates/ty/src` unit tests: two trait references that differ only in the
+  region list are equal and hash equal; erasing a list keeps its length; a
+  substitution replaces an owner's region inside the list; a `Dyn` with an empty
+  list interns to the same `TyId` as the old constructor produced.
 
 **Exit criteria**
 
-All dispatch forms and function-pointer types carry and check regions, with
-object safety and vtable layout unchanged.
+`seal-ty` builds with the new lists and every existing test passes; no behavior
+changes, because every producer still writes an empty list.
+
+#### Slice 4b — Bounds and implementation headers name regions
+
+**Implementation**
+
+- `crates/hir/src/lower/generics.rs`: `LoweredTraitPath` gains `regions`;
+  `lower_bound_trait_path` lowers the list with `instance_region_arguments`
+  instead of calling `reject_trait_region_arguments` (removed), and builds
+  `TraitRef::new(...).with_regions(list)` for a bound, a supertrait, an impl
+  header, and an object.
+- `crates/hir/src/lower/items.rs`: `check_trait_method` instantiates the
+  declared signature with the impl header's region list through
+  `substitute_regions(trait_def, ty, list)`, then compares with regions
+  preserved, so a method that writes a different region for the same parameter
+  is `E5022`, and one that writes the declared region passes. `D1` is fixed by
+  comparing with `same_type` where the regions are already equal.
+- `crates/hir/src/lower/generics.rs`: `check_region_parameters_used` (`E3146`)
+  covers a trait whose region no method signature mentions.
+- `crates/error-codes/src/lib.rs`: `E5022`, with its `ALL` entry and the
+  contiguity test updated.
+
+**Tests**
+
+- Driver tests: `T: Fetch<'a>` with a matching return (`E5018` gone, program
+  runs); an impl that writes `*'b` where the trait declares `*'a` (`E5022`); a
+  trait region parameter that no method uses (`E3146`); a region argument count
+  mismatch on a trait (`E3152`); the existing `E2024` tests still pass (`D1`).
+
+**Exit criteria**
+
+A generic function whose bound names a region returns the value at that region
+and the borrow checker proves it; the implementation must declare the same
+contract.
+
+#### Slice 4c — `dyn Trait + 'a`
+
+**Implementation**
+
+- `crates/ast/src/ty.rs`: `TypeKind::Dyn` carries the trait path and an optional
+  region, because `dyn Trait + 'a` names two things: the trait's arguments and
+  the region of the reachable data.
+- `crates/parser/src/types.rs`: `parse_dyn_trait_path` accepts one trailing
+  `'region` and keeps rejecting a second trait; anything else after `+` stays
+  `E1002`. `TypeKind::Dyn` is updated at every construction site.
+- `crates/hir/src/lower/types.rs`: the object is built with
+  `dyn_ty_with_regions`, and a written `+ 'a` fills `region`; an omitted one
+  stays erased.
+- `crates/typeck/src/checker/dynamic.rs`, `coerce.rs`: an unsizing cast to
+  `dyn Trait + 'a` requires the value's region to satisfy `'a`, and the object
+  type keeps the written region.
+- `crates/borrowck/src/regions.rs`: `collect_regions` already reads `Dyn.region`,
+  so a value of type `*dyn Trait + 'a` carries `'a`; a call through it maps the
+  receiver like any other argument.
+
+**Tests**
+
+- Driver tests: `*dyn Fetch + 'a` dispatch with a contract; the returned view
+  freezes only the owner at `'a`; a dynamic call cannot free an argument the
+  result uses; a `dyn Trait` without a region keeps the erased contract.
+
+**Exit criteria**
+
+A trait object states the region of the data it reaches, the checker proves it at
+the cast, and dispatch keeps that contract with an unchanged vtable layout.
+
+#### Slice 4d — Function pointers, `for<'a>`, and `E3151`
+
+**Implementation**
+
+- `crates/ast/src/ty.rs`: `TypeKind::FnPtr` carries the regions its `for<...>`
+  binder declares, empty when unwritten.
+- `crates/parser/src/types.rs`: `for<'a, 'b> func(...)` before a function-pointer
+  type; `for` on a C signature (`FnSig`) is `E1002`.
+- `crates/hir/src/lower/types.rs`: a pointer type is its own region scope. A
+  written binder declares its names there; without one, the binder is implicit
+  and binds every region the pointer type names. A region that resolves to an
+  enclosing declaration is `E3151`, because the pointer would capture a caller's
+  loan without naming it.
+- `crates/ty/src/fn_ptr.rs`: `FnPtrDef` keeps the parameter and result types as
+  written, so they already carry regions; identity and `matches` erase them.
+- `crates/mir`, `crates/borrowck/src/regions.rs`: a call through a function
+  pointer maps its regions like a direct call, using the callee's signature.
+
+**Tests**
+
+- Driver tests: a pointer type with `for<'a>` and one without; a pointer called
+  twice with different regions keeps each call's loans separate; a pointer type
+  inside `func f<'a>` that names `'a` is `E3151`.
+
+**Exit criteria**
+
+Every function-pointer type states its own regions, and a call through one maps
+regions exactly like a direct call.
+
+#### Slice 4e — Calls through a bound, a `dyn`, and a closure
+
+**Implementation**
+
+- `crates/typeck/src/checker/{call,method,dynamic}.rs`: a trait-method call
+  substitutes the bound's region list into the method signature, and a dynamic
+  call does the same from the object type.
+- `crates/borrowck/src/regions.rs`: `check_contract` and the call-site mapping
+  cover `CallTarget::TraitMethod` and the closure forms beside `Direct`, so the
+  result names only the regions the callee's signature names.
+- `crates/hir/src/lower/closure.rs`: a capture by reference gets a fresh region,
+  and its loan lives in the closure environment; a closure that returns a
+  reference to a captured value keeps it only while the environment lives.
+- `crates/mono/src/validate.rs`: a monomorphic instance erases the regions of a
+  trait-method instance and of a closure signature, as it already does for an
+  aggregate.
+
+**Tests**
+
+- Driver tests: a region-bearing trait method called through a bound; the same
+  through `dyn`; a closure that returns a reference captured from its
+  environment, accepted while the environment is alive and rejected after it;
+  the closure's captured loan is not attributed to an unrelated variable.
+
+**Exit criteria**
+
+All dispatch forms carry and check regions, and no closure call leaks a region
+from its environment into the result.
+
+#### Slice 4f — Standard library call sites and documentation
+
+**Implementation**
+
+- `stdlib/core/src/ptr.sl`, `boxed.sl`, `string.sl`, `vec.sl`: annotate the
+  `Deref`, `DerefMut`, and `Index` declarations and implementations, so a
+  canonical view is a written contract rather than a built-in exception. Update
+  `stdlib/stdlib.toml` if the digest covers these files.
+- `docs/rfcs/0003-lifetime-annotations.md`: record each slice's decisions and
+  set the phase status.
+
+**Tests**
+
+- `seal test --project examples/stdlib` (408 tests at the end of phase 3), plus
+  a new stdlib test that reads through a `Deref` view and frees the owner after
+  the view ends.
+
+**Exit criteria**
+
+Every dispatch form and function-pointer type carries and checks regions, the
+standard library uses the feature at its canonical call sites, and object safety
+and vtable layout are unchanged.
 
 ### Phase 5 — `'static`, globals, FFI, and the raw layer
 
