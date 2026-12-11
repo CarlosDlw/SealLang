@@ -885,16 +885,22 @@ func is_place(value: usize) -> bool {
   // declarations the HIR treats as place roots: constants and statics. A name
   // with no declaration, such as a local, keeps the syntactic answer.
   let path = ungrouped(stream);
+  // A type-qualified variant such as `Marker::Empty` is not a module path, so
+  // the whole-path declaration query refuses it. Ask the prefix first: a
+  // variant is a value, not storage, and the failing query must not run while
+  // an enclosing macro is still expanding its own fresh names.
+  if path_is_variant(path) {
+    return false;
+  }
   match Def::resolve(path) {
     Result::Ok(definition) => match definition.kind() {
       DefKind::Const => true,
       DefKind::Static => true,
       _ => false,
     },
-    // A type-qualified variant such as `Marker::Empty` is not a module path,
-    // so the whole path query refuses it. Ask the prefix for its variants
-    // instead; an associated constant or field keeps the syntactic answer.
-    Result::Err(_) => !path_is_variant(path),
+    // An unresolved name that is not a variant keeps the syntactic answer: a
+    // local, a field, or an index has no declaration for the query to find.
+    Result::Err(_) => true,
   }
 }
 
