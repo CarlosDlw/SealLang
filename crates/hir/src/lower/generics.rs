@@ -1012,6 +1012,17 @@ impl Lowering<'_> {
         path: &TraitPath,
         self_ty: Option<TyId>,
     ) -> Option<LoweredTraitPath> {
+        // A bound names a trait, not data: the region of the value belongs to
+        // the reference type or to the object, never to the requirement.
+        if let Some(region) = path.region {
+            self.error(
+                codes::E3152,
+                region.span,
+                "a region cannot be written on a bound",
+            )
+            .help("write the region on the reference type, or on the trait object it describes")
+            .emit();
+        }
         let resolved = if path.segments.is_empty() {
             self.trait_def(path.name, path.name_span, path.ctx)
         } else {

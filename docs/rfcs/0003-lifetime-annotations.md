@@ -868,7 +868,7 @@ and at every field write, and consumes at field access, with no layout change.
 
 ### Phase 4 — Traits, trait objects, function pointers, closures
 
-**Status:** slice 4a implemented and verified; slices 4b-4f not started. The
+**Status:** slices 4a-4c implemented and verified; slices 4d-4f not started. The
 phase is split into slices 4a-4f below, in dependency order. Each slice ends
 implemented, tested, and committed on its own.
 
@@ -991,6 +991,25 @@ and the borrow checker proves it; the implementation must declare the same
 contract.
 
 #### Slice 4c — `dyn Trait + 'a`
+
+**Status:** implemented and verified. `*'a dyn Fetch<'a> + 'a` parses, lowers,
+dispatches, and keeps its contract: a view read through the object lives only
+while the owner does. An object that writes no region keeps the erased contract
+and runs unchanged.
+
+**Decisions**
+
+- The region lives on `TraitPath`, not on a new `TypeKind::Dyn` shape, so every
+  existing site that reads a trait path keeps working. Only the `dyn` lowering
+  reads it; a bound rejects it with `E3152`, because a requirement names a trait
+  and not data.
+- The `dyn` lowering clears the field before it reuses the path, so the bound
+  check the object still runs does not report the object's own region.
+- Monomorphization compares a dynamic call's parameters and result with
+  `same_type`. The declaration names the trait's regions and the call site names
+  the object's, so an identity comparison rejected every call through an
+  annotated object; the comparison now erases them, as every structural
+  comparison does.
 
 **Implementation**
 

@@ -212,6 +212,12 @@ pub struct TraitPath {
     pub segments: Vec<PathSegment>,
     /// The span from the first name through the last argument.
     pub span: Span,
+    /// The region written after the name, as in `dyn Trait + 'a`.
+    ///
+    /// Only a trait object names a region this way: it says which owner the data
+    /// behind the object belongs to. A bound rejects the region where it is
+    /// written.
+    pub region: Option<Region>,
 }
 
 impl TraitPath {
@@ -224,7 +230,15 @@ impl TraitPath {
             args: None,
             segments: Vec::new(),
             span: name_span,
+            region: None,
         }
+    }
+
+    /// Records the region written after the name.
+    pub fn with_region(mut self, region: Region) -> Self {
+        self.span = self.span.cover(region.span);
+        self.region = Some(region);
+        self
     }
 
     /// Returns the last segment of the path: the name the trait is declared by.

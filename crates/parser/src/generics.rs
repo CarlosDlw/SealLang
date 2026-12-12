@@ -489,6 +489,7 @@ impl Parser<'_> {
                     args,
                     segments: parsed.segments,
                     span,
+                    region: None,
                 })
             };
 
@@ -770,6 +771,7 @@ impl Parser<'_> {
             args,
             segments: parsed.segments,
             span: start.cover(end),
+            region: None,
         }
     }
 
@@ -821,6 +823,7 @@ impl Parser<'_> {
                 args,
                 segments: Vec::new(),
                 span,
+                region: None,
             },
             TypeKind::Primitive(_) => {
                 self.error(codes::E1002, span, "expected a trait name before `for`")

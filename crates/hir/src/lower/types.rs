@@ -359,6 +359,11 @@ impl Lowering<'_> {
             }
             TypeKind::Dyn(path) => {
                 let span = self.ast.ty(ty).span;
+                // `dyn Trait + 'a` names the owner of the data behind the object.
+                // An object that writes no region reaches data with no contract.
+                let region = self.lower_region(path.region);
+                let mut path = path;
+                path.region = None;
                 let Some(lowered) = self.lower_bound_trait_path(&path, None) else {
                     return self.hir.ty_ctxt().error_ty();
                 };
@@ -367,7 +372,7 @@ impl Lowering<'_> {
                     lowered.args,
                     lowered.bindings,
                     lowered.regions,
-                    seal_ty::RegionKind::Erased,
+                    region,
                 );
                 self.require_complete_object_bindings(object, span);
                 if self.query_dcx.is_none() {

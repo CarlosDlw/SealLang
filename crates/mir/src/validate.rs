@@ -1331,18 +1331,21 @@ fn check_dynamic_call(
     let env = seal_ty::ParamEnv::new();
     for (expected, found) in expected_params.iter().zip(arg_tys) {
         let expected = tcx.normalize(tcx.substitute(*expected, substs), &env).ty;
-        if expected != *found {
+        // The declaration names the trait's regions and the call site names the
+        // object's, so the comparison erases them, as every structural
+        // comparison does.
+        if !tcx.same_type(expected, *found) {
             return Err(ValidationError::DynamicSignatureMismatch { block });
         }
     }
     let expected_ret = tcx
         .normalize(tcx.substitute(method_def.signature.ret, substs), &env)
         .ty;
-    if expected_ret != ret_ty {
+    if !tcx.same_type(expected_ret, ret_ty) {
         return Err(ValidationError::DynamicSignatureMismatch { block });
     }
     for (expected, argument) in arg_tys.iter().zip(args) {
-        if operand_ty(hir, body, argument).is_some_and(|ty| ty != *expected) {
+        if operand_ty(hir, body, argument).is_some_and(|ty| !tcx.same_type(ty, *expected)) {
             return Err(ValidationError::RvalueOperandTypeMismatch { block });
         }
     }

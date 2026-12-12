@@ -718,3 +718,81 @@ func main() -> i32 {
     );
     assert_eq!(status, 4);
 }
+
+// A trait object names the owner of the data it reaches. The region is written
+// after the trait, and dispatch keeps it: a view read through the object lives
+// only while the owner does.
+
+#[test]
+fn a_dynamic_object_keeps_the_region_it_promises() {
+    let output = reject(
+        "dyn_region",
+        r#"
+trait Fetch<'a> {
+  func get(self: *'a Self) -> *'a i32;
+}
+
+struct Data {
+  value: i32,
+}
+
+impl<'a> Fetch<'a> for Data {
+  func get(self: *'a Data) -> *'a i32 {
+    &(*self).value
+  }
+}
+
+func read<'a>(object: *'a dyn Fetch<'a> + 'a) -> *'a i32 {
+  object.get()
+}
+
+func main() -> i32 {
+  let mut data = Data { value: 12 };
+  let object = &data;
+  let view = read(object);
+  data = Data { value: 1 };
+  *view
+}
+"#,
+        "E5001",
+        "cannot assign to `data`",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("borrow of `data`"),
+        "the view borrows through the object: {stderr}"
+    );
+}
+
+#[test]
+fn an_object_without_a_region_runs() {
+    let status = run(
+        "dyn_plain",
+        r#"
+trait Fetch {
+  func get(self: *Self) -> i32;
+}
+
+struct Data {
+  value: i32,
+}
+
+impl Fetch for Data {
+  func get(self: *Data) -> i32 {
+    (*self).value
+  }
+}
+
+func read(object: *dyn Fetch) -> i32 {
+  object.get()
+}
+
+func main() -> i32 {
+  let data = Data { value: 12 };
+  let object = &data;
+  read(object)
+}
+"#,
+    );
+    assert_eq!(status, 12);
+}

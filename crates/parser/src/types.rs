@@ -641,10 +641,30 @@ impl Parser<'_> {
         }
         if self.at(TokenKind::Plus) {
             let span = self.current_span();
-            self.error(codes::E1002, span, "a `dyn` type takes exactly one trait")
-                .help("remove the extra trait; Seal has no trait-object composition")
+            self.bump();
+            if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+                let region = self.parse_region();
+                path = path.with_region(region);
+                if self.at(TokenKind::Plus) {
+                    self.error(
+                        codes::E1002,
+                        self.current_span(),
+                        "a `dyn` type takes at most one region",
+                    )
+                    .help("remove the extra region")
+                    .emit();
+                    self.skip_invalid_dyn_tail();
+                }
+            } else {
+                self.error(
+                    codes::E1002,
+                    span,
+                    "a `dyn` type takes exactly one trait and, at most, one region",
+                )
+                .help("write `dyn Trait + 'a`, or remove the extra bound")
                 .emit();
-            self.skip_invalid_dyn_tail();
+                self.skip_invalid_dyn_tail();
+            }
         }
         path
     }

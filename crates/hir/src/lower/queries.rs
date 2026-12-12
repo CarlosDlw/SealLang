@@ -932,6 +932,7 @@ impl Lowering<'_> {
                 args: path.args,
                 segments: Vec::new(),
                 span: path.span,
+                region: None,
             },
             fragment.ast,
         ))
