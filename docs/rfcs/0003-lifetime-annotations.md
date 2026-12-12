@@ -868,7 +868,7 @@ and at every field write, and consumes at field access, with no layout change.
 
 ### Phase 4 — Traits, trait objects, function pointers, closures
 
-**Status:** slices 4a-4d implemented and verified; slices 4e-4f not started. The
+**Status:** slices 4a-4e implemented and verified; slice 4f not started. The
 phase is split into slices 4a-4f below, in dependency order. Each slice ends
 implemented, tested, and committed on its own.
 
@@ -1087,6 +1087,26 @@ Every function-pointer type states its own regions, and a call through one maps
 regions exactly like a direct call.
 
 #### Slice 4e — Calls through a bound, a `dyn`, and a closure
+
+**Status:** implemented and verified. Every dispatch form carries the contract
+of its declaration. A call through a bound substitutes the bound's regions, a
+dynamic call substitutes the object's, and a closure result names the loan of
+its environment.
+
+**Decisions**
+
+- The mechanism of slices 4a-4c already routes a bound call and a dynamic call
+  through `same_type` and the call-site mapping of slice 2, so this slice adds
+  no new path. Its work is the proof: five driver tests cover the bound, the
+  object, two calls that choose different regions, a closure, and a loan that
+  is not attributed to another variable.
+- A closure that returns a reference to a captured value keeps the loan of its
+  environment. A later write to the owner is `E5001`, and a write to an
+  unrelated variable is accepted.
+- Monomorphization accepts a trait-method call without comparing signatures and
+  validates a closure instance by identity, so neither needs an erasure here.
+  The dynamic case erased in slice 4c is the only one that compared a
+  signature.
 
 **Implementation**
 

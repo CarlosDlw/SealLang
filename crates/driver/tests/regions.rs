@@ -719,6 +719,165 @@ func main() -> i32 {
     assert_eq!(status, 4);
 }
 
+// Every dispatch form carries the contract of its declaration. A bound writes
+// the region on the trait, the call chooses it, and the result names only what
+// the callee promised.
+
+#[test]
+fn a_bound_call_chooses_the_region_and_keeps_it() {
+    let status = run(
+        "bound_region",
+        r#"
+trait Fetch<'a> {
+  func get(self: *'a Self) -> *'a i32;
+}
+
+struct Data {
+  value: i32,
+}
+
+impl<'a> Fetch<'a> for Data {
+  func get(self: *'a Data) -> *'a i32 {
+    &(*self).value
+  }
+}
+
+func read<'a, T: Fetch<'a>>(value: *'a T) -> *'a i32 {
+  value.get()
+}
+
+func main() -> i32 {
+  let first = Data { value: 12 };
+  let second = Data { value: 30 };
+  let a = read(&first);
+  let b = read(&second);
+  *a + *b - 12
+}
+"#,
+    );
+    assert_eq!(status, 30);
+}
+
+#[test]
+fn a_bound_call_keeps_the_owner_frozen_while_the_view_lives() {
+    let output = reject(
+        "bound_region_after",
+        r#"
+trait Fetch<'a> {
+  func get(self: *'a Self) -> *'a i32;
+}
+
+struct Data {
+  value: i32,
+}
+
+impl<'a> Fetch<'a> for Data {
+  func get(self: *'a Data) -> *'a i32 {
+    &(*self).value
+  }
+}
+
+func read<'a, T: Fetch<'a>>(value: *'a T) -> *'a i32 {
+  value.get()
+}
+
+func main() -> i32 {
+  let mut first = Data { value: 12 };
+  let view = read(&first);
+  first = Data { value: 1 };
+  *view
+}
+"#,
+        "E5001",
+        "cannot assign to `first`",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("borrow of `first`"),
+        "the view borrows through the bound call: {stderr}"
+    );
+}
+
+#[test]
+fn a_dynamic_call_chooses_the_region_at_each_call() {
+    let status = run(
+        "dyn_region_twice",
+        r#"
+trait Fetch<'a> {
+  func get(self: *'a Self) -> *'a i32;
+}
+
+struct Data {
+  value: i32,
+}
+
+impl<'a> Fetch<'a> for Data {
+  func get(self: *'a Data) -> *'a i32 {
+    &(*self).value
+  }
+}
+
+func read<'a>(object: *'a dyn Fetch<'a> + 'a) -> *'a i32 {
+  object.get()
+}
+
+func main() -> i32 {
+  let first = Data { value: 12 };
+  let second = Data { value: 30 };
+  let a = read(&first);
+  let b = read(&second);
+  *a + *b - 12
+}
+"#,
+    );
+    assert_eq!(status, 30);
+}
+
+#[test]
+fn a_closure_loan_is_not_attributed_to_another_variable() {
+    let status = run(
+        "closure_unrelated",
+        r#"
+func main() -> i32 {
+  let data = 12;
+  let mut other = 0;
+  let read = || {
+    &data
+  };
+  let view = read();
+  other = 5;
+  *view + other - 5
+}
+"#,
+    );
+    assert_eq!(status, 12);
+}
+
+#[test]
+fn a_closure_result_lives_only_while_the_environment_does() {
+    let output = reject(
+        "closure_after",
+        r#"
+func main() -> i32 {
+  let mut data = 12;
+  let read = || {
+    &data
+  };
+  let view = read();
+  data = 1;
+  *view
+}
+"#,
+        "E5001",
+        "cannot assign to `data`",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("borrow of `data`"),
+        "the view borrows through the closure: {stderr}"
+    );
+}
+
 // A function-pointer type is universal over the regions it names. The binder
 // writes them, every call chooses them, and the type stores none of them.
 
