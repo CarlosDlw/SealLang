@@ -3532,6 +3532,22 @@ is gone.\n\nReturn storage with program lifetime such as a string literal, or na
 shorter region in the result type.",
 };
 
+/// A trait method names a different region than its declaration.
+///
+/// The region parameter of a trait is part of the contract an implementation
+/// must keep. An implementation that returns the value at another region
+/// promises the caller something the trait never promised.
+pub const E5022: ErrorCode = ErrorCode {
+    code: "E5022",
+    title: "trait method region does not match its declaration",
+    explanation: "\
+A trait's region parameter says which owner a method's result borrows from, and
+an implementation must keep that promise. The implementation writes a different
+region for the same position, so a caller that trusts the trait gets a value
+with another owner.\n\nWrite the declared region in the implementation, or declare the trait's region
+parameter that the method returns.",
+};
+
 /// The program has no usable entry point.
 pub const E6001: ErrorCode = ErrorCode {
     code: "E6001",
@@ -6856,16 +6872,16 @@ pub static ALL: &[ErrorCode] = &[
     E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024,
     E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E4038,
     E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013,
-    E5014, E5015, E5016, E5017, E5018, E5019, E5020, E5021, E6001, E6002, E6003, E6004, E6005,
-    E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004,
-    E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022,
-    E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035,
-    E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060,
-    E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089,
-    E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102,
-    E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122,
-    E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135,
-    E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E5014, E5015, E5016, E5017, E5018, E5019, E5020, E5021, E5022, E6001, E6002, E6003, E6004,
+    E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002, E8003,
+    E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021,
+    E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034,
+    E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047,
+    E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088,
+    E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101,
+    E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121,
+    E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134,
+    E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -7363,8 +7379,8 @@ mod tests {
         // cheaper than giving an unrelated diagnostic a number out of order.
         // The FFI block reserves `E3079` for a later phase. `E3151` stays
         // reserved for a function-pointer type that captures an outer region.
-        // Every first-class function code is now allocated; only `E3079` and
-        // `E3151` remain gaps.
+        // Every acquired-region code is now allocated; only `E3079` and `E3151`
+        // remain gaps.
     }
 
     #[test]
@@ -7379,7 +7395,7 @@ mod tests {
             [
                 "E5001", "E5002", "E5003", "E5004", "E5005", "E5006", "E5007", "E5008", "E5009",
                 "E5010", "E5011", "E5012", "E5013", "E5014", "E5015", "E5016", "E5017", "E5018",
-                "E5019", "E5020", "E5021"
+                "E5019", "E5020", "E5021", "E5022"
             ]
         );
     }

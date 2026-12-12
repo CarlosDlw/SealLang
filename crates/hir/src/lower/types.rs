@@ -362,10 +362,12 @@ impl Lowering<'_> {
                 let Some(lowered) = self.lower_bound_trait_path(&path, None) else {
                     return self.hir.ty_ctxt().error_ty();
                 };
-                let object = self.hir.ty_ctxt().dyn_ty_with(
+                let object = self.hir.ty_ctxt().dyn_ty_with_regions(
                     lowered.trait_def,
                     lowered.args,
                     lowered.bindings,
+                    lowered.regions,
+                    seal_ty::RegionKind::Erased,
                 );
                 self.require_complete_object_bindings(object, span);
                 if self.query_dcx.is_none() {

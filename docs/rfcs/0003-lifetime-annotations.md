@@ -943,6 +943,21 @@ changes, because every producer still writes an empty list.
 
 #### Slice 4b — Bounds and implementation headers name regions
 
+**Status:** bounds, supertrait references, impl headers, and trait paths in
+queries now carry the written list, `E2024` no longer fires on an identical
+signature, and `E3146` covers a trait. `E5022` is defined but not emitted yet;
+see the open item below.
+
+**Open item — `E5022`**
+
+The comparison runs, but the reference an impl passes to the method check still
+names the declaration's region parameters, so `instantiate_trait_signature`
+replaces nothing and two identical signatures differ. Reporting from there
+rejects every valid program, so the helper `check_method_regions` stays in the
+code with `E5022` unwired until the impl reference carries the region list the
+header wrote. Reproduced with `impl<'a> Fetch<'a> for Data` over
+`trait Fetch<'a> { func get(self: *'a Self) -> *'a i32; }`.
+
 **Implementation**
 
 - `crates/hir/src/lower/generics.rs`: `LoweredTraitPath` gains `regions`;

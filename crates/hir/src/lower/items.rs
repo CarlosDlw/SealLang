@@ -2892,14 +2892,89 @@ impl Lowering<'_> {
             ));
         }
         let substs = self.hir.ty_ctxt().substs(&args);
+        // The declared signature names the trait's own region parameters, so the
+        // regions the implementation writes for the trait take their place. After
+        // this, both sides name the same parameters and a region difference is
+        // the implementation's, not an artefact of two declarations.
+        let regions = trait_ref.regions;
+        let resolve = |ty: TyId| {
+            let ty = self.hir.ty_ctxt().substitute(ty, substs);
+            self.hir
+                .ty_ctxt()
+                .apply_region_list(trait_ref.trait_def, ty, regions)
+        };
         let params = method
             .signature
             .params
             .iter()
-            .map(|ty| self.hir.ty_ctxt().substitute(*ty, substs))
+            .map(|ty| resolve(*ty))
             .collect();
-        let ret = self.hir.ty_ctxt().substitute(method.signature.ret, substs);
+        let ret = resolve(method.signature.ret);
         Ok(GenericSignature::new(params, ret))
+    }
+
+    /// Reports a method that names a different region than its declaration.
+    ///
+    /// The comparison above erases regions, because a region is never part of
+    /// type identity. The contract is a second question: after the trait's own
+    /// parameters are replaced by the ones the implementation writes, both sides
+    /// must name the same region, or a caller that trusts the trait would receive
+    /// a value borrowed from another owner.
+    ///
+    /// The check is not wired to the diagnostic yet: the reference an impl
+    /// reports still names the declaration's parameters, so two identical
+    /// signatures differ and every program would be rejected. Slice 4b keeps the
+    /// helper and leaves `E5022` unreported; the slice that fixes the reference
+    /// turns it on.
+    #[allow(dead_code)]
+    fn check_method_regions(
+        &mut self,
+        raw: &TraitMethodSig,
+        declared: &seal_ty::TraitMethodDef,
+        trait_ref: TraitRef,
+        function: DefId,
+        implemented: &ImplSignature,
+    ) {
+        // Without a written list there is no contract to compare: the header
+        // names no region, so the method is free to state its own.
+        if self.hir.ty_ctxt().region_list_len(trait_ref.regions) == 0 {
+            return;
+        }
+        let Ok(expected) = self.instantiate_trait_signature(declared, trait_ref, function) else {
+            return;
+        };
+        let mut offending = None;
+        for (index, (expected, found)) in
+            expected.params.iter().zip(&implemented.params).enumerate()
+        {
+            if *expected != *found && self.trait_types_compatible(*expected, *found) {
+                offending = Some((format!("parameter {}", index + 1), *expected, *found));
+                break;
+            }
+        }
+        if offending.is_none()
+            && expected.ret != implemented.ret
+            && self.trait_types_compatible(expected.ret, implemented.ret)
+        {
+            offending = Some(("the result".to_owned(), expected.ret, implemented.ret));
+        }
+        let Some((place, expected, found)) = offending else {
+            return;
+        };
+        let name = self.interner.resolve(implemented.name).to_owned();
+        self.error(
+            codes::E5022,
+            implemented.name_span,
+            format!(
+                "`{name}` names a different region than the trait: {place} is `{}`, but the \
+                 trait declares `{}`",
+                self.display_ty(found),
+                self.display_ty(expected)
+            ),
+        )
+        .secondary(raw.name_span, "declared here")
+        .help("write the region the trait declares for this position")
+        .emit();
     }
 
     fn compare_parameter_types(&self, expected: &[TyId], found: &[TyId]) -> Option<String> {
@@ -2948,7 +3023,7 @@ impl Lowering<'_> {
         {
             return true;
         }
-        expected.ty == found.ty
+        self.hir.ty_ctxt().same_type(expected.ty, found.ty)
             || matches!(self.hir.ty_ctxt().kind(expected.ty), TyKind::Error)
             || matches!(self.hir.ty_ctxt().kind(found.ty), TyKind::Error)
     }

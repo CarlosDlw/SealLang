@@ -1060,7 +1060,8 @@ impl Lowering<'_> {
             return ExprKind::Error;
         };
         let trait_ref = seal_ty::TraitRef::new(lowered.trait_def, self_ty, lowered.args)
-            .with_bindings(lowered.bindings);
+            .with_bindings(lowered.bindings)
+            .with_regions(lowered.regions);
         let display = self.interner.resolve(name);
         if let Some(constant) = self.hir.trait_const(lowered.trait_def, name) {
             if !self.require_visible(lowered.trait_def, name_span) {

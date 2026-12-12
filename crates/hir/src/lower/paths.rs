@@ -157,7 +157,13 @@ impl Lowering<'_> {
         self.suppress_projection_errors = saved_suppression;
         let args = args?;
         let bindings = self.lower_impl_header_bindings(trait_def, path)?;
-        Some((TraitRef::new(trait_def, self_ty, args), bindings))
+        // The header writes the regions the implementation binds the trait's
+        // parameters to, so every method signature is validated against them.
+        let regions = self.instance_region_arguments(trait_def, path.args.as_ref(), path.name_span);
+        Some((
+            TraitRef::new(trait_def, self_ty, args).with_regions(regions),
+            bindings,
+        ))
     }
 
     /// Resolves the `Name = Type` bindings of an impl header.

@@ -29,6 +29,8 @@ pub(super) struct LoweredTraitPath {
     pub(super) args: SubstsId,
     /// The associated types the path binds, in canonical order.
     pub(super) bindings: BindingsId,
+    /// The regions the path names for the trait's region parameters.
+    pub(super) regions: seal_ty::RegionList,
 }
 
 impl Lowering<'_> {
@@ -783,36 +785,10 @@ impl Lowering<'_> {
             return None;
         }
         Some(Bound::Trait(
-            TraitRef::new(trait_def, target, lowered.args).with_bindings(lowered.bindings),
+            TraitRef::new(trait_def, target, lowered.args)
+                .with_bindings(lowered.bindings)
+                .with_regions(lowered.regions),
         ))
-    }
-
-    /// Reports a region argument written on a trait path.
-    ///
-    /// A trait reference stores its type arguments and bindings only, so a
-    /// written region would be dropped. Traits gain region parameters as a
-    /// contract of their own in the phase that adds `dyn Trait + 'a`; until then
-    /// the argument is reported where it is written instead of disappearing.
-    fn reject_trait_region_arguments(&mut self, path: &TraitPath) {
-        let Some(args) = &path.args else {
-            return;
-        };
-        if args.regions.is_empty() {
-            return;
-        }
-        let name = self.interner.resolve(path.name);
-        for region in &args.regions {
-            self.error(
-                codes::E3152,
-                region.span,
-                format!("the trait `{name}` cannot be given a region argument here"),
-            )
-            .help(
-                "write the region on a reference type, such as `*'a T`, or on the aggregate that \
-                 implements the trait",
-            )
-            .emit();
-        }
     }
 
     /// Lowers the associated-type bindings of a trait path.
@@ -1089,7 +1065,7 @@ impl Lowering<'_> {
             return None;
         };
         self.warn_deprecated(trait_def, path.name_span);
-        self.reject_trait_region_arguments(path);
+        let regions = self.instance_region_arguments(trait_def, path.args.as_ref(), path.name_span);
         let bindings = if self_ty.is_none() {
             self.lower_object_bindings(trait_def, path.args.as_ref())
         } else {
@@ -1102,6 +1078,7 @@ impl Lowering<'_> {
                     trait_def,
                     args,
                     bindings,
+                    regions,
                 });
         }
         let generics = self.hir.generics(trait_def);
@@ -1120,6 +1097,7 @@ impl Lowering<'_> {
                 trait_def,
                 args,
                 bindings,
+                regions,
             });
         };
         let (prefix, placeholder) = match self_ty {
@@ -1163,6 +1141,7 @@ impl Lowering<'_> {
             trait_def,
             args,
             bindings,
+            regions,
         })
     }
 
@@ -1283,6 +1262,16 @@ impl Lowering<'_> {
                     .with_unsafe(raw.is_unsafe),
                 );
             }
+
+            // A region parameter of a trait promises the loans a method result
+            // borrows from. A parameter no method signature mentions promises
+            // nothing, exactly as a field type does for an aggregate.
+            let mut mentioned: Vec<seal_ty::TyId> = Vec::new();
+            for method in &methods {
+                mentioned.extend(method.signature.params.iter().copied());
+                mentioned.push(method.signature.ret);
+            }
+            self.check_region_parameters_used(trait_def, &mentioned);
 
             let self_param = generics
                 .params
@@ -1783,10 +1772,18 @@ impl Lowering<'_> {
                     self.interner.resolve(owner_name)
                 ),
             )
-            .help(if self.hir.definitions().kind(owner) == DefKind::TypeAlias {
-                "write the region in the alias target, or remove it from the parameter list"
-            } else {
-                "write the region on a field's reference type, or remove it from the parameter list"
+            .help(match self.hir.definitions().kind(owner) {
+                DefKind::TypeAlias => {
+                    "write the region in the alias target, or remove it from the parameter list"
+                }
+                DefKind::Trait => {
+                    "write the region on a method's reference type, or remove it from the \
+                     parameter list"
+                }
+                _ => {
+                    "write the region on a field's reference type, or remove it from the parameter \
+                     list"
+                }
             })
             .emit();
         }

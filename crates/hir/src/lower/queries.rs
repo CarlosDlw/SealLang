@@ -164,7 +164,9 @@ impl TypeQueries for Lowering<'_> {
         let lowered = lowered.ok_or_else(|| {
             TypeQueryError::new(TypeQueryKind::NotFound, "the trait did not resolve", span)
         })?;
-        Ok(TraitRef::new(lowered.trait_def, self_ty, lowered.args).with_bindings(lowered.bindings))
+        Ok(TraitRef::new(lowered.trait_def, self_ty, lowered.args)
+            .with_bindings(lowered.bindings)
+            .with_regions(lowered.regions))
     }
 
     fn resolve_trait_definition(
