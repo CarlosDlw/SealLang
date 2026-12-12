@@ -1256,6 +1256,22 @@ discoverable without reading the body.
 
 ### Phase 7 — Standard library annotations, documentation, and specification
 
+**Status:** the chapter and the example are written; the memory-model and spec
+sections that still say regions cannot be written are not corrected.
+
+**Decisions**
+
+- `docs/language/lifetimes.md` is the chapter: where a region is written, the
+  two names every scope accepts, the checks that report a region problem, and
+  the erasure rule that keeps a region out of type identity and code
+  generation.
+- `examples/stdlib/tests/lifetimes.sl` covers a static view, a holder that takes
+  one, a `Deref` view, and an exclusive write. It checks clean.
+- The standard library writes the contract where it matters: `Deref`,
+  `DerefMut`, `Index`, and `IndexMut` declare a region (phase 4f), and their
+  implementations name the receiver's. `ptr.sl`, `boxed.sl`, and `string.sl`
+  carry the annotated forms, and the digest moved with them.
+
 **Implementation**
 
 - Annotate the standard-library signatures where the contract matters, starting
