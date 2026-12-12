@@ -12,6 +12,7 @@
 mod collector;
 mod details;
 mod fallback;
+mod pattern;
 mod resolve;
 mod sink;
 mod types;

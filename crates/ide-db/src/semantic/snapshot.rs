@@ -67,6 +67,18 @@ impl PackageSemantics {
         self.primitive_impls.get(ty).map_or(&[], Vec::as_slice)
     }
 
+    /// Returns every impl block whose self type has no declaration.
+    ///
+    /// The entries are keyed by the rendered self type, with each generic
+    /// parameter of the impl marked as `$T`. A caller matches a key against a
+    /// receiver type instead of looking it up verbatim, so `impl<T> Hash for
+    /// *[T]` answers for `*[i32]`.
+    pub fn primitive_impl_entries(&self) -> impl Iterator<Item = (&str, &[MemberFacts])> {
+        self.primitive_impls
+            .iter()
+            .map(|(key, members)| (key.as_str(), members.as_slice()))
+    }
+
     /// Returns the facts of one member, when a declaration owns it.
     pub fn member(&self, key: &DeclKey) -> Option<&MemberFacts> {
         self.items
@@ -1106,7 +1118,8 @@ fn build_primitive_impls(
         if hir.definitions().get(implementation.def).package != package {
             continue;
         }
-        let Some(ty) = primitive_self_ty(interner, ctxt, implementation.self_ty) else {
+        let params = generic_param_names(interner, &implementation.generics.params);
+        let Some(ty) = primitive_self_ty(interner, ctxt, implementation.self_ty, &params) else {
             continue;
         };
         let members = impls.entry(ty).or_default();
@@ -1120,7 +1133,9 @@ fn build_primitive_impls(
         if hir.definitions().get(implementation.def).package != package {
             continue;
         }
-        let Some(ty) = primitive_self_ty(interner, ctxt, implementation.trait_ref.self_ty) else {
+        let params = generic_param_names(interner, &implementation.generics.params);
+        let Some(ty) = primitive_self_ty(interner, ctxt, implementation.trait_ref.self_ty, &params)
+        else {
             continue;
         };
         let trait_visibility = hir
@@ -1159,24 +1174,77 @@ fn build_primitive_impls(
     impls
 }
 
+/// Returns the source names of an impl block's generic parameters.
+fn generic_param_names(interner: &Interner, params: &[GenericParamDef]) -> Vec<String> {
+    params
+        .iter()
+        .map(|parameter| hir_display_name(interner, parameter.name))
+        .collect()
+}
+
 /// Returns the rendered name of a self type that has no declaration.
-fn primitive_self_ty(interner: &Interner, ctxt: &TyCtxt, ty: TyId) -> Option<String> {
-    match ctxt.kind(ty) {
+///
+/// An aggregate owns its members through its own declaration, so only a type
+/// without one is keyed here: a builtin, a structural type, a parameter, or any
+/// reference. A reference is included because a trait impl on `*mut W` belongs
+/// to the pointer, not to the aggregate it points to.
+///
+/// Every generic parameter of the impl is marked as `$T`, so a concrete
+/// receiver such as `*[i32]` matches `impl<T> Hash for *[T]` without matching
+/// an impl for a different slice.
+fn primitive_self_ty(
+    interner: &Interner,
+    ctxt: &TyCtxt,
+    ty: TyId,
+    params: &[String],
+) -> Option<String> {
+    let rendered = match ctxt.kind(ty) {
         TyKind::Bool
         | TyKind::Char
         | TyKind::Str
         | TyKind::Int(_)
         | TyKind::Uint(_)
-        | TyKind::Float(_) => Some(display(interner, ctxt, ty)),
-        // A trait impl may name a reference to a builtin (`impl Clone for
-        // *str`). The reference has no declaration either, and its methods
-        // belong to the receiver that names the reference exactly.
-        TyKind::Ref { pointee, .. } => {
-            primitive_self_ty(interner, ctxt, pointee)?;
-            Some(display(interner, ctxt, ty))
-        }
-        _ => None,
+        | TyKind::Float(_)
+        | TyKind::Slice { .. }
+        | TyKind::Array { .. }
+        | TyKind::Tuple(_)
+        | TyKind::Unit
+        | TyKind::Param(_)
+        | TyKind::Ref { .. }
+        | TyKind::RawPtr { .. } => display(interner, ctxt, ty),
+        _ => return None,
+    };
+    Some(mark_params(&rendered, params))
+}
+
+/// Marks each identifier that names an impl parameter as `$name`.
+fn mark_params(rendered: &str, params: &[String]) -> String {
+    if params.is_empty() {
+        return rendered.to_owned();
     }
+    let mut output = String::with_capacity(rendered.len());
+    let mut token = String::new();
+    for character in rendered.chars() {
+        if character == '_' || character.is_alphanumeric() {
+            token.push(character);
+            continue;
+        }
+        flush_param(&mut token, &mut output, params);
+        output.push(character);
+    }
+    flush_param(&mut token, &mut output, params);
+    output
+}
+
+fn flush_param(token: &mut String, output: &mut String, params: &[String]) {
+    if token.is_empty() {
+        return;
+    }
+    if params.iter().any(|parameter| parameter == token) {
+        output.push('$');
+    }
+    output.push_str(token);
+    token.clear();
 }
 
 fn build_item(

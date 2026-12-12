@@ -20,6 +20,7 @@ use crate::{Cancellable, CancellationToken};
 
 use super::super::context::{PathWanted, StructFieldContext};
 use super::details::{method_owner, substitute_text, substitution_map, tuple_elements};
+use super::pattern;
 use super::resolve::{
     TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_named_item_at,
     resolve_type_key,
@@ -204,27 +205,37 @@ impl<S: MemberSink> Collector<'_, S> {
         }
     }
 
-    /// Adds the methods declared by impl blocks on a primitive receiver.
+    /// Adds the methods declared by impl blocks on a type with no declaration.
+    ///
+    /// The impl key is a pattern: `impl<T> Hash for *[T]` answers for `*[i32]`
+    /// once the parameter matches the element. A receiver that names an
+    /// aggregate is skipped, because its own declaration already holds its
+    /// trait impls; a reference to one is a different type and is walked here.
     fn primitive_impl_members(&mut self, display: &str) {
-        let ty = strip_references(display.trim());
-        if !primitive_or_intrinsic(ty) {
+        let display = display.trim();
+        let owner = strip_references(display);
+        if owner.len() == display.len() && !primitive_or_intrinsic(owner) {
             return;
         }
-        let map = Substitutions::new();
-        // An impl may name the reference itself (`impl Clone for *str`). Its
-        // methods take a `**str` receiver, so they belong to the exact type and
-        // not to the type the reference points to.
-        let exact = display.trim();
-        let mut keys = vec![ty];
-        if exact != ty {
-            keys.push(exact);
+        // A method takes the receiver its impl names (`self: *str` for `impl
+        // str`), so a reference receiver reaches the impl on the pointee as
+        // well as the impl on the reference itself.
+        let mut spellings = vec![display];
+        if owner.len() != display.len() {
+            spellings.push(owner);
         }
-        for key in keys {
-            for member in self.primitive_impl_facts(key) {
+        for (key, members) in self.primitive_impl_entries() {
+            let map = spellings
+                .iter()
+                .find_map(|spelling| pattern::match_key(&key, spelling));
+            let Some(map) = map else {
+                continue;
+            };
+            for member in &members {
                 if !member.has_receiver {
                     continue;
                 }
-                self.sink.method(&member, ty, &map);
+                self.sink.method(member, owner, &map);
             }
         }
     }
@@ -239,32 +250,38 @@ impl<S: MemberSink> Collector<'_, S> {
         if !wanted.values || wanted.variants_only || !primitive_or_intrinsic(ty) {
             return;
         }
-        let map = Substitutions::new();
-        for member in self.primitive_impl_facts(ty) {
-            if member.has_receiver {
+        for (key, members) in self.primitive_impl_entries() {
+            let Some(map) = pattern::match_key(&key, ty) else {
                 continue;
+            };
+            for member in &members {
+                if member.has_receiver {
+                    continue;
+                }
+                self.sink
+                    .associated_function(member, ty, &map, missing_separator);
             }
-            self.sink
-                .associated_function(&member, ty, &map, missing_separator);
         }
     }
 
-    /// Returns the members declared by impl blocks on a primitive.
+    /// Returns the impl blocks whose self type has no declaration.
     ///
     /// `str` has no declaration, so its inherent impl methods live in the core
     /// package's primitive table rather than on a nominal type. The current
     /// package is consulted first so a trait impl declared in the workspace is
     /// visible, then the core package for the standard library's blocks.
-    fn primitive_impl_facts(&self, ty: &str) -> Vec<MemberFacts> {
+    fn primitive_impl_entries(&self) -> Vec<(String, Vec<MemberFacts>)> {
         let Some(project) = self.db.project() else {
             return Vec::new();
         };
         let current = project.package_of_file(self.file);
-        let mut members = Vec::new();
+        let mut entries = Vec::new();
         // The current package's semantics are already part of this request's
         // snapshot; reusing them avoids lowering the package a second time.
         if let Some(snapshot) = self.db.semantic_snapshot(self.file) {
-            members.extend(snapshot.package.primitive_impls(ty).iter().cloned());
+            for (key, members) in snapshot.package.primitive_impl_entries() {
+                entries.push((key.to_owned(), members.to_vec()));
+            }
         }
         if let Some(core) = project
             .packages
@@ -273,9 +290,11 @@ impl<S: MemberSink> Collector<'_, S> {
             && Some(core) != current
             && let Some(semantics) = self.db.package_semantics(core)
         {
-            members.extend(semantics.primitive_impls(ty).iter().cloned());
+            for (key, members) in semantics.primitive_impl_entries() {
+                entries.push((key.to_owned(), members.to_vec()));
+            }
         }
-        members
+        entries
     }
 
     /// Adds the numeric fields of a tuple receiver.

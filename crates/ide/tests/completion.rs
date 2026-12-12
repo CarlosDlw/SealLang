@@ -834,6 +834,56 @@ fn a_core_text_trait_impl_method_appears_after_the_dot() {
 }
 
 #[test]
+fn a_core_slice_trait_impl_method_appears_after_the_dot() {
+    let (host, file, offset) = stdlib_core_host(
+        "hash",
+        "module hash;\n\npublic trait Hash {\n  func hash(self: *Self) -> u64;\n}\n\nimpl<T: Hash> Hash for *[T] {\n  func hash(self: **[T]) -> u64 { 0u64 }\n}\n",
+        "module app;\nuse core::hash::Hash;\n\nfunc main(values: *[i32]) {\n  values.<|>\n}\n",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let method = find(&result, "hash");
+    assert_eq!(method.kind, CompletionKind::Method);
+    assert_eq!(
+        method.detail.as_deref(),
+        Some("func hash(self: **[i32]) -> u64"),
+        "the element type replaces the parameter"
+    );
+}
+
+#[test]
+fn a_slice_impl_does_not_match_a_different_pointer() {
+    let (host, file, offset) = stdlib_core_host(
+        "hash",
+        "module hash;\n\npublic trait Hash {\n  func hash(self: *Self) -> u64;\n}\n\nimpl<T: Hash> Hash for *[T] {\n  func hash(self: **[T]) -> u64 { 0u64 }\n}\n",
+        "module app;\nuse core::hash::Hash;\n\nfunc main(values: *mut [i32]) {\n  values.<|>\n}\n",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let labels = labels(&result);
+    assert!(
+        !labels.contains(&"hash"),
+        "a shared-slice impl is not offered on an exclusive slice pointer: {labels:?}"
+    );
+}
+
+#[test]
 fn a_trait_bound_method_appears_after_the_dot() {
     let result = at(r#"trait Copyable {
   func duplicate(self: *Self) -> Self;
