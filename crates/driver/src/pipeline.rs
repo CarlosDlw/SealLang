@@ -1115,6 +1115,30 @@ impl Drop for ArenaSnapshot<'_> {
     }
 }
 
+/// Renders a MIR validation failure with the definition it belongs to.
+///
+/// The phase reports this as an internal error, and a reader needs to know which
+/// body broke the invariant and where it is written, not only which rule it
+/// broke.
+fn describe_body_error(
+    session: &Session,
+    hir: &seal_hir::Hir,
+    error: &seal_mir::BodyValidationError,
+) -> String {
+    let name = session
+        .interner()
+        .resolve(hir.definitions().name(error.owner))
+        .to_owned();
+    let location = session
+        .source_map()
+        .span_to_string(hir.definitions().get(error.owner).name_span)
+        .unwrap_or_else(|| "<unknown>".to_owned());
+    format!(
+        "the body of `{name}` at {location} breaks a MIR invariant: {}",
+        error.error
+    )
+}
+
 /// Runs every phase after lowering for one complete program.
 /// Prints one block per expansion, in the order the expansions ran.
 ///
@@ -1413,9 +1437,10 @@ fn compile_hir(
         return;
     }
     if let Err(error) = mir.validate_with(hir) {
-        session
-            .diag()
-            .bug(format!("MIR lowering produced an invalid body: {error}"));
+        session.diag().bug(format!(
+            "MIR lowering produced an invalid body: {}",
+            describe_body_error(session, hir, &error)
+        ));
     }
     // Drop elaboration runs before constant evaluation: it removes the sites
     // whose value is already gone, so a constant is not rejected for a
@@ -1431,7 +1456,8 @@ fn compile_hir(
     }
     if let Err(error) = mir.validate_with(hir) {
         session.diag().bug(format!(
-            "drop elaboration produced an invalid body: {error}"
+            "drop elaboration produced an invalid body: {}",
+            describe_body_error(session, hir, &error)
         ));
     }
     // Constant evaluation runs before borrow checking: a constant that cannot

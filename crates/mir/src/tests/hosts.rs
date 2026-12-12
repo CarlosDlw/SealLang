@@ -150,7 +150,10 @@ fn validation_rejects_a_host_call_in_a_non_macro_body() {
         .validate_with(&hir)
         .expect_err("a host call outside a macro body breaks the invariant");
     assert!(
-        matches!(error, crate::ValidationError::HostCallOutsideMacro { .. }),
+        matches!(
+            error.error,
+            crate::ValidationError::HostCallOutsideMacro { .. }
+        ),
         "{error:?}"
     );
 }

@@ -592,6 +592,47 @@ fn a_trait_object_deref_coercion_emits_the_unsize_once() {
 }
 
 #[test]
+fn a_region_annotated_deref_still_unsizes_to_a_trait_object() {
+    // The protocol call returns `*'a Circle`, whose region the caller's place
+    // does not carry. Region identity is not type identity, so validation must
+    // compare the two by shape or the coercion looks like a type mismatch.
+    let source = "\
+        trait Shape { func area(self: *Self) -> i32; } \
+        struct Circle { radius: i32 } \
+        impl Shape for Circle { func area(self: *Self) -> i32 { (*self).radius } } \
+        struct Holder { circle: Circle } \
+        impl<'a> Deref<'a> for Holder { \
+            type Target = Circle; \
+            func deref(self: *'a Holder) -> *'a Circle { &(*self).circle } \
+        } \
+        func take(shape: *dyn Shape) -> i32 { shape.area() } \
+        func main() -> i32 { \
+            let holder = Holder { circle: Circle { radius: 42 } }; \
+            let reference: *Holder = &holder; \
+            take(reference) \
+        }";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "main");
+    let values = assignments(body);
+    assert_eq!(
+        values
+            .iter()
+            .filter(|(_, rvalue)| is_call(&fixture, &hir, rvalue, "deref"))
+            .count(),
+        1,
+        "the protocol step runs exactly once"
+    );
+    assert_eq!(
+        values
+            .iter()
+            .filter(|(_, rvalue)| matches!(rvalue, Rvalue::MakeTraitObject { .. }))
+            .count(),
+        1,
+        "the final unsize runs exactly once"
+    );
+}
+
+#[test]
 fn a_plain_reference_deref_coercion_emits_no_call() {
     let source = "\
         func take(value: *i32) -> i32 { *value } \

@@ -63,10 +63,38 @@ impl Mir {
     }
 
     /// Checks the structural and type invariants of every body.
-    pub fn validate_with(&self, hir: &seal_hir::Hir) -> Result<(), ValidationError> {
+    pub fn validate_with(&self, hir: &seal_hir::Hir) -> Result<(), BodyValidationError> {
         for body in self.bodies.iter() {
-            validate_body(body, Some(hir))?;
+            validate_body(body, Some(hir)).map_err(|error| BodyValidationError {
+                owner: body.owner,
+                error,
+            })?;
         }
         Ok(())
     }
 }
+
+/// A validation failure together with the body that produced it.
+///
+/// The phase that lowered the body reports this as an internal error, and a
+/// reader needs to know which body broke the invariant, not only which rule it
+/// broke.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyValidationError {
+    /// The owner of the body whose invariants the failure broke.
+    pub owner: DefId,
+    /// The invariant that failed.
+    pub error: ValidationError,
+}
+
+impl std::fmt::Display for BodyValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the body of {:?} breaks a MIR invariant: {}",
+            self.owner, self.error
+        )
+    }
+}
+
+impl std::error::Error for BodyValidationError {}

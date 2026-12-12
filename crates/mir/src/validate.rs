@@ -1137,7 +1137,7 @@ fn check_trait_object_conversion(
     if !tcx.is_sized(pointee) || matches!(tcx.kind(pointee), TyKind::Dyn { .. }) {
         return Err(ValidationError::TraitObjectSourceNotThin { block });
     }
-    if operand_ty(hir, body, source).is_some_and(|ty| ty != source_ty) {
+    if operand_ty(hir, body, source).is_some_and(|ty| !tcx.same_type(ty, source_ty)) {
         return Err(ValidationError::RvalueOperandTypeMismatch { block });
     }
     let Some((target_exclusive, ..)) = dyn_pointer(tcx, target_ty) else {
@@ -1177,7 +1177,7 @@ fn check_unsize_conversion(
     if !tcx.is_custom_dst(target_pointee) {
         return Err(ValidationError::UnsizedTargetNotDst { block });
     }
-    if operand_ty(hir, body, source).is_some_and(|ty| ty != source_ty) {
+    if operand_ty(hir, body, source).is_some_and(|ty| !tcx.same_type(ty, source_ty)) {
         return Err(ValidationError::RvalueOperandTypeMismatch { block });
     }
     if tcx.unsize_plan(source_pointee, target_pointee).is_none() {
@@ -1206,10 +1206,10 @@ fn check_coerce_unsized_conversion(
     if !tcx.is_sized(target_ty) {
         return Err(ValidationError::CoerceUnsizedTargetNotSized { block });
     }
-    if operand_ty(hir, body, source).is_some_and(|ty| ty != source_ty) {
+    if operand_ty(hir, body, source).is_some_and(|ty| !tcx.same_type(ty, source_ty)) {
         return Err(ValidationError::RvalueOperandTypeMismatch { block });
     }
-    if place_ty(hir, body, destination) != target_ty {
+    if !tcx.same_type(place_ty(hir, body, destination), target_ty) {
         return Err(ValidationError::CoerceUnsizedDestinationTypeMismatch { block });
     }
     if tcx.coerce_unsized_plan(source_ty, target_ty).is_err() {
