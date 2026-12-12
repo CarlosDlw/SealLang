@@ -34,6 +34,7 @@ mod operators;
 mod pattern;
 mod place;
 mod pointee_metadata;
+mod projection;
 mod protocol;
 mod raw_contract;
 mod raw_view;

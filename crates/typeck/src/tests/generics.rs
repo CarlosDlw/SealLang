@@ -404,6 +404,16 @@ fn a_missing_bound_method_is_reported() {
 }
 
 #[test]
+fn an_associated_function_belongs_to_the_bound_that_was_named() {
+    // Two parameters declare the same trait. `S::make()` names `S`, so the
+    // second bound must not make the call ambiguous.
+    let source = "\
+        trait Maker { func make() -> i32; } \
+        func pick<S: Maker, A: Maker>() -> i32 { S::make() }";
+    check_clean(source);
+}
+
+#[test]
 fn an_associated_type_bound_provides_its_methods() {
     let source = "\
         trait Sink { func write(self: *mut Self, value: u64); } \

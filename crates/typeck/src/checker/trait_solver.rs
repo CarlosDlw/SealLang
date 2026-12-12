@@ -15,6 +15,8 @@ use seal_hash::{FxHashMap, FxHashSet};
 use seal_hir::Hir;
 use seal_ty::{Bound, GenericParamDef, ParamEnv, ParamTyId, TraitRef, TyId, TyKind};
 
+use super::projection;
+
 /// The maximum number of nested proof steps for one goal.
 pub(super) const MAX_PROOF_DEPTH: usize = 32;
 
@@ -72,6 +74,7 @@ impl<'a> Solver<'a> {
         match self.hir.ty_ctxt().kind(goal.self_ty) {
             TyKind::Error => Proof::Proven,
             TyKind::Param(param) => self.prove_from_env(goal, param),
+            TyKind::Projection { .. } => self.prove_from_projection(goal),
             TyKind::Dyn { .. } => self.prove_from_dyn(goal),
             _ => self.prove_from_impls(goal, depth),
         }
@@ -91,6 +94,27 @@ impl<'a> Solver<'a> {
         // may reach the same goal (`T: Left + Right` where both extend `Base`):
         // that is one proof, not an ambiguity, because the goal is one trait
         // reference and every path delivers exactly that reference.
+        if found.is_empty() {
+            Proof::Missing
+        } else {
+            Proof::Proven
+        }
+    }
+
+    /// Proves a goal from the bounds an associated type promises.
+    ///
+    /// `<S as BuildHasher>::Hasher` has no implementation of its own: the
+    /// evidence is the declaration's bound (`type Hasher: Hasher`), instantiated
+    /// for this projection. Supertraits of each bound count too, exactly as they
+    /// do for a type parameter.
+    fn prove_from_projection(&mut self, goal: TraitRef) -> Proof {
+        let mut found = Vec::new();
+        for bound in projection::projection_bounds(self.hir, goal.self_ty) {
+            let Bound::Trait(candidate) = bound else {
+                continue;
+            };
+            self.collect_supertrait_goals(&candidate, goal, &mut found);
+        }
         if found.is_empty() {
             Proof::Missing
         } else {

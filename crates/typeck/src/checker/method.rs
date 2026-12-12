@@ -21,6 +21,7 @@ use super::PlaceMode;
 use super::deref::MAX_AUTODEREF_STEPS;
 use super::dynamic::DynamicCall;
 use super::flow::Flow;
+use super::projection;
 use super::raw_contract;
 use super::trait_solver::match_type;
 use crate::results::{
@@ -1060,52 +1061,15 @@ impl Checker<'_> {
 
     /// Returns the trait bounds an associated-type projection promises.
     ///
-    /// The declaration stores its bounds against `<Self as Trait<..>>::Name`,
-    /// so the projection's own self type and arguments replace the trait's
-    /// parameters. A projection of a trait with no such declaration, or one
-    /// whose declaration carries no bounds, promises nothing.
+    /// The bounds come from the declaration, already instantiated for this use
+    /// site, and each one also contributes its supertraits.
     fn projection_traits(&self, projection: TyId) -> Vec<seal_ty::TraitRef> {
-        let ctxt = self.hir.ty_ctxt();
-        let Some((assoc, self_ty, args)) = ctxt.projection_parts(projection) else {
-            return Vec::new();
-        };
-        let Some(generics) = self.hir.generics(assoc) else {
-            return Vec::new();
-        };
-        let Some(trait_def) = generics.parent else {
-            return Vec::new();
-        };
-        let Some(definition) = self.hir.trait_definition(trait_def) else {
-            return Vec::new();
-        };
-        let Some(declaration) = definition
-            .assoc_types
-            .iter()
-            .find(|declaration| declaration.def == assoc)
-        else {
-            return Vec::new();
-        };
-        let mut arguments = Vec::with_capacity(1 + ctxt.substs_args(args).len());
-        arguments.push(self_ty);
-        arguments.extend(ctxt.substs_args(args));
-        let substs = ctxt.substs(&arguments);
         let mut traits = Vec::new();
-        for bound in &declaration.bounds {
+        for bound in projection::projection_bounds(self.hir, projection) {
             let seal_ty::Bound::Trait(trait_ref) = bound else {
                 continue;
             };
-            let instantiated = seal_ty::TraitRef::new(
-                trait_ref.trait_def,
-                ctxt.substitute(trait_ref.self_ty, substs),
-                ctxt.substs(
-                    &ctxt
-                        .substs_args(trait_ref.args)
-                        .into_iter()
-                        .map(|argument| ctxt.substitute(argument, substs))
-                        .collect::<Vec<_>>(),
-                ),
-            );
-            self.collect_visible_traits(instantiated, &mut traits);
+            self.collect_visible_traits(trait_ref, &mut traits);
         }
         traits
     }
