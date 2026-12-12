@@ -1067,9 +1067,7 @@ mod tests {
         let tokens = semantic(&host, file);
         let regions: Vec<_> = tokens
             .iter()
-            .filter(|token| {
-                &SOURCE[token.range.start as usize..token.range.end as usize] == "'a"
-            })
+            .filter(|token| &SOURCE[token.range.start as usize..token.range.end as usize] == "'a")
             .collect();
         assert_eq!(regions.len(), 3, "{tokens:?}");
         for region in regions {
