@@ -46,7 +46,6 @@ fn a_malformed_rule_never_panics_the_driver() {
 }
 
 #[test]
-#[test]
 fn a_malformed_region_never_panics_the_driver() {
     let sources = [
         "func f(value: *' i32) -> i32 { 0 }\n\nfunc main() -> i32 { 0 }\n",

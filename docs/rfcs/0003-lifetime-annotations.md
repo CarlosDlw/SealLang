@@ -1316,6 +1316,19 @@ the parser fuzz pass over region tokens is not.
   duplicate name, a broken binder, and an empty list all reach a diagnostic
   without a panic. A coverage-guided fuzzer is not set up.
 
+**Fixes found in review**
+
+- `'_` on a result is resolved where the signature is built
+  (`crates/hir/src/lower/bodies.rs`): `'static` with no input reference, the
+  single input's region with exactly one, and inferred when several inputs make
+  it ambiguous (`E3145` already reports that case). Before the fix the name
+  promised nothing and a result that named the one input was rejected.
+- A function pointer is universal over its regions and holds no loan. Its
+  signature no longer adds regions to the value, and a stored pointer no longer
+  looks like a reference that borrows. A call through it therefore continues
+  the arguments it passes, and the MIR validator compares the call by shape,
+  which also removes the internal error that the region substitution caused.
+
 **Implementation**
 
 - The actionable suggestion: when `E5001`/`E5008` fires at a call site whose

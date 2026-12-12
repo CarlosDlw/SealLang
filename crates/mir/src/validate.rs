@@ -1784,7 +1784,7 @@ fn check_rvalue(
                         } else {
                             *ty
                         };
-                        expected != *ty
+                        !hir.ty_ctxt().same_type(expected, *ty)
                     })
                 {
                     return Err(ValidationError::RvalueOperandTypeMismatch { block });
@@ -1840,7 +1840,12 @@ fn check_rvalue(
                     });
                 }
                 for (expected, argument) in signature.params.iter().zip(args) {
-                    if operand_ty(hir, body, argument).is_some_and(|ty| ty != *expected) {
+                    // The callee declares its own regions and the call site names
+                    // the body's, so the comparison erases them, as every
+                    // structural comparison does.
+                    if operand_ty(hir, body, argument)
+                        .is_some_and(|ty| !hir.ty_ctxt().same_type(ty, *expected))
+                    {
                         return Err(ValidationError::RvalueOperandTypeMismatch { block });
                     }
                 }
@@ -1948,7 +1953,9 @@ fn check_rvalue(
                             return Err(ValidationError::FnTraitTargetMismatch { block });
                         }
                         for (expected, argument) in parameters.iter().zip(&args[1..]) {
-                            if operand_ty(hir, body, argument).is_some_and(|ty| ty != *expected) {
+                            if operand_ty(hir, body, argument)
+                                .is_some_and(|ty| !hir.ty_ctxt().same_type(ty, *expected))
+                            {
                                 return Err(ValidationError::RvalueOperandTypeMismatch { block });
                             }
                         }
@@ -1974,12 +1981,17 @@ fn check_rvalue(
                         if args
                             .first()
                             .and_then(|callee| operand_ty(hir, body, callee))
-                            .is_none_or(|callee_ty| callee_ty != ty)
+                            .is_none_or(|callee_ty| !hir.ty_ctxt().same_type(callee_ty, ty))
                         {
                             return Err(ValidationError::FnPtrCalleeTypeMismatch { block });
                         }
+                        // A universal pointer declares its own regions and the
+                        // call site names the body's, so the comparison erases
+                        // them, as every structural comparison does.
                         for (expected, argument) in definition.params.iter().zip(&args[1..]) {
-                            if operand_ty(hir, body, argument).is_some_and(|ty| ty != *expected) {
+                            if operand_ty(hir, body, argument)
+                                .is_some_and(|ty| !hir.ty_ctxt().same_type(ty, *expected))
+                            {
                                 return Err(ValidationError::RvalueOperandTypeMismatch { block });
                             }
                         }

@@ -719,6 +719,75 @@ func main() -> i32 {
     assert_eq!(status, 4);
 }
 
+#[test]
+fn an_inferred_result_names_the_single_input() {
+    let status = run(
+        "inferred-single-input",
+        r#"
+func one<'a>(x: *'a i32) -> *'_ i32 {
+  x
+}
+
+func main() -> i32 {
+  let data = 12;
+  *one(&data)
+}
+"#,
+    );
+    assert_eq!(status, 12);
+}
+
+#[test]
+fn an_inferred_result_without_input_promises_a_static() {
+    let status = run(
+        "inferred-static",
+        r#"
+static GLOBAL: i32 = 9;
+
+func none() -> *'_ i32 {
+  &GLOBAL
+}
+
+func main() -> i32 {
+  *none()
+}
+"#,
+    );
+    assert_eq!(status, 9);
+}
+
+#[test]
+fn a_universal_pointer_result_continues_the_argument() {
+    let status = run(
+        "universal-pointer-result",
+        r#"
+func call<'a>(callback: for<'b> func(*'b i32) -> *'b i32, value: *'a i32) -> *'a i32 {
+  let out = callback(value);
+  out
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+    );
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn a_result_that_names_a_region_the_parameter_does_not_borrow_from_is_reported() {
+    reject(
+        "result-region-not-param",
+        r#"
+func f<'a>(x: *i32) -> *'a i32 { x }
+
+func main() -> i32 { 0 }
+"#,
+        "E5017",
+        "does not name",
+    );
+}
+
 // The corpus: one compile-fail case for each region check the phase added.
 
 #[test]

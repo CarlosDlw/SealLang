@@ -615,7 +615,13 @@ fn value_regions(
 /// would hide it. A type with no reference carries nothing.
 fn carried_regions(tcx: &seal_ty::TyCtxt, ty: seal_ty::TyId) -> Vec<RegionKind> {
     let mut regions = tcx.regions_of(ty);
-    if regions.is_empty() && tcx.contains_reference(ty) {
+    // A function pointer holds no loan: the regions inside it describe a call
+    // that has not happened yet, so a stored pointer neither borrows nor
+    // keeps anything. A reference type with no written region still borrows,
+    // and the contract names it as an erased region so a result may not
+    // pretend a parameter the signature does not name.
+    let describes_a_loan = !matches!(tcx.kind(ty), TyKind::FnPtr(_) | TyKind::FnSig(_));
+    if regions.is_empty() && describes_a_loan && tcx.contains_reference(ty) {
         regions.push(RegionKind::Erased);
     }
     regions

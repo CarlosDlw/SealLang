@@ -4,7 +4,7 @@ use seal_ast::{BlockId as AstBlockId, ItemKind, ParamId, TypeId as AstTypeId};
 use seal_def::DefId;
 use seal_error_codes as codes;
 use seal_span::Span;
-use seal_ty::TyId;
+use seal_ty::{RegionKind, TyId};
 
 use super::{ItemRef, Lowering};
 use crate::body::{Body, BodyKind, ParamData};
@@ -231,6 +231,7 @@ impl Lowering<'_> {
                 self.lower_type(declaration.ty)
             })
             .collect();
+        let ret = ret.map(|ty| self.resolve_inferred_result(ty, &params));
         self.validate_region_signature(owner, ret_id, ret, &params);
         self.self_ty = saved_self;
         self.current_impl_trait = saved_trait;
@@ -243,6 +244,30 @@ impl Lowering<'_> {
             is_unsafe,
             is_const,
         }
+    }
+
+    /// Resolves `'_` on a result to the region it names.
+    ///
+    /// With no input reference the result promises program lifetime. With
+    /// exactly one input reference, `'_` is that input's region, so the result
+    /// continues that loan and no other. Several inputs are ambiguous: `E3145`
+    /// reports it, and the name stays inferred, so the contract check stays
+    /// quiet instead of reporting a second error for the same mistake.
+    fn resolve_inferred_result(&self, ty: TyId, params: &[TyId]) -> TyId {
+        let tcx = self.hir.ty_ctxt();
+        let Some((kind, region, pointee)) = tcx.ref_parts_with_region(ty) else {
+            return ty;
+        };
+        if !region.is_inferred() {
+            return ty;
+        }
+        let mut inputs = params.iter().filter_map(|param| tcx.ref_region(*param));
+        let first = inputs.next();
+        if inputs.next().is_some() {
+            return ty;
+        }
+        let region = first.unwrap_or(RegionKind::Static);
+        tcx.ref_ty_with_region(kind, region, pointee)
     }
 
     /// Checks the region promises a signature makes against its own types.

@@ -573,13 +573,11 @@ impl TyCtxt {
                 }
                 self.collect_regions(signature.ret, out);
             }
-            TyKind::FnPtr(id) => {
-                let definition = self.fn_ptr_def(id);
-                for parameter in definition.params {
-                    self.collect_regions(parameter, out);
-                }
-                self.collect_regions(definition.ret, out);
-            }
+            // A function pointer carries no loan: its regions are universal over
+            // the pointer, so a call chooses them and the value itself holds
+            // none. Collecting them would make a stored pointer look like it
+            // borrowed from its own signature.
+            TyKind::FnPtr(_) => {}
             _ => {}
         }
     }
