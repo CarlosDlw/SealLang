@@ -1,8 +1,9 @@
 # RFC 0003: Region annotations
 
-- Status: Proposed (phases 1-3 implemented and verified)
-- Implementation: phases 1-2 (region representation and erasure; region syntax
-  and function contracts) implemented and verified; phases 3-8 not started
+- Status: Implemented (phases 1-8 implemented and verified)
+- Implementation: phases 1-8 implemented and verified; each phase records its
+  decisions and its evidence below. A coverage-guided fuzzer and a `seal test`
+  harness for the standard library are not available in the tree.
 - Date: 2026-12-11
 - Supersedes: none
 - Superseded by: none
