@@ -654,6 +654,11 @@ pub(crate) struct Lowering<'a> {
     /// Resolution reports `E3060` instead of silently binding a name from the
     /// frame, because the static outlives every call to that function.
     capture: Option<CaptureContext>,
+    /// The regions a function-pointer type currently being lowered binds.
+    ///
+    /// A pointer is universal over its regions, so a name in this list lowers
+    /// to an erased region and the stored type carries no contract of its own.
+    ptr_regions: Vec<(seal_symbol::Symbol, seal_symbol::SyntaxContextId)>,
 }
 
 /// One owner's bounds waiting for every type definition to be collected.
@@ -905,6 +910,7 @@ impl<'a> Lowering<'a> {
             macro_chain: Vec::new(),
             closure_env: Vec::new(),
             capture: None,
+            ptr_regions: Vec::new(),
         }
     }
 

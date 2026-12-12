@@ -20,6 +20,7 @@ fn a_function_pointer_parses_its_parameters_and_result() {
         params,
         ret,
         is_unsafe,
+        ..
     } = &ast.ty(ty).kind
     else {
         panic!("expected a function pointer type");
@@ -87,6 +88,17 @@ fn function_pointers_nest_in_parameters_and_results() {
 
     let ret = ret.expect("the outer pointer declares a result");
     assert!(matches!(ast.ty(ret).kind, TypeKind::FnPtr { .. }));
+}
+
+#[test]
+fn a_pointer_binds_the_regions_it_writes() {
+    let (fixture, ast) = parse_clean("func f(callback: for<'a> func(*'a i32) -> *'a i32) {}");
+    assert_invariants(&fixture, &ast);
+
+    let TypeKind::FnPtr { for_regions, .. } = &ast.ty(first_parameter_type(&ast)).kind else {
+        panic!("expected a function pointer type");
+    };
+    assert_eq!(for_regions.len(), 1);
 }
 
 #[test]

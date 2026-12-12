@@ -357,6 +357,12 @@ pub enum TypeKind {
         ret: Option<TypeId>,
         /// `true` for `unsafe func(...)`, which requires `unsafe` to call.
         is_unsafe: bool,
+        /// The regions written before the type, as in `for<'a> func(*'a T)`.
+        ///
+        /// The pointer is universal over these regions, so the stored type
+        /// carries none of them. An empty list binds every region the pointer
+        /// names implicitly.
+        for_regions: Vec<crate::generics::RegionParamDecl>,
     },
     /// A C function signature, written `extern "c" func(T, ...) -> R`.
     ///

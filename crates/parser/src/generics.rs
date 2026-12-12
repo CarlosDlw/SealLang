@@ -144,7 +144,7 @@ impl Parser<'_> {
 
     /// Parses one declared region parameter, its inline outlives bounds, and its
     /// span.
-    fn parse_region_param(&mut self) -> RegionParamDecl {
+    pub(crate) fn parse_region_param(&mut self) -> RegionParamDecl {
         let token = self.current();
         let (name, name_span, ctx) = match token.kind {
             TokenKind::Lifetime(name) => {

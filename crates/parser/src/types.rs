@@ -169,10 +169,12 @@ impl Parser<'_> {
             let trait_path = self.parse_dyn_trait_path();
             let span = start.cover(self.previous_span());
             self.builder.push_type(TypeKind::Dyn(trait_path), span)
+        } else if self.at(TokenKind::For) {
+            self.parse_for_fn_ptr_type()
         } else if self.at(TokenKind::Unsafe) && matches!(self.peek_kind(), Some(TokenKind::Func)) {
-            self.parse_seal_fn_ptr_type(true)
+            self.parse_seal_fn_ptr_type(true, Vec::new())
         } else if self.at(TokenKind::Func) {
-            self.parse_seal_fn_ptr_type(false)
+            self.parse_seal_fn_ptr_type(false, Vec::new())
         } else if self.at_contextual("extern")
             && matches!(self.peek_kind(), Some(TokenKind::Str(_)))
         {
@@ -406,14 +408,73 @@ impl Parser<'_> {
     /// The caller leaves `unsafe` (when present) and `func` at the cursor. The
     /// signature is structural: the same parameter and result types produce the
     /// same function pointer type, and the list is never variadic.
-    fn parse_seal_fn_ptr_type(&mut self, is_unsafe: bool) -> TypeId {
+    fn parse_seal_fn_ptr_type(
+        &mut self,
+        is_unsafe: bool,
+        for_regions: Vec<seal_ast::RegionParamDecl>,
+    ) -> TypeId {
         self.suspend += 1;
-        let ty = self.parse_seal_fn_ptr_type_inner(is_unsafe);
+        let ty = self.parse_seal_fn_ptr_type_inner(is_unsafe, for_regions);
         self.suspend -= 1;
         ty
     }
 
-    fn parse_seal_fn_ptr_type_inner(&mut self, is_unsafe: bool) -> TypeId {
+    /// Parses `for<'a, 'b>` before a Seal function-pointer type.
+    ///
+    /// The binder names the regions the pointer is universal over. A pointer
+    /// that writes none binds them implicitly, so the list is empty and the
+    /// lowering still validates what the pointer names.
+    fn parse_for_fn_ptr_type(&mut self) -> TypeId {
+        self.bump();
+        let mut for_regions = Vec::new();
+        if self.eat(TokenKind::Lt) {
+            while !self.at(TokenKind::Gt) && !self.is_eof() {
+                if !matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+                    break;
+                }
+                for_regions.push(self.parse_region_param());
+                if self.eat(TokenKind::Comma) {
+                    continue;
+                }
+                break;
+            }
+            if !self.eat(TokenKind::Gt) {
+                let found = self.describe(self.current_kind());
+                self.error(
+                    codes::E1002,
+                    self.current_span(),
+                    format!("expected `>` after the region list, found {found}"),
+                )
+                .help("close the binder, as in `for<'a> func(*'a i32)`")
+                .emit();
+            }
+        }
+        let is_unsafe = self.at(TokenKind::Unsafe);
+        let next = if is_unsafe {
+            self.peek_kind()
+        } else {
+            Some(self.current_kind())
+        };
+        if !matches!(next, Some(TokenKind::Func)) {
+            let span = self.current_span();
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                span,
+                format!("a `for` binder needs a function-pointer type, found {found}"),
+            )
+            .help("write `for<'a> func(*'a T) -> *'a T`")
+            .emit();
+            return self.builder.push_type(TypeKind::Error, span);
+        }
+        self.parse_seal_fn_ptr_type(is_unsafe, for_regions)
+    }
+
+    fn parse_seal_fn_ptr_type_inner(
+        &mut self,
+        is_unsafe: bool,
+        for_regions: Vec<seal_ast::RegionParamDecl>,
+    ) -> TypeId {
         let start = self.current_span();
         if is_unsafe {
             self.bump();
@@ -479,6 +540,7 @@ impl Parser<'_> {
                 params,
                 ret,
                 is_unsafe,
+                for_regions,
             },
             span,
         )

@@ -719,6 +719,50 @@ func main() -> i32 {
     assert_eq!(status, 4);
 }
 
+// A function-pointer type is universal over the regions it names. The binder
+// writes them, every call chooses them, and the type stores none of them.
+
+#[test]
+fn a_pointer_binds_the_regions_it_writes() {
+    let status = run(
+        "for_binder",
+        r#"
+func identity(value: *i32) -> *i32 {
+  value
+}
+
+func apply(callback: for<'a> func(*'a i32) -> *'a i32, value: *i32) -> i32 {
+  let view = callback(value);
+  *view
+}
+
+func main() -> i32 {
+  let data = 12;
+  apply(identity, &data)
+}
+"#,
+    );
+    assert_eq!(status, 12);
+}
+
+#[test]
+fn a_pointer_reports_a_region_from_the_declaration_around_it() {
+    reject(
+        "fn_ptr_capture",
+        r#"
+func pass<'a>(callback: func(*'a i32) -> *'a i32) -> i32 {
+  0
+}
+
+func main() -> i32 {
+  0
+}
+"#,
+        "E3151",
+        "captures a region from an enclosing scope",
+    );
+}
+
 // A trait object names the owner of the data it reaches. The region is written
 // after the trait, and dispatch keeps it: a view read through the object lives
 // only while the owner does.

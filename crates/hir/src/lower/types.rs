@@ -32,6 +32,9 @@ impl Lowering<'_> {
         let Some(region) = region else {
             return seal_ty::RegionKind::Erased;
         };
+        if self.ptr_regions.contains(&(region.name, region.ctx)) {
+            return seal_ty::RegionKind::Erased;
+        }
         match self.interner.resolve(region.name) {
             "_" => self.hir.ty_ctxt().fresh_region(),
             "static" => seal_ty::RegionKind::Static,
@@ -541,7 +544,15 @@ impl Lowering<'_> {
                 params,
                 ret,
                 is_unsafe,
+                for_regions,
             } => {
+                // The pointer is universal over the regions it names: a name in
+                // the binder lowers to an erased region, and the stored type
+                // carries no contract of its own.
+                let depth = self.ptr_regions.len();
+                for declaration in &for_regions {
+                    self.ptr_regions.push((declaration.name, declaration.ctx));
+                }
                 let mut lowered = Vec::with_capacity(params.len());
                 for parameter in params {
                     let span = self.ast.ty(parameter).span;
@@ -558,8 +569,35 @@ impl Lowering<'_> {
                     }
                     None => self.hir.ty_ctxt().unit_ty(),
                 };
+                self.ptr_regions.truncate(depth);
+                // A region that survives the binder names a declaration outside
+                // the pointer, so the pointer would capture a caller's loan
+                // without naming it.
+                let captured = lowered
+                    .iter()
+                    .chain(std::iter::once(&ret))
+                    .flat_map(|ty| self.hir.ty_ctxt().regions_of(*ty))
+                    .find_map(seal_ty::RegionKind::param);
+                if captured.is_some() {
+                    let span = self.ast.ty(ty).span;
+                    self.error(
+                        codes::E3151,
+                        span,
+                        "a function-pointer type captures a region from an enclosing scope",
+                    )
+                    .help(
+                        "declare the region in the pointer's binder, as in `for<'a> func(*'a T)`, \
+                         or take it as a parameter of the call",
+                    )
+                    .emit();
+                }
+                let erased: Vec<TyId> = lowered
+                    .iter()
+                    .map(|parameter| self.hir.ty_ctxt().erase_regions(*parameter))
+                    .collect();
+                let ret = self.hir.ty_ctxt().erase_regions(ret);
                 self.hir.ty_ctxt().fn_ptr_ty(seal_ty::FnPtrDef {
-                    params: lowered,
+                    params: erased,
                     ret,
                     is_unsafe,
                 })

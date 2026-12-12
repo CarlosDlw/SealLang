@@ -868,7 +868,7 @@ and at every field write, and consumes at field access, with no layout change.
 
 ### Phase 4 — Traits, trait objects, function pointers, closures
 
-**Status:** slices 4a-4c implemented and verified; slices 4d-4f not started. The
+**Status:** slices 4a-4d implemented and verified; slices 4e-4f not started. The
 phase is split into slices 4a-4f below, in dependency order. Each slice ends
 implemented, tested, and committed on its own.
 
@@ -1041,6 +1041,23 @@ A trait object states the region of the data it reaches, the checker proves it a
 the cast, and dispatch keeps that contract with an unchanged vtable layout.
 
 #### Slice 4d — Function pointers, `for<'a>`, and `E3151`
+
+**Status:** implemented and verified. `for<'a>` parses and lowers. The pointer
+is universal over its regions: the stored type carries none of them, and a
+region from the declaration around the type is `E3151`.
+
+**Decisions**
+
+- The binder lives on `TypeKind::FnPtr` as `for_regions`. The lowering pushes
+  its names on a stack that region lowering consults first, so a bound name
+  lowers to an erased region. `lower_region` stays the only place that resolves
+  a name, so `'static`, `'_`, and an undeclared name keep their rules.
+- A region that survives the binder names the declaration around the type. The
+  pointer would then be tied to one caller's loan, which the type cannot
+  promise, so the lowering reports `E3151` and points at the type.
+- A call through a pointer keeps the rule of a direct call: the result carries
+  the arguments' regions. That is conservative, and it does not need an
+  identity for a region the pointer erases.
 
 **Implementation**
 
