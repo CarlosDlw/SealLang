@@ -1397,25 +1397,31 @@ union was decided by whether the type contained a reference at all.
 
 **Decisions**
 
-- The signature keeps the union for the references it spells. `-> *T` and
-  `-> (T, *U)` are the signature's own elision, and the documented rule stands:
-  the result may borrow from any input. This is why `-> *T` still needs `'a` or
-  `'static` to narrow its promise.
-- A reference reached through another item's declaration belongs to that item.
-  The call site therefore asks the callee's body, which is the only witness:
-  `crates/borrowck/src/sources.rs` summarizes, for every body, the parameter
-  positions whose references can reach the returned value. Only those arguments'
-  loans travel with the result.
-- The summary is a may-analysis over parameter positions: a copy keeps what it
-  copies, an aggregate unions its operands, a call takes the arguments its
-  callee's summary names, and a load through a reference carries every
-  parameter, because the pointee could hold a reference to anything the caller
-  owns. It is therefore a sound over-approximation of the same question the
-  union answered, and can only accept programs the union rejected.
+- The callee's body decides whenever it is in this unit, and it decides by
+  field: `crates/borrowck/src/sources.rs` summarizes, for every body, which
+  parameter positions may reach each field of the returned value. Only those
+  arguments' loans travel with that field, so a value that continues `other` in
+  its success field keeps no loan in its error field. This is what makes `?` and
+  `match` precise: `bag.chain(view)?` binds a value that borrows `bag`, and the
+  error path of the same expression does not.
+- The rule covers the references a signature spells too. `-> *T` names no
+  region, so the body says which argument it returns; the union of every
+  argument is not needed to answer that question when a body exists.
+- The summary is a may-analysis over parameter positions and field paths: a copy
+  keeps what it copies, an aggregate records each field on its own path, a call
+  takes the arguments its callee's summary names for the matching field, and a
+  read through a pointer carries every parameter, because the pointee could hold
+  a reference to anything the caller owns. A borrow of the pointee names the
+  pointer's own source instead: `&(*self).value` continues `self`, not every
+  argument. The answer is therefore a sound over-approximation of the same
+  question the union answered, and can only accept programs the union rejected.
+- A callee with no body in this unit -- a dependency, an external function, a
+  function pointer, a symbolic bound -- answers `Unknown`, and the call site
+  falls back to its signature: the regions the result names, or the documented
+  union of every argument. Nothing is guessed. This is why `-> *'a T` still
+  matters across a package boundary: the annotation is the only witness there.
 - Summaries are a fixed point over the call graph, so a recursive callee
-  converges upward instead of recursing. A callee with no body in this unit -- a
-  dependency, an external function, a function pointer, a symbolic bound --
-  answers `Unknown`, and the call site keeps the union. Nothing is guessed.
+  converges upward instead of recursing.
 - The pass runs once per program before the per-body checks and costs no second
   may-name analysis: it reads MIR only.
 
@@ -1425,11 +1431,13 @@ union was decided by whether the type contained a reference at all.
   does not freeze its argument, in free-function and method form; a callee that
   copies the argument's reference still freezes it (`E5004`); a literal result
   carries nothing; a recursive callee reaches both answers; a function pointer
-  keeps the union; a signature that spells a reference keeps the union.
+  keeps the union; a signature that spells a reference follows the body it
+  returns.
 - `crates/borrowck/src/tests/try_expr.rs`: the reported program with `?` is
   accepted.
 - `crates/driver/tests/regions.rs`: the reported program builds and exits `0`
-  end to end.
+  end to end; `?` and `match` over a result that carries a borrow are accepted,
+  and the same call without `?` keeps the loan.
 
 ### Definition of done
 

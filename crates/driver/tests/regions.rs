@@ -37,6 +37,56 @@ fn run(name: &str, source: &str) -> i32 {
 }
 
 #[test]
+fn a_question_mark_over_a_result_that_carries_a_borrow_compiles() {
+    // `?` binds the success field and returns the error field. The success
+    // field borrows `bag`; the error field holds nothing of it. Reading the
+    // error field must not carry that borrow out of the frame, so the failure
+    // path of a correct function is not an escape.
+    let status = run(
+        "borrowed_payload",
+        r#"
+enum Failure {
+  Bad(*str),
+}
+
+struct Bag {
+  value: i32,
+}
+
+struct View<'a> {
+  target: *'a Bag,
+}
+
+impl Bag {
+  func view<'a>(self: *'a Bag) -> View<'a> {
+    View { target: self }
+  }
+
+  func chain<'a>(self: *'a Bag, other: View<'a>) -> Result<View<'a>, Failure> {
+    Result::Ok(other)
+  }
+}
+
+func build() -> Result<(), Failure> {
+  let bag = Bag { value: 1 };
+  let view = bag.view();
+  let again = bag.chain(view)?;
+  let _ = again;
+  Result::Ok(())
+}
+
+func main() -> i32 {
+  match build() {
+    Result::Ok(()) => 0,
+    Result::Err(_) => 1,
+  }
+}
+"#,
+    );
+    assert_eq!(status, 0, "the error field of the result carries no borrow");
+}
+
+#[test]
 fn an_annotated_result_borrows_only_its_region() {
     let status = run(
         "second_annotated",
@@ -147,12 +197,33 @@ func main() -> i32 {
 }
 
 #[test]
-fn an_unannotated_result_keeps_the_union_rule() {
-    reject(
+fn an_unannotated_result_follows_the_body() {
+    // The union rule covers a callee with no body in this unit. With a body,
+    // the returned argument decides: here the result continues `y`, so `a` is
+    // free as soon as the call returns.
+    let status = run(
         "union_rule",
         r#"
 func second(x: *i32, y: *i32) -> *i32 {
-  y
+  let _ = x; y
+}
+
+func main() -> i32 {
+  let mut a = 1;
+  let mut b = 2;
+  let p = second(&a, &b);
+  a = 5;
+  *p
+}
+"#,
+    );
+    assert_eq!(status, 2, "the result borrows from `b` only");
+    // The same signature that returns `x` keeps the first argument's loan.
+    reject(
+        "union_rule_borrowed",
+        r#"
+func second(x: *i32, y: *i32) -> *i32 {
+  let _ = y; x
 }
 
 func main() -> i32 {

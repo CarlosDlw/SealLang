@@ -72,9 +72,23 @@ func main() -> i32 {
 }
 ```
 
-A result type that spells an unannotated reference (`-> *T`) may borrow from any
-input, so every reference argument keeps its owner frozen. Write the region to
-narrow that promise.
+A result type that spells an unannotated reference (`-> *T`) names no region, so
+the call site reads the callee's body: the result continues only the argument
+that body returns, and a field the body does not fill carries nothing.
+
+```seal
+func second(x: *i32, y: *i32) -> *i32 {
+  let _ = x;
+  y
+}
+
+let p = second(&a, &b);   // `p` borrows `b`, not `a`
+a = 5;                    // accepted: no loan of `a` reached `p`
+```
+
+A callee from another package has no body here, and its signature is the only
+witness: every reference argument keeps its owner frozen. Write the region
+there -- `-> *'a T` -- to narrow that promise.
 
 A result type that carries a reference without spelling one is a different case.
 The field's declaration owns the reference, and its elided region names nothing:

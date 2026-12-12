@@ -5,15 +5,19 @@
 //! carries a reference that the signature does not spell -- a field of an
 //! aggregate whose own region is elided -- the call site must know whether that
 //! reference may point into an argument's storage. This module answers that
-//! question from the callee's body: the set of parameter positions whose
-//! references may reach the returned value.
+//! question from the callee's body: for every field of the returned value, the
+//! parameter positions whose references may reach it.
 //!
 //! The analysis is the forward walk of [`crate::holds`] with parameter positions
-//! in place of loans. Every parameter starts carrying itself, a copy keeps what
-//! it copies, an aggregate unions its operands, and a call takes the arguments
-//! its callee's summary names. A load through a reference names no location, so
-//! it carries every parameter: the pointee could hold a reference to anything
-//! the caller owns.
+//! in place of loans, and the same field paths: every parameter starts carrying
+//! itself, a copy keeps what it copies, an aggregate records each field on its
+//! own path, and a call takes the arguments its callee's summary names. A load
+//! through a reference names no location, so it carries every parameter: the
+//! pointee could hold a reference to anything the caller owns.
+//!
+//! Keeping the field paths is what makes `?` and `match` precise. A value that
+//! came from a call carries its borrow only in the field that continues it, so
+//! reading another field of the same value carries nothing.
 //!
 //! Summaries are a fixed point. A body's answer depends on the bodies it calls,
 //! so the pass starts with every body borrowing nothing and repeats until no
@@ -26,32 +30,38 @@ use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_index::Idx;
 use seal_mir::{
-    Body, CallTarget, LocalId, Mir, Operand, Place, Rvalue, StatementKind, TerminatorKind,
+    Body, CallTarget, LocalId, Mir, Operand, Place, Projection, Rvalue, StatementKind,
+    TerminatorKind,
 };
+
+/// One field of a value and the parameter positions reachable through it.
+///
+/// An empty path names the whole value.
+pub(crate) type Entries = Vec<(Vec<Projection>, Vec<u32>)>;
 
 /// The parameter positions whose references may reach a body's result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Sources {
-    /// The positions, ascending. A result that borrows from no parameter keeps
-    /// an empty list.
-    Params(Vec<u32>),
+    /// The fields that borrow, with their positions ascending. A result that
+    /// borrows from no parameter keeps an empty list.
+    Params(Entries),
     /// This program has no body for the function, so no summary answers.
     Unknown,
 }
 
 /// The return-source summary of every body in one program.
 #[derive(Debug, Default)]
-pub(crate) struct SourceTable(FxHashMap<DefId, Vec<u32>>);
+pub(crate) struct SourceTable(FxHashMap<DefId, Entries>);
 
 impl SourceTable {
-    /// Returns the parameters whose references may reach `def`'s result.
+    /// Returns the fields of `def`'s result that borrow from a parameter.
     ///
     /// A function compiled in another unit has no body here, and a caller must
     /// then keep the union of every argument: the answer is
     /// [`Sources::Unknown`], never a guess.
     pub(crate) fn of(&self, def: DefId) -> Sources {
         match self.0.get(&def) {
-            Some(params) => Sources::Params(params.clone()),
+            Some(entries) => Sources::Params(entries.clone()),
             None => Sources::Unknown,
         }
     }
@@ -66,13 +76,13 @@ pub(crate) fn analyze(mir: &Mir) -> SourceTable {
     loop {
         let mut changed = false;
         for body in mir.bodies() {
-            let params = summary(body, &table);
+            let entries = summary(body, &table);
             let slot = table
                 .0
                 .get_mut(&body.owner)
                 .expect("every body has a summary slot");
-            if *slot != params {
-                *slot = params;
+            if *slot != entries {
+                *slot = entries;
                 changed = true;
             }
         }
@@ -83,36 +93,50 @@ pub(crate) fn analyze(mir: &Mir) -> SourceTable {
     table
 }
 
-/// Returns the parameters whose references may reach one body's result.
-fn summary(body: &Body, table: &SourceTable) -> Vec<u32> {
+/// Returns the fields of one body's result that borrow from a parameter.
+fn summary(body: &Body, table: &SourceTable) -> Entries {
     let exit = analyze_body(body, table);
-    let mut params: Vec<u32> = Vec::new();
+    let mut entries: Entries = Vec::new();
     for (block_id, block) in body.blocks.iter_enumerated() {
         if !matches!(block.terminator.kind, TerminatorKind::Return) {
             continue;
         }
-        for position in
-            &exit[block_id.index() as usize].locals[Body::return_local().index() as usize]
-        {
-            if !params.contains(position) {
-                params.push(*position);
+        let state = &exit[block_id.index() as usize];
+        for (path, taint) in state.paths(Body::return_local()) {
+            if taint.is_empty() {
+                continue;
+            }
+            let mut positions: Vec<u32> = taint.iter().copied().collect();
+            positions.sort_unstable();
+            match entries.iter_mut().find(|(existing, _)| *existing == *path) {
+                Some((_, recorded)) => {
+                    for position in positions {
+                        if !recorded.contains(&position) {
+                            recorded.push(position);
+                        }
+                    }
+                    recorded.sort_unstable();
+                }
+                None => {
+                    entries.push((path.clone(), positions));
+                }
             }
         }
     }
-    params.sort_unstable();
-    params
+    entries.retain(|(_, positions)| !positions.is_empty());
+    entries
 }
 
-/// The parameter positions that may reach every local at one program point.
+/// The parameter positions that may reach every path of every local.
 #[derive(Clone, Default)]
 struct Taint {
-    locals: Vec<FxHashSet<u32>>,
+    locals: Vec<Vec<(Vec<Projection>, FxHashSet<u32>)>>,
 }
 
 impl Taint {
     fn empty(local_count: usize) -> Self {
         Self {
-            locals: vec![FxHashSet::default(); local_count],
+            locals: vec![Vec::new(); local_count],
         }
     }
 
@@ -121,7 +145,8 @@ impl Taint {
         let mut state = Self::empty(body.locals.len());
         for index in 0..body.arg_count {
             let local = LocalId::from_usize(index + 1);
-            state.locals[local.index() as usize].insert(index as u32);
+            state.locals[local.index() as usize]
+                .push((Vec::new(), FxHashSet::from_iter([index as u32])));
         }
         state
     }
@@ -130,15 +155,74 @@ impl Taint {
     fn join(&mut self, other: &Self) -> bool {
         let mut changed = false;
         for (local, incoming) in other.locals.iter().enumerate() {
-            for position in incoming {
-                changed |= self.locals[local].insert(*position);
+            for (path, positions) in incoming {
+                let paths = &mut self.locals[local];
+                match paths.iter_mut().find(|(existing, _)| existing == path) {
+                    Some((_, recorded)) => {
+                        for position in positions {
+                            changed |= recorded.insert(*position);
+                        }
+                    }
+                    None => {
+                        paths.push((path.clone(), positions.clone()));
+                        changed = true;
+                    }
+                }
             }
         }
         changed
     }
 
-    fn at(&self, local: LocalId) -> &FxHashSet<u32> {
+    /// Returns the entries of one local, for a summary.
+    fn paths(&self, local: LocalId) -> &[(Vec<Projection>, FxHashSet<u32>)] {
         &self.locals[local.index() as usize]
+    }
+
+    /// Returns the positions a read of `place` may reach.
+    ///
+    /// Paths overlap when one is a prefix of the other: reading a whole
+    /// aggregate includes every field, and reading a field of a value written
+    /// wholesale includes the whole.
+    fn at(&self, place: &Place) -> FxHashSet<u32> {
+        let mut set = FxHashSet::default();
+        let Some(local) = place.local_id() else {
+            return set;
+        };
+        let access = crate::origins::union_normalized(&place.projections);
+        for (path, positions) in self.paths(local) {
+            let stored = crate::origins::union_normalized(path);
+            if stored.starts_with(access) || access.starts_with(stored) {
+                set.extend(positions.iter().copied());
+            }
+        }
+        set
+    }
+
+    /// Records `incoming` at `place`, dropping what the write replaces.
+    fn assign(&mut self, place: &Place, incoming: Vec<(Vec<Projection>, FxHashSet<u32>)>) {
+        let Some(local) = place.local_id() else {
+            return;
+        };
+        let base = crate::origins::union_normalized(&place.projections).to_vec();
+        let paths = &mut self.locals[local.index() as usize];
+        paths.retain(|(path, _)| !path.starts_with(&base));
+        for (path, positions) in incoming {
+            if positions.is_empty() {
+                continue;
+            }
+            let mut full = base.clone();
+            full.extend(path);
+            paths.push((full, positions));
+        }
+    }
+
+    /// Drops what `place` carries and every recorded descendant.
+    fn clear(&mut self, place: &Place) {
+        let Some(local) = place.local_id() else {
+            return;
+        };
+        let base = crate::origins::union_normalized(&place.projections);
+        self.locals[local.index() as usize].retain(|(path, _)| !path.starts_with(base));
     }
 }
 
@@ -193,12 +277,7 @@ fn transfer(statement: &seal_mir::Statement, body: &Body, table: &SourceTable, s
         StatementKind::Drop { place, .. }
         | StatementKind::Forget { place }
         | StatementKind::DropRemaining { place, .. } => {
-            if !place.is_deref()
-                && place.projections.is_empty()
-                && let Some(local) = place.local_id()
-            {
-                state.locals[local.index() as usize].clear();
-            }
+            state.clear(place);
             return;
         }
         // A drop-in-place reads only the pointer value.
@@ -211,36 +290,32 @@ fn transfer(statement: &seal_mir::Statement, body: &Body, table: &SourceTable, s
     if place.is_deref() {
         return;
     }
-    let Some(local) = place.local_id() else {
-        return;
-    };
-    let incoming = rvalue_taint(rvalue, body, table, state);
-    let slot = &mut state.locals[local.index() as usize];
-    if place.projections.is_empty() {
-        // A write to the whole local replaces what it carried.
-        *slot = incoming;
-    } else {
-        // A write to one field cannot be removed from the local as a whole, so
-        // the field's positions join the ones the other fields still carry.
-        slot.extend(incoming);
-    }
+    let incoming = rvalue_paths(rvalue, body, table, state);
+    state.assign(place, incoming);
 }
 
-/// Returns the parameter positions the value `rvalue` builds may reach.
-fn rvalue_taint(
+/// Returns the fields the value `rvalue` builds may carry.
+fn rvalue_paths(
     rvalue: &Rvalue,
     body: &Body,
     table: &SourceTable,
     state: &Taint,
-) -> FxHashSet<u32> {
-    let mut taint = FxHashSet::default();
+) -> Vec<(Vec<Projection>, FxHashSet<u32>)> {
+    let mut entries: Vec<(Vec<Projection>, FxHashSet<u32>)> = Vec::new();
+    let mut whole = FxHashSet::default();
     match rvalue {
+        // A borrow of storage reached through a pointer names the pointee, and
+        // the pointee belongs to whoever produced the pointer, not to every
+        // parameter the frame holds.
         Rvalue::Ref { place, .. } | Rvalue::RawView { place, .. } => {
-            extend_place(place, body, state, &mut taint);
+            whole = match first_deref(place) {
+                Some(index) => state.at(&pointer_place(place, index)),
+                None => extend_place(place, body, state),
+            };
         }
-        Rvalue::OwnedView { owner, .. } => extend_place(owner, body, state, &mut taint),
+        Rvalue::OwnedView { owner, .. } => whole = extend_place(owner, body, state),
         Rvalue::SliceRef { base, .. } | Rvalue::StrView { base, .. } => {
-            extend_place(base, body, state, &mut taint);
+            whole = extend_place(base, body, state);
         }
         Rvalue::MakeTraitObject { source, .. }
         | Rvalue::MakeUnsized { source, .. }
@@ -248,38 +323,44 @@ fn rvalue_taint(
         | Rvalue::Cast {
             operand: source, ..
         }
-        | Rvalue::Use(source) => extend_operand(source, body, state, &mut taint),
+        | Rvalue::Use(source) => whole = extend_operand(source, body, state),
         Rvalue::Call { target, args, .. } => {
-            extend_call(*target, args, body, table, state, &mut taint);
+            entries = call_paths(*target, args, table, state);
         }
         Rvalue::HostCall { args, .. } => {
             for argument in args {
-                extend_operand(argument, body, state, &mut taint);
+                whole.extend(extend_operand(argument, body, state));
             }
         }
         Rvalue::IndirectCall { callee, args, .. } => {
-            extend_operand(callee, body, state, &mut taint);
+            whole.extend(extend_operand(callee, body, state));
             for argument in args {
-                extend_operand(argument, body, state, &mut taint);
+                whole.extend(extend_operand(argument, body, state));
             }
         }
         Rvalue::DynamicCall { receiver, args, .. } => {
-            extend_operand(receiver, body, state, &mut taint);
+            whole.extend(extend_operand(receiver, body, state));
             for argument in args {
-                extend_operand(argument, body, state, &mut taint);
+                whole.extend(extend_operand(argument, body, state));
             }
         }
         Rvalue::Aggregate { fields, .. } => {
-            for (_, operand) in fields {
-                extend_operand(operand, body, state, &mut taint);
+            for (field, operand) in fields {
+                let taint = extend_operand(operand, body, state);
+                if !taint.is_empty() {
+                    entries.push((vec![Projection::Field(*field)], taint));
+                }
             }
         }
         Rvalue::Tuple { elements, .. } | Rvalue::Array { elements, .. } => {
-            for element in elements {
-                extend_operand(element, body, state, &mut taint);
+            for (index, element) in elements.iter().enumerate() {
+                let taint = extend_operand(element, body, state);
+                if !taint.is_empty() {
+                    entries.push((vec![Projection::TupleField(index as u32)], taint));
+                }
             }
         }
-        Rvalue::Repeat { value, .. } => extend_operand(value, body, state, &mut taint),
+        Rvalue::Repeat { value, .. } => whole = extend_operand(value, body, state),
         // A length, a discriminant, a constant, a module path, or an arithmetic
         // result holds a value, never a reference.
         Rvalue::Len { .. }
@@ -291,59 +372,90 @@ fn rvalue_taint(
         | Rvalue::Binary { .. }
         | Rvalue::Unary { .. } => {}
     }
-    taint
+    if !whole.is_empty() {
+        entries.push((Vec::new(), whole));
+    }
+    entries
 }
 
-/// Adds the positions a call's result may reach.
+/// Returns the fields a call's result may carry.
 ///
 /// A callee whose summary is unknown, and a call the analysis cannot name (an
 /// external function, a function pointer, a symbolic bound), keep every
 /// argument: the callee may return any of them.
-fn extend_call(
+fn call_paths(
     target: CallTarget,
     args: &[Operand],
-    body: &Body,
     table: &SourceTable,
     state: &Taint,
-    taint: &mut FxHashSet<u32>,
-) {
+) -> Vec<(Vec<Projection>, FxHashSet<u32>)> {
     let selected = target
         .try_instance()
         .map(|instance| table.of(instance.def))
         .unwrap_or(Sources::Unknown);
+    let mut entries: Vec<(Vec<Projection>, FxHashSet<u32>)> = Vec::new();
     match selected {
-        Sources::Params(params) => {
-            for position in params {
-                if let Some(argument) = args.get(position as usize) {
-                    extend_operand(argument, body, state, taint);
+        Sources::Params(paths) => {
+            for (path, positions) in paths {
+                let mut taint = FxHashSet::default();
+                for position in positions {
+                    if let Some(argument) = args.get(position as usize)
+                        && let Some(place) = argument.place()
+                    {
+                        taint.extend(state.at(&place));
+                    }
+                }
+                if !taint.is_empty() {
+                    entries.push((path, taint));
                 }
             }
         }
         Sources::Unknown => {
+            let mut taint = FxHashSet::default();
             for argument in args {
-                extend_operand(argument, body, state, taint);
+                if let Some(place) = argument.place() {
+                    taint.extend(state.at(&place));
+                }
+            }
+            if !taint.is_empty() {
+                entries.push((Vec::new(), taint));
             }
         }
     }
+    entries
 }
 
-/// Adds the positions a read of `operand` may reach.
-fn extend_operand(operand: &Operand, body: &Body, state: &Taint, taint: &mut FxHashSet<u32>) {
-    if let Some(place) = operand.place() {
-        extend_place(&place, body, state, taint);
+/// Returns the index of the first dereference in `place`.
+fn first_deref(place: &Place) -> Option<usize> {
+    place
+        .projections
+        .iter()
+        .position(|projection| matches!(projection, Projection::Deref | Projection::RawDeref))
+}
+
+/// Returns the place that holds the pointer `place` dereferences.
+fn pointer_place(place: &Place, deref: usize) -> Place {
+    let Some(local) = place.local_id() else {
+        return place.clone();
+    };
+    Place::with_projections(local, place.projections[..deref].to_vec())
+}
+
+/// Returns the positions a read of `operand` may reach.
+fn extend_operand(operand: &Operand, body: &Body, state: &Taint) -> FxHashSet<u32> {
+    match operand.place() {
+        Some(place) => extend_place(&place, body, state),
+        None => FxHashSet::default(),
     }
 }
 
-/// Adds the positions a read of `place` may reach.
+/// Returns the positions a read of `place` may reach.
 ///
 /// A load through a reference names no location: the pointee could hold a
 /// reference to any parameter's storage, so it carries every parameter.
-fn extend_place(place: &Place, body: &Body, state: &Taint, taint: &mut FxHashSet<u32>) {
+fn extend_place(place: &Place, body: &Body, state: &Taint) -> FxHashSet<u32> {
     if place.is_deref() {
-        taint.extend(0..body.arg_count as u32);
-        return;
+        return (0..body.arg_count as u32).collect();
     }
-    if let Some(local) = place.local_id() {
-        taint.extend(state.at(local).iter().copied());
-    }
+    state.at(place)
 }

@@ -12,7 +12,6 @@
 
 use std::collections::VecDeque;
 
-use seal_def::DefId;
 use seal_hir::Hir;
 use seal_mir::{
     AggregateKind, Body, CallTarget, Operand, Place, Rvalue, StatementKind, TerminatorKind,
@@ -63,60 +62,6 @@ pub(crate) fn call_sources(hir: &Hir, args: &[Operand], target: &CallTarget) -> 
         }
     }
     Some(sources)
-}
-
-/// Returns the callee whose body decides what a call's result continues.
-///
-/// The elision rule of this design governs the references a signature writes: a
-/// result that spells `*T` with no region may borrow from any input, and the
-/// call site keeps the union of the arguments. A reference the signature does
-/// not spell -- a field of an aggregate whose own region is elided -- belongs to
-/// that item's declaration, and the callee's body is the only witness. The call
-/// site then asks [`crate::sources`] which parameters actually reach the result
-/// and keeps the union only when no body answers.
-///
-/// `None` means the question does not arise: the result names a region, carries
-/// no reference, or is reached through a target no signature describes.
-pub(crate) fn call_reads_through_declaration(hir: &Hir, target: CallTarget) -> Option<DefId> {
-    let definition = match target {
-        CallTarget::Direct { instance, .. } | CallTarget::TraitMethod { instance, .. } => {
-            instance.def
-        }
-        _ => return None,
-    };
-    let signature = hir.declared_signature(definition)?;
-    let ret = signature.ret?;
-    let tcx = hir.ty_ctxt();
-    if !tcx.regions_of(ret).is_empty() {
-        return None;
-    }
-    if !tcx.contains_reference(ret) || spells_reference(tcx, ret) {
-        return None;
-    }
-    Some(definition)
-}
-
-/// Returns whether `ty` spells a reference in its own signature.
-///
-/// A reference at the top of the type, or inside a tuple, an array, or a slice,
-/// is written by this signature: its missing region is the elision this design
-/// documents. A reference inside an aggregate belongs to that aggregate's
-/// declaration instead.
-fn spells_reference(tcx: &seal_ty::TyCtxt, ty: seal_ty::TyId) -> bool {
-    match tcx.kind(ty) {
-        TyKind::Ref { .. } => true,
-        // A parameter or a projection may be instantiated with a reference, so
-        // the signature cannot rule the loan out.
-        TyKind::Param(_) | TyKind::Projection { .. } => true,
-        TyKind::Slice { element } | TyKind::Array { element, .. } => spells_reference(tcx, element),
-        TyKind::Tuple(tuple) => tcx
-            .tuple_elements(tuple)
-            .iter()
-            .any(|element| spells_reference(tcx, *element)),
-        // A function pointer holds no loan: its regions describe a call that has
-        // not happened yet.
-        _ => false,
-    }
 }
 
 /// Checks that every region the returned value carries is admissible.

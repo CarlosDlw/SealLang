@@ -114,12 +114,23 @@ fn a_callee_without_a_body_keeps_the_union() {
 }
 
 #[test]
-fn a_signature_that_spells_a_reference_keeps_the_union() {
-    // The elision rule of the signature is unchanged: a result that spells an
-    // unannotated reference may borrow from any input.
-    let fixture = check_errors(&source(
+fn a_signature_that_spells_a_reference_still_follows_the_body() {
+    // A result that spells an unannotated reference no longer needs the union
+    // of every argument when the body is in this unit: the body says which
+    // argument it returns, so an unrelated argument does not freeze the local.
+    check_clean(&source(
         "func names(bag: *Bag, other: *str) -> *str { \
              let _ = bag; other \
+         } \
+         func build() -> *str { \
+             let bag = make(); \
+             names(&bag, \"none\") \
+         }",
+    ));
+    // The same signature that returns the borrowed argument keeps the loan.
+    let fixture = check_errors(&source(
+        "func names(bag: *Bag, other: *str) -> *str { \
+             let _ = other; (*bag).name \
          } \
          func build() -> *str { \
              let bag = make(); \

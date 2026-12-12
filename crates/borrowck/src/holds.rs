@@ -228,6 +228,16 @@ fn overlaps(left: &[Projection], right: &[Projection]) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
+/// Returns `place` extended with the result field `path`.
+fn field_place(place: &Place, path: &[Projection]) -> Place {
+    let Some(local) = place.local_id() else {
+        return place.clone();
+    };
+    let mut projections = place.projections.clone();
+    projections.extend(path.iter().cloned());
+    Place::with_projections(local, projections)
+}
+
 /// Computes the may-hold sets.
 ///
 /// A reference loaded from memory carries the loans recorded at its storage
@@ -323,13 +333,12 @@ struct DestinationInfo {
     regions: Vec<seal_ty::RegionKind>,
     /// The arguments whose regions may reach a call's result.
     ///
-    /// `None` for a call to an unannotated callee, which keeps the union of
-    /// every argument.
+    /// `None` for a call to a callee whose signature names no region, which
+    /// keeps the union of every argument.
     call_sources: Option<Vec<usize>>,
     /// The callee whose body decides what a call's result continues.
     ///
-    /// `Some` when the result carries a reference the callee's signature does
-    /// not spell, so only the body can say which arguments reach it.
+    /// `None` for a call the analysis cannot name, such as a function pointer.
     call_owner: Option<seal_def::DefId>,
 }
 
@@ -343,9 +352,10 @@ fn destination_info(hir: &Hir, body: &Body, statement: &seal_mir::Statement) -> 
     let mut call_owner = None;
     if let seal_mir::Rvalue::Call { args, target, .. } = rvalue {
         call_sources = crate::regions::call_sources(hir, args, target);
-        if call_sources.is_none() {
-            call_owner = crate::regions::call_reads_through_declaration(hir, *target);
-        }
+        // The callee's body answers more precisely than its signature alone:
+        // it names the fields of the result that continue an argument, so a
+        // read of another field stays clean.
+        call_owner = target.try_instance().map(|instance| instance.def);
     }
     DestinationInfo {
         has_reference,
@@ -436,40 +446,58 @@ fn transfer(
                 }
             }
         }
-        // A callee whose result names a region continues only the arguments
-        // that region relates to. A callee whose result carries a reference
-        // through another item's declaration continues the arguments its body
-        // returns. A result that spells an unannotated reference keeps the
+        // A callee whose body is in this unit decides where its result carries
+        // a loan, field by field: a value that continues `other` in its success
+        // field keeps no loan in its error field. A callee with no body here
+        // falls back to its signature -- the regions the result names, or the
         // documented union of every argument.
         Rvalue::Call { args, .. }
             if loan.is_none()
                 && (destination.call_owner.is_some() || !destination.regions.is_empty()) =>
         {
-            let selected = match destination.call_owner {
-                None => destination.call_sources.clone(),
-                Some(callee) if destination.regions.is_empty() => match sources.of(callee) {
-                    Sources::Params(params) => {
-                        Some(params.iter().map(|position| *position as usize).collect())
-                    }
-                    Sources::Unknown => None,
-                },
-                Some(_) => destination.call_sources.clone(),
+            let whole = |indices: &Vec<usize>| {
+                vec![(
+                    Vec::new(),
+                    indices.iter().map(|index| *index as u32).collect(),
+                )]
             };
-            let mut assigned = LoanSet::default();
+            let summarized = destination
+                .call_owner
+                .and_then(|callee| match sources.of(callee) {
+                    Sources::Params(entries) => Some(entries),
+                    Sources::Unknown => None,
+                });
+            let selected = match summarized {
+                Some(entries) => Some(entries),
+                None => destination.call_sources.as_ref().map(whole),
+            };
             match selected {
-                Some(indices) => {
-                    for index in indices {
-                        if let Some(argument) = args.get(index) {
-                            assigned.extend(operand_loans(
-                                state,
-                                origins_before,
-                                const_locals,
-                                argument,
-                            ));
+                Some(entries) => {
+                    // The callee's result carries a borrow only in the fields
+                    // its body returns it in, so each field continues its own
+                    // arguments and a read of another field stays clean.
+                    state.clear(place);
+                    if destination.has_reference {
+                        for (path, positions) in entries {
+                            let mut assigned = LoanSet::default();
+                            for position in positions {
+                                if let Some(argument) = args.get(position as usize) {
+                                    assigned.extend(operand_loans(
+                                        state,
+                                        origins_before,
+                                        const_locals,
+                                        argument,
+                                    ));
+                                }
+                            }
+                            if !assigned.is_empty() {
+                                state.assign(&field_place(place, &path), assigned);
+                            }
                         }
                     }
                 }
                 None => {
+                    let mut assigned = LoanSet::default();
                     for argument in args {
                         assigned.extend(operand_loans(
                             state,
@@ -478,12 +506,12 @@ fn transfer(
                             argument,
                         ));
                     }
+                    if destination.has_reference {
+                        state.assign(place, assigned);
+                    } else {
+                        state.clear(place);
+                    }
                 }
-            }
-            if destination.has_reference {
-                state.assign(place, assigned);
-            } else {
-                state.clear(place);
             }
         }
         _ => {
