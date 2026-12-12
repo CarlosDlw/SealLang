@@ -31,11 +31,18 @@ stdlib/
 │       ├── option.sl
 │       ├── result.sl
 │       ├── try_residual.sl
+│       ├── from_str.sl
+│       ├── from_str/
+│       │   ├── decimal.sl
+│       │   ├── integer.sl
+│       │   ├── magnitude.sl
+│       │   └── scalar.sl
 │       ├── str.sl
 │       ├── str/
 │       │   ├── bytes.sl
 │       │   ├── chars.sl
 │       │   ├── compare.sl
+│       │   ├── parse.sl
 │       │   ├── search.sl
 │       │   ├── split.sl
 │       │   ├── trim.sl
@@ -76,7 +83,8 @@ implementations and marker residuals in `try_residual`, the
 and `1` for `Err` in `result`, the `str` surface in
 `str` and its submodules, `NonNull` and `drop_in_place` in `ptr`, `swap`,
 `replace`, `take`, the safe `forget` wrapper, `ManuallyDrop`, and `MaybeUninit`
-in `mem`, and an internal `char` helper, then
+in `mem`, the `FromStr` contract with `str::parse` and its scalar
+implementations in `from_str`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and `Err`
 from its prelude, and exposes its own `alloc`, `boxed`, and `vec` modules.

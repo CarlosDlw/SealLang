@@ -26,7 +26,13 @@ core operations are:
   worst-case `O(n + m)` bound;
 - `split`, `split_once`, `lines`, and `split_whitespace`;
 - `trim`, `trim_start`, and `trim_end` over Unicode whitespace;
-- `eq_ignore_ascii_case`.
+- `eq_ignore_ascii_case`;
+- `parse::<T>()` for every type that implements
+  [`FromStr`](from_str.md).
+
+The parser takes the text as written: it does not trim, and it accepts no
+separator, so `" 42"` and `"1_000"` are errors. Write `text.trim().parse::<T>()`
+to accept surrounding whitespace.
 
 Iteration returns small non-allocating cursor types, each a `public struct`
 with private fields that implements `Iterator` for its item type:
