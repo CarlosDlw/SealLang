@@ -72,6 +72,13 @@ stdlib/
         │   ├── iter.sl
         │   ├── mutation.sl
         │   └── traits.sl
+        ├── hashmap.sl
+        ├── hashmap/
+        │   ├── access.sl
+        │   ├── insert.sl
+        │   ├── iteration.sl
+        │   ├── remove.sl
+        │   └── traits.sl
         └── alloc/
             ├── allocator.sl
             ├── buffer.sl
@@ -97,10 +104,15 @@ contracts with `Ordering` in `cmp`, the `Hash` and `Hasher` contracts with the
 SipHash-1-3 `DefaultHasher` in `hash`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and `Err`
-from its prelude, and exposes its own `alloc`, `boxed`, and `vec` modules.
+from its prelude, and exposes its own `alloc`, `boxed`, `vec`, and `hashmap`
+modules.
 `std::vec` contains the growable `Vec<T, A = Global>`, its capacity, mutation,
 iterator, drop, deref, and indexing layers, and the fallible
-`TryReserveError`; `Vec` is also re-exported by `std::prelude`. `std::alloc` contains the validated layout
+`TryReserveError`; `Vec` is also re-exported by `std::prelude`. `std::hashmap`
+contains `HashMap<K, V, S = DefaultBuildHasher, A = Global>`: the bucket chains,
+the slot vector with its free list, growth under the three-quarter load factor,
+insertion, lookup, removal, shared and exclusive iteration, the owning iterator,
+`Default`, and `Index`/`IndexMut` over a key view. `std::alloc` contains the validated layout
 and error types, the private runtime ABI declarations, the unsafe allocation
 wrappers, the `Allocator` backend contract with allocation, reallocation, and
 release, `Global`, `TestAllocator`, and `RawBuffer`. `std::boxed` contains the
@@ -109,7 +121,7 @@ constructors, safe views, extraction, raw-owner, and leak operations; it also
 implements the compiler-provided `Deref`/`DerefMut` protocols for `Box`, while
 `core::ptr` supplies their canonical checked-reference implementations. The module files are
 listed in `std/seal.toml` under
-`[package.api] expose = ["root", "prelude", "alloc", "boxed", "vec"]`. Both manifests set
+`[package.api] expose = ["root", "prelude", "alloc", "boxed", "vec", "hashmap"]`. Both manifests set
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects
 itself. Both package manifests also declare `edition = "2026"`. The language
 surface is documented in

@@ -1,5 +1,6 @@
 module alloc;
 
+use core::default::Default;
 use core::result::Result;
 
 /// The standard zero-sized allocator backed by the runtime system heap.
@@ -35,6 +36,15 @@ use core::result::Result;
 /// }
 /// ```
 public struct Global {}
+
+// The backend carries no state, so copying it cannot duplicate one.
+impl Copy for Global {}
+
+impl Default for Global {
+  func default() -> Global {
+    Global {}
+  }
+}
 
 impl Allocator for Global {
   /// Allocates through the runtime system heap.
