@@ -1215,8 +1215,7 @@ neither FFI nor raw pointers gain a guarantee they did not have.
 
 ### Phase 6 — Tooling
 
-**Status:** the type renderer and the surfaces that use it are done;
-region-name completion and the inlay hint for an inferred region are not.
+**Status:** implemented and verified.
 
 **Decisions**
 
@@ -1228,9 +1227,14 @@ region-name completion and the inlay hint for an inferred region are not.
   second formatter. The `seal-ide` suite passes unchanged.
 - `sealc explain` prints the new codes from the catalog, so `E3151` and the
   other region codes carry their guide text with no extra table.
-- Region-name completion and an inlay hint for an inferred region need a new
-  answer from analysis: the set of names in scope at a position. That work is
-  not started; the renderer already accepts the names it would insert.
+- Completion offers the region names in scope after a quote. A caret that
+  follows a quote is `CursorContext::Region`, classified before the rules that
+  suppress a position; `scope::collect_regions` then pushes the item's regions,
+  `'static`, and `'_`. A value position offers none, so a quote in an expression
+  still completes nothing.
+- The inlay hint of a type writes the region through the renderer, so an
+  inferred region shows as `'_` and a declared one by name. A second hint beside
+  the type would repeat it.
 
 **Implementation**
 

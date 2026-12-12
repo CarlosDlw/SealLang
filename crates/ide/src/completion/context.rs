@@ -41,6 +41,11 @@ pub(crate) enum CursorContext {
     StructField(StructFieldContext),
     /// A `{name}` hole of a `format` literal.
     FormatHole(FormatHoleContext),
+    /// A region name after a quote.
+    ///
+    /// The caret follows the quote that starts a region, so the only names that
+    /// belong here are the ones the scope declares.
+    Region,
     /// A declaration parameter.
     Parameter(ParameterContext),
     /// The body of a struct, union, or enum declaration.
@@ -334,6 +339,19 @@ pub(crate) fn classify<'a>(
     }
     // A `format` hole is inside a string literal, which is otherwise a place
     // where nothing can be inserted, so it is classified before that rule.
+    // A region is written with a leading quote and no closing one, so the
+    // prefix alone decides. It is classified before the rules that suppress a
+    // position: the opening quote is not an identifier.
+    let quote_before = text
+        .get(..offset as usize)
+        .is_some_and(|before| before.ends_with('\''));
+    if quote_before || prefix.starts_with('\'') {
+        return Cursor {
+            context: CursorContext::Region,
+            prefix,
+            replace,
+        };
+    }
     if let Some(hole) = format_hole(db, file, lexed, text, offset) {
         return Cursor {
             context: CursorContext::FormatHole(hole),

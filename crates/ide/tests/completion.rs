@@ -14,6 +14,30 @@ use seal_ide::{
 use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
 use seal_workspace::Workspace;
 
+#[test]
+fn a_region_list_offers_the_names_in_scope() {
+    let result = at("func f<'a, 'b, T>(value: *'<|>) -> i32 {\n  0\n}");
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"'a"),
+        "the item's region is offered: {labels:?}"
+    );
+    assert!(labels.contains(&"'b"));
+    assert!(labels.contains(&"'static"));
+    assert!(labels.contains(&"'_"));
+}
+
+#[test]
+fn a_value_position_offers_no_region() {
+    let result = at("func f<'a>(value: i32) -> i32 {\n  <|>\n}");
+    let labels = labels(&result);
+    assert!(
+        !labels.contains(&"'a"),
+        "a value takes no region: {labels:?}"
+    );
+    assert!(!labels.contains(&"'static"));
+}
+
 fn open(host: &mut AnalysisHost, path: &str, source: &str) -> FileId {
     let path = VfsPath::parse(path).expect("path parses");
     let mut batch = ChangeBatch::new();

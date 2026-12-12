@@ -347,6 +347,9 @@ pub(crate) fn completion(
     }
     let mut scan_capped = false;
     if !deadline {
+        if matches!(cursor.context, CursorContext::Region) {
+            scope::collect_regions(db, &parse.ast, offset, &mut push);
+        }
         keywords::collect(&cursor, options, &mut push);
         builtins::collect(&cursor, options, &mut |candidate| {
             if !shadowed.contains(&candidate.label) {

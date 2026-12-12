@@ -361,6 +361,60 @@ fn collect_generics(db: &RootDatabase, ast: &Ast, offset: u32, push: &mut impl F
     }
 }
 
+/// Pushes the region names in scope at `offset`.
+///
+/// A region is written with a leading quote, so the prefix is the only signal
+/// the caret gives. The item's own regions come first, then the two names every
+/// scope accepts.
+pub(crate) fn collect_regions(
+    db: &RootDatabase,
+    ast: &Ast,
+    offset: u32,
+    push: &mut impl FnMut(Candidate),
+) {
+    let mut seen = HashSet::new();
+    for (_, item) in ast.item_arena().iter_enumerated() {
+        if item.span.lo().to_u32() > offset || offset > item.span.hi().to_u32() {
+            continue;
+        }
+        let Some(generics) = generics_of(&item.kind) else {
+            continue;
+        };
+        for region in &generics.regions {
+            let mut label = String::from("'");
+            label.push_str(db.symbol_name(region.name));
+            if !seen.insert(label.clone()) {
+                continue;
+            }
+            push(
+                Candidate::new(
+                    label,
+                    CompletionKind::TypeParameter,
+                    Bucket::Local,
+                    CompletionOrigin::CurrentFile,
+                )
+                .with_detail("region")
+                .with_scope("region"),
+            );
+        }
+    }
+    for label in ["'static", "'_"] {
+        if !seen.insert(label.to_owned()) {
+            continue;
+        }
+        push(
+            Candidate::new(
+                label.to_owned(),
+                CompletionKind::TypeParameter,
+                Bucket::Local,
+                CompletionOrigin::CurrentFile,
+            )
+            .with_detail("region")
+            .with_scope("region"),
+        );
+    }
+}
+
 /// Returns the generics written on an item.
 fn generics_of(kind: &ItemKind) -> Option<&GenericParams> {
     Some(match kind {
