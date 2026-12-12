@@ -41,6 +41,8 @@ change the other. A container clones its elements, so its element type must be
 | tuples of one to five fields | each field cloned |
 | `ManuallyDrop<T: Clone>` | the payload cloned, with no destructor scheduled |
 | `Vec<T: Clone, A: Allocator + Clone>` | a new allocation with cloned elements |
+| `String<A: Allocator + Clone>` | a new allocation with the same bytes |
+| `Duration` | the same span of time |
 | `Box<T: Clone, A: Allocator + Clone>` | a new allocation holding a cloned value |
 | `HashMap<K: Clone, V: Clone, S: Clone, A: Allocator + Clone>` | new buckets and slots with cloned pairs |
 | `Global`, `TestAllocator`, `DefaultBuildHasher`, `DefaultHasher` | the same policy or state |
@@ -58,7 +60,8 @@ assert(values.len() == 2);
 ```
 
 A vector clone reserves exactly the current length, so the copy holds no spare
-capacity. A box clone allocates a new block from the same backend: two boxes may
+capacity. A string clone copies its bytes into a new block, so pushing to one
+string never changes the other. A box clone allocates a new block from the same backend: two boxes may
 never release one allocation. A map clone reserves room for its pairs, copies the
 factory and the allocator, and inserts every pair through the ordinary path, so
 its layout follows the same load factor as the original.

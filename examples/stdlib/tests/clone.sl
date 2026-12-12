@@ -1,6 +1,8 @@
 // The `Clone` contract across the core and hosted types.
 
 use std::hashmap::HashMap;
+use std::string::String;
+use core::time::Duration;
 
 func clone_both<K: Clone, V: Clone>(key: *K, value: *V) -> (K, V) {
   let left = (*key).clone();
@@ -59,6 +61,22 @@ test func a_vector_clone_owns_its_elements() {
   assert(copy.len() == 2);
   assert(values.len() == 3);
   assert(*copy.get(0).unwrap() == 1);
+}
+
+test func a_string_clone_owns_its_bytes() {
+  let mut text = String::from_str("seal").unwrap();
+  let copy = text.clone();
+  text.push_str("!");
+  assert(copy.len() == 4);
+  assert(text.len() == 5);
+  assert(copy.as_str() == "seal");
+}
+
+test func a_duration_clone_keeps_the_same_span() {
+  let span = Duration::from_mins(2).unwrap();
+  let copy = span.clone();
+  assert(span.as_secs() == 120);
+  assert(copy.as_secs() == 120);
 }
 
 test func a_map_clone_is_independent() {

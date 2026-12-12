@@ -1,6 +1,7 @@
 module string;
 
 use alloc::Allocator;
+use core::clone::Clone;
 use alloc::Global;
 use core::default::Default;
 use core::option::Option;
@@ -510,6 +511,18 @@ impl Default for String {
   /// Creates an empty string on the global heap.
   func default() -> String {
     String::new()
+  }
+}
+
+impl<A: Allocator + Clone> Clone for String<A> {
+  /// Copies the bytes into an independent allocation.
+  ///
+  /// The copy owns its own block, so pushing to one string never changes the
+  /// other.
+  func clone(self: *String<A>) -> String<A> {
+    String {
+      bytes: (*self).bytes.clone(),
+    }
   }
 }
 

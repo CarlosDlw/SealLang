@@ -1,5 +1,6 @@
 module time;
 
+use clone::Clone;
 use default::Default;
 use fmt::Developer;
 use fmt::Error;
@@ -52,6 +53,16 @@ public struct Duration {
 }
 
 impl Copy for Duration {}
+
+impl Clone for Duration {
+  /// Returns the same span of time.
+  func clone(self: *Duration) -> Duration {
+    Duration {
+      seconds: (*self).seconds,
+      nanos: (*self).nanos,
+    }
+  }
+}
 
 impl Default for Duration {
   func default() -> Duration {
