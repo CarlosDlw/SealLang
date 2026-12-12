@@ -884,6 +884,26 @@ fn a_slice_impl_does_not_match_a_different_pointer() {
 }
 
 #[test]
+fn an_associated_type_value_offers_types() {
+    let result = at(r#"trait Producer {
+  type Item;
+}
+struct Numbers {
+  total: i32,
+}
+impl Producer for Numbers {
+  type Item = <|>
+}
+"#);
+    assert_eq!(find(&result, "Numbers").kind, CompletionKind::Struct);
+    assert!(
+        !labels(&result).contains(&"true"),
+        "a value keyword is not a type: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
 fn an_impl_header_offers_types_and_no_values() {
     let result = at(r#"struct Point {
   x: i32,

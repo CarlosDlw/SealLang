@@ -512,6 +512,13 @@ pub(crate) fn classify<'a>(
             replace,
         };
     }
+    if in_type_alias_value(lexed, text, offset) {
+        return Cursor {
+            context: CursorContext::Type(TypePosition::default()),
+            prefix,
+            replace,
+        };
+    }
     if previous.is_some_and(starts_type) {
         return Cursor {
             context: CursorContext::Type(TypePosition::default()),
@@ -1399,6 +1406,44 @@ fn slice(text: &str, span: Span) -> String {
     text.get(span.lo().to_usize()..span.hi().to_usize())
         .unwrap_or("")
         .to_owned()
+}
+
+/// Returns whether the caret writes the type of a `type` alias.
+///
+/// The alias value is a type even though the token before it is `=`, which no
+/// other position shares: a `const` or `let` writes a value after `=`. The scan
+/// walks back to the nearest `=` at the current nesting level and keeps the
+/// answer only when the same declaration opened with the `type` keyword, so a
+/// declaration the parser could not finish still classifies correctly.
+fn in_type_alias_value(lexed: &Lexed, text: &str, offset: u32) -> bool {
+    let mut depth = 0usize;
+    let mut saw_equals = false;
+    for token in lexed.tokens.iter().rev() {
+        if token.span.lo().to_u32() >= offset {
+            continue;
+        }
+        match token.kind {
+            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => depth += 1,
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            TokenKind::Semicolon | TokenKind::Comma if depth == 0 && !saw_equals => return false,
+            TokenKind::Eq if depth == 0 => saw_equals = true,
+            _ => {}
+        }
+        if saw_equals
+            && matches!(token.kind, TokenKind::Ident(_))
+            && text
+                .get(token.span.lo().to_usize()..token.span.hi().to_usize())
+                .is_some_and(|word| word == "type")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Returns whether the caret is inside a declaration's `where` clause.
