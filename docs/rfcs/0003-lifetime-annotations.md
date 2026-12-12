@@ -1299,6 +1299,20 @@ cannot be written.
 
 ### Phase 8 — Diagnostics hardening and regression corpus
 
+**Status:** the actionable suggestion and the compile-fail corpus are in place;
+the parser fuzz pass over region tokens is not.
+
+**Decisions**
+
+- `E5001` on a view adds a second help that writes the annotation:
+  `func f<'a>(value: *'a T) -> *'a T`. A reader who cannot move the assignment
+  needs to know that the callee promised more than the caller needed.
+- The corpus is `crates/driver/tests/regions.rs`: one compile-fail case for each
+  check the phase added (`E3093`, `E3084`, `E3144`, `E3148`, `E3151`, `E3152`,
+  `E5001`, `E5004`, `E5022`), with the exact span and message.
+- A fuzzing pass over the parser for region tokens and malformed lists is not
+  started.
+
 **Implementation**
 
 - The actionable suggestion: when `E5001`/`E5008` fires at a call site whose

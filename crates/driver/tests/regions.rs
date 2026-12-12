@@ -719,6 +719,56 @@ func main() -> i32 {
     assert_eq!(status, 4);
 }
 
+// The corpus: one compile-fail case for each region check the phase added.
+
+#[test]
+fn an_undeclared_region_is_reported() {
+    reject(
+        "undeclared_region",
+        r#"
+func read(value: *'b i32) -> i32 {
+  *value
+}
+
+func main() -> i32 {
+  let data = 12;
+  read(&data)
+}
+"#,
+        "E3144",
+        "is not declared",
+    );
+}
+
+#[test]
+fn a_region_argument_count_is_reported() {
+    reject(
+        "region_count",
+        r#"
+trait Fetch<'a> {
+  func get(self: *'a Self) -> *'a i32;
+}
+
+struct Data {
+  value: i32,
+}
+
+impl<'a, 'b> Fetch<'a, 'b> for Data {
+  func get(self: *'a Data) -> *'a i32 {
+    &(*self).value
+  }
+}
+
+func main() -> i32 {
+  let data = Data { value: 12 };
+  *(data).get()
+}
+"#,
+        "E3152",
+        "region argument",
+    );
+}
+
 // A C signature carries no region: the call follows the C ABI, so a header may
 // name one and the declaration checks nothing about it.
 

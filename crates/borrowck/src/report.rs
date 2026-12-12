@@ -77,12 +77,23 @@ impl<'a> Reporter<'a> {
             .code(codes::E5001.diag_code())
             .primary(span, "")
             .secondary(loan.span, self.loan_origin_label(loan));
-        add_last_use(builder, loan, span)
-            .help(format!(
-                "move this assignment after the {}'s last use, or end it first",
-                loan.cause.description()
-            ))
-            .emit();
+        let builder = add_last_use(builder, loan, span).help(format!(
+            "move this assignment after the {}'s last use, or end it first",
+            loan.cause.description()
+        ));
+        // A view that reaches the owner through a call is the common case a
+        // reader cannot fix by moving one line: the callee promised more than
+        // the caller needed. Naming the annotation is the actionable answer.
+        let builder = if loan.cause.is_view() {
+            builder.help(
+                "a view continues the loan of the place it was reached through; if the called \
+                 function should return a view of one argument, write its region, as in \
+                 `func f<'a>(value: *'a T) -> *'a T`, so the result names only that loan",
+            )
+        } else {
+            builder
+        };
+        builder.emit();
     }
 
     /// A move conflicts with a live shared loan of the same place.
