@@ -103,6 +103,50 @@ func main() -> i32 {
 }
 
 #[test]
+fn an_elided_error_payload_does_not_freeze_a_borrowed_local() {
+    // The error type carries a reference whose region is elided where the type
+    // is declared, so no signature that mentions it can name the region. The
+    // callee returns no reference at all, and the carrier therefore holds no
+    // loan: leaving the frame with it is not an escape.
+    let status = run(
+        "elided_error_payload",
+        r#"
+enum Error {
+  Name(*str),
+}
+
+struct Bag {
+  raw: i32,
+}
+
+func plain_free(bag: *Bag) -> Result<(), Error> {
+  let _ = bag;
+  Result::Ok(())
+}
+
+func make() -> Bag {
+  Bag { raw: 1 }
+}
+
+func build() -> Result<(), Error> {
+  let bag = make();
+  let _ = plain_free(&bag)?;
+  Result::Ok(())
+}
+
+func main() -> i32 {
+  let outcome = build();
+  match outcome {
+    Result::Ok(()) => 0,
+    Result::Err(_) => 1,
+  }
+}
+"#,
+    );
+    assert_eq!(status, 0, "the callee returns no reference to keep alive");
+}
+
+#[test]
 fn an_unannotated_result_keeps_the_union_rule() {
     reject(
         "union_rule",

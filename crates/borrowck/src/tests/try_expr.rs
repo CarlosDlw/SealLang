@@ -77,6 +77,24 @@ fn a_carrier_moved_by_propagation_cannot_be_used_again() {
 }
 
 #[test]
+fn propagation_does_not_carry_a_loan_the_callee_never_returns() {
+    // The error type carries a reference, so its region is elided where the type
+    // is declared. The callee returns no reference, so the carrier holds no loan
+    // and leaving the frame with it is not an escape.
+    check_clean(&with_stubs(
+        "enum Failure { Name(*str) } \
+         struct Bag { raw: i32 } \
+         func plain_free(bag: *Bag) -> Result<(), Failure> { \
+             let _ = bag; Result::Ok(()) } \
+         func build() -> Result<(), Failure> { \
+             let bag = Bag { raw: 1 }; \
+             let _ = plain_free(&bag)?; \
+             Result::Ok(()) \
+         }",
+    ));
+}
+
+#[test]
 fn a_carrier_moved_again_by_propagation_is_rejected() {
     let fixture = check_errors(&with_stubs(
         "struct Pair { left: Result<i32, i32>, right: i32 } \

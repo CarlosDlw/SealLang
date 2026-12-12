@@ -21,6 +21,7 @@ use crate::loan::Loan;
 use crate::loans;
 use crate::origins::{self, OriginState};
 use crate::report::Reporter;
+use crate::sources::SourceTable;
 
 /// Facts shared by every check in one body at one program point.
 struct Context<'a> {
@@ -73,21 +74,46 @@ impl Context<'_> {
     }
 }
 
+/// The program-wide inputs every body check reads.
+pub(crate) struct Inputs<'a> {
+    /// The tree the body was lowered from.
+    pub(crate) hir: &'a Hir,
+    /// The evaluated constants, so a reference copied out of one names its real
+    /// allocation.
+    pub(crate) program: Option<&'a seal_const_eval::ConstProgram>,
+    /// The mutable-static effects of every callee.
+    pub(crate) effects: &'a Effects,
+    /// What each callee's result may continue.
+    pub(crate) sources: &'a SourceTable,
+    /// Where diagnostics go.
+    pub(crate) dcx: &'a DiagCtxt,
+    /// The symbol table, for rendering names in messages.
+    pub(crate) interner: &'a Interner,
+}
+
 /// Checks one body and records the alias facts its parameters depend on.
-pub(crate) fn check_body(
-    hir: &Hir,
-    body: &Body,
-    program: Option<&seal_const_eval::ConstProgram>,
-    effects: &Effects,
-    dcx: &DiagCtxt,
-    interner: &Interner,
-    calls: &mut CallSites,
-) -> BodyFacts {
+pub(crate) fn check_body(body: &Body, inputs: &Inputs<'_>, calls: &mut CallSites) -> BodyFacts {
+    let Inputs {
+        hir,
+        program,
+        effects,
+        sources,
+        dcx,
+        interner,
+    } = *inputs;
     let (mut loans, loan_at) = loans::collect(hir, body);
     let liveness = liveness::analyze(body);
     let const_locals = origins::const_locals(body);
     let origins = origins::analyze(hir, body, program, &const_locals);
-    let holds = holds::analyze(hir, body, &loans, &loan_at, &origins, &const_locals);
+    let holds = holds::analyze(
+        hir,
+        body,
+        &loans,
+        &loan_at,
+        &origins,
+        &const_locals,
+        sources,
+    );
     loans::resolve(body, &mut loans, &loan_at, &origins, &holds, &const_locals);
     record_last_uses(body, &liveness, &holds, &mut loans);
     let init = init::analyze(hir, body);

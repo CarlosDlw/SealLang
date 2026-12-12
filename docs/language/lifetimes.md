@@ -72,6 +72,36 @@ func main() -> i32 {
 }
 ```
 
+A result type that spells an unannotated reference (`-> *T`) may borrow from any
+input, so every reference argument keeps its owner frozen. Write the region to
+narrow that promise.
+
+A result type that carries a reference without spelling one is a different case.
+The field's declaration owns the reference, and its elided region names nothing:
+
+```seal
+enum Error {
+  Name(*str),
+}
+
+func report(bag: *Bag) -> Result<(), Error> {
+  let _ = bag;
+  Result::Ok(())
+}
+
+func build() -> Result<(), Error> {
+  let bag = make();
+  report(&bag)?;   // accepted: `report` returns no reference
+  Result::Ok(())
+}
+```
+
+Here the compiler reads the callee's body: only the parameters whose references
+reach the returned value keep their loans. A callee that copies `bag`'s name into
+its result does keep the loan, so returning that result from the frame is still
+`E5004`. A callee from another package has no body here, and the call site then
+keeps every reference argument.
+
 The checks that report a region problem:
 
 | Code | Meaning |

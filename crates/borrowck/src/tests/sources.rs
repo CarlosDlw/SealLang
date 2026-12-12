@@ -1,0 +1,130 @@
+//! Return sources: the parameters a call's result may continue.
+//!
+//! A result that carries a reference through another item's declaration names no
+//! region in the callee's own signature. The call site then reads the callee's
+//! body: only the parameters that actually reach the result keep their loans.
+
+use super::support::{check_clean, check_errors};
+
+/// A failure type whose payload carries a reference, and a value to borrow.
+///
+/// The payload's region is elided where the type is declared, so no signature
+/// that mentions `Failure` can name it.
+const FIXTURE: &str = "enum Failure { Name(*str) } \
+                       struct Bag { name: *str } \
+                       func make() -> Bag { Bag { name: \"bag\" } } ";
+
+fn source(body: &str) -> String {
+    format!("{FIXTURE}{body}")
+}
+
+#[test]
+fn a_result_that_carries_no_reference_does_not_freeze_the_argument() {
+    check_clean(&source(
+        "func plain(bag: *Bag) -> Failure { \
+             let _ = bag; Failure::Name(\"none\") \
+         } \
+         func build() -> Failure { \
+             let bag = make(); \
+             plain(&bag) \
+         }",
+    ));
+}
+
+#[test]
+fn a_method_result_that_carries_no_reference_does_not_freeze_the_receiver() {
+    check_clean(&source(
+        "impl Bag { \
+             func plain(self: *Bag) -> Failure { \
+                 let _ = self; Failure::Name(\"none\") \
+             } \
+         } \
+         func build() -> Failure { \
+             let bag = make(); \
+             bag.plain() \
+         }",
+    ));
+}
+
+#[test]
+fn a_result_that_carries_the_argument_reference_still_freezes_it() {
+    let fixture = check_errors(&source(
+        "func leak(bag: *Bag) -> Failure { Failure::Name((*bag).name) } \
+         func build() -> Failure { \
+             let bag = make(); \
+             leak(&bag) \
+         }",
+    ));
+    fixture.expect("E5004", "local");
+}
+
+#[test]
+fn a_result_built_from_a_literal_carries_no_argument_loan() {
+    check_clean(&source(
+        "func pick(other: *Bag) -> Failure { \
+             let _ = other; Failure::Name(\"none\") \
+         } \
+         func build() -> Failure { \
+             let bag = make(); \
+             pick(&bag) \
+         }",
+    ));
+}
+
+#[test]
+fn a_recursive_callee_reaches_its_answer() {
+    // The recursive arm returns the reference, so the summary includes the
+    // parameter and the caller keeps the loan.
+    let fixture = check_errors(&source(
+        "func echo(bag: *Bag, again: bool) -> Failure { \
+             if again { echo(bag, false) } else { Failure::Name((*bag).name) } \
+         } \
+         func build() -> Failure { \
+             let bag = make(); \
+             echo(&bag, true) \
+         }",
+    ));
+    fixture.expect("E5004", "local");
+}
+
+#[test]
+fn a_recursive_callee_that_returns_nothing_carries_nothing() {
+    check_clean(&source(
+        "func echo(bag: *Bag, again: bool) -> Failure { \
+             if again { echo(bag, false) } else { Failure::Name(\"none\") } \
+         } \
+         func build() -> Failure { \
+             let bag = make(); \
+             echo(&bag, true) \
+         }",
+    ));
+}
+
+#[test]
+fn a_callee_without_a_body_keeps_the_union() {
+    // A function pointer names no body, so the call site cannot know what the
+    // result continues and keeps every argument.
+    let fixture = check_errors(&source(
+        "func build(apply: func(*Bag) -> Failure) -> Failure { \
+             let bag = make(); \
+             apply(&bag) \
+         }",
+    ));
+    fixture.expect("E5004", "local");
+}
+
+#[test]
+fn a_signature_that_spells_a_reference_keeps_the_union() {
+    // The elision rule of the signature is unchanged: a result that spells an
+    // unannotated reference may borrow from any input.
+    let fixture = check_errors(&source(
+        "func names(bag: *Bag, other: *str) -> *str { \
+             let _ = bag; other \
+         } \
+         func build() -> *str { \
+             let bag = make(); \
+             names(&bag, \"none\") \
+         }",
+    ));
+    fixture.expect("E5004", "local");
+}

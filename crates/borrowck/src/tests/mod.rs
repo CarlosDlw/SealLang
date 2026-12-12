@@ -29,6 +29,7 @@ mod owned_views;
 mod raw_view_matrix;
 mod returns;
 mod slices;
+mod sources;
 mod str_views;
 mod structs;
 mod support;

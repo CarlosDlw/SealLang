@@ -24,6 +24,7 @@ use seal_mir::{Body, LocalId, Operand, Place, Projection, Rvalue, StatementKind}
 use crate::id::LoanId;
 use crate::loan::Loan;
 use crate::origins::{self, ConstLocals, OriginSet, OriginState, StorageField, StorageKey};
+use crate::sources::{SourceTable, Sources};
 
 /// A set of loans.
 pub(crate) type LoanSet = FxHashSet<LoanId>;
@@ -240,8 +241,14 @@ pub(crate) fn analyze(
     loan_at: &[Vec<Option<LoanId>>],
     origins: &origins::Origins,
     const_locals: &ConstLocals,
+    sources: &SourceTable,
 ) -> Holds {
     let local_count = body.locals.len();
+    let facts = &Facts {
+        loans,
+        const_locals,
+        sources,
+    };
 
     let mut in_states: Vec<Option<HoldState>> = vec![None; body.blocks.len()];
     in_states[body.entry.index() as usize] = Some(HoldState::new(local_count));
@@ -257,9 +264,8 @@ pub(crate) fn analyze(
                 statement,
                 loan_at[block.index() as usize][position],
                 destination_info(hir, body, statement),
-                loans,
+                facts,
                 &origins.before[block.index() as usize][position],
-                const_locals,
                 &mut state,
             );
         }
@@ -292,9 +298,8 @@ pub(crate) fn analyze(
                 statement,
                 loan_at[block_id.index() as usize][position],
                 destination_info(hir, body, statement),
-                loans,
+                facts,
                 &origins.before[block_id.index() as usize][position],
-                const_locals,
                 &mut state,
             );
         }
@@ -321,6 +326,11 @@ struct DestinationInfo {
     /// `None` for a call to an unannotated callee, which keeps the union of
     /// every argument.
     call_sources: Option<Vec<usize>>,
+    /// The callee whose body decides what a call's result continues.
+    ///
+    /// `Some` when the result carries a reference the callee's signature does
+    /// not spell, so only the body can say which arguments reach it.
+    call_owner: Option<seal_def::DefId>,
 }
 
 fn destination_info(hir: &Hir, body: &Body, statement: &seal_mir::Statement) -> DestinationInfo {
@@ -329,29 +339,42 @@ fn destination_info(hir: &Hir, body: &Body, statement: &seal_mir::Statement) -> 
     };
     let ty = origins::place_ty(hir, body, place);
     let has_reference = hir.ty_ctxt().contains_reference(ty);
-    let call_sources = match rvalue {
-        seal_mir::Rvalue::Call { args, target, .. } => {
-            crate::regions::call_sources(hir, args, target)
+    let mut call_sources = None;
+    let mut call_owner = None;
+    if let seal_mir::Rvalue::Call { args, target, .. } = rvalue {
+        call_sources = crate::regions::call_sources(hir, args, target);
+        if call_sources.is_none() {
+            call_owner = crate::regions::call_reads_through_declaration(hir, *target);
         }
-        _ => None,
-    };
+    }
     DestinationInfo {
         has_reference,
         holds_pointer: has_reference || hir.ty_ctxt().contains_raw_pointer(ty),
         regions: hir.ty_ctxt().regions_of(ty),
         call_sources,
+        call_owner,
     }
+}
+
+/// The body-wide inputs one statement's transfer reads.
+struct Facts<'a> {
+    /// The loan table of the body.
+    loans: &'a [Loan],
+    /// Locals holding a materialized constant value.
+    const_locals: &'a ConstLocals,
+    /// What each callee's result may continue.
+    sources: &'a SourceTable,
 }
 
 fn transfer(
     statement: &seal_mir::Statement,
     loan: Option<LoanId>,
     destination: DestinationInfo,
-    loans: &[Loan],
+    facts: &Facts<'_>,
     origins_before: &OriginState,
-    const_locals: &ConstLocals,
     state: &mut HoldState,
 ) {
+    let (loans, const_locals, sources) = (facts.loans, facts.const_locals, facts.sources);
     let (place, rvalue) = match &statement.kind {
         StatementKind::Assign { place, rvalue } => (place, rvalue),
         // Dropping a place ends every loan its value carried: the storage no
@@ -413,16 +436,30 @@ fn transfer(
                 }
             }
         }
-        // An annotated callee promises which arguments may feed its result, so
-        // only those arguments' loans travel with the call. A call to an
-        // unannotated function, or one whose arguments appear in the result
-        // type, keeps the conservative union.
-        Rvalue::Call { args, .. } if loan.is_none() && !destination.regions.is_empty() => {
+        // A callee whose result names a region continues only the arguments
+        // that region relates to. A callee whose result carries a reference
+        // through another item's declaration continues the arguments its body
+        // returns. A result that spells an unannotated reference keeps the
+        // documented union of every argument.
+        Rvalue::Call { args, .. }
+            if loan.is_none()
+                && (destination.call_owner.is_some() || !destination.regions.is_empty()) =>
+        {
+            let selected = match destination.call_owner {
+                None => destination.call_sources.clone(),
+                Some(callee) if destination.regions.is_empty() => match sources.of(callee) {
+                    Sources::Params(params) => {
+                        Some(params.iter().map(|position| *position as usize).collect())
+                    }
+                    Sources::Unknown => None,
+                },
+                Some(_) => destination.call_sources.clone(),
+            };
             let mut assigned = LoanSet::default();
-            match &destination.call_sources {
+            match selected {
                 Some(indices) => {
                     for index in indices {
-                        if let Some(argument) = args.get(*index) {
+                        if let Some(argument) = args.get(index) {
                             assigned.extend(operand_loans(
                                 state,
                                 origins_before,

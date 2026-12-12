@@ -7,8 +7,8 @@
 //!
 //! # Regions
 //!
-//! Seal has no lifetime syntax (decision D5 of the memory model), so regions are
-//! inferred. The checker runs three dataflow passes per body:
+//! A region names the loan a value carries (RFC 0003). The checker runs three
+//! dataflow passes per body:
 //!
 //! - **Liveness** (backward): the set of locals that may still be read from each
 //!   program point.
@@ -44,6 +44,18 @@
 //! name, not every live loan in the body; only a source the checker cannot name
 //! at all falls back to every location. Storing a reference to a local into
 //! storage outside the frame is rejected at the store (`E5004`).
+//!
+//! # What a call result continues
+//!
+//! A callee whose result names a region continues only the arguments that
+//! region relates to. A result that spells an unannotated reference (`-> *T`)
+//! may borrow from any input, so the call site keeps every reference argument.
+//! A result that carries a reference through another item's declaration -- a
+//! field whose region is elided where its aggregate is declared -- is answered
+//! by the callee's body instead: [`sources`] summarizes which parameters reach
+//! the returned value, and only their loans travel with the result. A callee
+//! without a body in this program answers `Unknown`, and the call site keeps
+//! every argument.
 //!
 //! # Call sites
 //!
@@ -83,6 +95,7 @@ mod loans;
 mod origins;
 mod regions;
 mod report;
+mod sources;
 
 #[cfg(test)]
 mod tests;
@@ -116,10 +129,19 @@ pub fn check(
     interner: &Interner,
 ) -> AliasingFacts {
     let effects = effects::analyze(hir, mir);
+    let sources = sources::analyze(mir);
+    let inputs = check::Inputs {
+        hir,
+        program,
+        effects: &effects,
+        sources: &sources,
+        dcx,
+        interner,
+    };
     let mut calls = aliasing::CallSites::default();
     let mut bodies = FxHashMap::default();
     for body in mir.bodies().iter() {
-        let facts = check::check_body(hir, body, program, &effects, dcx, interner, &mut calls);
+        let facts = check::check_body(body, &inputs, &mut calls);
         bodies.insert(body.owner, facts);
     }
     aliasing::facts(hir.ty_ctxt(), mir, &bodies, &calls)
@@ -134,5 +156,16 @@ pub fn check(
 pub fn check_body(hir: &Hir, body: &Body, dcx: &DiagCtxt, interner: &Interner) {
     let mut calls = aliasing::CallSites::default();
     let effects = effects::Effects::default();
-    check::check_body(hir, body, None, &effects, dcx, interner, &mut calls);
+    // A single body checked alone has no callee summaries, so every call site
+    // keeps the union of its arguments.
+    let sources = sources::SourceTable::default();
+    let inputs = check::Inputs {
+        hir,
+        program: None,
+        effects: &effects,
+        sources: &sources,
+        dcx,
+        interner,
+    };
+    check::check_body(body, &inputs, &mut calls);
 }

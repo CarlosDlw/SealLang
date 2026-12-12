@@ -1,7 +1,7 @@
 # RFC 0003: Region annotations
 
-- Status: Implemented (phases 1-8 implemented and verified)
-- Implementation: phases 1-8 implemented and verified; each phase records its
+- Status: Implemented (phases 1-9 implemented and verified)
+- Implementation: phases 1-9 implemented and verified; each phase records its
   decisions and its evidence below. A coverage-guided fuzzer and a `seal test`
   harness for the standard library are not available in the tree.
 - Date: 2026-12-11
@@ -293,8 +293,19 @@ For a call to a region-annotated function:
 3. Check every outlives bound as an inclusion of the mapped sets (`E5019`).
 
 An unannotated result keeps today's rule: the union of every argument's loans.
-This is the compatibility guarantee and it is a single branch in
-`holds.rs::rvalue_loans`.
+This is the compatibility guarantee. The rule governs the references a
+signature spells -- `-> *T`, `-> (T, *U)`, `-> *[T]` -- because that elision is
+the signature's own promise.
+
+A result type that names no region and carries no reference of its own -- a
+field of an aggregate whose region is elided where the aggregate is declared --
+is a different question. The signature says nothing about it, so the call site
+reads the callee's body instead (`crates/borrowck/src/sources.rs`): the
+parameters whose references can reach the returned value are the only ones whose
+loans travel with the result, and the union stays for a callee without a body in
+the current unit. The answer is a sound over-approximation -- a load through a
+reference carries every parameter -- so it can only accept programs the union
+rejected, never reject one it accepted.
 
 ### Aggregate contracts
 
@@ -1318,6 +1329,14 @@ the parser fuzz pass over region tokens is not.
 
 **Fixes found in review**
 
+- MIR validation compared two type ids directly when it checked a trait-object,
+  an unsizing, or an owning-wrapper conversion. A region is not part of type
+  identity, so a callee that names one -- `impl<'a, T: ?Sized> Deref<'a> for
+  *'a T` -- returns `*'a Circle` while the caller's place holds the erased
+  `*Circle`. The two are the same type and the ids differ, so a valid deref
+  coercion to a trait object was reported as an internal error and the standard
+  library suite could not run. The check now uses `same_type`, and the internal
+  error names the body, its item and its location.
 - `'_` on a result is resolved where the signature is built
   (`crates/hir/src/lower/bodies.rs`): `'static` with no input reference, the
   single input's region with exactly one, and inferred when several inputs make
@@ -1347,6 +1366,70 @@ suite.
 
 Every new diagnostic is documented, stable, and actionable; no accepted program
 emits a misleading region message.
+
+### Phase 9 — The call site reads the callee's body when the signature cannot
+
+**Status:** implemented and verified.
+
+**Problem.** A result type can carry a reference that its own signature does not
+spell: the payload of an error type declared as `enum Error { Name(*str) }`
+carries one, and the region is elided where the type is declared. The call site
+kept the union of every argument, so a call that borrows a local attached that
+local's loan to a value that holds no reference. The loan then escaped the frame
+and `E5004` rejected a correct program:
+
+```sl
+func plain_free(bag: *Bag) -> Result<(), Error> {
+  let _ = bag;
+  Result::Ok(())
+}
+
+func build() -> Result<(), Error> {
+  let bag = make();
+  let _ = plain_free(&bag)?;   // E5004: cannot return a reference to `bag`
+  Result::Ok(())
+}
+```
+
+A `Drop` on the local added `E5002` for a move the program never makes, and an
+error payload of `String` passed while a payload of `*str` or `*u8` did not: the
+union was decided by whether the type contained a reference at all.
+
+**Decisions**
+
+- The signature keeps the union for the references it spells. `-> *T` and
+  `-> (T, *U)` are the signature's own elision, and the documented rule stands:
+  the result may borrow from any input. This is why `-> *T` still needs `'a` or
+  `'static` to narrow its promise.
+- A reference reached through another item's declaration belongs to that item.
+  The call site therefore asks the callee's body, which is the only witness:
+  `crates/borrowck/src/sources.rs` summarizes, for every body, the parameter
+  positions whose references can reach the returned value. Only those arguments'
+  loans travel with the result.
+- The summary is a may-analysis over parameter positions: a copy keeps what it
+  copies, an aggregate unions its operands, a call takes the arguments its
+  callee's summary names, and a load through a reference carries every
+  parameter, because the pointee could hold a reference to anything the caller
+  owns. It is therefore a sound over-approximation of the same question the
+  union answered, and can only accept programs the union rejected.
+- Summaries are a fixed point over the call graph, so a recursive callee
+  converges upward instead of recursing. A callee with no body in this unit -- a
+  dependency, an external function, a function pointer, a symbolic bound --
+  answers `Unknown`, and the call site keeps the union. Nothing is guessed.
+- The pass runs once per program before the per-body checks and costs no second
+  may-name analysis: it reads MIR only.
+
+**Tests**
+
+- `crates/borrowck/src/tests/sources.rs`: a callee that returns no reference
+  does not freeze its argument, in free-function and method form; a callee that
+  copies the argument's reference still freezes it (`E5004`); a literal result
+  carries nothing; a recursive callee reaches both answers; a function pointer
+  keeps the union; a signature that spells a reference keeps the union.
+- `crates/borrowck/src/tests/try_expr.rs`: the reported program with `?` is
+  accepted.
+- `crates/driver/tests/regions.rs`: the reported program builds and exits `0`
+  end to end.
 
 ### Definition of done
 
