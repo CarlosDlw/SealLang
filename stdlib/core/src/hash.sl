@@ -21,6 +21,7 @@
 
 module hash;
 
+use clone::Clone;
 use default::Default;
 
 /// A type that feeds its own bytes into a hasher.
@@ -329,6 +330,21 @@ impl Default for DefaultHasher {
   }
 }
 
+/// Copies the state, so the copy continues from the same bytes.
+impl Clone for DefaultHasher {
+  func clone(self: *DefaultHasher) -> DefaultHasher {
+    DefaultHasher {
+      v0: (*self).v0,
+      v1: (*self).v1,
+      v2: (*self).v2,
+      v3: (*self).v3,
+      buffer: (*self).buffer,
+      buffered: (*self).buffered,
+      length: (*self).length,
+    }
+  }
+}
+
 /// Builds [`DefaultHasher`] values.
 ///
 /// The factory holds no state, so it is `Copy` and every call returns the same
@@ -337,6 +353,12 @@ impl Default for DefaultHasher {
 public struct DefaultBuildHasher {}
 
 impl Copy for DefaultBuildHasher {}
+
+impl Clone for DefaultBuildHasher {
+  func clone(self: *DefaultBuildHasher) -> DefaultBuildHasher {
+    DefaultBuildHasher {}
+  }
+}
 
 impl Default for DefaultBuildHasher {
   func default() -> DefaultBuildHasher {

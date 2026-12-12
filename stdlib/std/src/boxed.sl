@@ -40,6 +40,7 @@ use alloc::AllocError;
 use alloc::Allocator;
 use alloc::Global;
 use alloc::Layout;
+use core::clone::Clone;
 use core::mem::forget;
 use core::mem::ManuallyDrop;
 use core::result::Result;
@@ -302,6 +303,24 @@ impl<'a, T: ?Sized, A: Allocator> DerefMut<'a> for Box<T, A> {
   /// Returns the canonical exclusive view of the boxed value.
   func deref_mut(self: *mut 'a Box<T, A>) -> *mut 'a T {
     self.as_mut()
+  }
+}
+
+/// Clones the value into a fresh allocation from the same backend.
+///
+/// The block must be new: two boxes may never release one allocation, and the
+/// allocator policy belongs to the allocation, not to the pointer. Only a sized
+/// `T` can be cloned, because a clone must allocate a value of known size.
+impl<T: Clone, A: Allocator + Clone> Clone for Box<T, A> {
+  func clone(self: *Box<T, A>) -> Box<T, A> {
+    let view = (*self).as_ref();
+    let value = (*view).clone();
+    let wrapper = (*self).allocator.clone();
+    let allocator = wrapper.into_inner();
+    match Box::<T, A>::new_in(value, allocator) {
+      Result::Ok(copy) => copy,
+      Result::Err(_) => panic("Box clone could not allocate"),
+    }
   }
 }
 

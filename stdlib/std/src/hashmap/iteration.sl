@@ -3,6 +3,7 @@
 module hashmap;
 
 use alloc::Allocator;
+use core::clone::Clone;
 use core::cmp::Eq;
 use core::hash::BuildHasher;
 use core::hash::Hash;
@@ -32,7 +33,7 @@ public struct IntoIter<K, V, S, A> {
   map: HashMap<K, V, S, A>,
 }
 
-impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Copy> HashMap<K, V, S, A> {
+impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Clone> HashMap<K, V, S, A> {
   /// Returns an iterator over shared key and value views.
   public func iter(self: *HashMap<K, V, S, A>) -> Iter<K, V> {
     Iter {

@@ -24,7 +24,7 @@ HashMap<K, V, S = DefaultBuildHasher, A = Global>
 
 `S` is the hasher factory and `A` the allocator. Both have defaults, so
 `HashMap<K, V>` names a map over SipHash-1-3 and the global heap. `A` must be
-`Allocator + Copy`, because the map builds three vectors from it.
+`Allocator + Clone`, because the map builds three vectors from it.
 
 ## Construction
 
@@ -36,6 +36,7 @@ HashMap<K, V, S = DefaultBuildHasher, A = Global>
 | `HashMap::with_capacity_and_hasher_in(n, build, allocator)` | the two above together |
 | `HashMap::<K, V>::default()` | the same as `new` |
 | `map.into_iter()` | an owning iterator over the pairs |
+| `map.clone()` | an independent table with cloned keys, values, and factory |
 
 ## Capacity
 
@@ -111,4 +112,5 @@ while iter.has_next() {
 - `Index` and `IndexMut` stop the run when the key is missing, because the
   expression must read as a value. A caller that expects a missing key calls
   `get`.
-- A map is not `Clone`, because the library has no `Clone` contract yet.
+- `clone` allocates new buckets and slots and inserts every cloned pair
+  through the ordinary path, so the copy follows the same load factor.

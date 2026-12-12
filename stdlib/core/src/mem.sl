@@ -1,5 +1,6 @@
 module mem;
 
+use clone::Clone;
 use default::Default;
 
 /// Consumes `value` without running its destructor.
@@ -81,6 +82,14 @@ public struct ManuallyDrop<T> {
 // A dropless wrapper is `Copy` when its payload is: copying duplicates the
 // stored bytes and runs no destructor, which is exactly the wrapper's contract.
 impl<T: Copy> Copy for ManuallyDrop<T> {}
+
+// Cloning the payload does not run a destructor either, so the wrapper keeps
+// its contract: no drop is scheduled for the copy.
+impl<T: Clone> Clone for ManuallyDrop<T> {
+  func clone(self: *ManuallyDrop<T>) -> ManuallyDrop<T> {
+    ManuallyDrop::new((*self).value.clone())
+  }
+}
 
 impl<T> ManuallyDrop<T> {
   /// Wraps `value` without scheduling its destructor.

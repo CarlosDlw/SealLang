@@ -27,6 +27,7 @@ the compiler.
 
 | Chapter | Contents |
 |---------|----------|
+| [`clone.md`](clone.md) | `core::clone`: the `Clone` contract, the scalar, text, option, result, tuple, and container implementations, what each copy owns, and the difference from `Copy` |
 | [`default.md`](default.md) | `Default`, its scalar, container, pointer, and tuple implementations, and the prelude paths |
 | [`option.md`](option.md) | `Option<T>`, its queries, transformations, composition, insertion, and extraction |
 | [`result.md`](result.md) | `Result<T, E>`, its queries, transformations, composition, extraction, and its `EntryReturn` termination mapping |

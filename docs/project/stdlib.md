@@ -37,6 +37,11 @@ stdlib/
 │       │   ├── integer.sl
 │       │   ├── magnitude.sl
 │       │   └── scalar.sl
+│       ├── clone.sl
+│       ├── clone/
+│       │   ├── aggregate.sl
+│       │   ├── scalar.sl
+│       │   └── text.sl
 │       ├── cmp.sl
 │       ├── cmp/
 │       │   ├── number.sl
@@ -91,7 +96,9 @@ stdlib/
 ```
 
 Every package directory contains its own `seal.toml` and source tree. `core`
-defines the `Default` trait and its core implementations in `default`, `Option`
+defines the `Default` trait and its core implementations in `default`, the
+`Clone` contract with its scalar, text, aggregate, and container
+implementations in `clone`, `Option`
 and `Result` in `option` and `result`, their canonical `Try` and `FromResidual`
 implementations and marker residuals in `try_residual`, the
 `EntryReturn` implementation that turns a returned `Result` into `0` for `Ok`
@@ -103,8 +110,8 @@ implementations in `from_str`, the `PartialEq`, `Eq`, `PartialOrd`, and `Ord`
 contracts with `Ordering` in `cmp`, the `Hash` and `Hasher` contracts with the
 SipHash-1-3 `DefaultHasher` in `hash`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its
-root, re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and `Err`
-from its prelude, and exposes its own `alloc`, `boxed`, `vec`, and `hashmap`
+root, re-exports `Clone`, `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and
+`Err` from its prelude, and exposes its own `alloc`, `boxed`, `vec`, and `hashmap`
 modules.
 `std::vec` contains the growable `Vec<T, A = Global>`, its capacity, mutation,
 iterator, drop, deref, and indexing layers, and the fallible
@@ -112,7 +119,7 @@ iterator, drop, deref, and indexing layers, and the fallible
 contains `HashMap<K, V, S = DefaultBuildHasher, A = Global>`: the bucket chains,
 the slot vector with its free list, growth under the three-quarter load factor,
 insertion, lookup, removal, shared and exclusive iteration, the owning iterator,
-`Default`, and `Index`/`IndexMut` over a key view. `std::alloc` contains the validated layout
+`Default`, `Clone`, and `Index`/`IndexMut` over a key view. `std::alloc` contains the validated layout
 and error types, the private runtime ABI declarations, the unsafe allocation
 wrappers, the `Allocator` backend contract with allocation, reallocation, and
 release, `Global`, `TestAllocator`, and `RawBuffer`. `std::boxed` contains the

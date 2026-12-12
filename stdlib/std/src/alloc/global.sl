@@ -1,5 +1,6 @@
 module alloc;
 
+use core::clone::Clone;
 use core::default::Default;
 use core::result::Result;
 
@@ -37,8 +38,14 @@ use core::result::Result;
 /// ```
 public struct Global {}
 
-// The backend carries no state, so copying it cannot duplicate one.
+// The backend carries no state, so copying or cloning it cannot duplicate one.
 impl Copy for Global {}
+
+impl Clone for Global {
+  func clone(self: *Global) -> Global {
+    Global {}
+  }
+}
 
 impl Default for Global {
   func default() -> Global {

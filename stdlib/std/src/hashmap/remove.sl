@@ -3,12 +3,13 @@
 module hashmap;
 
 use alloc::Allocator;
+use core::clone::Clone;
 use core::cmp::Eq;
 use core::hash::BuildHasher;
 use core::hash::Hash;
 use option::Option;
 
-impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Copy> HashMap<K, V, S, A> {
+impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Clone> HashMap<K, V, S, A> {
   /// Removes `key` and returns its value.
   ///
   /// The pair leaves its chain, its slot becomes empty, and the index joins the

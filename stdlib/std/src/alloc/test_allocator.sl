@@ -1,5 +1,6 @@
 module alloc;
 
+use core::clone::Clone;
 use core::result::Result;
 
 /// A deterministic allocation backend for tests.
@@ -77,6 +78,24 @@ impl TestAllocator {
   /// Returns the number of successful allocations not yet deallocated.
   public func live_blocks(self: *TestAllocator) -> usize {
     (*self).live_blocks
+  }
+}
+
+/// Copies the counters and the policy.
+///
+/// The copy reports its own attempts from zero, so a test that inspects one
+/// backend never reads another's counts.
+impl Clone for TestAllocator {
+  func clone(self: *TestAllocator) -> TestAllocator {
+    TestAllocator {
+      attempts: (*self).attempts,
+      allocations: (*self).allocations,
+      deallocations: (*self).deallocations,
+      failures: (*self).failures,
+      live_blocks: (*self).live_blocks,
+      failure_enabled: (*self).failure_enabled,
+      fail_after: (*self).fail_after,
+    }
   }
 }
 

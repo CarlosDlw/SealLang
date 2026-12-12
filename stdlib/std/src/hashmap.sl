@@ -27,6 +27,7 @@ module hashmap;
 
 use alloc::Allocator;
 use alloc::Global;
+use core::clone::Clone;
 use core::cmp::Eq;
 use core::hash::BuildHasher;
 use core::hash::DefaultBuildHasher;
@@ -89,14 +90,14 @@ impl<K: Eq + Hash, V> HashMap<K, V, DefaultBuildHasher, Global> {
   }
 }
 
-impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Copy> HashMap<K, V, S, A> {
+impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Clone> HashMap<K, V, S, A> {
   /// Creates an empty map with `build` as its hasher factory.
   public func with_hasher_in(build: S, allocator: A) -> HashMap<K, V, S, A> {
     HashMap {
       build: build,
-      allocator: allocator,
-      buckets: Vec::<usize, A>::new_in(allocator),
-      slots: Vec::<Option<Slot<K, V>>, A>::new_in(allocator),
+      allocator: allocator.clone(),
+      buckets: Vec::<usize, A>::new_in(allocator.clone()),
+      slots: Vec::<Option<Slot<K, V>>, A>::new_in(allocator.clone()),
       free: Vec::<usize, A>::new_in(allocator),
       len: 0usize,
       occupied: 0usize,
@@ -114,13 +115,13 @@ impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Copy> HashMap<K, V, S, A> {
     } else {
       buckets_for(capacity)
     };
-    let mut buckets = Vec::<usize, A>::with_capacity_in(count, allocator);
+    let mut buckets = Vec::<usize, A>::with_capacity_in(count, allocator.clone());
     buckets.resize(count, 0usize);
     HashMap {
       build: build,
-      allocator: allocator,
+      allocator: allocator.clone(),
       buckets: buckets,
-      slots: Vec::<Option<Slot<K, V>>, A>::with_capacity_in(capacity, allocator),
+      slots: Vec::<Option<Slot<K, V>>, A>::with_capacity_in(capacity, allocator.clone()),
       free: Vec::<usize, A>::new_in(allocator),
       len: 0usize,
       occupied: 0usize,

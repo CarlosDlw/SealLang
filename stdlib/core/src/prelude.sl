@@ -2,6 +2,7 @@
 //! core prelude. The variant re-exports are canonical constructors and patterns.
 module prelude;
 
+public use clone::Clone;
 public use cmp::Eq;
 public use cmp::Ord;
 public use cmp::Ordering;

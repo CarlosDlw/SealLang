@@ -3,13 +3,14 @@
 module hashmap;
 
 use alloc::Allocator;
+use core::clone::Clone;
 use core::cmp::Eq;
 use core::hash::BuildHasher;
 use core::hash::Hash;
 use option::Option;
 use vec::Vec;
 
-impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Copy> HashMap<K, V, S, A> {
+impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Clone> HashMap<K, V, S, A> {
   /// Stores `value` under `key` and returns the value it replaced.
   ///
   /// A key already present keeps its slot, so its chain position does not move.
@@ -85,7 +86,7 @@ impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Copy> HashMap<K, V, S, A> {
     } else {
       count * 2
     };
-    let mut buckets = Vec::<usize, A>::with_capacity_in(next_count, (*self).allocator);
+    let mut buckets = Vec::<usize, A>::with_capacity_in(next_count, (*self).allocator.clone());
     buckets.resize(next_count, 0usize);
     let mut index = 0usize;
     while index < (*self).slots.len() {
