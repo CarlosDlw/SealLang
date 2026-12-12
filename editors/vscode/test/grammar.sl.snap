@@ -425,6 +425,196 @@
 >}
 #^ source.seal punctuation.brackets.curly.seal
 >
+>func first<'a>(view: *'a i32) -> *'a i32 {
+#^^^^ source.seal keyword.other.func.seal
+#    ^ source.seal
+#     ^^^^^ source.seal entity.name.function.seal
+#          ^ source.seal keyword.operator.seal
+#           ^^ source.seal entity.name.type.parameter.region.seal
+#             ^ source.seal keyword.operator.seal
+#              ^ source.seal punctuation.brackets.round.seal
+#               ^^^^ source.seal variable.parameter.seal
+#                   ^ source.seal keyword.operator.key-value.seal
+#                    ^ source.seal
+#                     ^ source.seal keyword.operator.pointer.seal
+#                      ^^ source.seal entity.name.type.parameter.region.seal
+#                        ^ source.seal
+#                         ^^^ source.seal storage.type.primitive.seal
+#                            ^ source.seal punctuation.brackets.round.seal
+#                             ^ source.seal
+#                              ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                ^ source.seal
+#                                 ^ source.seal keyword.operator.pointer.seal
+#                                  ^^ source.seal entity.name.type.parameter.region.seal
+#                                    ^ source.seal
+#                                     ^^^ source.seal storage.type.primitive.seal
+#                                        ^ source.seal
+#                                         ^ source.seal punctuation.section.block.begin.seal
+>  view
+#^^ source.seal
+#  ^^^^ source.seal variable.other.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
+>trait Fetch<'a> {
+#^^^^^ source.seal keyword.declaration.trait.seal
+#     ^ source.seal
+#      ^^^^^ source.seal entity.name.type.trait.seal
+#           ^ source.seal keyword.operator.seal
+#            ^^ source.seal entity.name.type.parameter.region.seal
+#              ^ source.seal keyword.operator.seal
+#               ^ source.seal
+#                ^ source.seal punctuation.brackets.curly.seal
+>  func get(self: *'a Self) -> *'a i32;
+#^^ source.seal
+#  ^^^^ source.seal keyword.other.func.seal
+#      ^ source.seal
+#       ^^^ source.seal entity.name.function.seal
+#          ^ source.seal punctuation.brackets.round.seal
+#           ^^^^ source.seal variable.language.self.seal
+#               ^ source.seal keyword.operator.key-value.seal
+#                ^ source.seal
+#                 ^ source.seal keyword.operator.pointer.seal
+#                  ^^ source.seal entity.name.type.parameter.region.seal
+#                    ^ source.seal
+#                     ^^^^ source.seal entity.name.type.self.seal
+#                         ^ source.seal punctuation.brackets.round.seal
+#                          ^ source.seal
+#                           ^^ source.seal keyword.operator.arrow.skinny.seal
+#                             ^ source.seal
+#                              ^ source.seal keyword.operator.pointer.seal
+#                               ^^ source.seal entity.name.type.parameter.region.seal
+#                                 ^ source.seal
+#                                  ^^^ source.seal storage.type.primitive.seal
+#                                     ^ source.seal punctuation.semi.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
+>func apply(callback: for<'a> func(*'a i32) -> *'a i32, value: *i32) -> i32 {
+#^^^^ source.seal keyword.other.func.seal
+#    ^ source.seal
+#     ^^^^^ source.seal entity.name.function.seal
+#          ^ source.seal punctuation.brackets.round.seal
+#           ^^^^^^^^ source.seal variable.parameter.seal
+#                   ^ source.seal keyword.operator.key-value.seal
+#                    ^ source.seal
+#                     ^^^ source.seal keyword.control.seal
+#                        ^ source.seal keyword.operator.seal
+#                         ^^ source.seal entity.name.type.parameter.region.seal
+#                           ^ source.seal keyword.operator.seal
+#                            ^ source.seal
+#                             ^^^^ source.seal keyword.other.func.seal
+#                                 ^ source.seal punctuation.brackets.round.seal
+#                                  ^ source.seal keyword.operator.pointer.seal
+#                                   ^^ source.seal entity.name.type.parameter.region.seal
+#                                     ^ source.seal
+#                                      ^^^ source.seal storage.type.primitive.seal
+#                                         ^ source.seal punctuation.brackets.round.seal
+#                                          ^ source.seal
+#                                           ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                             ^ source.seal
+#                                              ^ source.seal keyword.operator.pointer.seal
+#                                               ^^ source.seal entity.name.type.parameter.region.seal
+#                                                 ^ source.seal
+#                                                  ^^^ source.seal storage.type.primitive.seal
+#                                                     ^ source.seal punctuation.comma.seal
+#                                                      ^ source.seal
+#                                                       ^^^^^ source.seal variable.parameter.seal
+#                                                            ^ source.seal keyword.operator.key-value.seal
+#                                                             ^ source.seal
+#                                                              ^ source.seal keyword.operator.pointer.seal
+#                                                               ^^^ source.seal storage.type.primitive.seal
+#                                                                  ^ source.seal punctuation.brackets.round.seal
+#                                                                   ^ source.seal
+#                                                                    ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                                                      ^ source.seal
+#                                                                       ^^^ source.seal storage.type.primitive.seal
+#                                                                          ^ source.seal
+#                                                                           ^ source.seal punctuation.section.block.begin.seal
+>  *callback(value)
+#^^ source.seal
+#  ^ source.seal keyword.operator.dereference.seal
+#   ^^^^^^^^ source.seal entity.name.function.call.seal
+#           ^ source.seal punctuation.brackets.round.seal
+#            ^^^^^ source.seal variable.other.seal
+#                 ^ source.seal punctuation.brackets.round.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
+>func a_view_of_a_static() -> *'static i32 {
+#^^^^ source.seal keyword.other.func.seal
+#    ^ source.seal
+#     ^^^^^^^^^^^^^^^^^^ source.seal entity.name.function.seal
+#                       ^ source.seal punctuation.brackets.round.seal
+#                        ^ source.seal punctuation.brackets.round.seal
+#                         ^ source.seal
+#                          ^^ source.seal keyword.operator.arrow.skinny.seal
+#                            ^ source.seal
+#                             ^ source.seal keyword.operator.pointer.seal
+#                              ^^^^^^^ source.seal entity.name.type.parameter.region.seal
+#                                     ^ source.seal
+#                                      ^^^ source.seal storage.type.primitive.seal
+#                                         ^ source.seal
+#                                          ^ source.seal punctuation.section.block.begin.seal
+>  static VALUE: i32 = 7;
+#^^ source.seal
+#  ^^^^^^ source.seal storage.modifier.static.seal
+#        ^ source.seal
+#         ^^^^^ source.seal entity.name.constant.seal
+#              ^ source.seal keyword.operator.key-value.seal
+#               ^ source.seal
+#                ^^^ source.seal storage.type.primitive.seal
+#                   ^ source.seal
+#                    ^ source.seal keyword.operator.assignment.seal
+#                     ^ source.seal
+#                      ^ source.seal constant.numeric.decimal.seal
+#                       ^ source.seal punctuation.semi.seal
+>  &VALUE
+#^^ source.seal
+#  ^ source.seal keyword.operator.borrow.seal
+#   ^^^^^ source.seal constant.other.caps.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
+>func read(object: *dyn Fetch<'static> + 'static) -> *'static i32 {
+#^^^^ source.seal keyword.other.func.seal
+#    ^ source.seal
+#     ^^^^ source.seal entity.name.function.seal
+#         ^ source.seal punctuation.brackets.round.seal
+#          ^^^^^^ source.seal variable.parameter.seal
+#                ^ source.seal keyword.operator.key-value.seal
+#                 ^ source.seal
+#                  ^ source.seal keyword.operator.pointer.seal
+#                   ^^^ source.seal keyword.other.dyn.seal
+#                      ^ source.seal
+#                       ^^^^^ source.seal entity.name.type.seal
+#                            ^ source.seal keyword.operator.seal
+#                             ^^^^^^^ source.seal entity.name.type.parameter.region.seal
+#                                    ^ source.seal keyword.operator.seal
+#                                     ^ source.seal
+#                                      ^ source.seal keyword.operator.arithmetic.seal
+#                                       ^ source.seal
+#                                        ^^^^^^^ source.seal entity.name.type.parameter.region.seal
+#                                               ^ source.seal punctuation.brackets.round.seal
+#                                                ^ source.seal
+#                                                 ^^ source.seal keyword.operator.arrow.skinny.seal
+#                                                   ^ source.seal
+#                                                    ^ source.seal keyword.operator.pointer.seal
+#                                                     ^^^^^^^ source.seal entity.name.type.parameter.region.seal
+#                                                            ^ source.seal
+#                                                             ^^^ source.seal storage.type.primitive.seal
+#                                                                ^ source.seal
+#                                                                 ^ source.seal punctuation.section.block.begin.seal
+>  object.get()
+#^^ source.seal
+#  ^^^^^^ source.seal variable.other.seal
+#        ^ source.seal keyword.operator.access.dot.seal
+#         ^^^ source.seal entity.name.function.method.seal
+#            ^ source.seal punctuation.brackets.round.seal
+#             ^ source.seal punctuation.brackets.round.seal
+>}
+#^ source.seal punctuation.brackets.curly.seal
+>
 >type Callback = unsafe func(i32, *raw u8) -> i32;
 #^^^^ source.seal keyword.declaration.type.seal
 #    ^ source.seal
@@ -764,9 +954,7 @@
 #               ^ source.seal
 #                ^ source.seal keyword.operator.assignment.seal
 #                 ^ source.seal
-#                  ^ source.seal string.quoted.single.char.seal punctuation.definition.char.begin.seal
-#                   ^ source.seal string.quoted.single.char.seal
-#                    ^ source.seal string.quoted.single.char.seal punctuation.definition.char.end.seal
+#                  ^^^ source.seal string.quoted.single.char.seal
 #                     ^ source.seal punctuation.semi.seal
 >  let hex = 0xFFu32;
 #^^ source.seal

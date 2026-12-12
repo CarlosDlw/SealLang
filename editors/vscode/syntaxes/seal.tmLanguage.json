@@ -278,27 +278,14 @@
           ]
         },
         {
+          "comment": "A region name is a quote and an identifier, not a closed char literal.",
+          "name": "entity.name.type.parameter.region.seal",
+          "match": "'[A-Za-z_][A-Za-z0-9_]*(?!')"
+        },
+        {
+          "comment": "A char literal is a closed token; an unterminated quote never opens a string.",
           "name": "string.quoted.single.char.seal",
-          "begin": "'",
-          "beginCaptures": {
-            "0": {
-              "name": "punctuation.definition.char.begin.seal"
-            }
-          },
-          "end": "'",
-          "endCaptures": {
-            "0": {
-              "name": "punctuation.definition.char.end.seal"
-            }
-          },
-          "patterns": [
-            {
-              "include": "#escapes"
-            },
-            {
-              "include": "#invalid-escape"
-            }
-          ]
+          "match": "'(?:\\\\.|[^'\\\\])'"
         }
       ]
     },
@@ -1235,6 +1222,11 @@
     "types": {
       "patterns": [
         {
+          "comment": "A region name is a quote and an identifier, not a closed char literal.",
+          "name": "entity.name.type.parameter.region.seal",
+          "match": "'[A-Za-z_][A-Za-z0-9_]*(?!')"
+        },
+        {
           "name": "storage.modifier.maybe-sized.seal",
           "match": "\\?\\s*Sized\\b"
         },
@@ -1250,7 +1242,7 @@
           }
         },
         {
-          "match": "(\\*)(?=\\s*(?:mut\\b|dyn\\b|func\\b|[\\[\\(]|[\\p{Lu}_]|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|c_|size_t|ssize_t|ptrdiff_t|intptr_t|uintptr_t))",
+          "match": "(\\*)(?=\\s*(?:'|mut\\b|dyn\\b|func\\b|[\\[\\(]|[\\p{Lu}_]|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|c_|size_t|ssize_t|ptrdiff_t|intptr_t|uintptr_t))",
           "captures": {
             "1": {
               "name": "keyword.operator.pointer.seal"

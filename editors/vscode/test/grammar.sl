@@ -37,6 +37,27 @@ impl Shape for Point {
   func name(self: *Shape) -> *str { "point" }
 }
 
+func first<'a>(view: *'a i32) -> *'a i32 {
+  view
+}
+
+trait Fetch<'a> {
+  func get(self: *'a Self) -> *'a i32;
+}
+
+func apply(callback: for<'a> func(*'a i32) -> *'a i32, value: *i32) -> i32 {
+  *callback(value)
+}
+
+func a_view_of_a_static() -> *'static i32 {
+  static VALUE: i32 = 7;
+  &VALUE
+}
+
+func read(object: *dyn Fetch<'static> + 'static) -> *'static i32 {
+  object.get()
+}
+
 type Callback = unsafe func(i32, *raw u8) -> i32;
 type Buffer = [u8; 16];
 
