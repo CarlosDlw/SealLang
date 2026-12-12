@@ -42,6 +42,8 @@ let traceOutput: vscode.OutputChannel | undefined;
 let statusItem: vscode.StatusBarItem | undefined;
 let statusSubscription: { dispose(): void } | undefined;
 
+import { registerRegionQuotes } from './quotes';
+
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel(CHANNEL_NAME);
   traceOutput = vscode.window.createOutputChannel(`${CHANNEL_NAME} Trace`);
@@ -74,6 +76,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
+  registerRegionQuotes(context);
   void start(context);
 }
 
