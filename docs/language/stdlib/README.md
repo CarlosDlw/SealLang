@@ -4,7 +4,7 @@ The standard library is ordinary Seal source split into two packages:
 
 | Package | Contents | Availability |
 |---------|----------|--------------|
-| `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, `from_str`, `time`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
+| `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
 | `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::ffi`, `std::log`, `std::vec`, `std::string`, and `std::time` | hosted targets |
 
 A package chooses one mode in its manifest:
@@ -33,6 +33,8 @@ the compiler.
 | [`propagation.md`](propagation.md) | Postfix `?`, `Try`/`FromResidual`, residual markers, and the `ok_or`/`map_err`/`ok` bridges |
 | [`str.md`](str.md) | The borrowed `str` surface: indices, views, iteration, search, splitting, trimming, and UTF-8 |
 | [`from_str.md`](from_str.md) | `core::from_str`: the `FromStr` contract, `str::parse`, the accepted text per type, the `ParseError` kinds and byte index, and how a user type opts in |
+| [`cmp.md`](cmp.md) | `core::cmp`: `Ordering` and its queries, the `PartialEq`/`Eq` and `PartialOrd`/`Ord` split, the scalar, text, and float implementations, and how generic code states a comparison bound |
+| [`hash.md`](hash.md) | `core::hash`: the `Hash` contract, the `Hasher` sink, the SipHash-1-3 `DefaultHasher` with its reference vectors, the scalar, text, slice, and `Ordering` implementations, and the rule that equal values hash the same |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`time.md`](time.md) | `core::time`: `Duration` (construction from every unit, accessors, checked and saturating arithmetic, and the human and developer presentations), `Timestamp`, the ISO 8601 renderer, and the hosted `std::time::now` clock |
 | [`logging.md`](logging.md) | `std::log`: `Level` and `LevelFilter`, targets, the logger slot (`set_logger`, `with_logger`, `set_max_level`, `emit`), `Filter` parsing and matching, the `Terminal` and `Json` backends, `Multi` and `Filtered`, and the `error!`/`warn!`/`info!`/`debug!`/`trace!` macros |

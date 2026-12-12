@@ -37,6 +37,14 @@ stdlib/
 │       │   ├── integer.sl
 │       │   ├── magnitude.sl
 │       │   └── scalar.sl
+│       ├── cmp.sl
+│       ├── cmp/
+│       │   ├── number.sl
+│       │   ├── scalar.sl
+│       │   └── text.sl
+│       ├── hash.sl
+│       ├── hash/
+│       │   └── scalar.sl
 │       ├── str.sl
 │       ├── str/
 │       │   ├── bytes.sl
@@ -84,7 +92,9 @@ and `1` for `Err` in `result`, the `str` surface in
 `str` and its submodules, `NonNull` and `drop_in_place` in `ptr`, `swap`,
 `replace`, `take`, the safe `forget` wrapper, `ManuallyDrop`, and `MaybeUninit`
 in `mem`, the `FromStr` contract with `str::parse` and its scalar
-implementations in `from_str`, and an internal `char` helper, then
+implementations in `from_str`, the `PartialEq`, `Eq`, `PartialOrd`, and `Ord`
+contracts with `Ordering` in `cmp`, the `Hash` and `Hasher` contracts with the
+SipHash-1-3 `DefaultHasher` in `hash`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and `Err`
 from its prelude, and exposes its own `alloc`, `boxed`, and `vec` modules.

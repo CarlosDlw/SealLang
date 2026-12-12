@@ -12,3 +12,5 @@ public use core::ptr as ptr;
 public use core::mem as mem;
 public use core::default as default;
 public use core::from_str as from_str;
+public use core::cmp as cmp;
+public use core::hash as hash;

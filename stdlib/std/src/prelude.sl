@@ -2,6 +2,11 @@
 //! std prelude. The aliases preserve the canonical core identities.
 module prelude;
 
+public use core::cmp::Eq;
+public use core::cmp::Ord;
+public use core::cmp::Ordering;
+public use core::cmp::PartialEq;
+public use core::cmp::PartialOrd;
 public use core::default::Default;
 public use core::option::Option;
 public use core::option::Option::{Some, None};
