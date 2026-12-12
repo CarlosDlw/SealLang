@@ -49,6 +49,7 @@ use seal_supermacro::{
     Applicability, BudgetExhausted, BudgetHandle, BudgetKind, ChainHandle, ChainPath,
     DiagnosticState, Form, HostValue, Kernel, MacroDef, Position, Severity,
 };
+use seal_symbol::SyntaxContextId;
 use seal_vm::{Limits, Vm};
 
 use crate::macro_input;
@@ -302,6 +303,31 @@ pub(crate) fn retained_bytes(tokens: usize) -> u64 {
 /// were written does not change what the macro sees.
 pub(crate) fn tokens_fingerprint(tokens: &[Token]) -> seal_hash::Fingerprint {
     seal_expand::argument_fingerprint(&seal_expand::Input::new(tokens.to_vec()))
+}
+
+/// Returns the fingerprint of the syntax contexts one invocation receives.
+///
+/// The spelling of a token is not all a macro reads. `token_context` returns the
+/// context it carries, `context_join` and `context_strip` build new ones from
+/// it, and a spliced token keeps its own context in the output. Two calls that
+/// spell the same names but receive them from different expansions therefore run
+/// different programs, and the answer embeds the contexts the body built, which
+/// are private to one invocation.
+///
+/// A memo that compared only the spelling would answer the second call with the
+/// first call's names, and a name only the first invocation may see (`E2002`)
+/// would be reported for the second. The caller's own context is part of the
+/// input for the same reason: it is what `context_call_site` hands the body.
+pub(crate) fn contexts_fingerprint(
+    tokens: &[Token],
+    caller: SyntaxContextId,
+) -> seal_hash::Fingerprint {
+    let mut hasher = seal_hash::StableHasher::new();
+    hasher.write_u32(caller.index() as u32);
+    for token in tokens {
+        hasher.write_u32(token.ctx.index() as u32);
+    }
+    hasher.finish()
 }
 
 /// Maps the engine's form onto the front end's vocabulary.

@@ -678,6 +678,12 @@ undefined there (`E2002`). The same program with `def_ident` or `fresh_ident` in
 place of `call_ident` is rejected, and the two generated names never collide
 even when the macro runs twice.
 
+A run is reused only when its input matches in full, syntax contexts included.
+Two calls that spell the same names but received them from different expansions
+run different programs, because a name built by `fresh_ident` belongs to one
+invocation alone; comparing the spelling alone would hand the second call a name
+only the first may see (`E2002`).
+
 `context_join` makes one name readable by both sides. The invocation's own
 context can name what it emitted, and adding a fresh scope does not make it the
 caller's:

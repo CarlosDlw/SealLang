@@ -599,11 +599,26 @@ impl MacroHost for DefinitionHost<'_> {
         // run, its diagnostics, and its record. The definition's fingerprint
         // already hashes the form, mode, capabilities, and API version, so a
         // declaration that changed cannot hit a value it did not produce.
-        let arguments = if request.attribute.is_some() {
-            crate::expansion::tokens_fingerprint(&request.attribute_argument_tokens)
+        //
+        // The input is the tokens *and the syntax contexts they carry*: a macro
+        // reads a context through `token_context`, builds names from it, and
+        // keeps it on a spliced token, so two calls that spell the same names
+        // but received them from different expansions run different programs.
+        let given = if request.attribute.is_some() {
+            request.attribute_argument_tokens.as_slice()
         } else {
-            crate::expansion::tokens_fingerprint(request.arguments)
+            request.arguments
         };
+        let arguments = crate::expansion::tokens_fingerprint(given);
+        let contexts = crate::expansion::contexts_fingerprint(given, request.caller_ctx);
+        // An attribute's input is the item it annotates, not the attribute
+        // itself: editing the item must invalidate the run even though the
+        // attribute's spans did not move. A generated item's tokens carry the
+        // generating expansion's contexts, so those are part of the input too.
+        let target = stable_hash_of(&(
+            crate::expansion::tokens_fingerprint(&request.target),
+            crate::expansion::contexts_fingerprint(&request.target, request.caller_ctx),
+        ));
         let position = match request.position {
             seal_hir::InvocationPosition::Expr => 0u8,
             seal_hir::InvocationPosition::Ty => 1,
@@ -617,6 +632,7 @@ impl MacroHost for DefinitionHost<'_> {
                 policy_fingerprint,
                 position,
                 arguments,
+                contexts,
             )),
             stable_hash_of(&(
                 request.module.index(),
@@ -624,10 +640,7 @@ impl MacroHost for DefinitionHost<'_> {
                 request.call_path.hi().to_u32(),
                 request.call_span.lo().to_u32(),
                 request.call_span.hi().to_u32(),
-                // An attribute's input is the item it annotates, not the
-                // attribute itself: editing the item must invalidate the run
-                // even though the attribute's spans did not move.
-                crate::expansion::tokens_fingerprint(&request.target),
+                target,
             )),
         ));
         let runtime =

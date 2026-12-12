@@ -185,3 +185,47 @@ public func main() -> i32 {
         "cannot join contexts from different definition sites",
     );
 }
+
+#[test]
+fn a_nested_call_keeps_the_invocations_own_names() {
+    // `outer!` binds a private name and calls `inner!` with it. Both calls pass
+    // the same text at the same quoted site, so only the context tells the two
+    // invocations apart: a reuse that compared the spelling alone would hand the
+    // second invocation the first one's name, which is private to the first
+    // (`E2002`). The program answers 14 only when each expansion sees its own.
+    let source = case(
+        r#"
+@supermacro
+func inner(input: Invocation) -> Outcome<Expr> {
+  Outcome::Ok(Expansion::of(input.tokens()))
+}
+
+@supermacro
+func outer(input: Invocation) -> Outcome<Expr> {
+  let _ = input;
+  let temp = fresh_ident("__temp", 0);
+  let mut body = quote_text("{ let ");
+  body = quote_join(body, temp.to_stream());
+  body = quote_join(body, quote_text(" = 7; inner!("));
+  body = quote_join(body, temp.to_stream());
+  body = quote_join(body, quote_text(") }"));
+  let expansion: Expansion<Expr> = Expansion::of(body);
+  ok(expansion)
+}
+"#,
+        r#"
+public func first() -> i32 {
+  outer!() as i32
+}
+
+public func second() -> i32 {
+  outer!() as i32
+}
+
+public func main() -> i32 {
+  first() + second()
+}
+"#,
+    );
+    assert_eq!(runs("context-nested-invocation", &source), 14);
+}
