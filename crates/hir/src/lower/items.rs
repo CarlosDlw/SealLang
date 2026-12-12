@@ -2761,6 +2761,7 @@ impl Lowering<'_> {
         }
 
         let Some(difference) = difference else {
+            self.check_method_regions(raw, declared, trait_ref, function, &implemented);
             return;
         };
         self.error(
@@ -2916,17 +2917,14 @@ impl Lowering<'_> {
     /// Reports a method that names a different region than its declaration.
     ///
     /// The comparison above erases regions, because a region is never part of
-    /// type identity. The contract is a second question: after the trait's own
-    /// parameters are replaced by the ones the implementation writes, both sides
-    /// must name the same region, or a caller that trusts the trait would receive
-    /// a value borrowed from another owner.
+    /// type identity. The contract is a second question: the implementation must
+    /// name, at every position, the region the trait declares there, or a caller
+    /// that trusts the trait would receive a value borrowed from another owner.
     ///
-    /// The check is not wired to the diagnostic yet: the reference an impl
-    /// reports still names the declaration's parameters, so two identical
-    /// signatures differ and every program would be rejected. Slice 4b keeps the
-    /// helper and leaves `E5022` unreported; the slice that fixes the reference
-    /// turns it on.
-    #[allow(dead_code)]
+    /// The two sides name their own declarations, so a region is compared by the
+    /// position of its parameter, not by its identity: the trait's first region
+    /// and the implementation's first region are the same promise. `'static` and
+    /// an erased region compare by themselves.
     fn check_method_regions(
         &mut self,
         raw: &TraitMethodSig,
@@ -2935,11 +2933,6 @@ impl Lowering<'_> {
         function: DefId,
         implemented: &ImplSignature,
     ) {
-        // Without a written list there is no contract to compare: the header
-        // names no region, so the method is free to state its own.
-        if self.hir.ty_ctxt().region_list_len(trait_ref.regions) == 0 {
-            return;
-        }
         let Ok(expected) = self.instantiate_trait_signature(declared, trait_ref, function) else {
             return;
         };
@@ -2947,15 +2940,12 @@ impl Lowering<'_> {
         for (index, (expected, found)) in
             expected.params.iter().zip(&implemented.params).enumerate()
         {
-            if *expected != *found && self.trait_types_compatible(*expected, *found) {
+            if self.region_contract_differs(*expected, *found) {
                 offending = Some((format!("parameter {}", index + 1), *expected, *found));
                 break;
             }
         }
-        if offending.is_none()
-            && expected.ret != implemented.ret
-            && self.trait_types_compatible(expected.ret, implemented.ret)
-        {
+        if offending.is_none() && self.region_contract_differs(expected.ret, implemented.ret) {
             offending = Some(("the result".to_owned(), expected.ret, implemented.ret));
         }
         let Some((place, expected, found)) = offending else {
@@ -2975,6 +2965,25 @@ impl Lowering<'_> {
         .secondary(raw.name_span, "declared here")
         .help("write the region the trait declares for this position")
         .emit();
+    }
+
+    /// Returns `true` when two signature types agree structurally but name
+    /// different regions at the same position.
+    fn region_contract_differs(&self, expected: TyId, found: TyId) -> bool {
+        if !self.trait_types_compatible(expected, found) {
+            return false;
+        }
+        let expected = self.hir.ty_ctxt().regions_of(expected);
+        let found = self.hir.ty_ctxt().regions_of(found);
+        if expected.len() != found.len() {
+            return true;
+        }
+        expected.iter().zip(&found).any(|(expected, found)| {
+            match (expected.param(), found.param()) {
+                (Some(expected), Some(found)) => expected.index != found.index,
+                _ => expected != found,
+            }
+        })
     }
 
     fn compare_parameter_types(&self, expected: &[TyId], found: &[TyId]) -> Option<String> {

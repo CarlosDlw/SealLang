@@ -948,15 +948,16 @@ queries now carry the written list, `E2024` no longer fires on an identical
 signature, and `E3146` covers a trait. `E5022` is defined but not emitted yet;
 see the open item below.
 
-**Open item — `E5022`**
+**Decision — `E5022` compares region positions**
 
-The comparison runs, but the reference an impl passes to the method check still
-names the declaration's region parameters, so `instantiate_trait_signature`
-replaces nothing and two identical signatures differ. Reporting from there
-rejects every valid program, so the helper `check_method_regions` stays in the
-code with `E5022` unwired until the impl reference carries the region list the
-header wrote. Reproduced with `impl<'a> Fetch<'a> for Data` over
-`trait Fetch<'a> { func get(self: *'a Self) -> *'a i32; }`.
+Two sides of an implementation name their own declarations, so a region cannot
+be compared by identity: the trait's `'a` and the implementation's `'a` are
+different `RegionParamId`s that promise the same thing. The check therefore
+compares the position of each region parameter, in the order the type lists
+them, and compares `'static` and an erased region by themselves. A method that
+writes the trait's second region where the trait declares the first is `E5022`;
+a method that repeats the declared position passes. `E2024` still owns every
+structural difference, and it fires first.
 
 **Implementation**
 
