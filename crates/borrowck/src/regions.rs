@@ -17,7 +17,7 @@ use seal_mir::{
     AggregateKind, Body, CallTarget, Operand, Place, Rvalue, StatementKind, TerminatorKind,
 };
 use seal_span::Span;
-use seal_ty::{RegionKind, RegionParamId, TyKind};
+use seal_ty::{RegionKind, RegionParamId, TyCtxt, TyId, TyKind};
 
 use crate::report::Reporter;
 
@@ -45,7 +45,13 @@ pub(crate) fn call_sources(hir: &Hir, args: &[Operand], target: &CallTarget) -> 
         .filter_map(RegionKind::param)
         .collect();
     if named.is_empty() {
-        return (!regions.is_empty()).then(Vec::new);
+        // A reference carries a region even when the source elides it, and the
+        // erased region is not in `regions_of`. A return type that mentions one
+        // therefore keeps the conservative union rule. A return type that
+        // mentions none cannot carry a loan, so its result has no source: a
+        // value-returning call such as `clone` must not keep its receiver
+        // borrowed until the result's last use.
+        return mentions_reference(tcx, ret).then(Vec::new);
     }
     let mut sources = Vec::new();
     for (index, parameter) in signature.params.iter().enumerate() {
@@ -62,6 +68,32 @@ pub(crate) fn call_sources(hir: &Hir, args: &[Operand], target: &CallTarget) -> 
         }
     }
     Some(sources)
+}
+
+/// Reports whether `ty` mentions a reference anywhere.
+///
+/// The walk follows the same shape as [`TyCtxt::collect_regions`], so a type
+/// that walk would visit is a type this one inspects. A projection and a trait
+/// object are treated as mentioning one, because their concrete shape is not
+/// known here and the conservative answer is the safe one.
+fn mentions_reference(tcx: &TyCtxt, ty: TyId) -> bool {
+    match tcx.kind(ty) {
+        TyKind::Ref { .. } => true,
+        TyKind::RawPtr { pointee, .. } => mentions_reference(tcx, pointee),
+        TyKind::Array { element, .. } | TyKind::Slice { element } => {
+            mentions_reference(tcx, element)
+        }
+        TyKind::Tuple(tuple) => tcx
+            .tuple_elements(tuple)
+            .into_iter()
+            .any(|element| mentions_reference(tcx, element)),
+        TyKind::Adt { args, .. } => tcx
+            .substs_args(args)
+            .into_iter()
+            .any(|argument| mentions_reference(tcx, argument)),
+        TyKind::Dyn { .. } | TyKind::Projection { .. } => true,
+        _ => false,
+    }
 }
 
 /// Checks that every region the returned value carries is admissible.

@@ -506,7 +506,10 @@ fn an_associated_function_is_reachable_through_a_type_parameter_bound() {
     // symbolic and records the trait reference it came from, so a later call
     // cannot confuse it with a second parameter that declares the same trait.
     let ExprKind::Path {
-        res: Res::TraitFunction { function, trait_ref },
+        res: Res::TraitFunction {
+            function,
+            trait_ref,
+        },
         ..
     } = body.expr(callee).kind
     else {

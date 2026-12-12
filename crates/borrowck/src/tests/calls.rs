@@ -187,3 +187,19 @@ fn a_call_that_cannot_prove_its_argument_withholds_noalias() {
         "the call site cannot prove the pointer's storage"
     );
 }
+
+#[test]
+fn a_cloned_value_does_not_keep_its_source_borrowed() {
+    // `keep` returns an owned value. The copy must not carry the receiver's
+    // loan, or the second call and the later use of the copies would conflict.
+    check_clean(
+        "trait Keep { func keep(self: *Self) -> Self; }\n\
+         struct Holder<T> { count: i32 }\n\
+         impl<T> Holder<T> { func put(self: *mut Holder<T>, left: T, right: T) {} }\n\
+         func both<T: Keep>(source: *T, target: *mut Holder<T>) {\n\
+             let first = (*source).keep();\n\
+             let second = (*source).keep();\n\
+             target.put(first, second)\n\
+         }",
+    );
+}

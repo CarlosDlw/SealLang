@@ -307,6 +307,18 @@ the current unit. The answer is a sound over-approximation -- a load through a
 reference carries every parameter -- so it can only accept programs the union
 rejected, never reject one it accepted.
 
+Two refinements keep the model from keeping a loan on a copied value:
+
+- A destination type that mentions no reference cannot carry a loan, even when
+  its regions are elided. `mentions_reference` (`crates/borrowck/src/regions.rs`)
+  decides that case, so a call that returns a plain value -- `clone` over a type
+  parameter, for instance -- releases its receiver when the call ends instead of
+  at the result's last use.
+- An argument whose type is a type parameter is a value, not a reference. The
+  callee receives no access to the caller's storage through it, so the exclusive
+  check does not treat it as an exclusive argument. A concrete reference at a
+  call site is still checked as before.
+
 ### Aggregate contracts
 
 - Construction binds each declared field region to the region of the operand

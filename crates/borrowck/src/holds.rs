@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 use seal_hash::FxHashSet;
 use seal_hir::Hir;
 use seal_mir::{Body, LocalId, Operand, Place, Projection, Rvalue, StatementKind};
+use seal_ty::TyKind;
 
 use crate::id::LoanId;
 use crate::loan::Loan;
@@ -331,6 +332,13 @@ struct DestinationInfo {
     /// an annotated call result carries only the regions the callee's signature
     /// relates to its arguments.
     regions: Vec<seal_ty::RegionKind>,
+    /// Whether the destination type can carry a loan at all.
+    ///
+    /// A type parameter is opaque: the value is moved into the destination, and
+    /// no reference of the caller's storage travels with it. Treating it as a
+    /// possible reference would keep the receiver of `clone` borrowed until the
+    /// result's last use.
+    carries_reference: bool,
     /// The arguments whose regions may reach a call's result.
     ///
     /// `None` for a call to a callee whose signature names no region, which
@@ -348,6 +356,7 @@ fn destination_info(hir: &Hir, body: &Body, statement: &seal_mir::Statement) -> 
     };
     let ty = origins::place_ty(hir, body, place);
     let has_reference = hir.ty_ctxt().contains_reference(ty);
+    let carries_reference = has_reference && !matches!(hir.ty_ctxt().kind(ty), TyKind::Param(_));
     let mut call_sources = None;
     let mut call_owner = None;
     if let seal_mir::Rvalue::Call { args, target, .. } = rvalue {
@@ -359,6 +368,7 @@ fn destination_info(hir: &Hir, body: &Body, statement: &seal_mir::Statement) -> 
     }
     DestinationInfo {
         has_reference,
+        carries_reference,
         holds_pointer: has_reference || hir.ty_ctxt().contains_raw_pointer(ty),
         regions: hir.ty_ctxt().regions_of(ty),
         call_sources,
@@ -477,7 +487,7 @@ fn transfer(
                     // its body returns it in, so each field continues its own
                     // arguments and a read of another field stays clean.
                     state.clear(place);
-                    if destination.has_reference {
+                    if destination.carries_reference {
                         for (path, positions) in entries {
                             let mut assigned = LoanSet::default();
                             for position in positions {
@@ -506,7 +516,7 @@ fn transfer(
                             argument,
                         ));
                     }
-                    if destination.has_reference {
+                    if destination.carries_reference {
                         state.assign(place, assigned);
                     } else {
                         state.clear(place);
@@ -523,7 +533,7 @@ fn transfer(
                 const_locals,
                 destination.holds_pointer,
             );
-            if destination.has_reference {
+            if destination.carries_reference {
                 state.assign(place, loans);
             } else {
                 state.clear(place);
