@@ -58,6 +58,12 @@ pub struct ExternFnDecl {
     pub name_span: Span,
     /// The syntax context of the name token; `ROOT` for source syntax.
     pub name_ctx: SyntaxContextId,
+    /// The regions the signature may name.
+    ///
+    /// A C signature carries no region: the call follows the C ABI, so the
+    /// declaration accepts a region name and the lowering erases it. The list
+    /// exists so the parser does not read `<'a>` as a type parameter.
+    pub regions: Vec<crate::generics::RegionParamDecl>,
     /// Parameters in source order.
     pub params: Vec<ParamId>,
     /// The declared return type; `None` means `void`.

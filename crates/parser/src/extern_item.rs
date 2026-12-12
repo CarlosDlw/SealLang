@@ -522,15 +522,23 @@ impl Parser<'_> {
         let _keyword = self.bump();
         let (name, name_span, name_ctx) = self.expect_name("a function name");
 
+        let mut regions = Vec::new();
         if self.at(TokenKind::Lt) {
             let generics = self.parse_generic_params();
-            self.error(
-                codes::E3093,
-                generics.span,
-                "an external function cannot declare generic parameters",
-            )
-            .help("remove the type parameters; C functions have one concrete signature")
-            .emit();
+            // A region on an external signature names no C-level contract: the
+            // call follows the C ABI, so the declaration accepts the name and
+            // the lowering erases it. A type parameter would ask C for a
+            // specialization, which the ABI cannot carry.
+            if !generics.params.is_empty() {
+                self.error(
+                    codes::E3093,
+                    generics.span,
+                    "an external function cannot declare generic parameters",
+                )
+                .help("remove the type parameters; C functions have one concrete signature")
+                .emit();
+            }
+            regions = generics.regions;
         }
 
         let _ = self.expect(TokenKind::LParen, "`(` after the function name");
@@ -631,6 +639,7 @@ impl Parser<'_> {
                 name,
                 name_span,
                 name_ctx,
+                regions,
                 params,
                 ret,
                 link_name,

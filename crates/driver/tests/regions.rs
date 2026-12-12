@@ -719,6 +719,40 @@ func main() -> i32 {
     assert_eq!(status, 4);
 }
 
+// A C signature carries no region: the call follows the C ABI, so a header may
+// name one and the declaration checks nothing about it.
+
+#[test]
+fn an_extern_header_accepts_a_region() {
+    let status = run(
+        "ffi_header",
+        r#"
+extern "c" func take<'a>(pointer: *raw i32) -> i32;
+
+func main() -> i32 {
+  0
+}
+"#,
+    );
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn an_extern_header_still_rejects_a_type_parameter() {
+    reject(
+        "ffi_type_param",
+        r#"
+extern "c" func take<T>(pointer: *raw T) -> i32;
+
+func main() -> i32 {
+  0
+}
+"#,
+        "E3093",
+        "generic parameters",
+    );
+}
+
 // Every dispatch form carries the contract of its declaration. A bound writes
 // the region on the trait, the call chooses it, and the result names only what
 // the callee promised.

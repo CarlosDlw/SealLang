@@ -71,6 +71,21 @@ extern type Name;
 - `extern` is contextual. Outside item position it is an ordinary identifier,
   and a function or binding may be named `extern`.
 
+### Regions in a C signature
+
+A C signature carries no region: the call follows the C ABI, so the header may
+name one and the declaration checks nothing about it.
+
+```seal
+extern "c" func take<'a>(pointer: *raw i32) -> i32;
+```
+
+The name is accepted and then erased. It does not change the ABI, and the
+argument passes exactly as `*raw i32`. The type still follows the C rules:
+`*raw T` is the C pointer type, `E3148` rejects a region written on it, and
+`E3084` rejects a checked reference. A type parameter stays `E3093`, because C
+cannot specialize a function.
+
 ### C scalar names and the LLVM representation
 
 The C scalar names are built-in type names. They resolve from the target's C

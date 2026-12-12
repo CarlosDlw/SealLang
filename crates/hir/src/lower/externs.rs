@@ -267,12 +267,15 @@ impl Lowering<'_> {
                 false,
             ),
         );
-        self.register_generics(
-            definition,
-            &GenericParams::empty(declaration.span),
-            None,
-            false,
-        );
+        // The C ABI carries no region, so the signature accepts the names and
+        // checks nothing: registering them keeps a written `<'a>` declared, and
+        // a call instantiates it like any other region argument.
+        let mut params = GenericParams::empty(declaration.span);
+        if !declaration.regions.is_empty() {
+            params.regions = declaration.regions.clone();
+            params.span = declaration.span;
+        }
+        self.register_generics(definition, &params, None, false);
         self.extern_function_items
             .push((self.item_ref(item_id), definition));
 

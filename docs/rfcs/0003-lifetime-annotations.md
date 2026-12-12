@@ -1178,6 +1178,20 @@ and vtable layout are unchanged.
 
 ### Phase 5 — `'static`, globals, FFI, and the raw layer
 
+**Status:** implemented and verified.
+
+**Decisions**
+
+- `'static` already worked in every position this phase names: an aggregate
+  field (`view: *'static i32`), a return type, and a `const` that holds a
+  reference to another constant. The phase proves them and keeps them.
+- A C signature carries no region: the header accepts `<'a>`, and the
+  declaration checks nothing about it. The region is accepted and then erased;
+  it does not change the ABI. The type itself still follows the C rules, so
+  `E3084` rejects a checked reference, `E3148` rejects a region on `*raw T`, and
+  `E3093` stays for a type parameter, which C cannot specialize.
+- A function that returns a reference to a local is `E5004`, as before.
+
 **Implementation**
 
 - `'static` in every type position, including aggregate fields and function
