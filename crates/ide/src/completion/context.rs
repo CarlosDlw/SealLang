@@ -477,9 +477,16 @@ pub(crate) fn classify<'a>(
         return Cursor {
             context: CursorContext::Member {
                 receiver: previous_index
-                    .and_then(|index| receiver_range(lexed, Some(ast), index))
+                    .and_then(|index| receiver_range(lexed, Some(ast), index, text))
                     .unwrap_or_else(|| TextRange::empty(offset)),
             },
+            prefix,
+            replace,
+        };
+    }
+    if in_where_clause(ast, offset, text) {
+        return Cursor {
+            context: CursorContext::Type(TypePosition::default()),
             prefix,
             replace,
         };
@@ -766,7 +773,7 @@ fn closed_literal(text: &str, span: Span) -> bool {
 fn starts_type(token: &Token) -> bool {
     matches!(
         token.kind,
-        TokenKind::Colon | TokenKind::Arrow | TokenKind::As | TokenKind::Dyn
+        TokenKind::Colon | TokenKind::Arrow | TokenKind::As | TokenKind::Dyn | TokenKind::Where
     )
 }
 
@@ -1230,13 +1237,24 @@ pub(crate) fn receiver_range(
     lexed: &Lexed,
     ast: Option<&Ast>,
     dot_index: usize,
+    text: &str,
 ) -> Option<TextRange> {
-    ast.and_then(|ast| expression_ending_at(ast, lexed, dot_index))
+    ast.and_then(|ast| expression_ending_at(ast, lexed, dot_index, text))
         .or_else(|| receiver_from_tokens(lexed, dot_index))
 }
 
 /// Returns the largest parsed expression that ends at the dot.
-fn expression_ending_at(ast: &Ast, lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
+fn expression_ending_at(
+    ast: &Ast,
+    lexed: &Lexed,
+    dot_index: usize,
+    text: &str,
+) -> Option<TextRange> {
+    // A broken access may be recovered as one expression spanning two lines
+    // (`text.` on one line, `values` on the next). That node ends at the token
+    // before the current dot, so taking it would answer for the wrong receiver;
+    // the token scan below recovers the receiver that was actually written.
+    let crosses_line = |range: TextRange| spans_line(text, range);
     let dot = lexed.tokens.get(dot_index)?;
     let dot_start = dot.span.lo().to_u32();
     let mut best: Option<TextRange> = None;
@@ -1250,7 +1268,7 @@ fn expression_ending_at(ast: &Ast, lexed: &Lexed, dot_index: usize) -> Option<Te
                 && token.span.lo().to_u32() >= candidate.end
                 && token.span.hi().to_u32() <= dot_start
         });
-        if separated {
+        if separated || crosses_line(candidate) {
             continue;
         }
         if best.is_none_or(|best| {
@@ -1260,6 +1278,26 @@ fn expression_ending_at(ast: &Ast, lexed: &Lexed, dot_index: usize) -> Option<Te
         }
     }
     best
+}
+
+/// Returns whether a range crosses a line break outside a balanced group.
+///
+/// A line break inside `(...)`, `[...]`, or `{...}` is part of one expression
+/// and never splits a receiver.
+fn spans_line(text: &str, range: TextRange) -> bool {
+    let Some(slice) = text.get(range.start as usize..range.end as usize) else {
+        return true;
+    };
+    let mut depth = 0i32;
+    for character in slice.chars() {
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '\n' if depth <= 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Returns a receiver range from tokens when the expression arena has none.
@@ -1356,6 +1394,35 @@ fn slice(text: &str, span: Span) -> String {
     text.get(span.lo().to_usize()..span.hi().to_usize())
         .unwrap_or("")
         .to_owned()
+}
+
+/// Returns whether the caret is inside a declaration's `where` clause.
+///
+/// A predicate names a type and the traits it must satisfy, so both the
+/// constrained type and each bound are type positions. The clause ends at the
+/// last predicate, which keeps the body itself out of this answer.
+fn in_where_clause(ast: &Ast, offset: u32, text: &str) -> bool {
+    ast.item_arena().iter_enumerated().any(|(_, item)| {
+        let clause = match &item.kind {
+            ItemKind::Func(function) => &function.where_clause,
+            ItemKind::Struct(declaration) => &declaration.where_clause,
+            ItemKind::Union(declaration) => &declaration.where_clause,
+            ItemKind::Enum(declaration) => &declaration.where_clause,
+            ItemKind::Impl(declaration) => &declaration.where_clause,
+            ItemKind::Trait(declaration) => &declaration.where_clause,
+            ItemKind::TraitMethod(declaration) => &declaration.where_clause,
+            ItemKind::TypeAlias(declaration) => &declaration.where_clause,
+            _ => return false,
+        };
+        // An absent clause is anchored at its declaration, so the written
+        // keyword is what proves the caret is inside a clause at all.
+        let start = clause.span.lo().to_u32();
+        let end = clause.span.hi().to_u32();
+        text.get(start as usize..end as usize)
+            .is_some_and(|clause| clause.trim_start().starts_with("where"))
+            && start <= offset
+            && offset <= end
+    })
 }
 
 /// Returns whether the caret is inside a `use` item.

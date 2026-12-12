@@ -3922,6 +3922,62 @@ fn completion_offers_stdlib_associated_functions_and_macros() {
 }
 
 #[test]
+fn completion_offers_trait_impl_methods_of_the_stdlib() {
+    let scratch = Scratch::new("completion-clone");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file(
+        "src/main.sl",
+        "func main(text: *str, values: *[i32]) {\n  text.\n  values.\n}\n",
+    );
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {
+                "completion": {
+                    "completionItem": {"snippetSupport": true}
+                }
+            }
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    // The first request pays for the standard library's semantic snapshot;
+    // the completion deadline may cancel it while it warms the cache.
+    let _ = request_completion(&mut client, 2, &main_uri, 1, 7);
+    let text = request_completion(&mut client, 3, &main_uri, 1, 7);
+    let clone = text["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the text request answers a list: {text}"))
+        .iter()
+        .find(|item| item["label"] == "clone")
+        .unwrap_or_else(|| panic!("a *str offers clone: {text}"));
+    assert_eq!(clone["textEdit"]["newText"], json!("clone($0)"), "{clone}");
+
+    let values = request_completion(&mut client, 4, &main_uri, 2, 9);
+    let labels = values["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the slice request answers a list: {values}"))
+        .iter()
+        .map(|item| item["label"].clone())
+        .collect::<Vec<_>>();
+    assert!(
+        labels.contains(&json!("hash")),
+        "a *[i32] offers hash: {labels:?}"
+    );
+    finish(&mut client, 5);
+}
+
+#[test]
 fn a_stdlib_supermacro_answers_signature_help_and_hover() {
     let scratch = Scratch::new("stdlib-supermacro-signature");
     scratch.file(

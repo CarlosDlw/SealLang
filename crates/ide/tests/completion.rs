@@ -884,6 +884,47 @@ fn a_slice_impl_does_not_match_a_different_pointer() {
 }
 
 #[test]
+fn a_member_access_after_a_broken_one_still_answers() {
+    let result = at("func main(text: *str, values: *[i32]) {\n  text.\n  values.<|>\n}\n");
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"len"),
+        "the next receiver still answers: {labels:?}"
+    );
+}
+
+#[test]
+fn a_where_clause_offers_types() {
+    let result = at(r#"struct Point {
+  x: i32,
+}
+func main<T>(value: T) where <|> {
+}
+"#);
+    assert_eq!(find(&result, "Point").kind, CompletionKind::Struct);
+    assert_eq!(find(&result, "T").kind, CompletionKind::TypeParameter);
+    assert!(
+        !labels(&result).contains(&"true"),
+        "a value keyword is not offered in a bound: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
+fn a_union_receiver_offers_its_fields() {
+    let result = at(r#"union Number {
+  integer: i32,
+  float: f64,
+}
+func main(value: Number) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&result, "integer").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "float").kind, CompletionKind::Field);
+}
+
+#[test]
 fn a_qualified_struct_literal_offers_its_fields() {
     let result = at(r#"mod point {
   public struct Point {

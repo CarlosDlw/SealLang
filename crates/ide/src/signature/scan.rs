@@ -59,7 +59,7 @@ struct Depths {
 /// Returns `None` when the caret is not inside a call's parentheses: at top
 /// level, inside an attribute, inside a macro invocation's token tree, inside a
 /// grouping parenthesis such as `if (`, or after a closed call.
-pub(crate) fn scan(lexed: &Lexed, ast: Option<&Ast>, offset: u32) -> Option<CallSite> {
+pub(crate) fn scan(lexed: &Lexed, ast: Option<&Ast>, offset: u32, text: &str) -> Option<CallSite> {
     let mut stack: Vec<Open> = Vec::new();
     let mut depths = Depths::default();
     for (index, token) in lexed.tokens.iter().enumerate() {
@@ -106,7 +106,7 @@ pub(crate) fn scan(lexed: &Lexed, ast: Option<&Ast>, offset: u32) -> Option<Call
         if open.kind != TokenKind::LParen || open.outer_attribute > 0 || open.outer_macro > 0 {
             continue;
         }
-        if let Some(site) = call_at(lexed, ast, open.index) {
+        if let Some(site) = call_at(lexed, ast, open.index, text) {
             return Some(site);
         }
     }
@@ -168,7 +168,7 @@ fn pop(stack: &mut Vec<Open>, kind: TokenKind, depths: &mut Depths) {
 }
 
 /// Builds a call site for the parenthesis at `index`, when it starts a call.
-fn call_at(lexed: &Lexed, ast: Option<&Ast>, index: usize) -> Option<CallSite> {
+fn call_at(lexed: &Lexed, ast: Option<&Ast>, index: usize, text: &str) -> Option<CallSite> {
     let tokens = &lexed.tokens;
     let previous = index.checked_sub(1)?;
     let open = range_of(lexed, index);
@@ -179,7 +179,7 @@ fn call_at(lexed: &Lexed, ast: Option<&Ast>, index: usize) -> Option<CallSite> {
             name_index: previous,
             name: range_of(lexed, previous),
             callee: path_start(lexed, previous),
-            receiver: receiver_of(lexed, ast, previous),
+            receiver: receiver_of(lexed, ast, previous, text),
         }),
         // A closing bracket makes the callee an expression, not a name: the
         // whole group is what the call applies to, so the range covers it. The
@@ -198,7 +198,7 @@ fn call_at(lexed: &Lexed, ast: Option<&Ast>, index: usize) -> Option<CallSite> {
                 receiver: None,
             })
         }
-        TokenKind::Gt | TokenKind::Shr => turbofish_call(lexed, ast, index, open),
+        TokenKind::Gt | TokenKind::Shr => turbofish_call(lexed, ast, index, open, text),
         _ => None,
     }
 }
@@ -210,6 +210,7 @@ fn turbofish_call(
     ast: Option<&Ast>,
     index: usize,
     open: TextRange,
+    text: &str,
 ) -> Option<CallSite> {
     let tokens = &lexed.tokens;
     let mut depth = 0usize;
@@ -245,7 +246,7 @@ fn turbofish_call(
         name_index,
         name: range_of(lexed, name_index),
         callee: path_start(lexed, name_index),
-        receiver: receiver_of(lexed, ast, name_index),
+        receiver: receiver_of(lexed, ast, name_index, text),
     })
 }
 
@@ -277,12 +278,12 @@ fn matching_open(lexed: &Lexed, close: usize, kind: TokenKind) -> Option<usize> 
 }
 
 /// Returns the receiver expression of `receiver.name(`, if the dot is there.
-fn receiver_of(lexed: &Lexed, ast: Option<&Ast>, name: usize) -> Option<TextRange> {
+fn receiver_of(lexed: &Lexed, ast: Option<&Ast>, name: usize, text: &str) -> Option<TextRange> {
     let dot = name.checked_sub(1)?;
     if lexed.tokens[dot].kind != TokenKind::Dot {
         return None;
     }
-    crate::completion::receiver_range(lexed, ast, dot)
+    crate::completion::receiver_range(lexed, ast, dot, text)
 }
 
 /// Returns the range of the whole path ending at `last`, such as `app::add`.
@@ -375,7 +376,7 @@ mod tests {
 
     fn scan_of(source: &str) -> Option<super::CallSite> {
         let (lexed, offset) = lex(source);
-        scan(&lexed, None, offset)
+        scan(&lexed, None, offset, "")
     }
 
     #[test]
@@ -464,7 +465,7 @@ mod tests {
             .last()
             .map_or(0, |token| token.span.hi().to_u32())
             + 4;
-        let site = scan(&lexed, None, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset, "").expect("the call is found");
         assert_eq!(site.name.start, 16);
     }
 
@@ -537,35 +538,35 @@ mod tests {
     #[test]
     fn commas_at_the_outer_depth_count() {
         let (lexed, offset) = lex("func main() {\n  add(1, <|>2)\n}\n");
-        let site = scan(&lexed, None, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset, "").expect("the call is found");
         assert_eq!(argument_index(&lexed, &site, offset), 1);
     }
 
     #[test]
     fn nested_calls_and_groups_do_not_count() {
         let (lexed, offset) = lex("func main() {\n  add(one(1, 2), [3, 4], <|>5)\n}\n");
-        let site = scan(&lexed, None, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset, "").expect("the call is found");
         assert_eq!(argument_index(&lexed, &site, offset), 2);
     }
 
     #[test]
     fn a_trailing_comma_advances_the_parameter() {
         let (lexed, offset) = lex("func main() {\n  add(1, <|>)\n}\n");
-        let site = scan(&lexed, None, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset, "").expect("the call is found");
         assert_eq!(active_parameter(&lexed, &site, offset, 2), Some(1));
     }
 
     #[test]
     fn the_active_parameter_clamps_to_the_last_declared_one() {
         let (lexed, offset) = lex("func main() {\n  add(1, 2, 3, <|>4)\n}\n");
-        let site = scan(&lexed, None, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset, "").expect("the call is found");
         assert_eq!(active_parameter(&lexed, &site, offset, 2), Some(1));
     }
 
     #[test]
     fn a_zero_parameter_callable_has_no_active_parameter() {
         let (lexed, offset) = lex("func main() {\n  run(<|>)\n}\n");
-        let site = scan(&lexed, None, offset).expect("the call is found");
+        let site = scan(&lexed, None, offset, "").expect("the call is found");
         assert_eq!(active_parameter(&lexed, &site, offset, 0), None);
     }
 }
