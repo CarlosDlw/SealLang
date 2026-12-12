@@ -135,7 +135,8 @@ is exclusive, non-null, non-owning, and `Copy`. They never unify. `*str` and
 `*[T]` are two-word fat references; `*dyn Trait` is `{ data, vtable }`. A
 reference to a custom DST is two words and carries the metadata of its tail,
 recursively. A reference's pointee is always live and initialized for the
-loan's lifetime. There is no lifetime syntax and no region parameter in a type.
+loan's lifetime. A reference carries the region of its loan, written as `*'a T`
+or inferred; the region names the loan and is never part of type identity.
 
 **S17. Raw pointers.** `*raw T` and `*raw mut T` are nullable, `Copy`, `Sized`,
 and provenance-carrying. A sized pointee gives one word; `str`, a slice, a trait

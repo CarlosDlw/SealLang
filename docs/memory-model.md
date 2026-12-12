@@ -96,13 +96,20 @@ permits writes. A raw pointer carries provenance rather than a checked loan, so
 using one is an unsafe contract (D21, D22). References remain the safe default
 and never unify with raw pointers.
 
-### D5 — Regions are inferred
+### D5 — Regions are written or inferred
 
-There are no lifetime parameters in the source. The borrow checker assigns each
-reference a region: the set of program points where the reference may still be
-used (its liveness), closed under outlives constraints. A returned reference must
-be backed by a region that outlives the call. Violations are reported before MIR
-optimization, so no invalid access can be optimized away.
+A region is the name of the loan a reference carries. The source may write
+one: `*'a T`, `*mut 'a T`, `*'a dyn Trait + 'a`, and a trait or function-pointer
+binder names the regions it takes. When the source writes none, the borrow
+checker assigns each reference a region: the set of program points where the
+reference may still be used (its liveness), closed under outlives constraints.
+A returned reference must be backed by a region that outlives the call.
+Violations are reported before MIR optimization, so no invalid access can be
+optimized away.
+
+A written region is a contract: the callee promises that the result continues
+only the named loans, and the caller checks the promise. Two types that differ
+only by region are the same type, so a region never reaches code generation.
 
 Alternatives rejected: lexical scopes (rejects valid programs), no static
 checking (makes the default unsafe), a GC (violates goal 1).
@@ -1001,8 +1008,9 @@ transfer primitives now follow this dependency order:
   comparison that decides assignability; `==` on IDs is for canonical types.
 - `TyKind::Error` may only be created after a diagnostic was emitted; unification
   absorbs it so one syntax error does not produce a cascade.
-- There are no region parameters in `TyKind`. Regions belong to the borrow
-  checker and never appear in the type checker's types.
+- `TyKind` carries the regions of a reference, an aggregate, and a trait
+  reference, so the checker can name the contract. Two types that differ only
+  by region are the same type: growth erases regions before it compares.
 
 ## Consequences for later phases
 
