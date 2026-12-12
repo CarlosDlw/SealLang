@@ -738,6 +738,142 @@ fn stdlib_trait_impl_associated_function_appears_after_the_colons() {
     );
 }
 
+#[test]
+fn a_trait_impl_method_appears_after_the_dot() {
+    let result = at(r#"trait Copyable {
+  func duplicate(self: *Self) -> Self;
+}
+struct Point {
+  x: i32,
+}
+impl Copyable for Point {
+  func duplicate(self: *Point) -> Point { *self }
+}
+func main(point: *Point) {
+  point.<|>
+}
+"#);
+    let method = find(&result, "duplicate");
+    assert_eq!(method.kind, CompletionKind::Method);
+}
+
+#[test]
+fn a_core_generic_trait_impl_method_appears_after_the_dot() {
+    let (host, file, offset) = stdlib_core_host(
+        "vec",
+        "module vec;\n\npublic trait Clone {\n  func clone(self: *Self) -> Self;\n}\n\npublic struct Vec<T> {\n  length: usize,\n}\n\nimpl<T> Vec<T> {\n  public func len(self: *Vec<T>) -> usize { (*self).length }\n}\n\nimpl<T: Clone> Clone for Vec<T> {\n  public func clone(self: *Vec<T>) -> Vec<T> { Vec { length: (*self).length } }\n}\n",
+        "module app;\nuse core::vec::Vec;\n\nfunc main(values: *Vec<i32>) {\n  values.<|>\n}\n",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"len"),
+        "the inherent method is offered: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"clone"),
+        "the generic trait method is offered: {labels:?}"
+    );
+}
+
+#[test]
+fn a_core_primitive_trait_impl_method_appears_after_the_dot() {
+    let (host, file, offset) = stdlib_core_host(
+        "default",
+        "module default;\n\npublic trait Clone {\n  func clone(self: *Self) -> Self;\n}\n\nimpl Clone for i32 {\n  func clone(self: *i32) -> i32 { *self }\n}\n",
+        "module app;\nuse core::default::Clone;\n\nfunc main(value: i32) {\n  value.<|>\n}\n",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"clone"),
+        "the primitive trait method is offered: {labels:?}"
+    );
+}
+
+#[test]
+fn a_core_text_trait_impl_method_appears_after_the_dot() {
+    let (host, file, offset) = stdlib_core_host(
+        "str",
+        "module str;\n\npublic trait Clone {\n  func clone(self: *Self) -> Self;\n}\n\nimpl Clone for *str {\n  func clone(self: **str) -> *str { *self }\n}\n",
+        "module app;\nuse core::str::Clone;\n\nfunc main(text: *str) {\n  text.<|>\n}\n",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"clone"),
+        "the text trait method is offered: {labels:?}"
+    );
+}
+
+#[test]
+fn a_trait_bound_method_appears_after_the_dot() {
+    let result = at(r#"trait Copyable {
+  func duplicate(self: *Self) -> Self;
+}
+func main<T: Copyable>(value: T) {
+  value.<|>
+}
+"#);
+    let method = find(&result, "duplicate");
+    assert_eq!(method.kind, CompletionKind::Method);
+}
+
+#[test]
+fn a_core_trait_impl_method_appears_after_the_dot() {
+    let (host, file, offset) = stdlib_core_host(
+        "vec",
+        "module vec;\n\npublic trait Clone {\n  func clone(self: *Self) -> Self;\n}\n\npublic struct Counter {\n  length: usize,\n}\n\nimpl Counter {\n  public func len(self: *Counter) -> usize { (*self).length }\n}\n\nimpl Clone for Counter {\n  public func clone(self: *Counter) -> Counter { Counter { length: (*self).length } }\n}\n",
+        "module app;\nuse core::vec::Counter;\n\nfunc main(values: *Counter) {\n  values.<|>\n}\n",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"len"),
+        "the inherent method is offered: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"clone"),
+        "the trait method is offered: {labels:?}"
+    );
+}
+
 /// Opens a project whose core package implements several methods on `str`.
 fn stdlib_str_host(source: &str) -> (AnalysisHost, FileId, u32) {
     stdlib_core_host(
@@ -771,7 +907,13 @@ fn stdlib_core_host(
     core.stdlib = true;
     let (text, offset) = split(source);
     let main = open(&mut host, "/ws/main.sl", &text);
-    let app = package("app", &[main]);
+    let mut app = package("app", &[main]);
+    // `use core::..` resolves through a dependency, exactly as the real
+    // manifest declares it.
+    app.dependencies = vec![Dependency {
+        alias: "core".to_owned(),
+        package: 0,
+    }];
     host.set_project(Project {
         packages: vec![core, app],
         primary: 1,
@@ -1943,7 +2085,13 @@ fn in_macro_prelude(source: &str) -> CompletionResult {
         .push(vec!["supermacro".to_owned(), "prelude".to_owned()]);
     core.stdlib = true;
     let main = open(&mut host, "/ws/main.sl", &text);
-    let app = package("app", &[main]);
+    let mut app = package("app", &[main]);
+    // `use core::..` resolves through a dependency, exactly as the real
+    // manifest declares it.
+    app.dependencies = vec![Dependency {
+        alias: "core".to_owned(),
+        package: 0,
+    }];
     host.set_project(Project {
         packages: vec![core, app],
         primary: 1,

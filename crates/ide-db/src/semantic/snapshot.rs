@@ -1168,6 +1168,13 @@ fn primitive_self_ty(interner: &Interner, ctxt: &TyCtxt, ty: TyId) -> Option<Str
         | TyKind::Int(_)
         | TyKind::Uint(_)
         | TyKind::Float(_) => Some(display(interner, ctxt, ty)),
+        // A trait impl may name a reference to a builtin (`impl Clone for
+        // *str`). The reference has no declaration either, and its methods
+        // belong to the receiver that names the reference exactly.
+        TyKind::Ref { pointee, .. } => {
+            primitive_self_ty(interner, ctxt, pointee)?;
+            Some(display(interner, ctxt, ty))
+        }
         _ => None,
     }
 }

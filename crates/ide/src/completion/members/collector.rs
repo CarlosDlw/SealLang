@@ -211,11 +211,21 @@ impl<S: MemberSink> Collector<'_, S> {
             return;
         }
         let map = Substitutions::new();
-        for member in self.primitive_impl_facts(ty) {
-            if !member.has_receiver {
-                continue;
+        // An impl may name the reference itself (`impl Clone for *str`). Its
+        // methods take a `**str` receiver, so they belong to the exact type and
+        // not to the type the reference points to.
+        let exact = display.trim();
+        let mut keys = vec![ty];
+        if exact != ty {
+            keys.push(exact);
+        }
+        for key in keys {
+            for member in self.primitive_impl_facts(key) {
+                if !member.has_receiver {
+                    continue;
+                }
+                self.sink.method(&member, ty, &map);
             }
-            self.sink.method(&member, ty, &map);
         }
     }
 
