@@ -173,7 +173,7 @@ fn the_grammar_snapshot_is_stable() {
     }
     assert_eq!(
         grammar_fingerprint(&grammar),
-        12879002505257494870,
+        10189285601299641541,
         "the grammar changed; update this snapshot deliberately"
     );
 }
