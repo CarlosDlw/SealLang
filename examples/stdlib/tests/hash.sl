@@ -1,5 +1,7 @@
 // The hashing contracts: `Hash`, `Hasher`, and `DefaultHasher`.
 
+use std::hash::BuildHasher;
+use std::hash::DefaultBuildHasher;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -7,6 +9,12 @@ use std::hash::Hasher;
 func digest<T: Hash>(value: *T) -> u64 {
   let mut hasher = DefaultHasher::new();
   value.hash(&mut hasher);
+  hasher.finish()
+}
+
+func digest_with<B: BuildHasher>(factory: *B, value: u64) -> u64 {
+  let mut hasher = factory.build_hasher();
+  hasher.write_u64(value);
   hasher.finish()
 }
 
@@ -99,6 +107,23 @@ test func a_hasher_accumulates_and_finishes_stably() {
   other.write_u32(3u32);
   other.write_u64(4u64);
   assert(other.finish() == first);
+}
+
+test func a_build_hasher_starts_each_operation_clean() {
+  let factory = DefaultBuildHasher::default();
+  let first = digest_with::<DefaultBuildHasher>(&factory, 42u64);
+  let second = digest_with::<DefaultBuildHasher>(&factory, 42u64);
+  assert(first == second);
+  assert(first == 0x7b3e724b36ebdf51u64);
+  let other = digest_with::<DefaultBuildHasher>(&factory, 1u64);
+  assert(other != first);
+}
+
+test func a_build_hasher_returns_the_named_hasher() {
+  let factory = DefaultBuildHasher {};
+  let mut hasher = factory.build_hasher();
+  hasher.write_u64(42u64);
+  assert(hasher.finish() == 0x7b3e724b36ebdf51u64);
 }
 
 test func ordering_hashes_by_tag() {

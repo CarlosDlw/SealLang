@@ -90,6 +90,32 @@ test instead of silently changing every stored hash.
 | `"abc"` | `abc` then `ff` | `0xef09e0f4895a251d` |
 | `""` | `ff` | `0x30406ea523c53def` |
 
+## `BuildHasher`
+
+A factory that builds a fresh hasher for one operation. A container never
+reuses a hasher across operations: it asks the factory for a clean one, writes
+the key, and reads the result.
+
+| Item | Meaning |
+|------|---------|
+| `type Hasher: Hasher` | the hasher the factory produces |
+| `build_hasher(self) -> Self::Hasher` | a hasher with fresh state |
+
+`DefaultBuildHasher` is the factory for `DefaultHasher`. It holds no state, so
+it is `Copy` and every call returns the same fresh hasher.
+
+```seal
+func digest<B: BuildHasher>(factory: *B, value: u64) -> u64 {
+  let mut hasher = factory.build_hasher();
+  hasher.write_u64(value);
+  hasher.finish()
+}
+```
+
+The associated type carries its bound, so `hasher.write_u64(...)` resolves
+inside a generic function. A container that needs per-process keys supplies its
+own factory instead.
+
 ## Implementations
 
 | Type | Bytes fed |

@@ -7,6 +7,8 @@
 //!   container requires [`Eq`](crate::cmp::Eq) beside it.
 //! - [`Hasher`] consumes those bytes and produces the number. Keeping the two
 //!   apart lets a map choose its algorithm without the key types knowing.
+//! - [`BuildHasher`] builds a fresh hasher for one operation, which is how a
+//!   container starts every lookup from a clean state.
 //!
 //! [`DefaultHasher`] is SipHash-1-3, the algorithm Rust uses by default. It
 //! resists the collision attacks that a simple polynomial hash allows, where an
@@ -18,6 +20,8 @@
 //! different, so a container still compares the stored key.
 
 module hash;
+
+use default::Default;
 
 /// A type that feeds its own bytes into a hasher.
 ///
@@ -88,6 +92,28 @@ public trait Hasher {
 
   /// Returns the hash of everything written so far.
   func finish(self: *Self) -> u64;
+}
+
+/// A factory that builds a fresh hasher for one operation.
+///
+/// A container never reuses a hasher across operations: it asks the factory for
+/// a clean one, writes the key, and reads the result. The associated type names
+/// the hasher the factory produces, so a map can be generic over the factory and
+/// still call the hasher's methods.
+///
+/// ```seal
+/// func digest<B: BuildHasher>(factory: *B, value: u64) -> u64 {
+///   let mut hasher = factory.build_hasher();
+///   hasher.write_u64(value);
+///   hasher.finish()
+/// }
+/// ```
+public trait BuildHasher {
+  /// The hasher this factory builds.
+  type Hasher: Hasher;
+
+  /// Builds a hasher with fresh state.
+  func build_hasher(self: *Self) -> Self::Hasher;
 }
 
 /// SipHash-1-3 with a zero key.
@@ -294,5 +320,34 @@ impl Hasher for DefaultHasher {
       step += 1;
     }
     v0 ^ v1 ^ v2 ^ v3
+  }
+}
+
+impl Default for DefaultHasher {
+  func default() -> DefaultHasher {
+    DefaultHasher::new()
+  }
+}
+
+/// Builds [`DefaultHasher`] values.
+///
+/// The factory holds no state, so it is `Copy` and every call returns the same
+/// fresh hasher. A container that needs per-process keys supplies its own
+/// factory instead.
+public struct DefaultBuildHasher {}
+
+impl Copy for DefaultBuildHasher {}
+
+impl Default for DefaultBuildHasher {
+  func default() -> DefaultBuildHasher {
+    DefaultBuildHasher {}
+  }
+}
+
+impl BuildHasher for DefaultBuildHasher {
+  type Hasher = DefaultHasher;
+
+  func build_hasher(self: *DefaultBuildHasher) -> DefaultHasher {
+    DefaultHasher::new()
   }
 }
