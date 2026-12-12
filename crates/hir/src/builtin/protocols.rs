@@ -15,8 +15,8 @@ use seal_ty::{Bound, IntTy, RefKind, TraitMethodReceiver, TraitRef, TyCtxt, TyId
 use super::control_flow::{self, ControlFlowDefs};
 use super::try_protocol;
 use super::{
-    build_method, create_assoc_type, create_trait, install_assoc_type, install_trait_definition,
-    param_ty,
+    build_method, create_assoc_type, create_region_trait, create_trait, install_assoc_type,
+    install_trait_definition, param_ty, region_param,
 };
 use crate::Hir;
 
@@ -461,7 +461,9 @@ fn install_into_iterator(
 }
 
 fn install_index(hir: &mut Hir, interner: &Interner) -> IndexDefs {
-    let (trait_def, generics) = create_trait(hir, interner, Protocol::Index.name(), &["I"]);
+    let (trait_def, generics) =
+        create_region_trait(hir, interner, Protocol::Index.name(), &["I"], "a");
+    let region = region_param(interner, trait_def, "a");
     let self_ty = param_ty(hir, trait_def, 0);
     let output = create_assoc_type(
         hir,
@@ -474,7 +476,9 @@ fn install_index(hir: &mut Hir, interner: &Interner) -> IndexDefs {
     let output_ty =
         hir.ty_ctxt()
             .projection_ty(output.def, self_ty, hir.ty_ctxt().substs(&[index_ty]));
-    let return_ty = hir.ty_ctxt().ref_ty_with(RefKind::Shared, output_ty);
+    let return_ty = hir
+        .ty_ctxt()
+        .ref_ty_with_region(RefKind::Shared, region, output_ty);
     let (index, index_def) = build_method(
         hir,
         interner,
@@ -510,13 +514,17 @@ fn install_index_mut(
     index_trait: DefId,
     output: DefId,
 ) -> IndexMutDefs {
-    let (trait_def, generics) = create_trait(hir, interner, Protocol::IndexMut.name(), &["I"]);
+    let (trait_def, generics) =
+        create_region_trait(hir, interner, Protocol::IndexMut.name(), &["I"], "a");
+    let region = region_param(interner, trait_def, "a");
     let self_ty = param_ty(hir, trait_def, 0);
     let index_ty = param_ty(hir, trait_def, 1);
     let output_ty = hir
         .ty_ctxt()
         .projection_ty(output, self_ty, hir.ty_ctxt().substs(&[index_ty]));
-    let return_ty = hir.ty_ctxt().ref_ty_with(RefKind::Exclusive, output_ty);
+    let return_ty = hir
+        .ty_ctxt()
+        .ref_ty_with_region(RefKind::Exclusive, region, output_ty);
     let (index_mut, index_mut_def) = build_method(
         hir,
         interner,
@@ -546,7 +554,9 @@ fn install_index_mut(
 }
 
 fn install_deref(hir: &mut Hir, interner: &Interner) -> DerefDefs {
-    let (trait_def, generics) = create_trait(hir, interner, Protocol::Deref.name(), &[]);
+    let (trait_def, generics) =
+        create_region_trait(hir, interner, Protocol::Deref.name(), &[], "a");
+    let region = region_param(interner, trait_def, "a");
     let self_ty = param_ty(hir, trait_def, 0);
     let target = create_assoc_type(
         hir,
@@ -558,7 +568,9 @@ fn install_deref(hir: &mut Hir, interner: &Interner) -> DerefDefs {
     let target_ty = hir
         .ty_ctxt()
         .projection_ty(target.def, self_ty, hir.ty_ctxt().empty_substs());
-    let return_ty = hir.ty_ctxt().ref_ty_with(RefKind::Shared, target_ty);
+    let return_ty = hir
+        .ty_ctxt()
+        .ref_ty_with_region(RefKind::Shared, region, target_ty);
     let (deref, deref_def) = build_method(
         hir,
         interner,
@@ -628,12 +640,16 @@ fn install_deref_mut(
     deref_trait: DefId,
     target: DefId,
 ) -> DerefMutDefs {
-    let (trait_def, generics) = create_trait(hir, interner, Protocol::DerefMut.name(), &[]);
+    let (trait_def, generics) =
+        create_region_trait(hir, interner, Protocol::DerefMut.name(), &[], "a");
+    let region = region_param(interner, trait_def, "a");
     let self_ty = param_ty(hir, trait_def, 0);
     let target_ty = hir
         .ty_ctxt()
         .projection_ty(target, self_ty, hir.ty_ctxt().empty_substs());
-    let return_ty = hir.ty_ctxt().ref_ty_with(RefKind::Exclusive, target_ty);
+    let return_ty = hir
+        .ty_ctxt()
+        .ref_ty_with_region(RefKind::Exclusive, region, target_ty);
     let (deref_mut, deref_mut_def) = build_method(
         hir,
         interner,

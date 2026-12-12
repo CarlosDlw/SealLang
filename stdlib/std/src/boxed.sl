@@ -290,17 +290,17 @@ impl Box<str> {
   }
 }
 
-impl<T: ?Sized, A: Allocator> Deref for Box<T, A> {
+impl<'a, T: ?Sized, A: Allocator> Deref<'a> for Box<T, A> {
   /// Returns the canonical shared view of the boxed value.
   type Target = T;
-  func deref(self: *Box<T, A>) -> *T {
+  func deref(self: *'a Box<T, A>) -> *'a T {
     self.as_ref()
   }
 }
 
-impl<T: ?Sized, A: Allocator> DerefMut for Box<T, A> {
+impl<'a, T: ?Sized, A: Allocator> DerefMut<'a> for Box<T, A> {
   /// Returns the canonical exclusive view of the boxed value.
-  func deref_mut(self: *mut Box<T, A>) -> *mut T {
+  func deref_mut(self: *mut 'a Box<T, A>) -> *mut 'a T {
     self.as_mut()
   }
 }

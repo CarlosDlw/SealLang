@@ -868,7 +868,7 @@ and at every field write, and consumes at field access, with no layout change.
 
 ### Phase 4 — Traits, trait objects, function pointers, closures
 
-**Status:** slices 4a-4e implemented and verified; slice 4f not started. The
+**Status:** phase 4 implemented and verified, slices 4a-4f. The
 phase is split into slices 4a-4f below, in dependency order. Each slice ends
 implemented, tested, and committed on its own.
 
@@ -1136,6 +1136,24 @@ All dispatch forms carry and check regions, and no closure call leaks a region
 from its environment into the result.
 
 #### Slice 4f — Standard library call sites and documentation
+
+**Status:** implemented and verified. `Deref`, `DerefMut`, and `Index` declare a
+region, and a view returned through a dereference names the owner's loan: a
+write to the owner while the view lives is `E5001`.
+
+**Decisions**
+
+- The region lives on the compiler-provided trait, through
+  `create_region_trait`, which adds the parameter with `Generics::with_regions`.
+  Every check that reads a trait declaration then sees a normal region
+  parameter, and the implementations write the same contract a source trait
+  would.
+- The receiver stays `*Self`; the contract is on the return, `*'a Target` or
+  `*'a Output`. A region on the receiver would name the same loan twice.
+- The implementations write the region: `impl<'a, T: ?Sized> Deref<'a> for *'a T`
+  for checked references, and the `Box` and `String` forms name the region of
+  their receiver. `Box::deref` returns `*'a T` from `self.as_ref()`.
+- `stdlib/stdlib.toml` digest moved with the files.
 
 **Implementation**
 

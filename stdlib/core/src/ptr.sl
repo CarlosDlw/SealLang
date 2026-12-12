@@ -117,29 +117,29 @@ public unsafe func drop_in_place<T: ?Sized>(pointer: *mut T) {
   unsafe { __drop_in_place(pointer); }
 }
 
-impl<T: ?Sized> Deref for *T {
+impl<'a, T: ?Sized> Deref<'a> for *'a T {
   /// A checked shared reference is its own canonical dereference target.
   type Target = T;
-  func deref(self: **T) -> *T {
+  func deref(self: **'a T) -> *'a T {
     *self
   }
 }
 
-impl<T: ?Sized> Deref for *mut T {
+impl<'a, T: ?Sized> Deref<'a> for *mut 'a T {
   /// An exclusive reference also provides shared access to its target.
   type Target = T;
-  func deref(self: **mut T) -> *T {
+  func deref(self: **mut 'a T) -> *'a T {
     &**self
   }
 }
 
-impl<T: ?Sized> DerefMut for *mut T {
+impl<'a, T: ?Sized> DerefMut<'a> for *mut 'a T {
   /// Returns the exclusive view stored in the checked reference.
   ///
   /// `owned_view` attaches the loan to the reference value, exactly as
   /// `Box::as_mut` does: the reference keeps the pointee alive, and the
   /// returned view cannot outlive it.
-  func deref_mut(self: *mut *mut T) -> *mut T {
+  func deref_mut(self: *mut 'a *mut 'a T) -> *mut 'a T {
     unsafe { owned_view(*self, *self as *raw mut T) }
   }
 }

@@ -513,11 +513,11 @@ impl Default for String {
   }
 }
 
-impl<A: Allocator> Deref for String<A> {
+impl<'a, A: Allocator> Deref<'a> for String<A> {
   type Target = str;
 
   /// Returns the string as a borrowed `str` view.
-  func deref(self: *String<A>) -> *str {
+  func deref(self: *'a String<A>) -> *'a str {
     self.as_str()
   }
 }

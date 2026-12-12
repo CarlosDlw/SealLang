@@ -16,6 +16,18 @@ test func box_deref_reads_the_owned_value() {
   assert(*boxed == 41);
 }
 
+test func a_deref_view_ends_before_the_owner_is_written() {
+  let mut boxed = match Box::new(41) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation must succeed"),
+  };
+  let view: *i32 = boxed.deref();
+  assert(*view == 41);
+  // The view ends at its last use, so the owner is writable again.
+  *boxed = 42;
+  assert(*boxed == 42);
+}
+
 test func box_deref_mut_writes_the_owned_value() {
   let mut boxed = match Box::new(41) {
     Result::Ok(value) => value,

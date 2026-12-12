@@ -114,6 +114,48 @@ pub(super) fn create_trait(
     (trait_def, generics)
 }
 
+/// Creates one compiler-provided trait that declares a region parameter.
+///
+/// A protocol whose method returns a view of `Self` names a region for it, so
+/// the return type is `*'a Target` rather than `*Target` with an erased region.
+/// The parameter lives on the trait, exactly as it does for a source trait, so
+/// implementing types write the same contract and the checks do not learn a
+/// second shape.
+pub(super) fn create_region_trait(
+    hir: &mut Hir,
+    interner: &Interner,
+    trait_name: &str,
+    arguments: &[&str],
+    region_name: &str,
+) -> (DefId, Generics) {
+    let (trait_def, generics) = create_trait(hir, interner, trait_name, arguments);
+    let name = interner.intern(region_name);
+    let region = seal_ty::RegionParamDef::new(
+        seal_ty::RegionParamId::new(trait_def, 0, name),
+        seal_symbol::SyntaxContextId::ROOT,
+        seal_span::Span::default(),
+    );
+    let generics = generics.with_regions(vec![region]);
+    hir.ty_ctxt_mut().insert_generics(generics.clone());
+    (trait_def, generics)
+}
+
+/// Returns the region parameter a compiler-provided trait declares.
+///
+/// The region lives on the trait, so a method that returns a view of `Self`
+/// names it the same way a source trait does.
+pub(super) fn region_param(
+    interner: &Interner,
+    trait_def: DefId,
+    name: &str,
+) -> seal_ty::RegionKind {
+    seal_ty::RegionKind::Param(seal_ty::RegionParamId::new(
+        trait_def,
+        0,
+        interner.intern(name),
+    ))
+}
+
 /// Creates one trait method definition, including its own empty generics.
 pub(super) fn build_method(
     hir: &mut Hir,
