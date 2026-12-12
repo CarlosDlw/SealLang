@@ -404,6 +404,24 @@ fn a_missing_bound_method_is_reported() {
 }
 
 #[test]
+fn an_associated_type_bound_provides_its_methods() {
+    let source = "\
+        trait Sink { func write(self: *mut Self, value: u64); } \
+        trait Factory { type Sink: Sink; func make(self: *Self) -> Self::Sink; } \
+        func fill<F: Factory>(factory: *F) { let mut sink = factory.make(); sink.write(1u64); }";
+    check_clean(source);
+}
+
+#[test]
+fn an_associated_type_without_a_bound_has_no_methods() {
+    let source = "\
+        trait Factory { type Sink; func make(self: *Self) -> Self::Sink; } \
+        func fill<F: Factory>(factory: *F) { let mut sink = factory.make(); sink.write(1u64); }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3027", "no method named `write`");
+}
+
+#[test]
 fn a_trait_bound_is_proved_for_a_concrete_impl() {
     let source = "\
         trait Show { } \

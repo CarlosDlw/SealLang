@@ -731,6 +731,9 @@ impl Checker<'_> {
             TyKind::Param(param) => {
                 self.bound_method_target(base, param, name, name_span, qualified)
             }
+            TyKind::Projection { .. } => {
+                self.projection_method_target(base, name, name_span, qualified)
+            }
             TyKind::Str => self.str_method_target(base, receiver_ty, name, name_span, qualified),
             TyKind::Error => UserLookup::Rejected,
             _ => self.primitive_method_target(base, receiver_ty, name, name_span, qualified),
@@ -1034,6 +1037,92 @@ impl Checker<'_> {
         name_span: Span,
         qualified: Option<seal_ty::TraitRef>,
     ) -> UserLookup {
+        let traits = self.visible_traits(param);
+        self.trait_bound_method_target(base, &traits, name, name_span, qualified)
+    }
+
+    /// Looks up a method provided by the bounds of an associated type.
+    ///
+    /// `<F as Factory>::Sink` is not a nominal type, so the only methods it has
+    /// are the ones its declaration promises: `type Sink: Sink`. The bounds are
+    /// lowered against the declaration's own `Self`, so they are instantiated
+    /// with the projection's self type and arguments before lookup.
+    fn projection_method_target(
+        &mut self,
+        base: TyId,
+        name: Symbol,
+        name_span: Span,
+        qualified: Option<seal_ty::TraitRef>,
+    ) -> UserLookup {
+        let traits = self.projection_traits(base);
+        self.trait_bound_method_target(base, &traits, name, name_span, qualified)
+    }
+
+    /// Returns the trait bounds an associated-type projection promises.
+    ///
+    /// The declaration stores its bounds against `<Self as Trait<..>>::Name`,
+    /// so the projection's own self type and arguments replace the trait's
+    /// parameters. A projection of a trait with no such declaration, or one
+    /// whose declaration carries no bounds, promises nothing.
+    fn projection_traits(&self, projection: TyId) -> Vec<seal_ty::TraitRef> {
+        let ctxt = self.hir.ty_ctxt();
+        let Some((assoc, self_ty, args)) = ctxt.projection_parts(projection) else {
+            return Vec::new();
+        };
+        let Some(generics) = self.hir.generics(assoc) else {
+            return Vec::new();
+        };
+        let Some(trait_def) = generics.parent else {
+            return Vec::new();
+        };
+        let Some(definition) = self.hir.trait_definition(trait_def) else {
+            return Vec::new();
+        };
+        let Some(declaration) = definition
+            .assoc_types
+            .iter()
+            .find(|declaration| declaration.def == assoc)
+        else {
+            return Vec::new();
+        };
+        let mut arguments = Vec::with_capacity(1 + ctxt.substs_args(args).len());
+        arguments.push(self_ty);
+        arguments.extend(ctxt.substs_args(args));
+        let substs = ctxt.substs(&arguments);
+        let mut traits = Vec::new();
+        for bound in &declaration.bounds {
+            let seal_ty::Bound::Trait(trait_ref) = bound else {
+                continue;
+            };
+            let instantiated = seal_ty::TraitRef::new(
+                trait_ref.trait_def,
+                ctxt.substitute(trait_ref.self_ty, substs),
+                ctxt.substs(
+                    &ctxt
+                        .substs_args(trait_ref.args)
+                        .into_iter()
+                        .map(|argument| ctxt.substitute(argument, substs))
+                        .collect::<Vec<_>>(),
+                ),
+            );
+            self.collect_visible_traits(instantiated, &mut traits);
+        }
+        traits
+    }
+
+    /// Looks up a method in a set of trait bounds.
+    ///
+    /// A qualified call must name a bound the receiver has; an unqualified one
+    /// collects every bound that declares the name. More than one candidate is
+    /// ambiguous, because the call does not say which trait it means.
+    fn trait_bound_method_target(
+        &mut self,
+        base: TyId,
+        traits: &[seal_ty::TraitRef],
+        name: Symbol,
+        name_span: Span,
+        qualified: Option<seal_ty::TraitRef>,
+    ) -> UserLookup {
         let mut candidates = Vec::new();
         if let Some(qualified) = qualified {
             let method = self
@@ -1041,7 +1130,7 @@ impl Checker<'_> {
                 .trait_definition(qualified.trait_def)
                 .and_then(|definition| definition.method(name).cloned());
             if qualified.self_ty == base
-                && self.visible_traits(param).contains(&qualified)
+                && traits.contains(&qualified)
                 && let Some(method) = method
                 && method.receiver.is_some()
             {
@@ -1052,7 +1141,7 @@ impl Checker<'_> {
                 });
             }
         } else {
-            for trait_ref in self.visible_traits(param) {
+            for trait_ref in traits {
                 let Some(definition) = self.hir.trait_definition(trait_ref.trait_def) else {
                     continue;
                 };
@@ -1063,7 +1152,7 @@ impl Checker<'_> {
                     continue;
                 }
                 candidates.push(UserMethod::Bound {
-                    trait_ref,
+                    trait_ref: *trait_ref,
                     method: method.clone(),
                     self_ty: base,
                 });
