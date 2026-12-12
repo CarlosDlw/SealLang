@@ -884,6 +884,31 @@ fn a_slice_impl_does_not_match_a_different_pointer() {
 }
 
 #[test]
+fn a_self_path_offers_associated_items() {
+    let result = at(r#"struct Counter {
+  value: i32,
+}
+impl Counter {
+  func zero() -> Counter {
+    Counter { value: 0 }
+  }
+  func read(self: *Self) -> i32 {
+    Self::<|>
+  }
+}
+"#);
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"zero"),
+        "Self names the implementing type: {labels:?}"
+    );
+    assert!(
+        !labels.contains(&"value"),
+        "a field is not an associated item: {labels:?}"
+    );
+}
+
+#[test]
 fn an_associated_type_value_offers_types() {
     let result = at(r#"trait Producer {
   type Item;
