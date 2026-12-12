@@ -326,6 +326,7 @@ syntax, casts, `Copy`/`Sized`/`Drop`, reference rules, and the layout algorithm.
 | [`docs/project/registry.md`](docs/project/registry.md) | Sparse index, TUF, publishing, namespaces, transparency log, and the reference server |
 | [`docs/project/architecture.md`](docs/project/architecture.md) | How the project, build, registry, test, documentation, and remote layers fit together |
 | [`docs/project/acceptance.md`](docs/project/acceptance.md) | The 43-line acceptance matrix and its executable evidence |
+| [`docs/project/ide.md`](docs/project/ide.md) | Completion and signature help: cursor classes, the member walk, impls without a declaration, and recovery |
 | [`docs/language/overview.md`](docs/language/overview.md) | Philosophy, goals, design principles, safe-code guarantees, and the rules for extending the language |
 | [`docs/language/editions.md`](docs/language/editions.md) | Package-scoped editions, `deprecated(...)` placement, warnings, lint control, and removal policy |
 | [`docs/language/modules.md`](docs/language/modules.md) | Modules, imports, visibility, public API, `cfg`, and cycles |
