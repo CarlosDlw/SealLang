@@ -502,14 +502,21 @@ fn an_associated_function_is_reachable_through_a_type_parameter_bound() {
     let ExprKind::Call { callee, .. } = body.expr(tail(body)).kind.clone() else {
         panic!("expected a call");
     };
+    // The bound declares the function, not an implementation: the path stays
+    // symbolic and records the trait reference it came from, so a later call
+    // cannot confuse it with a second parameter that declares the same trait.
     let ExprKind::Path {
-        res: Res::Function(function),
+        res: Res::TraitFunction { function, trait_ref },
         ..
     } = body.expr(callee).kind
     else {
-        panic!("expected a function path");
+        panic!("expected a symbolic trait function path");
     };
     assert_eq!(hir.definitions().kind(function), DefKind::TraitMethod);
+    assert!(matches!(
+        hir.ty_ctxt().kind(trait_ref.self_ty),
+        TyKind::Param(_)
+    ));
     assert_invariants(&fixture, &hir);
 }
 

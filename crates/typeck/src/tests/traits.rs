@@ -413,11 +413,11 @@ fn a_bound_associated_function_records_its_symbolic_instantiation() {
         panic!("expected a call");
     };
     let ExprKind::Path {
-        res: seal_hir::Res::Function(function),
+        res: seal_hir::Res::TraitFunction { function, .. },
         ..
     } = body.expr(callee).kind
     else {
-        panic!("expected a function path");
+        panic!("expected a symbolic trait function path");
     };
     let instance = results
         .instantiation(body, call)

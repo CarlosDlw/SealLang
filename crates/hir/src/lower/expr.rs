@@ -3948,7 +3948,7 @@ impl Lowering<'_> {
             return ExprKind::Error;
         };
         let environment = self.hir.param_env(function);
-        let mut candidates: Vec<seal_ty::TraitMethodDef> = Vec::new();
+        let mut candidates: Vec<(seal_ty::TraitRef, seal_ty::TraitMethodDef)> = Vec::new();
         let mut constants: Vec<(seal_ty::TraitRef, DefId)> = Vec::new();
         let mut seen_traits = FxHashSet::default();
         for bound in environment.bounds(param) {
@@ -3964,7 +3964,7 @@ impl Lowering<'_> {
             );
         }
         let mut seen_methods = FxHashSet::default();
-        candidates.retain(|method| seen_methods.insert(method.def));
+        candidates.retain(|(_, method)| seen_methods.insert(method.def));
         let mut seen_constants = FxHashSet::default();
         constants.retain(|(_, constant)| seen_constants.insert(*constant));
         let parameter = self.interner.resolve(type_name);
@@ -3979,7 +3979,7 @@ impl Lowering<'_> {
                 .chain(
                     candidates
                         .iter()
-                        .filter_map(|method| self.hir.definitions().get(method.def).parent),
+                        .filter_map(|(_, method)| self.hir.definitions().get(method.def).parent),
                 )
                 .collect();
             if declaring.len() > 1 {
@@ -4002,7 +4002,7 @@ impl Lowering<'_> {
 
         match candidates.len() {
             1 => {
-                let method = &candidates[0];
+                let (trait_ref, method) = &candidates[0];
                 if method.receiver.is_some() {
                     self.error(
                         codes::E2019,
@@ -4017,8 +4017,15 @@ impl Lowering<'_> {
                 }
                 let expected = method.generics.params.len();
                 let function_args = self.lower_expr_arguments(function_args, expected);
+                // The bound, not an implementation, is what declares the
+                // function: the call is symbolic until monomorphization selects
+                // the instantiation, and naming the bound keeps that decision
+                // here instead of leaving the call to search every parameter.
                 ExprKind::Path {
-                    res: crate::Res::Function(method.def),
+                    res: crate::Res::TraitFunction {
+                        function: method.def,
+                        trait_ref: *trait_ref,
+                    },
                     args: None,
                     function_args,
                 }
@@ -4038,7 +4045,7 @@ impl Lowering<'_> {
             _ => {
                 let traits: Vec<String> = candidates
                     .iter()
-                    .filter_map(|method| self.hir.definitions().get(method.def).parent)
+                    .filter_map(|(_, method)| self.hir.definitions().get(method.def).parent)
                     .map(|trait_def| {
                         format!(
                             "`{}`",
@@ -4104,7 +4111,7 @@ impl Lowering<'_> {
         trait_ref: seal_ty::TraitRef,
         name: Symbol,
         seen: &mut FxHashSet<DefId>,
-        methods: &mut Vec<seal_ty::TraitMethodDef>,
+        methods: &mut Vec<(seal_ty::TraitRef, seal_ty::TraitMethodDef)>,
         constants: &mut Vec<(seal_ty::TraitRef, DefId)>,
     ) {
         if !seen.insert(trait_ref.trait_def) {
@@ -4117,7 +4124,7 @@ impl Lowering<'_> {
             constants.push((trait_ref, constant));
         }
         if let Some(method) = declaration.method(name) {
-            methods.push(method.clone());
+            methods.push((trait_ref, method.clone()));
         }
         for supertrait in &declaration.supertraits {
             self.collect_bound_members(*supertrait, name, seen, methods, constants);
