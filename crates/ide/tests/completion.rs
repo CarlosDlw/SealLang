@@ -884,6 +884,24 @@ fn a_slice_impl_does_not_match_a_different_pointer() {
 }
 
 #[test]
+fn a_self_receiver_offers_its_members() {
+    let result = at(r#"struct Counter {
+  value: i32,
+}
+impl Counter {
+  func read(self: *Self) -> i32 {
+    self.<|>
+  }
+}
+"#);
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"value") && labels.contains(&"read"),
+        "Self names the implementing type: {labels:?}"
+    );
+}
+
+#[test]
 fn a_member_access_after_a_broken_one_still_answers() {
     let result = at("func main(text: *str, values: *[i32]) {\n  text.\n  values.<|>\n}\n");
     let labels = labels(&result);

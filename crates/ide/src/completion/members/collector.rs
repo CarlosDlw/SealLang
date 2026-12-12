@@ -106,7 +106,63 @@ impl<S: MemberSink> Collector<'_, S> {
 
     /// Adds the members of one resolved receiver type.
     pub(crate) fn members_of(&mut self, info: &TypeInfo) -> Cancellable<()> {
-        self.value_type(info, &mut Vec::new())
+        let info = self.with_self(info);
+        self.value_type(&info, &mut Vec::new())
+    }
+
+    /// Replaces `Self` in a receiver with the type the enclosing item names.
+    ///
+    /// `self: *Self` inside `impl Counter` is a `*Counter` receiver, and a field
+    /// declared as `next: *Self` has the same type. Without the replacement the
+    /// name resolves to no declaration and the walk answers nothing.
+    fn with_self(&self, info: &TypeInfo) -> TypeInfo {
+        if !info.display.contains("Self") {
+            return TypeInfo {
+                key: info.key,
+                display: info.display.clone(),
+            };
+        }
+        let Some(replacement) = self.self_type_name() else {
+            return TypeInfo {
+                key: info.key,
+                display: info.display.clone(),
+            };
+        };
+        let mut map = Substitutions::new();
+        map.insert("Self".to_owned(), replacement.clone());
+        let display = substitute_text(&info.display, &map, &[]);
+        TypeInfo {
+            key: info
+                .key
+                .or_else(|| resolve_type_key(self.db, self.file, &display)),
+            display,
+        }
+    }
+
+    /// Returns the type name `Self` denotes at the caret.
+    ///
+    /// The innermost `impl` or `trait` that contains the caret declares it: an
+    /// impl names its self type, and a trait names itself.
+    fn self_type_name(&self) -> Option<String> {
+        let mut best: Option<(u32, String)> = None;
+        for (_, item) in self.parse.ast.item_arena().iter_enumerated() {
+            if item.span.lo().to_u32() > self.offset || self.offset > item.span.hi().to_u32() {
+                continue;
+            }
+            let name = match &item.kind {
+                ItemKind::Impl(declaration) => {
+                    let ty = &self.parse.ast.ty(declaration.self_ty);
+                    self.slice(ty.span)
+                }
+                ItemKind::Trait(declaration) => self.slice(declaration.name_span),
+                _ => continue,
+            };
+            let len = item.span.len();
+            if best.as_ref().is_none_or(|(best, _)| len < *best) {
+                best = Some((len, name));
+            }
+        }
+        best.map(|(_, name)| name.trim().to_owned())
     }
 
     /// Adds the members of a value type, following deref when present.
