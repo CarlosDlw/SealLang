@@ -46,6 +46,28 @@ fn a_malformed_rule_never_panics_the_driver() {
 }
 
 #[test]
+#[test]
+fn a_malformed_region_never_panics_the_driver() {
+    let sources = [
+        "func f(value: *' i32) -> i32 { 0 }\n\nfunc main() -> i32 { 0 }\n",
+        "func f(value: *'a) -> i32 { 0 }\n\nfunc main() -> i32 { 0 }\n",
+        "func f<'a(value: i32) -> i32 { 0 }\n\nfunc main() -> i32 { 0 }\n",
+        "func f<'a,>(value: *'a i32) -> i32 { 0 }\n\nfunc main() -> i32 { 0 }\n",
+        "func f<'a, 'a>(value: *'a i32) -> i32 { 0 }\n\nfunc main() -> i32 { 0 }\n",
+        "func f(cb: for<'a func(i32)) -> i32 { 0 }\n\nfunc main() -> i32 { 0 }\n",
+        "func f(cb: for<> func()) -> i32 { 0 }\n\nfunc main() -> i32 { 0 }\n",
+        "func f(cb: for<'a,> func(*'a i32)) -> i32 { 0 }\n\nfunc main() -> i32 { 0 }\n",
+        "trait T<> {}\n\nfunc main() -> i32 { 0 }\n",
+        "impl<'a, T> Deref<'a> for T {}\n\nfunc main() -> i32 { 0 }\n",
+    ];
+    for source in sources {
+        let file = SourceFile::new("malformed-region", source);
+        let result = output(&file);
+        assert_no_panic(&result, source);
+    }
+}
+
+#[test]
 fn a_truncated_template_never_panics() {
     let sources = [
         "macro broken -> item { () => { func `x`( } }\n\nbroken!();\n",

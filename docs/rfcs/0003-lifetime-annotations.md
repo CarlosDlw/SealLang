@@ -1310,8 +1310,10 @@ the parser fuzz pass over region tokens is not.
 - The corpus is `crates/driver/tests/regions.rs`: one compile-fail case for each
   check the phase added (`E3093`, `E3084`, `E3144`, `E3148`, `E3151`, `E3152`,
   `E5001`, `E5004`, `E5022`), with the exact span and message.
-- A fuzzing pass over the parser for region tokens and malformed lists is not
-  started.
+- A deterministic robustness pass over malformed region tokens lives in
+  `crates/driver/tests/robustness.rs`: an unterminated name, a trailing comma, a
+  duplicate name, a broken binder, and an empty list all reach a diagnostic
+  without a panic. A coverage-guided fuzzer is not set up.
 
 **Implementation**
 
