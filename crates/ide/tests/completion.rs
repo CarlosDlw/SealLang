@@ -884,6 +884,22 @@ fn a_slice_impl_does_not_match_a_different_pointer() {
 }
 
 #[test]
+fn an_impl_header_offers_types_and_no_values() {
+    let result = at(r#"struct Point {
+  x: i32,
+}
+impl <|> {
+}
+"#);
+    assert_eq!(find(&result, "Point").kind, CompletionKind::Struct);
+    assert!(
+        !labels(&result).contains(&"true"),
+        "a value keyword is not a type: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
 fn a_self_receiver_offers_its_members() {
     let result = at(r#"struct Counter {
   value: i32,

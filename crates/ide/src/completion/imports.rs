@@ -225,11 +225,34 @@ struct Wanted {
 }
 
 impl Wanted {
+    /// Returns whether a name in `namespace` belongs to this position.
+    ///
+    /// A macro is never imported by a plain name: it is invoked with a bang,
+    /// which the macro collector offers. An import edit added here would bind a
+    /// name the caret cannot use.
     fn accepts(self, namespace: Namespace) -> bool {
         match namespace {
             Namespace::Value => self.values,
-            Namespace::Type | Namespace::Trait | Namespace::Macro => self.types,
+            Namespace::Type | Namespace::Trait => self.types,
+            Namespace::Macro => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Wanted;
+    use seal_ide_db::Namespace;
+
+    #[test]
+    fn a_macro_is_never_an_auto_import_name() {
+        let expression = Wanted {
+            values: true,
+            types: true,
+        };
+        assert!(expression.accepts(Namespace::Value));
+        assert!(expression.accepts(Namespace::Type));
+        assert!(!expression.accepts(Namespace::Macro));
     }
 }
 

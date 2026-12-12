@@ -773,7 +773,12 @@ fn closed_literal(text: &str, span: Span) -> bool {
 fn starts_type(token: &Token) -> bool {
     matches!(
         token.kind,
-        TokenKind::Colon | TokenKind::Arrow | TokenKind::As | TokenKind::Dyn | TokenKind::Where
+        TokenKind::Colon
+            | TokenKind::Arrow
+            | TokenKind::As
+            | TokenKind::Dyn
+            | TokenKind::Where
+            | TokenKind::Impl
     )
 }
 
