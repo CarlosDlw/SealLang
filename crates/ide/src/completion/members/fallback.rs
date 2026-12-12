@@ -6,15 +6,22 @@
 //! module resolves the receiver's written form instead: literals, locals,
 //! fields, method calls, associated calls, and free-function calls, including
 //! chains built from any of them.
+//!
+//! A call chain asks the same member walk the completion uses, so a method that
+//! comes from a `Deref` step, a trait impl, a trait bound, or a declarationless
+//! type answers a chain exactly as it answers the editor.
 
 use std::collections::HashMap;
 
 use seal_ide_db::{DeclKey, DefKind, ItemFacts, MemberKind, Namespace, RootDatabase};
 use seal_vfs::{FileId, TextRange};
 
+use crate::CancellationToken;
+
 use super::details::{
     intrinsic_return, method_owner, substitute_text, substitution_map, tuple_elements,
 };
+use super::pattern;
 use super::resolve::{
     TypeInfo, item_facts, resolve_named_item_at, resolve_type_key_at, resolved_item_facts,
     visible_bindings,
@@ -30,257 +37,410 @@ pub(super) fn resolve(
     file: FileId,
     text: &str,
     range: TextRange,
+    cancel: &CancellationToken,
 ) -> Option<TypeInfo> {
     let raw = text.get(range.start as usize..range.end as usize)?.trim();
-    resolve_text(db, file, text, range.start, raw, 0)
+    let resolver = Resolver {
+        db,
+        file,
+        text,
+        cancel,
+    };
+    resolver.at(range.start, raw, 0)
 }
 
-/// Resolves one written receiver expression at `anchor`.
-fn resolve_text(
-    db: &RootDatabase,
+/// Resolves written receiver expressions for one request.
+struct Resolver<'a> {
+    db: &'a RootDatabase,
     file: FileId,
-    text: &str,
-    anchor: u32,
-    raw: &str,
-    depth: usize,
-) -> Option<TypeInfo> {
-    if depth > MAX_DEPTH {
-        return None;
-    }
-    if let Some(elements) = tuple_literal(db, file, text, anchor, raw, depth) {
-        let mut displays = Vec::with_capacity(elements.len());
-        for element in elements {
-            displays.push(element?);
-        }
-        return TypeInfo::new_at(db, file, &render_tuple(&displays), Some(anchor));
-    }
-    let raw = strip_parens(raw);
-    if raw.is_empty() {
-        return None;
-    }
-    if let Some(carried) = raw.strip_suffix('?') {
-        let carrier = resolve_text(db, file, text, anchor, carried, depth + 1)?;
-        return residual_output(db, file, &carrier, anchor);
-    }
-    if let Some(ty) = literal_type(raw) {
-        return TypeInfo::new_at(db, file, &ty, Some(anchor));
-    }
-    if let Some(inner) = raw.strip_prefix('*') {
-        let info = resolve_text(db, file, text, anchor, inner, depth + 1)?;
-        let display = strip_one_reference(&info.display)?;
-        return Some(TypeInfo {
-            key: resolve_type_key_at(db, file, display, Some(anchor)),
-            display: display.to_owned(),
-        });
-    }
-    if raw.ends_with(')') {
-        return call_type(db, file, text, anchor, raw, depth);
-    }
-    if let Some((owner, field)) = raw.rsplit_once('.') {
-        let field = field.trim();
-        if !owner.trim().is_empty() && !field.is_empty() {
-            let info = resolve_text(db, file, text, anchor, owner, depth + 1)?;
-            return field_type(db, file, &info, field, anchor);
-        }
-    }
-    if raw.chars().all(seal_unicode::is_ident_continue) {
-        if let Some(info) = local_type(db, file, text, anchor, raw, depth) {
-            return Some(info);
-        }
-    }
-    TypeInfo::new_at(db, file, raw, Some(anchor))
+    text: &'a str,
+    cancel: &'a CancellationToken,
 }
 
-/// Resolves the value `?` yields from `carrier`.
-///
-/// Propagation is the `Try<T, Residual>` protocol, whose `branch` returns
-/// `ControlFlow<Residual, T>`: the payload is the second argument of that
-/// `ControlFlow`, written by the implementation in terms of the carrier's own
-/// generics. Reading the `branch` fact therefore unwraps `Option` and `Result`
-/// and any carrier a package writes for the same protocol, with no special case
-/// for either standard type. The carrier's name is the fallback, because the
-/// two standard carriers keep their payload as the first argument even when the
-/// package facts hold no implementation to read.
-fn residual_output(
-    db: &RootDatabase,
-    file: FileId,
-    carrier: &TypeInfo,
-    anchor: u32,
-) -> Option<TypeInfo> {
-    let display = carrier.display.trim();
-    if let Some(key) = carrier.key
-        && let Some(item) = resolved_item_facts(db, key)
-    {
-        let map = substitution_map(&item, display);
-        for member in &item.members {
-            if member.name != "branch"
-                || !matches!(
-                    member.kind,
-                    MemberKind::ImplMethod | MemberKind::TraitMethod
-                )
-            {
-                continue;
+impl Resolver<'_> {
+    /// Resolves one written receiver expression at `anchor`.
+    fn at(&self, anchor: u32, raw: &str, depth: usize) -> Option<TypeInfo> {
+        if depth > MAX_DEPTH || self.cancel.check().is_err() {
+            return None;
+        }
+        if let Some(elements) = self.tuple(anchor, raw, depth) {
+            let mut displays = Vec::with_capacity(elements.len());
+            for element in elements {
+                displays.push(element?);
             }
-            let Some(returned) = member.return_ty.as_deref() else {
-                continue;
-            };
-            let returned = substitute_text(returned, &map, &member.generics);
-            if let Some(output) = carried_output(&returned) {
-                return TypeInfo::new_at(db, file, output, Some(anchor));
+            return TypeInfo::new_at(self.db, self.file, &render_tuple(&displays), Some(anchor));
+        }
+        let raw = strip_parens(raw);
+        if raw.is_empty() {
+            return None;
+        }
+        if let Some(carried) = raw.strip_suffix('?') {
+            let carrier = self.at(anchor, carried, depth + 1)?;
+            return self.residual(&carrier, anchor);
+        }
+        if let Some(ty) = literal_type(raw) {
+            return TypeInfo::new_at(self.db, self.file, &ty, Some(anchor));
+        }
+        if let Some(inner) = raw.strip_prefix('*') {
+            let info = self.at(anchor, inner, depth + 1)?;
+            let display = strip_one_reference(&info.display)?;
+            return Some(TypeInfo {
+                key: resolve_type_key_at(self.db, self.file, display, Some(anchor)),
+                display: display.to_owned(),
+            });
+        }
+        if raw.ends_with(')') {
+            return self.call(anchor, raw, depth);
+        }
+        if let Some((owner, field)) = raw.rsplit_once('.') {
+            let field = field.trim();
+            if !owner.trim().is_empty() && !field.is_empty() {
+                let info = self.at(anchor, owner, depth + 1)?;
+                return self.field(&info, field, anchor);
             }
         }
-    }
-    let (head, arguments) = split_generic(display);
-    if head != "Option" && head != "Result" {
-        return None;
-    }
-    let payload = split_top_level(arguments?)?.into_iter().next()?;
-    let payload = payload.trim();
-    if payload.is_empty() {
-        return None;
-    }
-    TypeInfo::new_at(db, file, payload, Some(anchor))
-}
-
-/// Returns the payload of a `ControlFlow<Residual, Output>` type.
-///
-/// The shape is the protocol's, so a `branch` that returns anything else is a
-/// method that only shares the name.
-fn carried_output(ty: &str) -> Option<&str> {
-    let (head, arguments) = split_generic(ty.trim());
-    if head != "ControlFlow" {
-        return None;
-    }
-    let arguments = split_top_level(arguments?)?;
-    let output = arguments.get(1)?.trim();
-    (!output.is_empty()).then_some(output)
-}
-
-/// Resolves a call expression's result type.
-fn call_type(
-    db: &RootDatabase,
-    file: FileId,
-    text: &str,
-    anchor: u32,
-    raw: &str,
-    depth: usize,
-) -> Option<TypeInfo> {
-    let open = matching_open(raw)?;
-    let callee = raw[..open].trim();
-    let arguments = raw[open + 1..raw.len() - 1].trim();
-    if let Some((owner, name)) = callee.rsplit_once("::") {
-        let owner = owner.trim();
-        let name = name.trim();
-        if !owner.is_empty() && is_identifier(name) {
-            if let Some(info) =
-                variant_call(db, file, Some(owner), name, arguments, text, anchor, depth)
-            {
-                return Some(info);
-            }
-            if let Some(info) = associated_return(db, file, owner, name, anchor) {
+        if raw.chars().all(seal_unicode::is_ident_continue) {
+            if let Some(info) = self.local(anchor, raw, depth) {
                 return Some(info);
             }
         }
+        TypeInfo::new_at(self.db, self.file, raw, Some(anchor))
     }
-    if let Some((owner, name)) = callee.rsplit_once('.') {
-        let info = resolve_text(db, file, text, anchor, owner, depth + 1)?;
-        return member_return(db, file, &info, name.trim(), anchor);
-    }
-    let key = resolve_named_item_at(db, file, callee, Namespace::Value, anchor)?;
-    let item = item_facts(db, key)?;
-    if item.kind == DefKind::Variant {
-        return variant_call(db, file, None, callee, arguments, text, anchor, depth);
-    }
-    TypeInfo::new_at(db, file, item.return_ty.as_deref()?, Some(anchor))
-}
 
-/// Resolves a tuple-variant constructor call to its enum type.
-///
-/// A variant is not a function declaration, so the package facts carry no
-/// return type for its constructor. The call's type is the enum that owns the
-/// variant, with the arguments inferred from the payload fields matched against
-/// the written call arguments. A parameter that cannot be inferred keeps its
-/// name in the rendered type instead of receiving a wrong argument.
-#[allow(clippy::too_many_arguments)]
-fn variant_call(
-    db: &RootDatabase,
-    file: FileId,
-    owner: Option<&str>,
-    name: &str,
-    arguments: &str,
-    text: &str,
-    anchor: u32,
-    depth: usize,
-) -> Option<TypeInfo> {
-    let (item, variant) = match owner {
-        Some(owner) => {
-            let base = simple_type_name(owner);
-            let base = base.as_str();
-            let key = resolve_named_item_at(db, file, base, Namespace::Type, anchor)
-                .or_else(|| resolve_named_item_at(db, file, base, Namespace::Trait, anchor))?;
-            let item = resolved_item_facts(db, key)?;
-            let variant = item
-                .members
-                .iter()
-                .find(|member| member.kind == MemberKind::Variant && member.name == name)?
-                .clone();
-            (item, variant)
-        }
-        None => {
-            let key = resolve_named_item_at(db, file, name, Namespace::Value, anchor)?;
-            let item = variant_owner(db, key)?;
-            let variant = item
-                .members
-                .iter()
-                .find(|member| member.key == key)?
-                .clone();
-            (item, variant)
-        }
-    };
-    let generics = generic_names(&item.generics);
-    let mut map = HashMap::new();
-    if let Some(parts) = split_top_level(arguments) {
-        for (field, argument) in variant.fields.iter().zip(parts) {
-            let Some(pattern) = field.ty.as_deref() else {
-                continue;
-            };
-            let argument = argument.trim();
-            if argument.is_empty() {
-                continue;
+    /// Resolves the value `?` yields from `carrier`.
+    ///
+    /// Propagation is the `Try<T, Residual>` protocol, whose `branch` returns
+    /// `ControlFlow<Residual, T>`: the payload is the second argument of that
+    /// `ControlFlow`, written by the implementation in terms of the carrier's
+    /// own generics. Reading the `branch` fact therefore unwraps `Option` and
+    /// `Result` and any carrier a package writes for the same protocol, with no
+    /// special case for either standard type. The carrier's name is the
+    /// fallback, because the two standard carriers keep their payload as the
+    /// first argument even when the package facts hold no implementation to
+    /// read.
+    fn residual(&self, carrier: &TypeInfo, anchor: u32) -> Option<TypeInfo> {
+        let display = carrier.display.trim();
+        if let Some(key) = carrier.key
+            && let Some(item) = resolved_item_facts(self.db, key)
+        {
+            let map = substitution_map(&item, display);
+            for member in &item.members {
+                if member.name != "branch"
+                    || !matches!(
+                        member.kind,
+                        MemberKind::ImplMethod | MemberKind::TraitMethod
+                    )
+                {
+                    continue;
+                }
+                let Some(returned) = member.return_ty.as_deref() else {
+                    continue;
+                };
+                let returned = substitute_text(returned, &map, &member.generics);
+                if let Some(output) = carried_output(&returned) {
+                    return TypeInfo::new_at(self.db, self.file, output, Some(anchor));
+                }
             }
-            let Some(info) = resolve_text(db, file, text, anchor, argument, depth + 1) else {
-                continue;
-            };
-            unify_into(pattern, &info.display, &generics, &mut map);
         }
+        let (head, arguments) = split_generic(display);
+        if head != "Option" && head != "Result" {
+            return None;
+        }
+        let payload = split_top_level(arguments?)?.into_iter().next()?;
+        let payload = payload.trim();
+        if payload.is_empty() {
+            return None;
+        }
+        TypeInfo::new_at(self.db, self.file, payload, Some(anchor))
     }
-    let display = if generics.is_empty() {
-        item.name
-    } else {
-        let arguments = generics
-            .iter()
-            .map(|name| map.get(name).cloned().unwrap_or_else(|| name.clone()))
-            .collect::<Vec<_>>();
-        format!("{}<{}>", item.name, arguments.join(", "))
-    };
-    TypeInfo::new_at(db, file, &display, Some(anchor))
-}
 
-/// Returns the enum that declares `key` as one of its variants.
-fn variant_owner(db: &RootDatabase, key: DeclKey) -> Option<ItemFacts> {
-    let package = db.project()?.package_of_file(key.file)?;
-    let semantics = db.package_semantics(package)?;
-    semantics
-        .items()
-        .map(|(_, item)| item)
-        .find(|item| {
-            item.kind == DefKind::Enum
-                && item
+    /// Resolves a call expression's result type.
+    fn call(&self, anchor: u32, raw: &str, depth: usize) -> Option<TypeInfo> {
+        let open = matching_open(raw)?;
+        let callee = raw[..open].trim();
+        let arguments = raw[open + 1..raw.len() - 1].trim();
+        if let Some((owner, name)) = callee.rsplit_once("::") {
+            let owner = owner.trim();
+            let name = name.trim();
+            if !owner.is_empty() && is_identifier(name) {
+                if let Some(info) = self.variant_call(Some(owner), name, arguments, anchor, depth) {
+                    return Some(info);
+                }
+                if let Some(info) = self.associated_return(owner, name, anchor) {
+                    return Some(info);
+                }
+            }
+        }
+        if let Some((owner, name)) = callee.rsplit_once('.') {
+            let info = self.at(anchor, owner, depth + 1)?;
+            return self.member_return(&info, name.trim(), anchor);
+        }
+        let key = resolve_named_item_at(self.db, self.file, callee, Namespace::Value, anchor)?;
+        let item = item_facts(self.db, key)?;
+        if item.kind == DefKind::Variant {
+            return self.variant_call(None, callee, arguments, anchor, depth);
+        }
+        TypeInfo::new_at(self.db, self.file, item.return_ty.as_deref()?, Some(anchor))
+    }
+
+    /// Resolves a tuple-variant constructor call to its enum type.
+    ///
+    /// A variant is not a function declaration, so the package facts carry no
+    /// return type for its constructor. The call's type is the enum that owns
+    /// the variant, with the arguments inferred from the payload fields matched
+    /// against the written call arguments. A parameter that cannot be inferred
+    /// keeps its name in the rendered type instead of receiving a wrong
+    /// argument.
+    fn variant_call(
+        &self,
+        owner: Option<&str>,
+        name: &str,
+        arguments: &str,
+        anchor: u32,
+        depth: usize,
+    ) -> Option<TypeInfo> {
+        let (item, variant) = match owner {
+            Some(owner) => {
+                let base = simple_type_name(owner);
+                let base = base.as_str();
+                let key = resolve_named_item_at(self.db, self.file, base, Namespace::Type, anchor)
+                    .or_else(|| {
+                        resolve_named_item_at(self.db, self.file, base, Namespace::Trait, anchor)
+                    })?;
+                let item = resolved_item_facts(self.db, key)?;
+                let variant = item
                     .members
                     .iter()
-                    .any(|member| member.key == key && member.kind == MemberKind::Variant)
-        })
-        .cloned()
+                    .find(|member| member.kind == MemberKind::Variant && member.name == name)?
+                    .clone();
+                (item, variant)
+            }
+            None => {
+                let key =
+                    resolve_named_item_at(self.db, self.file, name, Namespace::Value, anchor)?;
+                let item = self.variant_owner(key)?;
+                let variant = item
+                    .members
+                    .iter()
+                    .find(|member| member.key == key)?
+                    .clone();
+                (item, variant)
+            }
+        };
+        let generics = generic_names(&item.generics);
+        let mut map = HashMap::new();
+        if let Some(parts) = split_top_level(arguments) {
+            for (field, argument) in variant.fields.iter().zip(parts) {
+                let Some(field_ty) = field.ty.as_deref() else {
+                    continue;
+                };
+                let argument = argument.trim();
+                if argument.is_empty() {
+                    continue;
+                }
+                let Some(info) = self.at(anchor, argument, depth + 1) else {
+                    continue;
+                };
+                unify_into(field_ty, &info.display, &generics, &mut map);
+            }
+        }
+        let display = if generics.is_empty() {
+            item.name
+        } else {
+            let arguments = generics
+                .iter()
+                .map(|name| map.get(name).cloned().unwrap_or_else(|| name.clone()))
+                .collect::<Vec<_>>();
+            format!("{}<{}>", item.name, arguments.join(", "))
+        };
+        TypeInfo::new_at(self.db, self.file, &display, Some(anchor))
+    }
+
+    /// Returns the enum that declares `key` as one of its variants.
+    fn variant_owner(&self, key: DeclKey) -> Option<ItemFacts> {
+        let package = self.db.project()?.package_of_file(key.file)?;
+        let semantics = self.db.package_semantics(package)?;
+        semantics
+            .items()
+            .map(|(_, item)| item)
+            .find(|item| {
+                item.kind == DefKind::Enum
+                    && item
+                        .members
+                        .iter()
+                        .any(|member| member.key == key && member.kind == MemberKind::Variant)
+            })
+            .cloned()
+    }
+
+    /// Resolves the return type of an associated function call.
+    ///
+    /// A type with a declaration owns its associated functions in its own
+    /// facts. A declarationless type keeps them in the primitive table, where a
+    /// key such as `*raw $T` matches the written owner.
+    fn associated_return(&self, owner: &str, name: &str, anchor: u32) -> Option<TypeInfo> {
+        let base = simple_type_name(owner);
+        if let Some(key) = resolve_named_item_at(self.db, self.file, &base, Namespace::Type, anchor)
+            .or_else(|| resolve_named_item_at(self.db, self.file, &base, Namespace::Trait, anchor))
+            && let Some(item) = resolved_item_facts(self.db, key)
+        {
+            let member = item.members.iter().find(|member| {
+                member.name == name
+                    && !member.has_receiver
+                    && matches!(
+                        member.kind,
+                        MemberKind::ImplMethod | MemberKind::TraitMethod
+                    )
+            });
+            if let Some(member) = member {
+                let map = substitution_map(&item, owner);
+                let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
+                return TypeInfo::new_at(self.db, self.file, &ret, Some(anchor));
+            }
+        }
+        for (key, members) in super::primitive_impl_entries(self.db, self.file) {
+            let Some(map) = pattern::match_key(&key, owner.trim()) else {
+                continue;
+            };
+            let member = members.iter().find(|member| {
+                member.name == name
+                    && !member.has_receiver
+                    && matches!(
+                        member.kind,
+                        MemberKind::ImplMethod | MemberKind::TraitMethod
+                    )
+            })?;
+            let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
+            return TypeInfo::new_at(self.db, self.file, &ret, Some(anchor));
+        }
+        None
+    }
+
+    /// Resolves a method call's return type on a resolved receiver.
+    ///
+    /// The walk covers every member source the completion offers, so the result
+    /// of a trait method, a `Deref` step, or a bounded type parameter keeps its
+    /// type in a chain.
+    fn member_return(&self, info: &TypeInfo, name: &str, anchor: u32) -> Option<TypeInfo> {
+        self.cancel.check().ok()?;
+        let parse = self.db.parse(self.file)?;
+        let found = super::receiver_member_named(
+            self.db,
+            self.file,
+            &parse,
+            self.text,
+            anchor,
+            info,
+            name,
+            self.cancel,
+        )
+        .ok()?;
+        if let Some((member, map)) = found {
+            let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
+            return TypeInfo::new_at(self.db, self.file, &ret, Some(anchor));
+        }
+        // An intrinsic method belongs to the catalog, not to a declaration, so
+        // the walk reports it to a catalog sink instead of a member.
+        let display = info.display.trim();
+        let owner = method_owner(display)?;
+        let (_, method) =
+            seal_methods::methods_of(owner).find(|(_, method)| method.name == name)?;
+        TypeInfo::new_at(
+            self.db,
+            self.file,
+            &intrinsic_return(method.ret, display),
+            Some(anchor),
+        )
+    }
+
+    /// Resolves a field read's type on a resolved receiver.
+    ///
+    /// The walk follows `Deref`, so a field reached through a wrapper keeps its
+    /// type exactly as the completion reaches it.
+    fn field(&self, info: &TypeInfo, name: &str, anchor: u32) -> Option<TypeInfo> {
+        let mut current = TypeInfo {
+            key: info.key,
+            display: info.display.clone(),
+        };
+        for _ in 0..8 {
+            self.cancel.check().ok()?;
+            if let Some(key) = current.key
+                && let Some(item) = resolved_item_facts(self.db, key)
+            {
+                let map = substitution_map(&item, &current.display);
+                if let Some(member) = item
+                    .members
+                    .iter()
+                    .find(|member| member.kind == MemberKind::Field && member.name == name)
+                {
+                    let ty = substitute_text(member.ty.as_deref()?, &map, &member.generics);
+                    return TypeInfo::new_at(self.db, self.file, &ty, Some(anchor));
+                }
+                if let Some(target) = item.deref_target.as_deref() {
+                    let target = substitute_text(target, &map, &[]);
+                    current = TypeInfo::new_at(self.db, self.file, &target, Some(anchor))?;
+                    continue;
+                }
+            }
+            break;
+        }
+        let index = name.parse::<usize>().ok()?;
+        let elements = tuple_elements(&info.display)?;
+        TypeInfo::new_at(self.db, self.file, elements.get(index)?, Some(anchor))
+    }
+
+    /// Resolves a local binding's type, including an unannotated initializer.
+    fn local(&self, anchor: u32, name: &str, depth: usize) -> Option<TypeInfo> {
+        let bindings = visible_bindings(self.db, self.file, self.text, anchor)?;
+        let binding = bindings.iter().find(|binding| binding.name == name)?;
+        if let Some(ty) = binding.declared_type.as_deref() {
+            if let Some(info) = TypeInfo::new_at(self.db, self.file, ty, Some(anchor)) {
+                return Some(info);
+            }
+        }
+        let snapshot = self.db.semantic_snapshot(self.file)?;
+        let local = snapshot
+            .file
+            .locals()
+            .iter()
+            .find(|local| local.range.start == binding.declaration_start)?;
+        if let Some(ty) = local.ty.as_deref() {
+            let mut info = TypeInfo::new_at(self.db, self.file, ty, Some(anchor))?;
+            if info.key.is_none() {
+                info.key = local.ty_key;
+            }
+            return Some(info);
+        }
+        let initializer = local.initializer?;
+        let raw = self
+            .text
+            .get(initializer.start as usize..initializer.end as usize)?;
+        self.at(initializer.start, raw, depth + 1)
+    }
+
+    /// Resolves a tuple literal into its element types.
+    ///
+    /// Returns `None` when the expression is not a tuple. A tuple whose element
+    /// cannot be typed yields elements with `None`, so the caller never
+    /// mistakes the whole literal for a scalar.
+    fn tuple(&self, anchor: u32, raw: &str, depth: usize) -> Option<Vec<Option<String>>> {
+        let raw = raw.trim();
+        if !raw.starts_with('(') || !raw.ends_with(')') || matching_open(raw) != Some(0) {
+            return None;
+        }
+        let inner = &raw[1..raw.len() - 1];
+        let parts = split_top_level(inner)?;
+        if parts.len() < 2 {
+            return None;
+        }
+        Some(
+            parts
+                .iter()
+                .filter(|part| !part.trim().is_empty())
+                .map(|part| self.at(anchor, part, depth + 1).map(|info| info.display))
+                .collect(),
+        )
+    }
 }
 
 /// Returns the declared generic parameter names, without their bounds.
@@ -390,124 +550,18 @@ fn strip_pointer(ty: &str) -> Option<&str> {
     None
 }
 
-/// Resolves the return type of an associated function call.
-fn associated_return(
-    db: &RootDatabase,
-    file: FileId,
-    owner: &str,
-    name: &str,
-    anchor: u32,
-) -> Option<TypeInfo> {
-    let base = simple_type_name(owner);
-    let key = resolve_named_item_at(db, file, &base, Namespace::Type, anchor)
-        .or_else(|| resolve_named_item_at(db, file, &base, Namespace::Trait, anchor))?;
-    let item = resolved_item_facts(db, key)?;
-    let member = item.members.iter().find(|member| {
-        member.name == name
-            && !member.has_receiver
-            && matches!(
-                member.kind,
-                MemberKind::ImplMethod | MemberKind::TraitMethod
-            )
-    })?;
-    let map = substitution_map(&item, owner);
-    let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
-    TypeInfo::new_at(db, file, &ret, Some(anchor))
-}
-
-/// Resolves a method call's return type on a resolved receiver.
-fn member_return(
-    db: &RootDatabase,
-    file: FileId,
-    info: &TypeInfo,
-    name: &str,
-    anchor: u32,
-) -> Option<TypeInfo> {
-    if let Some(key) = info.key {
-        if let Some(item) = resolved_item_facts(db, key) {
-            let map = substitution_map(&item, &info.display);
-            if let Some(member) = item.members.iter().find(|member| {
-                member.name == name
-                    && member.has_receiver
-                    && matches!(
-                        member.kind,
-                        MemberKind::ImplMethod | MemberKind::TraitMethod
-                    )
-            }) {
-                let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
-                return TypeInfo::new_at(db, file, &ret, Some(anchor));
-            }
-        }
+/// Returns the payload of a `ControlFlow<Residual, Output>` type.
+///
+/// The shape is the protocol's, so a `branch` that returns anything else is a
+/// method that only shares the name.
+fn carried_output(ty: &str) -> Option<&str> {
+    let (head, arguments) = split_generic(ty.trim());
+    if head != "ControlFlow" {
+        return None;
     }
-    let display = info.display.trim();
-    let owner = method_owner(display)?;
-    let (_, method) = seal_methods::methods_of(owner).find(|(_, method)| method.name == name)?;
-    TypeInfo::new_at(
-        db,
-        file,
-        &intrinsic_return(method.ret, display),
-        Some(anchor),
-    )
-}
-
-/// Resolves a field read's type on a resolved receiver.
-fn field_type(
-    db: &RootDatabase,
-    file: FileId,
-    info: &TypeInfo,
-    name: &str,
-    anchor: u32,
-) -> Option<TypeInfo> {
-    if let Some(key) = info.key {
-        if let Some(item) = resolved_item_facts(db, key) {
-            let map = substitution_map(&item, &info.display);
-            if let Some(member) = item
-                .members
-                .iter()
-                .find(|member| member.kind == MemberKind::Field && member.name == name)
-            {
-                let ty = substitute_text(member.ty.as_deref()?, &map, &member.generics);
-                return TypeInfo::new_at(db, file, &ty, Some(anchor));
-            }
-        }
-    }
-    let index = name.parse::<usize>().ok()?;
-    let elements = tuple_elements(&info.display)?;
-    TypeInfo::new_at(db, file, elements.get(index)?, Some(anchor))
-}
-
-/// Resolves a local binding's type, including an unannotated initializer.
-fn local_type(
-    db: &RootDatabase,
-    file: FileId,
-    text: &str,
-    anchor: u32,
-    name: &str,
-    depth: usize,
-) -> Option<TypeInfo> {
-    let bindings = visible_bindings(db, file, text, anchor)?;
-    let binding = bindings.iter().find(|binding| binding.name == name)?;
-    if let Some(ty) = binding.declared_type.as_deref() {
-        if let Some(info) = TypeInfo::new_at(db, file, ty, Some(anchor)) {
-            return Some(info);
-        }
-    }
-    let snapshot = db.semantic_snapshot(file)?;
-    let local = snapshot
-        .file
-        .locals()
-        .iter()
-        .find(|local| local.range.start == binding.declaration_start)?;
-    if let Some(ty) = local.ty.as_deref() {
-        let mut info = TypeInfo::new_at(db, file, ty, Some(anchor))?;
-        if info.key.is_none() {
-            info.key = local.ty_key;
-        }
-        return Some(info);
-    }
-    let initializer = local.initializer?;
-    let raw = text.get(initializer.start as usize..initializer.end as usize)?;
-    resolve_text(db, file, text, initializer.start, raw, depth + 1)
+    let arguments = split_top_level(arguments?)?;
+    let output = arguments.get(1)?.trim();
+    (!output.is_empty()).then_some(output)
 }
 
 /// Returns the type of a written literal, when it has a concrete default.
@@ -550,39 +604,6 @@ fn literal_type(raw: &str) -> Option<String> {
         return Some("f64".to_owned());
     }
     Some("i32".to_owned())
-}
-
-/// Resolves a tuple literal into its element types.
-///
-/// Returns `None` when the expression is not a tuple. A tuple whose element
-/// cannot be typed yields elements with `None`, so the caller never mistakes
-/// the whole literal for a scalar.
-fn tuple_literal(
-    db: &RootDatabase,
-    file: FileId,
-    text: &str,
-    anchor: u32,
-    raw: &str,
-    depth: usize,
-) -> Option<Vec<Option<String>>> {
-    let raw = raw.trim();
-    if !raw.starts_with('(') || !raw.ends_with(')') || matching_open(raw) != Some(0) {
-        return None;
-    }
-    let inner = &raw[1..raw.len() - 1];
-    let parts = split_top_level(inner)?;
-    if parts.len() < 2 {
-        return None;
-    }
-    Some(
-        parts
-            .iter()
-            .filter(|part| !part.trim().is_empty())
-            .map(|part| {
-                resolve_text(db, file, text, anchor, part, depth + 1).map(|info| info.display)
-            })
-            .collect(),
-    )
 }
 
 /// Splits an expression on its top-level commas, ignoring nested and quoted

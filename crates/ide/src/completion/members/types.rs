@@ -1,4 +1,4 @@
-use seal_ast::{GenericParams, ItemKind, PrimitiveType};
+use seal_ast::{GenericParams, ItemKind, PrimitiveType, WhereClause};
 use seal_ide_db::{DeclKey, MemberFacts, RootDatabase, Visibility};
 use seal_vfs::FileId;
 
@@ -21,6 +21,18 @@ pub(super) fn strip_references(mut ty: &str) -> &str {
             return ty;
         }
     }
+}
+
+/// Strips leading region names, such as the `'a` of `*'a dyn Fetch + 'a`.
+pub(super) fn strip_regions(mut ty: &str) -> &str {
+    ty = ty.trim();
+    while let Some(rest) = ty.strip_prefix('\'') {
+        let name = rest
+            .find(|character: char| !(character == '_' || character.is_alphanumeric()))
+            .unwrap_or(rest.len());
+        ty = rest[name..].trim();
+    }
+    ty
 }
 
 /// Returns the final identifier of a type path.
@@ -94,6 +106,21 @@ fn same_module(db: &RootDatabase, file: FileId, key: DeclKey) -> bool {
         return true;
     };
     current.starts_with(owner)
+}
+
+/// Returns the `where` clause a declaration kind carries, when it has one.
+pub(super) fn item_where_clause(kind: &ItemKind) -> Option<&WhereClause> {
+    Some(match kind {
+        ItemKind::Func(function) => &function.where_clause,
+        ItemKind::Struct(declaration) => &declaration.where_clause,
+        ItemKind::Union(declaration) => &declaration.where_clause,
+        ItemKind::Enum(declaration) => &declaration.where_clause,
+        ItemKind::Impl(declaration) => &declaration.where_clause,
+        ItemKind::Trait(declaration) => &declaration.where_clause,
+        ItemKind::TraitMethod(declaration) => &declaration.where_clause,
+        ItemKind::TypeAlias(declaration) => &declaration.where_clause,
+        _ => return None,
+    })
 }
 
 pub(super) fn item_generics(kind: &ItemKind) -> Option<&GenericParams> {

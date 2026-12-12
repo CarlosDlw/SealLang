@@ -38,7 +38,7 @@ pub(crate) fn collect(
     cancel.check()?;
     let info = position
         .scrutinee
-        .and_then(|scrutinee| members::receiver_info(db, file, text, scrutinee));
+        .and_then(|scrutinee| members::receiver_info(db, file, text, scrutinee, cancel));
     if position.fields {
         if let Some(info) = info {
             fields(db, file, &info, position, options, cancel, push)?;

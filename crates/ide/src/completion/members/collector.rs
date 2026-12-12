@@ -25,7 +25,10 @@ use super::resolve::{
     TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_named_item_at,
     resolve_type_key,
 };
-use super::types::{item_generics, primitive_or_intrinsic, simple_type_name, strip_references};
+use super::types::{
+    item_generics, item_where_clause, primitive_or_intrinsic, simple_type_name, strip_references,
+    strip_regions,
+};
 
 /// The substitutions of one receiver type's generic parameters.
 pub(crate) type Substitutions = HashMap<String, String>;
@@ -94,7 +97,7 @@ pub(crate) struct Collector<'a, S> {
 impl<S: MemberSink> Collector<'_, S> {
     /// Adds the members of the value receiver at `range`.
     pub(crate) fn value_members(&mut self, range: TextRange) -> Cancellable<()> {
-        let Some(info) = receiver_info(self.db, self.file, self.text, range) else {
+        let Some(info) = receiver_info(self.db, self.file, self.text, range, self.cancel) else {
             return Ok(());
         };
         self.cancel.check()?;
@@ -139,7 +142,7 @@ impl<S: MemberSink> Collector<'_, S> {
         self.intrinsic_members(&info.display);
         self.primitive_impl_members(&info.display);
         self.tuple_members(&info.display);
-        self.dyn_members(&info.display);
+        self.dyn_members(&info.display)?;
         self.bound_members(&info.display)?;
         Ok(())
     }
@@ -224,7 +227,7 @@ impl<S: MemberSink> Collector<'_, S> {
         if owner.len() != display.len() {
             spellings.push(owner);
         }
-        for (key, members) in self.primitive_impl_entries() {
+        for (key, members) in super::primitive_impl_entries(self.db, self.file) {
             let map = spellings
                 .iter()
                 .find_map(|spelling| pattern::match_key(&key, spelling));
@@ -250,7 +253,7 @@ impl<S: MemberSink> Collector<'_, S> {
         if !wanted.values || wanted.variants_only || !primitive_or_intrinsic(ty) {
             return;
         }
-        for (key, members) in self.primitive_impl_entries() {
+        for (key, members) in super::primitive_impl_entries(self.db, self.file) {
             let Some(map) = pattern::match_key(&key, ty) else {
                 continue;
             };
@@ -264,39 +267,6 @@ impl<S: MemberSink> Collector<'_, S> {
         }
     }
 
-    /// Returns the impl blocks whose self type has no declaration.
-    ///
-    /// `str` has no declaration, so its inherent impl methods live in the core
-    /// package's primitive table rather than on a nominal type. The current
-    /// package is consulted first so a trait impl declared in the workspace is
-    /// visible, then the core package for the standard library's blocks.
-    fn primitive_impl_entries(&self) -> Vec<(String, Vec<MemberFacts>)> {
-        let Some(project) = self.db.project() else {
-            return Vec::new();
-        };
-        let current = project.package_of_file(self.file);
-        let mut entries = Vec::new();
-        // The current package's semantics are already part of this request's
-        // snapshot; reusing them avoids lowering the package a second time.
-        if let Some(snapshot) = self.db.semantic_snapshot(self.file) {
-            for (key, members) in snapshot.package.primitive_impl_entries() {
-                entries.push((key.to_owned(), members.to_vec()));
-            }
-        }
-        if let Some(core) = project
-            .packages
-            .iter()
-            .position(|package| package.name == "core")
-            && Some(core) != current
-            && let Some(semantics) = self.db.package_semantics(core)
-        {
-            for (key, members) in semantics.primitive_impl_entries() {
-                entries.push((key.to_owned(), members.to_vec()));
-            }
-        }
-        entries
-    }
-
     /// Adds the numeric fields of a tuple receiver.
     fn tuple_members(&mut self, display: &str) {
         let Some(elements) = tuple_elements(display) else {
@@ -308,51 +278,74 @@ impl<S: MemberSink> Collector<'_, S> {
     }
 
     /// Adds the methods of a trait-object receiver.
-    fn dyn_members(&mut self, display: &str) {
-        let ty = strip_references(display.trim());
-        let Some(name) = ty.strip_prefix("dyn ") else {
-            return;
+    ///
+    /// The object may name several traits (`dyn Read + Write`), and each of
+    /// them brings its own methods and the methods of its supertraits.
+    fn dyn_members(&mut self, display: &str) -> Cancellable<()> {
+        let ty = strip_regions(strip_references(display.trim()));
+        let Some(bounds) = ty.strip_prefix("dyn ") else {
+            return Ok(());
         };
-        let name = simple_type_name(name);
-        let Some(key) = resolve_named_item(self.db, self.file, &name, Namespace::Trait) else {
-            return;
-        };
-        let Some(item) = item_facts(self.db, key) else {
-            return;
-        };
-        let map = Substitutions::new();
-        for member in &item.members {
-            if matches!(member.kind, MemberKind::TraitMethod) && member.has_receiver {
-                self.sink.method(member, &item.name, &map);
-            }
-        }
+        let names = bounds
+            .split('+')
+            .map(|bound| simple_type_name(bound.trim()))
+            .filter(|name| !name.is_empty())
+            .collect();
+        self.trait_members(names)
     }
 
     /// Adds the methods of each trait bound on a type parameter.
     fn bound_members(&mut self, display: &str) -> Cancellable<()> {
-        let name = simple_type_name(strip_references(display.trim()));
+        let name = simple_type_name(strip_regions(strip_references(display.trim())));
         if name.is_empty() || primitive_or_intrinsic(&name) {
             return Ok(());
         }
-        for bound in self.generic_bounds(&name) {
+        let bounds = self.generic_bounds(&name);
+        self.trait_members(bounds)
+    }
+
+    /// Adds the receiver methods of each named trait and its supertraits.
+    ///
+    /// A bound reaches the methods of every trait it requires, transitively,
+    /// and the same holds for the traits a `dyn` object names. Each trait is
+    /// visited once so a diamond of supertraits does not repeat a method.
+    fn trait_members(&mut self, names: Vec<String>) -> Cancellable<()> {
+        let mut queue = names;
+        let mut visited: Vec<DeclKey> = Vec::new();
+        while let Some(name) = queue.pop() {
             self.cancel.check()?;
-            let Some(key) = resolve_named_item(self.db, self.file, &bound, Namespace::Trait) else {
+            let name = simple_type_name(&name);
+            let Some(key) = resolve_named_item(self.db, self.file, &name, Namespace::Trait) else {
                 continue;
             };
+            if visited.contains(&key) {
+                continue;
+            }
+            visited.push(key);
             let Some(item) = item_facts(self.db, key) else {
                 continue;
             };
             let map = Substitutions::new();
             for member in &item.members {
-                if matches!(member.kind, MemberKind::TraitMethod) && member.has_receiver {
+                if matches!(
+                    member.kind,
+                    MemberKind::TraitMethod | MemberKind::ImplMethod
+                ) && member.has_receiver
+                {
                     self.sink.method(member, &item.name, &map);
                 }
             }
+            queue.extend(item.supertraits.iter().cloned());
         }
         Ok(())
     }
 
-    /// Returns the trait names in the bounds of generic parameter `name`.
+    /// Returns the trait names that constrain generic parameter `name`.
+    ///
+    /// A parameter may state its bounds in its own list (`<T: Clone>`), in the
+    /// declaration's `where` clause (`where T: Clone`), or in both. The scan
+    /// keeps the enclosing declarations, so a method inside an impl still sees
+    /// the bounds of the impl's own parameters.
     fn generic_bounds(&self, name: &str) -> Vec<String> {
         let mut bounds = Vec::new();
         let ast = &self.parse.ast;
@@ -360,15 +353,28 @@ impl<S: MemberSink> Collector<'_, S> {
             if item.span.lo().to_u32() > self.offset || self.offset > item.span.hi().to_u32() {
                 continue;
             }
-            let Some(generics) = item_generics(&item.kind) else {
+            if let Some(generics) = item_generics(&item.kind) {
+                for id in &generics.params {
+                    let parameter = ast.generic_param(*id);
+                    if self.db.symbol_name(parameter.name) != name {
+                        continue;
+                    }
+                    for id in &parameter.bounds {
+                        if let BoundKind::Trait(reference) = &ast.bound(*id).kind {
+                            bounds.push(self.db.symbol_name(reference.name).to_owned());
+                        }
+                    }
+                }
+            }
+            let Some(clause) = item_where_clause(&item.kind) else {
                 continue;
             };
-            for id in &generics.params {
-                let parameter = ast.generic_param(*id);
-                if self.db.symbol_name(parameter.name) != name {
+            for predicate in &clause.predicates {
+                let constrained = ast.ty(predicate.ty).span;
+                if self.slice(constrained).trim() != name {
                     continue;
                 }
-                for id in &parameter.bounds {
+                for id in &predicate.bounds {
                     if let BoundKind::Trait(reference) = &ast.bound(*id).kind {
                         bounds.push(self.db.symbol_name(reference.name).to_owned());
                     }
@@ -500,6 +506,23 @@ impl<S: MemberSink> Collector<'_, S> {
         best.and_then(|(_, key)| item_facts(self.db, key))
     }
 
+    /// Resolves a written type path to its declaration.
+    fn resolve_qualified(&self, segments: &[String]) -> Option<DeclKey> {
+        let last = segments.last()?;
+        if segments.len() > 1 {
+            let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+            if let Some(key) = crate::completion::paths::resolve_type_path(
+                self.db,
+                self.file,
+                Some(self.offset),
+                &segments,
+            ) {
+                return Some(key);
+            }
+        }
+        resolve_named_item(self.db, self.file, last, Namespace::Type)
+    }
+
     /// Returns a span's source text.
     fn slice(&self, span: Span) -> String {
         self.text
@@ -516,7 +539,25 @@ impl<S: MemberSink> Collector<'_, S> {
         let Some(name) = self.text.get(owner.start as usize..owner.end as usize) else {
             return Ok(());
         };
-        let Some(key) = resolve_named_item(self.db, self.file, name.trim(), Namespace::Type) else {
+        // A literal may name its type through a module path, which the written
+        // text of the last segment alone cannot resolve. The parser cannot tell
+        // `module::Struct { .. }` from `Enum::Variant { .. }`, so the last
+        // segment names a type first and a variant only when no type answers.
+        let segments =
+            crate::completion::paths::qualified_path(self.text, owner).unwrap_or_else(|| {
+                name.split("::")
+                    .map(|segment| segment.trim().to_owned())
+                    .filter(|segment| !segment.is_empty())
+                    .collect()
+            });
+        let mut variant_name = context.variant.clone();
+        let mut key = self.resolve_qualified(&segments);
+        if key.is_none() && variant_name.is_some() && segments.len() > 1 {
+            let mut prefix = segments.clone();
+            variant_name = prefix.pop();
+            key = self.resolve_qualified(&prefix);
+        }
+        let Some(key) = key else {
             return Ok(());
         };
         let Some(item) = item_facts(self.db, key) else {
@@ -525,14 +566,12 @@ impl<S: MemberSink> Collector<'_, S> {
         let map = substitution_map(&item, "");
         let written: std::collections::HashSet<String> = context.written.iter().cloned().collect();
         self.cancel.check()?;
-        if let Some(variant) = &context.variant {
-            let Some(variant) = item
-                .members
+        let variant = variant_name.as_ref().and_then(|name| {
+            item.members
                 .iter()
-                .find(|member| member.kind == MemberKind::Variant && member.name == *variant)
-            else {
-                return Ok(());
-            };
+                .find(|member| member.kind == MemberKind::Variant && member.name == *name)
+        });
+        if let Some(variant) = variant {
             let owner = format!("{}::{}", item.name, variant.name);
             for field in &variant.fields {
                 if !written.contains(&field.name) {

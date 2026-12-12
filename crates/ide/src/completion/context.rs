@@ -1019,13 +1019,22 @@ fn struct_field(
             None,
         ),
         ExprKind::StructMulti {
-            root_span, fields, ..
+            root_span,
+            segments,
+            fields,
+            ..
         } => (
             fields
                 .iter()
                 .map(|field| slice(text, field.name_span))
                 .collect(),
-            Some(range(*root_span)),
+            // The type is the last segment (`point::Point`), not the module
+            // that owns it, so the field list belongs to the struct.
+            Some(
+                segments
+                    .last()
+                    .map_or_else(|| range(*root_span), |segment| range(segment.name_span)),
+            ),
             None,
         ),
         ExprKind::Variant {
@@ -1038,7 +1047,13 @@ fn struct_field(
                 .iter()
                 .map(|field| slice(text, field.name_span))
                 .collect(),
-            Some(range(*type_span)),
+            // The parser cannot know whether `path::Name { .. }` names a
+            // variant or a struct in another module, so the owner spans the
+            // whole qualified name. The field list decides which one it is.
+            Some(TextRange::new(
+                type_span.lo().to_u32(),
+                name_span.hi().to_u32(),
+            )),
             Some(slice(text, *name_span)),
         ),
         _ => return None,

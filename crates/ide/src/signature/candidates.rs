@@ -176,7 +176,7 @@ fn receiver_candidates(
     let mut unknown = false;
     if let Some(receiver) = site.receiver {
         if let Some(parse) = db.parse(file) {
-            if let Some(info) = members::receiver_info(db, file, text, receiver) {
+            if let Some(info) = members::receiver_info(db, file, text, receiver, cancel) {
                 // A receiver with no nominal identity and no primitive family
                 // is an unresolved type parameter: only that case reaches the
                 // name search. A primitive's type is known, so its methods are

@@ -49,6 +49,7 @@ pub(crate) fn receiver_info(
     file: FileId,
     text: &str,
     range: TextRange,
+    cancel: &crate::CancellationToken,
 ) -> Option<TypeInfo> {
     if range.start >= range.end {
         return None;
@@ -84,7 +85,7 @@ pub(crate) fn receiver_info(
             });
         }
     }
-    fallback::resolve(db, file, text, range)
+    fallback::resolve(db, file, text, range, cancel)
 }
 
 /// Resolves a type name written in source to a declaration.

@@ -97,6 +97,26 @@ pub(crate) fn receiver_members_named(
     name: &str,
     cancel: &CancellationToken,
 ) -> Cancellable<Vec<MemberFacts>> {
+    let found = receiver_member_named(db, file, parse, text, offset, info, name, cancel)?;
+    Ok(found.into_iter().map(|(member, _)| member).collect())
+}
+
+/// Returns the first receiver method named `name`, with its substitutions.
+///
+/// The substitutions render the method's signature in terms of the receiver,
+/// which is what a call chain needs: the result of `values.first()` keeps the
+/// element type of `values`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn receiver_member_named(
+    db: &RootDatabase,
+    file: FileId,
+    parse: &seal_ide_db::Parse,
+    text: &str,
+    offset: u32,
+    info: &TypeInfo,
+    name: &str,
+    cancel: &CancellationToken,
+) -> Cancellable<Option<(MemberFacts, Substitutions)>> {
     let mut sink = NamedSink {
         db,
         file,
@@ -114,7 +134,44 @@ pub(crate) fn receiver_members_named(
         sink: &mut sink,
     };
     collector.members_of(info)?;
-    Ok(sink.members)
+    Ok(sink.members.into_iter().next())
+}
+
+/// Returns the impl blocks whose self type has no declaration.
+///
+/// `str` has no declaration, so its inherent impl methods live in the core
+/// package's primitive table rather than on a nominal type. The current
+/// package is consulted first so a trait impl declared in the workspace is
+/// visible, then the core package for the standard library's blocks. The table
+/// is shared with the call-chain resolver in [`super::members::fallback`].
+pub(crate) fn primitive_impl_entries(
+    db: &RootDatabase,
+    file: FileId,
+) -> Vec<(String, Vec<MemberFacts>)> {
+    let Some(project) = db.project() else {
+        return Vec::new();
+    };
+    let current = project.package_of_file(file);
+    let mut entries = Vec::new();
+    // The current package's semantics are already part of this request's
+    // snapshot; reusing them avoids lowering the package a second time.
+    if let Some(snapshot) = db.semantic_snapshot(file) {
+        for (key, members) in snapshot.package.primitive_impl_entries() {
+            entries.push((key.to_owned(), members.to_vec()));
+        }
+    }
+    if let Some(core) = project
+        .packages
+        .iter()
+        .position(|package| package.name == "core")
+        && Some(core) != current
+        && let Some(semantics) = db.package_semantics(core)
+    {
+        for (key, members) in semantics.primitive_impl_entries() {
+            entries.push((key.to_owned(), members.to_vec()));
+        }
+    }
+    entries
 }
 
 /// Keeps every declaration named like the callee.
@@ -122,18 +179,18 @@ struct NamedSink<'a> {
     db: &'a RootDatabase,
     file: FileId,
     name: &'a str,
-    members: Vec<MemberFacts>,
+    members: Vec<(MemberFacts, Substitutions)>,
     seen: HashSet<DeclKey>,
 }
 
 impl MemberSink for NamedSink<'_> {
-    fn method(&mut self, member: &MemberFacts, _owner: &str, _map: &Substitutions) {
+    fn method(&mut self, member: &MemberFacts, _owner: &str, map: &Substitutions) {
         if member.name != self.name || !member_visible(self.db, self.file, member) {
             return;
         }
         if !self.seen.insert(member.key) {
             return;
         }
-        self.members.push(member.clone());
+        self.members.push((member.clone(), map.clone()));
     }
 }

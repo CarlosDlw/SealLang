@@ -884,6 +884,124 @@ fn a_slice_impl_does_not_match_a_different_pointer() {
 }
 
 #[test]
+fn a_qualified_struct_literal_offers_its_fields() {
+    let result = at(r#"mod point {
+  public struct Point {
+    public x: i32,
+    public y: i32,
+  }
+}
+func main() {
+  let value = point::Point { <|> }
+}
+"#);
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"x") && labels.contains(&"y"),
+        "a qualified literal names its own struct: {labels:?}"
+    );
+}
+
+#[test]
+fn a_declarationless_associated_call_keeps_its_result_type() {
+    let (host, file, offset) = stdlib_default_host("func main() {\n  i32::default().<|>\n}\n");
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"clamp"),
+        "the call result is the receiver: {labels:?}"
+    );
+}
+
+#[test]
+fn a_trait_method_call_keeps_its_result_type() {
+    let (host, file, offset) = stdlib_core_host(
+        "clone",
+        "module clone;\n\npublic trait Clone {\n  func clone(self: *Self) -> Self;\n}\n\npublic struct Counter {\n  value: i32,\n}\n\nimpl Counter {\n  public func value(self: *Counter) -> i32 { (*self).value }\n}\n\nimpl Clone for Counter {\n  func clone(self: *Counter) -> Counter { Counter { value: (*self).value } }\n}\n",
+        "module app;\nuse core::clone::Clone;\nuse core::clone::Counter;\n\nfunc main(counter: Counter) {\n  counter.clone().<|>\n}\n",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"value"),
+        "the clone result is the receiver: {labels:?}"
+    );
+}
+
+#[test]
+fn a_where_bound_method_appears_after_the_dot() {
+    let result = at(r#"trait Cloneable {
+  func duplicate(self: *Self) -> Self;
+}
+func main<T>(value: T) where T: Cloneable {
+  value.<|>
+}
+"#);
+    let method = find(&result, "duplicate");
+    assert_eq!(method.kind, CompletionKind::Method);
+}
+
+#[test]
+fn a_supertrait_method_appears_after_the_dot() {
+    let result = at(r#"trait Base {
+  func base(self: *Self) -> i32;
+}
+trait Derived: Base {
+  func derived(self: *Self) -> i32;
+}
+func main<T: Derived>(value: T) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&result, "derived").kind, CompletionKind::Method);
+    assert_eq!(
+        find(&result, "base").kind,
+        CompletionKind::Method,
+        "a supertrait method is reachable: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
+fn a_trait_object_offers_its_supertrait_methods() {
+    let result = at(r#"trait Readable {
+  func read(self: *Self) -> i32;
+}
+trait Writable: Readable {
+  func write(self: *Self) -> i32;
+}
+func main(value: *dyn Writable) {
+  value.<|>
+}
+"#);
+    assert_eq!(find(&result, "write").kind, CompletionKind::Method);
+    assert_eq!(
+        find(&result, "read").kind,
+        CompletionKind::Method,
+        "a supertrait of the object is reachable: {:?}",
+        labels(&result)
+    );
+}
+
+#[test]
 fn a_trait_bound_method_appears_after_the_dot() {
     let result = at(r#"trait Copyable {
   func duplicate(self: *Self) -> Self;
