@@ -1215,6 +1215,23 @@ neither FFI nor raw pointers gain a guarantee they did not have.
 
 ### Phase 6 — Tooling
 
+**Status:** the type renderer and the surfaces that use it are done;
+region-name completion and the inlay hint for an inferred region are not.
+
+**Decisions**
+
+- `crates/ty/src/display.rs` writes every region in source spelling:
+  `'static`, `'_`, and a declared name. An erased region writes nothing, so a
+  type that carries no contract keeps the spelling it had before regions.
+- Every surface that prints a type goes through that renderer, so hover,
+  signature help, completion detail, and inlay hints show `*'a T` without a
+  second formatter. The `seal-ide` suite passes unchanged.
+- `sealc explain` prints the new codes from the catalog, so `E3151` and the
+  other region codes carry their guide text with no extra table.
+- Region-name completion and an inlay hint for an inferred region need a new
+  answer from analysis: the set of names in scope at a position. That work is
+  not started; the renderer already accepts the names it would insert.
+
 **Implementation**
 
 - `crates/ty/src/display.rs` and `crates/ide/src/{hover,signature,inlay_hints,completion}`:
