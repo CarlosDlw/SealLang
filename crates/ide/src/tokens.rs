@@ -1061,6 +1061,29 @@ mod tests {
     }
 
     #[test]
+    fn a_region_name_is_a_type_parameter() {
+        const SOURCE: &str = "func first<'a>(view: *'a i32) -> *'a i32 {\n    view\n}\nfunc main() -> i32 {\n    let data = 12;\n    *first(&data)\n}\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+        let regions: Vec<_> = tokens
+            .iter()
+            .filter(|token| {
+                &SOURCE[token.range.start as usize..token.range.end as usize] == "'a"
+            })
+            .collect();
+        assert_eq!(regions.len(), 3, "{tokens:?}");
+        for region in regions {
+            assert_eq!(region.kind, SemanticTokenKind::TypeParameter);
+        }
+        assert!(
+            tokens
+                .windows(2)
+                .all(|pair| pair[0].range.end <= pair[1].range.start),
+            "{tokens:?}"
+        );
+    }
+
+    #[test]
     fn broken_input_produces_valid_ranges() {
         for source in ["func broken(", "struct {", "use ", "/* unterminated"] {
             let (host, file) = host_with(source);
