@@ -12,6 +12,10 @@ workspace = true
 name = "sealc"
 path = "src/main.rs"
 
+[[bench]]
+name = "macros"
+harness = false
+
 [dependencies]
 seal-api.workspace = true
 seal-ty.workspace = true
