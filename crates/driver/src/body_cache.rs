@@ -311,6 +311,7 @@ mod tests {
             &plan,
             &[(file_id, Arc::unwrap_or_clone(ast))],
             [dependency],
+            &crate::timings::MacroTimings::disabled(),
         )
         .expect("hir")
     }

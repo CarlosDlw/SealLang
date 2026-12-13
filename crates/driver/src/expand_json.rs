@@ -45,6 +45,8 @@ use seal_session::Session;
 use seal_span::{SourceMap, Span};
 use serde_json::{Value, json};
 
+use crate::timings::TimingSnapshot;
+
 /// The schema version this writer produces.
 const VERSION: u32 = 1;
 
@@ -146,11 +148,17 @@ impl ProgramStats {
 ///
 /// The returned text ends in a newline, like the text printer's output, so a
 /// shell prompt does not end up on the closing brace.
+///
+/// `timings` is present only when the build asked for macro timings. Clock
+/// readings are not reproducible, so a document that carries them is one the
+/// caller asked to be about time; leaving the field out otherwise is what keeps
+/// the golden corpus a function of the program alone.
 pub(crate) fn expand_json(
     session: &Session,
     hir: &Hir,
     baseline: &Baseline,
     target: &Target,
+    timings: Option<TimingSnapshot>,
 ) -> String {
     let map = session.source_map();
     let interner = session.interner();
@@ -232,6 +240,12 @@ pub(crate) fn expand_json(
         )
         .json(),
     });
+    let mut document = document;
+    if let Some(timings) = timings
+        && let Some(object) = document.as_object_mut()
+    {
+        object.insert("timings".to_owned(), timings.json());
+    }
     // A document built from owned strings and integers cannot fail to serialize;
     // an empty document here would be a bug in this writer, not in the input.
     let mut text = serde_json::to_string_pretty(&document).unwrap_or_default();

@@ -66,6 +66,18 @@ impl From<ErrorFormatArg> for ErrorFormat {
     }
 }
 
+/// What `--timings` asks the compiler to measure.
+///
+/// Each kind is one question a build can answer about itself. They are separate
+/// from `--time-passes` because a phase total cannot say how much of it was macro
+/// work: definitions, invocations, and memo hits are counted where that work
+/// happens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum TimingsArg {
+    /// Time macro definition compilation and expansion.
+    Macros,
+}
+
 /// Color policy selected by `--color`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum ColorArg {
@@ -140,13 +152,14 @@ pub(crate) fn parse_edition(value: &str) -> Result<Edition, String> {
 
 #[cfg(test)]
 mod tests {
+    use clap::ValueEnum;
     use seal_codegen::Emit;
     use seal_diagnostics::ColorChoice;
     use seal_session::{ErrorFormat, OptLevel};
 
     use super::{
-        ColorArg, EmitArg, ErrorFormatArg, parse_edition, parse_language_version, parse_opt_level,
-        parse_positive, parse_target,
+        ColorArg, EmitArg, ErrorFormatArg, TimingsArg, parse_edition, parse_language_version,
+        parse_opt_level, parse_positive, parse_target,
     };
 
     #[test]
@@ -210,6 +223,16 @@ mod tests {
         assert_eq!(Emit::from(EmitArg::Staticlib), Emit::StaticLib);
         assert_eq!(Emit::from(EmitArg::Cdylib), Emit::Cdylib);
         assert_eq!(Emit::from(EmitArg::Api), Emit::Object);
+    }
+
+    #[test]
+    fn timing_kinds_are_named_by_the_flag() {
+        // The spellings are clap's, so the test asks clap: what the command line
+        // accepts is what the enum names, and a kind nobody implemented is a
+        // usage error instead of an ignored flag.
+        assert_eq!(TimingsArg::from_str("macros", true), Ok(TimingsArg::Macros));
+        assert!(TimingsArg::from_str("passes", true).is_err());
+        assert!(TimingsArg::from_str("", true).is_err());
     }
 
     #[test]

@@ -216,11 +216,21 @@ pub(crate) struct DefinitionHost<'a> {
     /// can reach a bound without spending a million tokens or nesting a real
     /// recursion, and it is compiled only into this crate's tests.
     limits_override: Option<BudgetLimits>,
+    /// The build's macro measurement sink.
+    ///
+    /// Shared with the host's invocations, so a definition compiled on demand
+    /// while a body runs is measured like any other. A disabled sink costs one
+    /// branch per definition and per invocation and nothing else.
+    timings: &'a crate::timings::MacroTimings,
 }
 
 impl<'a> DefinitionHost<'a> {
     /// Creates the host for one package lowering.
-    pub(crate) fn new(session: &'a Session, unit_key: &'a str) -> Self {
+    pub(crate) fn new(
+        session: &'a Session,
+        unit_key: &'a str,
+        timings: &'a crate::timings::MacroTimings,
+    ) -> Self {
         Self {
             session,
             unit_key,
@@ -231,6 +241,7 @@ impl<'a> DefinitionHost<'a> {
             unit_owners: FxHashSet::default(),
             bodies: None,
             limits_override: Self::test_limits(),
+            timings,
         }
     }
 
@@ -451,10 +462,13 @@ impl<'a> DefinitionHost<'a> {
             }
         }
     }
-}
 
-impl MacroHost for DefinitionHost<'_> {
-    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> DefinitionOutcome {
+    /// Compiles one definition: checks it, names its unit, and stores it.
+    ///
+    /// Returns `Err` with the bodies the front end must lower first. Diagnostics
+    /// are collected, not emitted: the caller replays the ones stored with the
+    /// unit, so a recompilation that is reused does not report twice.
+    fn compile_definition_inner(&mut self, request: MacroDefinition<'_>) -> DefinitionOutcome {
         let session = self.session;
         let (declarations, diagnostics) =
             query_cache::with_diagnostics(session, |dcx| self.declarations(request.hir, dcx));
@@ -508,6 +522,22 @@ impl MacroHost for DefinitionHost<'_> {
         self.store(unit.bodies);
         DefinitionOutcome::Compiled
     }
+}
+
+impl MacroHost for DefinitionHost<'_> {
+    /// Compiles one definition, measured as one attempt.
+    ///
+    /// The wrapper is what makes the measurement exact: every way out of the
+    /// compilation — a unit that needs more bodies, a contract that failed, a
+    /// definition that compiled — is one recorded attempt, and no return path can
+    /// skip the record without skipping the work.
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> DefinitionOutcome {
+        let timings = self.timings;
+        let start = timings.start();
+        let outcome = self.compile_definition_inner(request);
+        timings.definition(start, matches!(outcome, DefinitionOutcome::Compiled));
+        outcome
+    }
 
     fn expand(&mut self, mut request: ExpansionRequest<'_>) -> Option<seal_hir::Expansion> {
         // The front end records spans; the driver owns the source map. Rebuild
@@ -539,6 +569,7 @@ impl MacroHost for DefinitionHost<'_> {
             limits_override,
             ..
         } = self;
+        let timings = self.timings;
         let limits_override = *limits_override;
         let definition = table.get(id)?;
         let policy = crate::macro_policy::MacroPolicy::for_call(
@@ -728,6 +759,7 @@ impl MacroHost for DefinitionHost<'_> {
                                 rebuilt: rebuilt.as_ref(),
                                 runtime: Some(Rc::clone(&runtime)),
                                 spent,
+                                timings,
                             },
                             request,
                             &budget,
@@ -781,6 +813,10 @@ impl MacroHost for DefinitionHost<'_> {
         let executed = output.executed();
         let replayable = output.value().value.clone();
         if !executed {
+            // The memo answered the invocation without running it. The report
+            // separates that from expansion work, because a warm build's speed
+            // comes from these hits and a slow build's from their absence.
+            timings.hit();
             // A hit is not executed, but the chain is charged as if it had
             // been: the counters a caller observes must not depend on the
             // cache. The invocation itself was counted by `enter_frame`, so the

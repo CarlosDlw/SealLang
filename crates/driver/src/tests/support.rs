@@ -87,7 +87,14 @@ pub(crate) fn lower_source(
     loaded.push((file_id, Arc::unwrap_or_clone(ast)));
     let mut dependencies = injection.parse_dependencies;
     dependencies.push(dependency);
-    let lowered = lower_package(session, unit_key, &plan, &loaded, dependencies)?;
+    let lowered = lower_package(
+        session,
+        unit_key,
+        &plan,
+        &loaded,
+        dependencies,
+        &crate::timings::MacroTimings::disabled(),
+    )?;
     Some((file_id, lowered))
 }
 

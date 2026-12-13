@@ -160,17 +160,23 @@ pub(crate) fn parse(
 }
 
 /// Lowers a complete package through the session query database.
+///
+/// `timings` is the build's macro measurement sink. A package that the query
+/// database answers from its memo never builds a [`DefinitionHost`], so it also
+/// compiles no definition: the report of a warm build says zero definition time
+/// because there was none, not because the measurement was skipped.
 pub(crate) fn lower_package(
     session: &Session,
     unit_key: &str,
     plan: &PackagePlan,
     loaded: &[(FileId, Ast)],
     dependencies: impl IntoIterator<Item = Dependency>,
+    timings: &crate::timings::MacroTimings,
 ) -> Option<Lowered> {
     let name = format!("hir-package:{}:{unit_key}", session.target().triple());
     let lowered = query_hir(session, &name, dependencies, || {
         let ty_ctxt = session.take_type_arena(unit_key);
-        let mut host = DefinitionHost::new(session, unit_key);
+        let mut host = DefinitionHost::new(session, unit_key, timings);
         let (hir, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
             let headers = seal_hir::lower_package_headers_in_arena(
                 plan,
@@ -834,16 +840,25 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
         let dependency =
             ast_dependency(&session, file_id, &file).expect("the parse dependency exists");
         let loaded = |ast: Arc<seal_ast::Ast>| vec![(file_id, Arc::unwrap_or_clone(ast))];
+        let timings = crate::timings::MacroTimings::disabled();
         let first_hir = lower_package(
             &session,
             "memo",
             &plan,
             &loaded(first_ast),
             [dependency.clone()],
+            &timings,
         )
         .expect("first hir");
-        let second_hir = lower_package(&session, "memo", &plan, &loaded(second_ast), [dependency])
-            .expect("second hir");
+        let second_hir = lower_package(
+            &session,
+            "memo",
+            &plan,
+            &loaded(second_ast),
+            [dependency],
+            &timings,
+        )
+        .expect("second hir");
         assert!(Arc::ptr_eq(&first_hir.hir, &second_hir.hir));
 
         let stats = session.queries().stats();
@@ -875,6 +890,7 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
             &plan,
             &[(file_id, Arc::unwrap_or_clone(ast))],
             [dependency],
+            &crate::timings::MacroTimings::disabled(),
         )
         .expect("hir");
         let hir = lowered
@@ -917,6 +933,7 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
             &plan,
             &[(file_id, Arc::unwrap_or_clone(ast))],
             [dependency],
+            &crate::timings::MacroTimings::disabled(),
         )
         .expect("hir");
         lowered.dependency.fingerprint()
@@ -1100,6 +1117,7 @@ func main() -> i32 { count!(1) as i32 }
                 &plan,
                 &[(file_id, Arc::unwrap_or_clone(ast))],
                 [dependency],
+                &crate::timings::MacroTimings::disabled(),
             )
             .expect("hir")
         };

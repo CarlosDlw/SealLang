@@ -265,7 +265,14 @@ sealc help [COMMAND]
 
 `build` and `check` both accept `--target`, `--language-version`,
 `--allow-unstable-features`, and the diagnostic options (`--error-format`,
-`--color`, `--max-errors`, `--remap-path-prefix`, `--time-passes`).
+`--color`, `--max-errors`, `--remap-path-prefix`, `--time-passes`,
+`--timings=macros`).
+
+`--timings=macros` prints what the macro work cost: how long compiling supermacro
+definitions took, how long running invocations took, how many invocations the
+memo answered, and the steps, tokens and host calls the runs charged. `sealc
+expand --json --timings=macros` writes the same numbers as the `timings` object
+of the expansion document; without the flag the document has no such object.
 
 `run` accepts the optimization, target, runtime, and diagnostic options above,
 but not `--emit` or `-o`: it owns the temporary output path. It executes only

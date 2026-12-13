@@ -56,6 +56,9 @@ pub(crate) struct ExpansionHost<'a> {
     position: InvocationPosition,
     /// The definitions already expanding, outermost first.
     chain: Vec<DefId>,
+    /// The build's measurement sink, shared with the enclosing run so a nested
+    /// invocation is timed like a written one.
+    timings: &'a crate::timings::MacroTimings,
 }
 
 impl<'a> ExpansionHost<'a> {
@@ -73,6 +76,7 @@ impl<'a> ExpansionHost<'a> {
         call_span: Span,
         position: InvocationPosition,
         chain: Vec<DefId>,
+        timings: &'a crate::timings::MacroTimings,
     ) -> Self {
         Self {
             pass,
@@ -87,6 +91,7 @@ impl<'a> ExpansionHost<'a> {
             call_span,
             position,
             chain,
+            timings,
         }
     }
 
@@ -434,6 +439,7 @@ impl ExpansionHost<'_> {
                     rebuilt: Some(&rebuilt),
                     runtime: Some(runtime),
                     spent,
+                    timings: self.timings,
                 },
                 request,
                 budget,

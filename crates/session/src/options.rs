@@ -118,6 +118,10 @@ pub struct Options {
     pub color: ColorChoice,
     /// Collect phase timings. Untracked: measurement only.
     pub time_passes: bool,
+    /// Collect macro definition and expansion timings. Untracked: measurement
+    /// only, and it adds a field to the expansion report without changing what
+    /// any phase computes.
+    pub macro_timings: bool,
     /// Memory the compiler may use for macro expansion, in bytes.
     ///
     /// This is the physical admission cap (`M_phys`), not a language budget: a
@@ -154,6 +158,7 @@ impl Default for Options {
             error_format: ErrorFormat::default(),
             color: ColorChoice::default(),
             time_passes: false,
+            macro_timings: false,
             macro_memory_bytes: DEFAULT_MACRO_MEMORY_BYTES,
             macro_watchdog_secs: None,
         }
@@ -251,6 +256,7 @@ mod tests {
         presentation.color = ColorChoice::Never;
         presentation.error_format = ErrorFormat::Json;
         presentation.time_passes = true;
+        presentation.macro_timings = true;
         presentation.macro_memory_bytes = 64 * 1024 * 1024;
         presentation.macro_watchdog_secs = Some(30);
         assert_eq!(

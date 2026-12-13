@@ -2,7 +2,7 @@
 
 use clap::Args;
 
-use super::values::{ColorArg, ErrorFormatArg, parse_positive};
+use super::values::{ColorArg, ErrorFormatArg, TimingsArg, parse_positive};
 
 /// How diagnostics are rendered and limited.
 #[derive(Clone, Debug, Args)]
@@ -42,6 +42,14 @@ pub(crate) struct DiagnosticArgs {
     /// Print how long each compiler phase took.
     #[arg(long = "time-passes", help_heading = "Diagnostics")]
     pub(crate) time_passes: bool,
+
+    /// Print what a build spent on macros.
+    ///
+    /// `macros` reports definition compilation, invocation runs, memo hits, and
+    /// the work the runs charged. With `--json` the same numbers are part of the
+    /// expansion document.
+    #[arg(long, value_name = "KIND", value_enum, help_heading = "Diagnostics")]
+    pub(crate) timings: Option<TimingsArg>,
 
     /// Treat every emitted warning as an error.
     #[arg(long = "deny-warnings", help_heading = "Diagnostics")]

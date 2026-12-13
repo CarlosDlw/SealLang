@@ -33,6 +33,7 @@ mod session_cache;
 mod signature;
 mod stdlib;
 mod temp;
+mod timings;
 mod watchdog;
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use seal_session::{DEFAULT_MACRO_MEMORY_BYTES, OptLevel, Options};
 use seal_target::host_triple;
 use seal_version::{Edition, LanguageVersion};
 
-use crate::cli::{CompileArgs, OutputArgs};
+use crate::cli::{CompileArgs, OutputArgs, TimingsArg};
 
 /// Builds the options every phase reads for this invocation.
 ///
@@ -36,6 +36,10 @@ pub(crate) fn session_options(arguments: &CompileArgs, output: Option<&OutputArg
         error_format: arguments.diagnostics.error_format.into(),
         color: arguments.diagnostics.color.into(),
         time_passes: arguments.diagnostics.time_passes,
+        macro_timings: arguments
+            .diagnostics
+            .timings
+            .is_some_and(|timings| timings == TimingsArg::Macros),
         macro_memory_bytes: arguments
             .resources
             .macro_memory_bytes()

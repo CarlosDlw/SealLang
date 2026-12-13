@@ -107,7 +107,7 @@ fn lower(session: &Session, source: &str, generation: u32) -> Lowered {
 fn document(session: &Session, baseline: &Baseline, lowered: &Lowered) -> Value {
     let hir = lowered.hir.lock().expect("the HIR is not poisoned");
     let target = Target::of(&hir);
-    let text = expand_json(session, &hir, baseline, &target);
+    let text = expand_json(session, &hir, baseline, &target, None);
     serde_json::from_str(&text).expect("the document is one JSON value")
 }
 
@@ -357,7 +357,7 @@ fn the_stats_object_is_deterministic_across_runs() {
         let lowered = lower(&session, source, 1);
         let hir = lowered.hir.lock().expect("the HIR is not poisoned");
         let target = Target::of(&hir);
-        expand_json(&session, &hir, &baseline, &target)
+        expand_json(&session, &hir, &baseline, &target, None)
     };
 
     assert_eq!(

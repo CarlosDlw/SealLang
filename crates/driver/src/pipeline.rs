@@ -328,15 +328,24 @@ fn compile(arguments: &CompileArgs, request: Request<'_>) -> Result<Outcome, Str
     // while the summary is written.
     let watchdog = crate::watchdog::Watchdog::start(&session, options.macro_watchdog_secs)
         .map_err(|error| error.to_string())?;
+    // One sink for the whole request: every input, package, and plan file of this
+    // invocation adds to the same numbers, which is what a build report is about.
+    let timings = crate::timings::MacroTimings::new(options.macro_timings);
     if let Some(plan) = plan {
-        if !compile_plan_file(&session, request.clone(), plan, arguments.no_prelude) {
+        if !compile_plan_file(
+            &session,
+            request.clone(),
+            plan,
+            arguments.no_prelude,
+            &timings,
+        ) {
             return Ok(Outcome::Failed(ExitCode::from(1)));
         }
     } else if arguments.plan {
-        compile_package(&session, request.clone(), arguments);
+        compile_package(&session, request.clone(), arguments, &timings);
     } else {
         for input in &arguments.inputs {
-            compile_input(&session, request.clone(), input, arguments);
+            compile_input(&session, request.clone(), input, arguments, &timings);
         }
     }
     drop(watchdog);
@@ -346,6 +355,9 @@ fn compile(arguments: &CompileArgs, request: Request<'_>) -> Result<Outcome, Str
     }
     if arguments.diagnostics.time_passes {
         eprint!("{}", session.profiler().report());
+    }
+    if timings.is_enabled() {
+        eprint!("{}", timings.snapshot().report());
     }
     if session.abort_if_errors().is_err() {
         let files = if arguments.plan_file.is_some() {
@@ -384,7 +396,13 @@ const fn plural(count: usize, singular: &'static str, plural: &'static str) -> &
 }
 
 /// Runs the whole pipeline for one input file.
-fn compile_input(session: &Session, request: Request<'_>, input: &Path, arguments: &CompileArgs) {
+fn compile_input(
+    session: &Session,
+    request: Request<'_>,
+    input: &Path,
+    arguments: &CompileArgs,
+    timings: &crate::timings::MacroTimings,
+) {
     let identity = input.display().to_string();
     let Ok(file_id) = session.load_file_persistent(input, &identity) else {
         return;
@@ -467,7 +485,7 @@ fn compile_input(session: &Session, request: Request<'_>, input: &Path, argument
     let expansion = matches!(&request, Request::Expand { .. })
         .then(|| crate::expand_json::Baseline::capture(session));
     let Some(lowered) = session.profiler().time("hir", || {
-        crate::frontend::lower_package(session, &unit_key, &plan, &loaded, dependencies)
+        crate::frontend::lower_package(session, &unit_key, &plan, &loaded, dependencies, timings)
     }) else {
         return;
     };
@@ -498,11 +516,17 @@ fn compile_input(session: &Session, request: Request<'_>, input: &Path, argument
             plan: None,
         },
         expansion,
+        timings,
     );
 }
 
 /// Compiles every input as one package with a module graph.
-fn compile_package(session: &Session, request: Request<'_>, arguments: &CompileArgs) {
+fn compile_package(
+    session: &Session,
+    request: Request<'_>,
+    arguments: &CompileArgs,
+    timings: &crate::timings::MacroTimings,
+) {
     let errors = session.diag().error_count();
     let mut loaded: Vec<(seal_span::FileId, seal_ast::Ast)> =
         Vec::with_capacity(arguments.inputs.len());
@@ -598,7 +622,14 @@ fn compile_package(session: &Session, request: Request<'_>, arguments: &CompileA
     let expansion = matches!(&request, Request::Expand { .. })
         .then(|| crate::expand_json::Baseline::capture(session));
     let Some(lowered) = session.profiler().time("hir", || {
-        crate::frontend::lower_package(session, &unit_key, &plan, &all_loaded, all_dependencies)
+        crate::frontend::lower_package(
+            session,
+            &unit_key,
+            &plan,
+            &all_loaded,
+            all_dependencies,
+            timings,
+        )
     }) else {
         return;
     };
@@ -628,6 +659,7 @@ fn compile_package(session: &Session, request: Request<'_>, arguments: &CompileA
             plan: None,
         },
         expansion,
+        timings,
     );
 }
 
@@ -717,6 +749,7 @@ fn compile_plan_file(
     request: Request<'_>,
     plan: CompilePlan,
     no_prelude: bool,
+    timings: &crate::timings::MacroTimings,
 ) -> bool {
     let errors = session.diag().error_count();
     let mut needed = std::collections::BTreeSet::new();
@@ -985,7 +1018,14 @@ fn compile_plan_file(
     let expansion = matches!(&request, Request::Expand { .. })
         .then(|| crate::expand_json::Baseline::capture(session));
     let Some(lowered) = session.profiler().time("hir", || {
-        crate::frontend::lower_package(session, &unit_key, &package_plan, &loaded, dependencies)
+        crate::frontend::lower_package(
+            session,
+            &unit_key,
+            &package_plan,
+            &loaded,
+            dependencies,
+            timings,
+        )
     }) else {
         return false;
     };
@@ -1023,6 +1063,7 @@ fn compile_plan_file(
             plan: Some(&plan),
         },
         expansion,
+        timings,
     );
     true
 }
@@ -1295,6 +1336,7 @@ fn compile_hir(
     file_id: seal_span::FileId,
     planned: HirRequest<'_>,
     expansion: Option<crate::expand_json::Baseline>,
+    timings: &crate::timings::MacroTimings,
 ) {
     let HirRequest {
         input,
@@ -1314,9 +1356,13 @@ fn compile_hir(
                     .bug("the expansion report has no counter baseline");
             };
             let target = crate::expand_json::Target::of(hir);
+            // The timings object appears only when the build asked for it: a
+            // golden written without the flag stays byte-identical, and a
+            // document that carries clock readings is never a cache input.
+            let timings = timings.is_enabled().then(|| timings.snapshot());
             print!(
                 "{}",
-                crate::expand_json::expand_json(session, hir, baseline, &target)
+                crate::expand_json::expand_json(session, hir, baseline, &target, timings)
             );
         } else {
             let target = crate::expand_json::Target::of(hir);

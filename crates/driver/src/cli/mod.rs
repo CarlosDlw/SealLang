@@ -42,6 +42,7 @@ pub(crate) use link::LinkArgs;
 pub(crate) use output::OutputArgs;
 pub(crate) use run::RunArgs;
 pub(crate) use values::EmitArg;
+pub(crate) use values::TimingsArg;
 
 /// Parsed command-line options.
 #[derive(Debug, Parser)]

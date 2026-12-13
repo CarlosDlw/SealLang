@@ -71,6 +71,11 @@ pub(crate) struct Invocation<'a> {
     /// The difference between this snapshot and the chain afterwards is the
     /// record's cost, the invocation itself included.
     pub(crate) spent: ExpansionCost,
+    /// The build's macro measurement sink.
+    ///
+    /// The run records its own duration and the cost its record charges, so the
+    /// report cannot disagree with the document: both read the same numbers.
+    pub(crate) timings: &'a crate::timings::MacroTimings,
 }
 
 /// The local index the invocation's tokens are bound to.
@@ -101,7 +106,9 @@ pub(crate) fn run(
         rebuilt,
         runtime,
         spent,
+        timings,
     } = invocation;
+    let started = timings.start();
     let chain = runtime.as_ref().map(|runtime| runtime.chain());
     let errors_before = dcx.error_count();
     let policy = crate::macro_policy::MacroPolicy::for_call(
@@ -161,6 +168,7 @@ pub(crate) fn run(
                 policy: &policy,
                 rebuilt,
                 runtime: runtime.as_ref(),
+                timings,
             },
             &mut request,
             budget,
@@ -235,6 +243,10 @@ pub(crate) fn run(
         provenance: provenance_of(&produced),
         failed,
     };
+    // The measurement is taken from the record, so an invocation that failed
+    // still reports the steps it spent before it stopped: a build that refuses a
+    // call is as expensive as the work that refused it.
+    timings.invocation(started, record.cost, retained_bytes(tokens.len()));
     Expansion { tokens, record }
 }
 
@@ -453,6 +465,8 @@ struct Authority<'a> {
     policy: &'a crate::macro_policy::MacroPolicy,
     rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
     runtime: Option<&'a Rc<crate::expansion_runtime::Runtime>>,
+    /// The measurement sink a nested run records through.
+    timings: &'a crate::timings::MacroTimings,
 }
 
 fn execute(
@@ -468,6 +482,7 @@ fn execute(
     let policy = authority.policy;
     let rebuilt = authority.rebuilt;
     let runtime = authority.runtime;
+    let timings = authority.timings;
     let chain = runtime.map(|runtime| runtime.chain());
     // The front end allocated one context over the definition's site for this
     // invocation; a quoted literal takes it, so its names resolve at the macro
@@ -518,6 +533,7 @@ fn execute(
             request.call_span,
             request.position,
             request.chain.to_vec(),
+            timings,
         );
         kernel = kernel.with_expansions(Box::new(host));
     }
