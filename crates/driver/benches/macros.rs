@@ -17,9 +17,13 @@
 //!
 //! ```text
 //! cargo bench -p seal-driver --bench macros
-//! cargo bench -p seal-driver --bench macros -- --save-baseline target/macro-baseline.json
-//! cargo bench -p seal-driver --bench macros -- --compare-baseline target/macro-baseline.json
+//! cargo bench -p seal-driver --bench macros -- --save-baseline ../../target/macro-baseline.json
+//! cargo bench -p seal-driver --bench macros -- --compare-baseline ../../target/macro-baseline.json
 //! ```
+//!
+//! Cargo runs a bench with the package directory as the working directory, so a
+//! path in the arguments is relative to `crates/driver`, not to the workspace
+//! root. The bench creates the directory a baseline lands in.
 //!
 //! A comparison fails when a component of a workload grows by more than
 //! [`THRESHOLD`] over the baseline and the baseline is above [`FLOOR_NANOS`]. The
@@ -240,6 +244,10 @@ fn save_baseline(path: &Path, measured: &[(&'static str, Measured)]) {
     let document = json!({ "version": 1, "workloads": workloads });
     let mut text = serde_json::to_string_pretty(&document).expect("the baseline serializes");
     text.push('\n');
+    if let Some(directory) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+        std::fs::create_dir_all(directory)
+            .unwrap_or_else(|error| panic!("cannot create {}: {error}", directory.display()));
+    }
     std::fs::write(path, text).expect("the baseline is writable");
 }
 
