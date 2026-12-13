@@ -6,7 +6,7 @@
 //! another kind.
 
 use crate::capability::{Capability, Grants};
-use crate::tests::support::{Fixture, integer, lex, text, word};
+use crate::tests::support::{Fixture, call, integer, lex, text, word};
 use crate::value::HostValue;
 
 fn decl(kernel: &mut crate::kernel::Kernel<'_>, source: &str) -> u64 {
@@ -374,6 +374,25 @@ fn a_path_view_reads_its_segments() {
     assert!(valid(&mut kernel, view));
     let segments = view_list(&mut kernel, view, "view.path_segments");
     assert_eq!(names(&mut kernel, segments), ["a", "b", "c"]);
+}
+
+#[test]
+fn a_name_read_from_a_view_splices_into_a_template() {
+    // Splicing a name into a `quote!` group goes through `token.balanced`, which
+    // reads the origin of every token it flattens. A name read from the
+    // annotated item is a caller token, so its origin is its own span; a name
+    // without one turns every derive that writes `self.#field` into a refused
+    // expansion at run time instead of an expanded struct.
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let node = decl(&mut kernel, "struct User { id: u64 }");
+    let token = word(&mut kernel, "view.name", &[HostValue::Usize(node)]);
+    let one = word(&mut kernel, "token.stream", &[HostValue::Usize(token)]);
+    let balanced = call(&mut kernel, "token.balanced", &[HostValue::Usize(one)]);
+    assert!(
+        matches!(balanced, Ok(HostValue::Bool(true))),
+        "a name splice is balanced: {balanced:?}"
+    );
 }
 
 #[test]

@@ -552,18 +552,29 @@ impl<'a> Kernel<'a> {
         let handles: Vec<Handle> = tokens
             .into_iter()
             .map(|token| {
-                self.stats.tokens += 1;
                 let origin = Origin::Expanded {
                     site,
                     span: token.token.span,
                 };
-                let handle = self.tokens.insert(token);
-                self.origins.insert(handle, origin);
-                handle
+                self.insert_token(token, origin)
             })
             .collect();
         self.stats.streams += 1;
         self.streams.insert(StreamState { handles, boundary })
+    }
+
+    /// Inserts one token handle and records the origin it was created with.
+    ///
+    /// Every token handle carries an origin: [`Self::flat_handles`] reads it to
+    /// tell a caller's token from a template's, and a handle without one is a
+    /// kernel invariant violation that surfaces as a refused expansion. Creating
+    /// tokens here is what keeps that invariant true by construction, so a new
+    /// operation cannot introduce a token the splicer has no answer for.
+    fn insert_token(&mut self, token: HostToken, origin: Origin) -> Handle {
+        self.stats.tokens += 1;
+        let handle = self.tokens.insert(token);
+        self.origins.insert(handle, origin);
+        handle
     }
 
     /// Returns the tokens of `handles` with every span replaced by `span`.
@@ -623,12 +634,7 @@ impl<'a> Kernel<'a> {
         };
         let handles: Vec<Handle> = tokens
             .into_iter()
-            .map(|(token, origin)| {
-                self.stats.tokens += 1;
-                let handle = self.tokens.insert(token);
-                self.origins.insert(handle, origin);
-                handle
-            })
+            .map(|(token, origin)| self.insert_token(token, origin))
             .collect();
         self.stats.streams += 1;
         self.streams.insert(StreamState { handles, boundary })
@@ -647,11 +653,8 @@ impl<'a> Kernel<'a> {
         let handles: Vec<Handle> = tokens
             .into_iter()
             .map(|token| {
-                self.stats.tokens += 1;
                 let origin = origin(&token);
-                let handle = self.tokens.insert(token);
-                self.origins.insert(handle, origin);
-                handle
+                self.insert_token(token, origin)
             })
             .collect();
         self.stats.streams += 1;
@@ -750,12 +753,9 @@ impl<'a> Kernel<'a> {
 
     /// Adds one tree and returns the handle it was given.
     fn push_tree_token(&mut self, tree: &seal_ast::TokenTree) -> Handle {
-        self.stats.tokens += 1;
         match tree {
             seal_ast::TokenTree::Token(token) => {
-                let handle = self.tokens.insert(HostToken::plain(*token));
-                self.origins.insert(handle, Origin::Source(token.span));
-                handle
+                self.insert_token(HostToken::plain(*token), Origin::Source(token.span))
             }
             seal_ast::TokenTree::Group {
                 open,
@@ -765,18 +765,17 @@ impl<'a> Kernel<'a> {
             } => {
                 let inner = self.push_tree_stream(tokens, None);
                 let span = open.span.cover(close.span);
-                // The parser matched the delimiters before the tree reached the
-                // kernel, so the pair is kept as written rather than re-checked.
-                let handle = self.tokens.insert(HostToken::group(
+                let token = HostToken::group(
                     Token::new(open.kind, span, false),
                     Group {
                         open: open.kind,
                         close: close.kind,
                         inner,
                     },
-                ));
-                self.origins.insert(handle, Origin::Source(span));
-                handle
+                );
+                // The parser matched the delimiters before the tree reached the
+                // kernel, so the pair is kept as written rather than re-checked.
+                self.insert_token(token, Origin::Source(span))
             }
         }
     }
@@ -1530,14 +1529,11 @@ impl<'a> Kernel<'a> {
                     })
                     .map(|comment| (comment.kind, comment.span))
                     .collect();
-                let handles = found
+                let tokens: Vec<HostToken> = found
                     .into_iter()
-                    .map(|(kind, span)| {
-                        self.stats.tokens += 1;
-                        self.tokens.insert(HostToken::trivia(kind, span))
-                    })
+                    .map(|(kind, span)| HostToken::trivia(kind, span))
                     .collect();
-                Ok(self.push_stream_handles(handles))
+                Ok(self.push_stream(tokens))
             }
             "cursor.is_eof" => {
                 let cursor = self.cursor(spec.name, &args[0])?;
@@ -2052,8 +2048,10 @@ impl<'a> Kernel<'a> {
                 let Some(token) = name.and_then(|tokens| tokens.first().copied()) else {
                     return Ok(HostValue::Usize(0));
                 };
-                self.stats.tokens += 1;
-                let handle = self.tokens.insert(HostToken::plain(token));
+                // The name is a caller token written at the item's source, so the
+                // origin is its own span, exactly as `view.attribute_arguments`
+                // records the tokens it returns.
+                let handle = self.insert_token(HostToken::plain(token), Origin::Source(token.span));
                 Ok(HostValue::Usize(handle.to_word()))
             }
             "view.visibility" => {
@@ -2238,8 +2236,10 @@ impl<'a> Kernel<'a> {
                 let Some(token) = name.and_then(|tokens| tokens.first().copied()) else {
                     return Ok(HostValue::Usize(0));
                 };
-                self.stats.tokens += 1;
-                let handle = self.tokens.insert(HostToken::plain(token));
+                // The name is a caller token written at the item's source, so the
+                // origin is its own span, exactly as `view.attribute_arguments`
+                // records the tokens it returns.
+                let handle = self.insert_token(HostToken::plain(token), Origin::Source(token.span));
                 Ok(HostValue::Usize(handle.to_word()))
             }
             "view.attribute_arguments" => {
@@ -2584,10 +2584,7 @@ impl<'a> Kernel<'a> {
                 let mut token = self.token_at(spec.name, handle)?.clone();
                 token.token.ctx = context;
                 let span = token.token.span;
-                self.stats.tokens += 1;
-                let new = self.tokens.insert(token);
-                self.origins
-                    .insert(new, Origin::Contextual { site: span, span });
+                let new = self.insert_token(token, Origin::Contextual { site: span, span });
                 Ok(HostValue::Usize(new.to_word()))
             }
             "context.ident" => {
@@ -2611,10 +2608,10 @@ impl<'a> Kernel<'a> {
                 let mut token = tokens.remove(0);
                 token.ctx = context;
                 token.span = span;
-                self.stats.tokens += 1;
-                let handle = self.tokens.insert(HostToken::plain(token));
-                self.origins
-                    .insert(handle, Origin::Contextual { site: span, span });
+                let handle = self.insert_token(
+                    HostToken::plain(token),
+                    Origin::Contextual { site: span, span },
+                );
                 Ok(HostValue::Usize(handle.to_word()))
             }
             "expand.resolve" => {
@@ -3394,10 +3391,8 @@ impl<'a> Kernel<'a> {
                     Token::new(TokenKind::LParen, group_span, false),
                     Group { open, close, inner },
                 );
-                self.stats.tokens += 1;
-                let handle = self.tokens.insert(token);
-                self.origins.insert(
-                    handle,
+                let handle = self.insert_token(
+                    token,
                     Origin::Expanded {
                         site: call_span,
                         span: group_span,
