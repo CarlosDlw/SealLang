@@ -21,6 +21,7 @@ seal-symbol.workspace = true
 seal-ty.workspace = true
 
 [dev-dependencies]
+seal-alloc-count.workspace = true
 seal-ast.workspace = true
 seal-const-eval.workspace = true
 seal-diagnostics.workspace = true

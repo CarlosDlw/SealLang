@@ -8,7 +8,7 @@ use seal_mir::{
     TerminatorKind,
 };
 use seal_span::Span;
-use seal_supermacro::BudgetHandle;
+use seal_supermacro::{BudgetExhausted, BudgetHandle, OpSpec, OpTable};
 use seal_symbol::Interner;
 use seal_ty::{Instance, IntTy, TraitRef, TyCtxt, TyId, TyKind, UintTy};
 
@@ -18,6 +18,15 @@ use crate::ops::{self, OpError};
 use crate::place::Resolved;
 use crate::store::{Store, shape};
 use crate::trace::{Trace, TraceEvent};
+
+/// How many steps a machine runs before it settles them with the chain.
+///
+/// A quantum bounds what a cancellation waits for, and it is the only reason the
+/// number is not infinite: the step limit is checked locally, block by block, so
+/// a runaway body still stops exactly at its bound. No block costs a borrow of
+/// the chain's budget inside a quantum, and the counters a host call or a report
+/// reads are settled at the boundary.
+const STEP_FLUSH_QUANTUM: u64 = 4096;
 
 /// One active call.
 pub(crate) struct Frame {
@@ -54,6 +63,26 @@ pub(crate) struct Machine<'a> {
     /// boundary crossing, so a call in a run with no host is a fault rather than
     /// a silent success.
     pub(crate) host: Option<&'a mut dyn seal_supermacro::Host>,
+    /// The operation table entry each host declaration names, by definition
+    /// index.
+    ///
+    /// A running body calls the same operations thousands of times, and the table
+    /// is fixed for the build, so the lookup happens once per declaration per run
+    /// and every call reads a slot.
+    host_specs: Vec<Option<&'static OpSpec>>,
+    /// The argument buffer host calls reuse, so a call allocates nothing.
+    host_arguments: Vec<seal_supermacro::HostValue>,
+    /// The steps this machine executed.
+    ///
+    /// The count is local: a block entry is an addition, and the chain is charged
+    /// at the points where the count becomes observable. It matches the chain's
+    /// own counter whenever the machine is between flushes, because nothing else
+    /// spends steps outside a host call (a nested expansion flushes first).
+    steps: u64,
+    /// The steps executed since the last flush.
+    pending_steps: u64,
+    /// The chain's step limit, read once when the run started.
+    step_limit: u64,
     trace: Option<Trace>,
     entry_span: Span,
 }
@@ -105,6 +134,7 @@ impl<'a> Machine<'a> {
             trace,
             host,
         } = setup;
+        let step_limit = budget.limits().steps;
         let budget = budget.clone();
         Self {
             hir,
@@ -117,6 +147,11 @@ impl<'a> Machine<'a> {
             store: Store::new(limits.heap_bytes, pointer_width),
             frames: Vec::new(),
             host,
+            host_specs: Vec::new(),
+            host_arguments: Vec::new(),
+            pending_steps: 0,
+            steps: 0,
+            step_limit,
             trace: trace.then(Trace::default),
             entry_span,
         }
@@ -129,9 +164,70 @@ impl<'a> Machine<'a> {
         args: &[ConstValue],
         span: Span,
     ) -> Result<ConstValue, VmError> {
-        let value = self.call(instance, args, span)?;
+        let result = self.call(instance, args, span);
+        // The count this run reports is charged before anyone reads it. A run
+        // that failed still reports the steps it ran, so its refusal settles them
+        // too; the flush cannot replace the run's own error.
+        let flushed = self.flush_steps(span);
+        let value = result?;
+        flushed?;
         self.finish_heap(span)?;
         Ok(value)
+    }
+
+    /// Counts one executed step.
+    ///
+    /// Every block the body walks is one step. The chain is charged in bulk at
+    /// the points where the count becomes observable, so a block entry costs an
+    /// addition instead of a borrow of the chain's budget and a cancellation
+    /// load. The limit itself is checked here, against the copy the run read when
+    /// it started, which is why the step that goes past the bound is refused
+    /// exactly where it always was.
+    fn charge_step(&mut self, span: Span) -> Result<(), VmError> {
+        if self.steps >= self.step_limit {
+            // Everything that ran is charged, then the refusal is recorded. The
+            // step past the bound never ran, so it is never charged.
+            self.flush_steps(span)?;
+            let exhausted = self.budget.refuse_steps();
+            return Err(self.step_error(exhausted, span));
+        }
+        self.steps += 1;
+        self.pending_steps += 1;
+        if self.pending_steps >= STEP_FLUSH_QUANTUM {
+            self.flush_steps(span)?;
+        }
+        Ok(())
+    }
+
+    /// Charges the steps this machine ran since its last flush.
+    ///
+    /// A flush is also where cancellation is observed, so a watchdog that asks a
+    /// long-running body to stop is answered within one quantum of steps.
+    fn flush_steps(&mut self, span: Span) -> Result<(), VmError> {
+        let pending = std::mem::take(&mut self.pending_steps);
+        match self.budget.charge_steps(pending) {
+            Ok(()) => Ok(()),
+            Err(exhausted) => Err(self.step_error(exhausted, span)),
+        }
+    }
+
+    /// Re-reads the chain's step count after a nested expansion spent from it.
+    ///
+    /// A nested run charges its own steps to the same chain, so the machine's
+    /// copy is behind by exactly what the nested run spent. Reading it back after
+    /// the host call keeps the local count equal to the chain's, which is what
+    /// lets the limit be checked without touching the budget.
+    fn resync_steps(&mut self) {
+        self.steps = self.budget.steps_used();
+    }
+
+    /// Builds the error a refusal produces.
+    fn step_error(&self, exhausted: BudgetExhausted, span: Span) -> VmError {
+        VmError::StepLimit {
+            limit: exhausted.limit,
+            used: self.budget.steps_used(),
+            backtrace: self.backtrace(span),
+        }
     }
 
     /// Checks that the run released every heap region.
@@ -347,10 +443,10 @@ impl<'a> Machine<'a> {
         args: &[Operand],
         span: Span,
     ) -> Result<ConstValue, VmError> {
-        let Some(declaration) = self.hir.host_function(def).cloned() else {
+        let Some(declaration) = self.hir.host_function(def) else {
             return Err(self.fault(FaultKind::MissingBody, span));
         };
-        let operation = self.interner.resolve(declaration.op).to_owned();
+        let spec = self.host_spec(def, declaration.op, span)?;
         if let Err(exhausted) = self.budget.charge_host_call() {
             return Err(VmError::HostCallLimit {
                 limit: exhausted.limit,
@@ -358,24 +454,67 @@ impl<'a> Machine<'a> {
                 backtrace: self.backtrace(span),
             });
         }
-        let mut values = Vec::with_capacity(args.len());
+        // The steps this machine took since it last charged the chain are charged
+        // now: a host call is where the count becomes observable, because the
+        // operation can read the budget and a nested expansion spends from it.
+        self.flush_steps(span)?;
+        // The argument buffer is the machine's, so a call reuses the one before
+        // it instead of asking the allocator for a fresh vector per call.
+        let mut values = std::mem::take(&mut self.host_arguments);
+        values.clear();
         for (argument, ty) in args.iter().zip(&declaration.params) {
             let value = self.read_operand(argument, span)?;
-            values.push(self.host_argument(&operation, value, *ty, span)?);
+            values.push(self.host_argument(spec.name, value, *ty, span)?);
         }
         let Some(host) = self.host.take() else {
             return Err(self.fault(
                 FaultKind::HostBoundary {
-                    operation,
+                    operation: spec.name.to_owned(),
                     detail: "a host operation called without a host installed".to_owned(),
                 },
                 span,
             ));
         };
-        let result = host.call(&operation, &values, self.host_span(span));
+        let result = host.call_spec(spec, &values, self.host_span(span));
         self.host = Some(host);
+        self.host_arguments = values;
+        self.resync_steps();
         let value = result.map_err(|error| self.host_failure(error, span))?;
         self.host_result(declaration.ret, value, span)
+    }
+
+    /// Returns the operation table entry a host declaration names.
+    ///
+    /// The entry is frozen for the build, so one lookup per definition per run is
+    /// enough: the table is indexed by the definition that declared it, and a
+    /// call reads that slot. A declaration the table does not know is reported at
+    /// the call that reached it, because the two sides disagree about what the
+    /// compiler implements.
+    fn host_spec(
+        &mut self,
+        def: DefId,
+        op: seal_symbol::Symbol,
+        span: Span,
+    ) -> Result<&'static OpSpec, VmError> {
+        let index = def.index() as usize;
+        if let Some(Some(spec)) = self.host_specs.get(index) {
+            return Ok(spec);
+        }
+        let name = self.interner.resolve(op);
+        let Some(spec) = OpTable::lookup(name) else {
+            return Err(self.fault(
+                FaultKind::HostBoundary {
+                    operation: name.to_owned(),
+                    detail: "an operation the compiler does not implement".to_owned(),
+                },
+                span,
+            ));
+        };
+        if self.host_specs.len() <= index {
+            self.host_specs.resize(index + 1, None);
+        }
+        self.host_specs[index] = Some(spec);
+        Ok(spec)
     }
 
     /// Returns the span a host operation stamps on what it produces.
@@ -1132,13 +1271,7 @@ impl<'a> Machine<'a> {
                         self.entry_span,
                     )
                 })?;
-            if let Err(exhausted) = self.budget.charge_step() {
-                return Err(VmError::StepLimit {
-                    limit: exhausted.limit,
-                    used: self.budget.steps_used(),
-                    backtrace: self.backtrace(span),
-                });
-            }
+            self.charge_step(span)?;
             if let Some(frame) = self.frames.last_mut() {
                 frame.block = block;
                 frame.span = span;

@@ -129,12 +129,34 @@ pub use value::HostValue;
 /// range of the call, and receives either a value or the reason the boundary
 /// refused.
 pub trait Host {
-    /// Dispatches one operation.
+    /// Dispatches one operation by name.
     fn call(&mut self, op: &str, args: &[HostValue], span: Span) -> Result<HostValue, HostError>;
+
+    /// Dispatches one operation the caller already resolved through
+    /// [`OpTable`].
+    ///
+    /// This is the path a running macro uses: the interpreter resolves a
+    /// declaration's operation name once, keeps the table entry, and passes it
+    /// here, so a call costs no name lookup, no allocation and no clone.
+    fn call_spec(
+        &mut self,
+        spec: &'static OpSpec,
+        args: &[HostValue],
+        span: Span,
+    ) -> Result<HostValue, HostError>;
 }
 
 impl Host for Kernel<'_> {
     fn call(&mut self, op: &str, args: &[HostValue], span: Span) -> Result<HostValue, HostError> {
         Kernel::call(self, op, args, span)
+    }
+
+    fn call_spec(
+        &mut self,
+        spec: &'static OpSpec,
+        args: &[HostValue],
+        span: Span,
+    ) -> Result<HostValue, HostError> {
+        Kernel::call_spec(self, spec, args, span)
     }
 }

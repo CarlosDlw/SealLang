@@ -1444,6 +1444,23 @@ impl<'a> Kernel<'a> {
         let Some(spec) = OpTable::lookup(op) else {
             return Err(HostError::UnknownOperation { op: op.to_owned() });
         };
+        self.call_spec(spec, args, span)
+    }
+
+    /// Dispatches one operation the caller already resolved.
+    ///
+    /// This is the path a running macro uses. The name lookup is a binary search
+    /// over the operation table, and the table is fixed for the build, so a
+    /// caller that has resolved an operation once keeps the entry and never
+    /// searches again. Everything the boundary promises still happens here: the
+    /// arity, the argument kinds, and the capability are checked before any table
+    /// is read.
+    pub fn call_spec(
+        &mut self,
+        spec: &'static OpSpec,
+        args: &[HostValue],
+        span: Span,
+    ) -> Result<HostValue, HostError> {
         if args.len() != spec.args.len() {
             return Err(HostError::WrongArity {
                 op: spec.name,

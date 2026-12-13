@@ -2579,6 +2579,7 @@ dependencies = [
 name = "seal-vm"
 version = "0.1.0"
 dependencies = [
+ "seal-alloc-count",
  "seal-ast",
  "seal-const-eval",
  "seal-def",

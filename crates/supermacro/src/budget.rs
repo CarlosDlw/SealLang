@@ -233,13 +233,36 @@ impl ChainBudget {
 
     /// Charges one executed step.
     pub fn charge_step(&mut self) -> Result<(), BudgetExhausted> {
+        self.charge_steps(1)
+    }
+
+    /// Charges `count` executed steps at once.
+    ///
+    /// Bulk charging exists because the engine counts its own steps and settles
+    /// them at the points where the count becomes observable: a host call, the
+    /// end of a run, or the limit itself. The count is charged whole, so the
+    /// engine must never send a count that crosses the limit — it stops at the
+    /// limit and calls [`ChainBudget::refuse_steps`] for the step that did not
+    /// run.
+    pub fn charge_steps(&mut self, count: u64) -> Result<(), BudgetExhausted> {
         if let Some(refused) = self.already_refused(BudgetKind::Steps) {
             return Err(refused);
         }
-        if !self.steps.charge() {
+        if !self.steps.charge_many(count) {
             return Err(self.refuse(BudgetKind::Steps));
         }
         Ok(())
+    }
+
+    /// Records that the step limit stopped the run.
+    ///
+    /// The step past the limit never runs, so it is never charged: the counters
+    /// keep reporting exactly the steps that ran, which is the bound the
+    /// diagnostic names. The refusal is still remembered, so every level above this
+    /// one reports the same reason.
+    pub fn refuse_steps(&mut self) -> BudgetExhausted {
+        self.refused.get_or_insert(BudgetKind::Steps);
+        self.exhausted_error(BudgetKind::Steps)
     }
 
     /// Charges `count` emitted tokens.
@@ -440,6 +463,16 @@ impl BudgetHandle {
     /// See [`ChainBudget::charge_step`].
     pub fn charge_step(&self) -> Result<(), BudgetExhausted> {
         self.with_mut(ChainBudget::charge_step)
+    }
+
+    /// See [`ChainBudget::charge_steps`].
+    pub fn charge_steps(&self, count: u64) -> Result<(), BudgetExhausted> {
+        self.with_mut(|budget| budget.charge_steps(count))
+    }
+
+    /// See [`ChainBudget::refuse_steps`].
+    pub fn refuse_steps(&self) -> BudgetExhausted {
+        self.with_mut(ChainBudget::refuse_steps)
     }
 
     /// See [`ChainBudget::charge_tokens`].

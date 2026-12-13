@@ -144,6 +144,73 @@ fn the_step_limit_is_reported_with_its_count() {
 }
 
 #[test]
+fn every_limit_refuses_exactly_at_its_bound() {
+    // The machine counts its own steps and settles them in bulk, so the risk is
+    // that a settled count crosses the bound and the refusal lands late. The test
+    // walks every limit the body can reach: each one stops at its own bound, and a
+    // run that fits spends exactly the steps it ran.
+    let fixture = Fixture::clean(LOOP);
+    let args = [Arg::Int(6)];
+    let total = fixture
+        .call_with("count", &args, Limits::default())
+        .expect("the body finishes")
+        .budget
+        .used_steps();
+    assert!(total > 6, "a six-iteration loop takes more than six steps");
+    for limit in 0..total + 2 {
+        let budget = budget_with_steps(limit);
+        let result = fixture.call_with_budget("count", &args, &budget, Limits::default());
+        if limit >= total {
+            let outcome = result.unwrap_or_else(|error| panic!("{limit} steps is enough: {error}"));
+            assert_eq!(
+                outcome.budget.used_steps(),
+                total,
+                "a run that fits spends the steps it ran, no more"
+            );
+            continue;
+        }
+        let error = match result {
+            Ok(_) => panic!("{limit} steps is under the {total} the body needs"),
+            Err(error) => error,
+        };
+        let VmError::StepLimit {
+            used, limit: bound, ..
+        } = error
+        else {
+            panic!("expected a step limit at {limit}, found {error:?}");
+        };
+        assert_eq!(
+            (bound, used),
+            (limit, limit),
+            "the refusal names the bound it stopped at"
+        );
+    }
+}
+
+#[test]
+fn a_faulted_run_still_settles_its_steps() {
+    // A run that faults in the middle of its body reports the steps it walked, not
+    // the count it had settled at the last flush.
+    let fixture = Fixture::clean(
+        "func boom(n: i32) -> i32 { \
+             let mut i = 0; \
+             while i < n { i = i + 1; } \
+             let zero = n - n; \
+             1 / zero \
+         }",
+    );
+    let budget = budget();
+    fixture
+        .call_with_budget("boom", &[Arg::Int(40)], &budget, Limits::default())
+        .expect_err("dividing by zero faults");
+    assert!(
+        budget.steps_used() > 40,
+        "the steps the body walked are charged: {}",
+        budget.steps_used()
+    );
+}
+
+#[test]
 fn a_refused_budget_refuses_the_next_run() {
     let fixture = Fixture::clean("func one() -> i32 { 1 }");
     let budget = budget_with_steps(0);

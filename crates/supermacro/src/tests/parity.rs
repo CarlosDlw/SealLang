@@ -8,7 +8,9 @@
 use crate::capability::Capability;
 use crate::op::{ArgKind, OpTable};
 use crate::tests::support::{Declaration, declarations};
+use crate::{HostError, HostValue};
 use seal_attributes::Capability as DeclaredCapability;
+use seal_span::Span;
 
 #[test]
 fn every_raw_declaration_has_a_handler() {
@@ -36,6 +38,55 @@ fn every_handler_has_a_declaration() {
         );
     }
     assert_eq!(declared.len(), OpTable::operations().len());
+}
+
+#[test]
+fn every_operation_reaches_a_handler() {
+    // The table and the dispatch are two hand-written lists, and a name in one
+    // but not the other would compile and then fail inside a user's build. Calling
+    // every operation with a placeholder of the declared kind reaches the handler:
+    // the answer may be a refusal, because a placeholder names nothing, but never
+    // `Unsupported`, which is what a name with no arm answers with.
+    let fixture = crate::tests::support::Fixture::new();
+    let mut kernel = fixture.kernel();
+    for operation in OpTable::operations() {
+        let args: Vec<HostValue> = operation
+            .args
+            .iter()
+            .map(|kind| placeholder(*kind))
+            .collect();
+        if let Err(HostError::Unsupported { op }) =
+            kernel.call_spec(operation, &args, Span::default())
+        {
+            panic!("`{op}` is in the table and has no handler");
+        }
+    }
+}
+
+/// Returns the value a placeholder of `kind` travels as.
+///
+/// A placeholder names nothing, so the handler refuses it; that is the point.
+fn placeholder(kind: ArgKind) -> HostValue {
+    match kind {
+        ArgKind::Int => HostValue::Int(0),
+        ArgKind::UInt => HostValue::UInt(0),
+        ArgKind::Bool => HostValue::Bool(false),
+        ArgKind::Char => HostValue::Char('a'),
+        ArgKind::Text => HostValue::Text(String::new()),
+        ArgKind::Usize
+        | ArgKind::Stream
+        | ArgKind::Token
+        | ArgKind::Span
+        | ArgKind::Cursor
+        | ArgKind::Diagnostic
+        | ArgKind::Syntax
+        | ArgKind::SyntaxList
+        | ArgKind::Builder
+        | ArgKind::Type
+        | ArgKind::Query
+        | ArgKind::Def
+        | ArgKind::DefList => HostValue::Usize(0),
+    }
 }
 
 #[test]

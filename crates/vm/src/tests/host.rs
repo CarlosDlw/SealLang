@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use seal_interp::ConstValue;
 use seal_span::Span;
-use seal_supermacro::{BudgetHandle, BudgetLimits, Grants, Host, HostError, HostValue, Kernel};
+use seal_supermacro::{
+    BudgetHandle, BudgetLimits, Grants, Host, HostError, HostValue, Kernel, OpSpec,
+};
 
 use crate::tests::stdlib::StdFixture;
 use crate::tests::support::{Arg, budget, budget_with_host_calls};
@@ -148,6 +150,75 @@ fn one_million_host_calls_is_e2325() {
     }
 }
 
+/// A macro that dispatches one query per iteration.
+///
+/// The query reads the chain's step counter, so the test can prove both that a
+/// call allocates nothing and that the count an operation sees is the count the
+/// run has settled.
+const SPIN: &str = r#"
+use std::supermacro::raw::budget_remaining_steps;
+
+type Invocation = usize;
+
+struct Expr {
+  remaining: u128,
+}
+
+enum Outcome<T> {
+  Ok(T),
+  Failed(usize),
+}
+
+@supermacro
+func spin(input: Invocation) -> Outcome<Expr> {
+  let mut i: usize = 0;
+  let mut last: u128 = 0;
+  while i < input {
+    last = budget_remaining_steps();
+    i = i + 1;
+  }
+  Outcome::Ok(Expr { remaining: last })
+}
+
+func main() {}
+"#;
+
+/// Runs `spin` with `iterations` host calls.
+fn spin(
+    fixture: &StdFixture,
+    budget: &BudgetHandle,
+    host: &mut dyn Host,
+    iterations: u128,
+) -> Result<Outcome, VmError> {
+    let def = fixture.definition("spin");
+    let values = fixture.values("spin", &[Arg::Int(iterations)]);
+    fixture
+        .vm()
+        .run_with_host(def, &values, budget, Limits::default(), host)
+}
+
+#[test]
+fn a_host_call_allocates_nothing() {
+    let fixture = StdFixture::clean(SPIN);
+    let mut kernel = kernel(&fixture);
+    let budget = budget();
+    // A first run warms the kernel's tables up. What follows is the run's own
+    // cost: a call reuses its argument buffer and copies nothing, so the count
+    // cannot depend on how many calls the body makes.
+    spin(&fixture, &budget, &mut kernel, 8).expect("the loop finishes");
+    let before = seal_alloc_count::count();
+    spin(&fixture, &budget, &mut kernel, 1).expect("one call finishes");
+    let one = seal_alloc_count::count() - before;
+    let before = seal_alloc_count::count();
+    spin(&fixture, &budget, &mut kernel, 1_000).expect("a thousand calls finish");
+    let many = seal_alloc_count::count() - before;
+    assert_eq!(
+        one, many,
+        "a thousand host calls allocate exactly what one call does"
+    );
+    assert_eq!(budget.host_calls(), 8 + 1 + 1_000);
+}
+
 /// A host that records every call before answering it.
 struct Recorder<'a> {
     kernel: Kernel<'a>,
@@ -160,6 +231,17 @@ impl Host for Recorder<'_> {
         self.seen.push(op.to_owned());
         self.spans.push(span);
         self.kernel.call(op, args, span)
+    }
+
+    fn call_spec(
+        &mut self,
+        spec: &'static OpSpec,
+        args: &[HostValue],
+        span: Span,
+    ) -> Result<HostValue, HostError> {
+        self.seen.push(spec.name.to_owned());
+        self.spans.push(span);
+        self.kernel.call_spec(spec, args, span)
     }
 }
 
