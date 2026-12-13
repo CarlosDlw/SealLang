@@ -71,17 +71,16 @@ impl ScopeOps for FakeScopes {
     }
 }
 
-fn kernel(fixture: &Fixture, session: Rc<Cell<u32>>) -> crate::kernel::Kernel<'_> {
-    fixture
-        .kernel()
-        .with_scopes(Box::new(FakeScopes::new(session)))
+fn kernel<'a>(fixture: &'a Fixture, scopes: &'a mut FakeScopes) -> crate::kernel::Kernel<'a> {
+    fixture.kernel().with_scopes(scopes)
 }
 
 #[test]
 fn the_context_operations_answer_from_the_provider() {
     let fixture = Fixture::new();
     let session = Rc::new(Cell::new(1));
-    let mut kernel = kernel(&fixture, Rc::clone(&session));
+    let mut scopes = FakeScopes::new(Rc::clone(&session));
+    let mut kernel = kernel(&fixture, &mut scopes);
     let call_site = word(&mut kernel, "context.call_site", &[]);
     let definition = word(&mut kernel, "context.def_site", &[]);
     let fresh = word(&mut kernel, "context.fresh", &[]);
@@ -146,7 +145,8 @@ fn the_context_operations_answer_from_the_provider() {
 #[test]
 fn joining_two_definition_sites_is_e2342() {
     let fixture = Fixture::new();
-    let mut kernel = kernel(&fixture, Rc::new(Cell::new(1)));
+    let mut scopes = FakeScopes::new(Rc::new(Cell::new(1)));
+    let mut kernel = kernel(&fixture, &mut scopes);
     let call_site = word(&mut kernel, "context.call_site", &[]);
     let definition = word(&mut kernel, "context.def_site", &[]);
     let error = call(
@@ -162,7 +162,8 @@ fn joining_two_definition_sites_is_e2342() {
 #[test]
 fn joining_two_contexts_of_one_site_succeeds() {
     let fixture = Fixture::new();
-    let mut kernel = kernel(&fixture, Rc::new(Cell::new(1)));
+    let mut scopes = FakeScopes::new(Rc::new(Cell::new(1)));
+    let mut kernel = kernel(&fixture, &mut scopes);
     let definition = word(&mut kernel, "context.def_site", &[]);
     let joined = word(
         &mut kernel,
@@ -176,7 +177,8 @@ fn joining_two_contexts_of_one_site_succeeds() {
 fn a_context_from_a_finished_session_is_e2340() {
     let fixture = Fixture::new();
     let session = Rc::new(Cell::new(1));
-    let mut kernel = kernel(&fixture, Rc::clone(&session));
+    let mut scopes = FakeScopes::new(Rc::clone(&session));
+    let mut kernel = kernel(&fixture, &mut scopes);
     let context = word(&mut kernel, "context.fresh", &[]);
     session.set(2);
     let error = call(
@@ -191,7 +193,8 @@ fn a_context_from_a_finished_session_is_e2340() {
 #[test]
 fn a_name_that_is_not_one_identifier_is_e2328() {
     let fixture = Fixture::new();
-    let mut kernel = kernel(&fixture, Rc::new(Cell::new(1)));
+    let mut scopes = FakeScopes::new(Rc::new(Cell::new(1)));
+    let mut kernel = kernel(&fixture, &mut scopes);
     let definition = word(&mut kernel, "context.def_site", &[]);
     let error = call(
         &mut kernel,
@@ -209,7 +212,8 @@ fn a_name_that_is_not_one_identifier_is_e2328() {
 #[test]
 fn an_index_past_the_end_is_e2328() {
     let fixture = Fixture::new();
-    let mut kernel = kernel(&fixture, Rc::new(Cell::new(1)));
+    let mut scopes = FakeScopes::new(Rc::new(Cell::new(1)));
+    let mut kernel = kernel(&fixture, &mut scopes);
     let definition = word(&mut kernel, "context.def_site", &[]);
     let error = call(
         &mut kernel,

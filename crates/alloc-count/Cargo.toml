@@ -1,0 +1,19 @@
+[package]
+name = "seal-alloc-count"
+description = "A counting global allocator for tests and benchmarks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# This crate deliberately does not inherit `unsafe_code = "forbid"`: standing
+# between a run and the system allocator to count what it asks for needs
+# `unsafe impl GlobalAlloc`, and there is no safe way to observe an allocation.
+# The unsafe code is confined to this crate so every compiler crate keeps the
+# forbid, the same way `seal-llvm-ffi` confines the LLVM calls.
+[dependencies]
+
+[lints.rust]
+missing_docs = "warn"
+unused_must_use = "deny"
+unreachable_pub = "warn"

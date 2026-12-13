@@ -118,7 +118,7 @@ pub struct BudgetRemaining {
     /// Host calls left in the chain.
     pub host_calls: u64,
 }
-pub use token::{GROUP_TAG, Group, HostToken, kind_tag};
+pub use token::{Delimiter, GROUP_TAG, Group, TokenBody, TokenSlot, kind_tag};
 pub use value::HostValue;
 
 /// The host side a macro runtime dispatches into.

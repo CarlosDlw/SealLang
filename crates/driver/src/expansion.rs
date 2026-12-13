@@ -506,7 +506,7 @@ fn execute(
     // run, and the kernel's providers do not outlive it.
     let borrowed: &mut dyn seal_hir::TypeQueries = &mut *request.queries;
     let pass = Rc::new(std::cell::RefCell::new(borrowed));
-    let type_host = crate::query_host::TypeHost::new(
+    let mut type_host = crate::query_host::TypeHost::new(
         Rc::clone(&pass),
         Rc::clone(&request.hir),
         session.source_map(),
@@ -515,13 +515,16 @@ fn execute(
         session.target().pointer_width(),
         policy,
     );
-    kernel = kernel.with_queries(Box::new(type_host));
-    let scope_host =
+    kernel = kernel.with_queries(&mut type_host);
+    let mut scope_host =
         crate::scope_host::ScopeHost::new(Rc::clone(&pass), request.caller_ctx, request.ctx);
-    kernel = kernel.with_scopes(Box::new(scope_host));
-    if let Some(runtime) = runtime {
-        let host = crate::expand_host::ExpansionHost::new(
-            pass,
+    kernel = kernel.with_scopes(&mut scope_host);
+    // The host borrows `pass` like the other two providers do, so it is built
+    // before the kernel takes it and lives for the whole invocation: the kernel
+    // holds a reference, not a box, so nothing it installs allocates.
+    let mut expansion_host = match runtime {
+        Some(runtime) => Some(crate::expand_host::ExpansionHost::new(
+            Rc::clone(&pass),
             Rc::clone(&request.hir),
             session,
             mir,
@@ -534,8 +537,11 @@ fn execute(
             request.position,
             request.chain.to_vec(),
             timings,
-        );
-        kernel = kernel.with_expansions(Box::new(host));
+        )),
+        None => None,
+    };
+    if let Some(host) = expansion_host.as_mut() {
+        kernel = kernel.with_expansions(host);
     }
     let argument = {
         let mut parameter = Parameter {

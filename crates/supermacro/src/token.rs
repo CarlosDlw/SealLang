@@ -9,8 +9,10 @@
 //! had, including a literal's suffix and an identifier's context-free text.
 
 use seal_lexer::{Token, TokenKind, TriviaKind};
+use seal_span::Span;
 
 use crate::handle::Handle;
+use crate::origin::Origin;
 
 /// The handle three group forms share.
 ///
@@ -40,80 +42,154 @@ pub fn trivia_tag(kind: TriviaKind) -> u64 {
         }
 }
 
-/// One group: its delimiters and the stream they enclose.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The three delimiter pairs a group can have.
+///
+/// A group records which pair it is rather than two token kinds, so its
+/// delimiters cannot disagree: `( a ]` is not representable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delimiter {
+    /// `( … )`
+    Paren,
+    /// `[ … ]`
+    Bracket,
+    /// `{ … }`
+    Brace,
+}
+
+impl Delimiter {
+    /// Returns the delimiter a matched pair of kinds names.
+    ///
+    /// The pair is what makes a group well formed: a stream in parentheses has a
+    /// beginning and an end a printer can reproduce, while `(` … `]` has none.
+    pub fn pair(open: TokenKind, close: TokenKind) -> Option<Self> {
+        match (open, close) {
+            (TokenKind::LParen, TokenKind::RParen) => Some(Self::Paren),
+            (TokenKind::LBracket, TokenKind::RBracket) => Some(Self::Bracket),
+            (TokenKind::LBrace, TokenKind::RBrace) => Some(Self::Brace),
+            _ => None,
+        }
+    }
+
+    /// Returns the opening and closing kinds of the pair.
+    pub const fn kinds(self) -> (TokenKind, TokenKind) {
+        match self {
+            Self::Paren => (TokenKind::LParen, TokenKind::RParen),
+            Self::Bracket => (TokenKind::LBracket, TokenKind::RBracket),
+            Self::Brace => (TokenKind::LBrace, TokenKind::RBrace),
+        }
+    }
+
+    /// Returns the kind that opens the pair.
+    pub const fn open(self) -> TokenKind {
+        self.kinds().0
+    }
+
+    /// Returns the kind that closes the pair.
+    pub const fn close(self) -> TokenKind {
+        self.kinds().1
+    }
+}
+
+/// One group's content: which pair encloses it, and the stream inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Group {
-    /// The opening delimiter's kind.
-    pub open: TokenKind,
-    /// The closing delimiter's kind.
-    pub close: TokenKind,
+    /// The delimiter pair around the content.
+    pub delimiter: Delimiter,
     /// The stream the delimiters enclose.
     pub inner: Handle,
 }
 
-impl Group {
-    /// Returns the delimiters of a pair of token kinds, if they match.
-    ///
-    /// The pair is what makes a group well formed: a stream in parentheses has a
-    /// beginning and an end a printer can reproduce, while `(` … `]` has none.
-    pub fn of(open: TokenKind, close: TokenKind) -> Option<(TokenKind, TokenKind)> {
-        let matches = matches!(
-            (open, close),
-            (TokenKind::LParen, TokenKind::RParen)
-                | (TokenKind::LBracket, TokenKind::RBracket)
-                | (TokenKind::LBrace, TokenKind::RBrace)
-        );
-        matches.then_some((open, close))
-    }
-}
-
-/// One token inside the kernel.
+/// The body of one token the kernel stores.
+///
+/// A token is usually a lexer token. The other two shapes — a comment, and a
+/// group that encloses a stream — are the rare cases, so they share the byte
+/// budget with the common one instead of giving every leaf two empty fields.
 #[derive(Clone, Debug, PartialEq)]
-pub struct HostToken {
-    /// The token itself: kind, span, and the line-break flag.
-    pub token: Token,
-    /// The delimiters and content, when this token is a group.
-    pub group: Option<Group>,
-    /// The comment kind, when this token is trivia rather than source.
-    pub trivia: Option<TriviaKind>,
+pub enum TokenBody {
+    /// A lexer token: kind, span, and the line-break flag.
+    Leaf(Token),
+    /// A comment the lexer keeps outside its token kinds.
+    Trivia {
+        /// The comment kind.
+        kind: TriviaKind,
+        /// The comment's own range.
+        span: Span,
+    },
+    /// A group: one token that encloses a stream.
+    Group {
+        /// The range the group covers, delimiters included.
+        span: Span,
+        /// The delimiter pair around the content.
+        delimiter: Delimiter,
+        /// The stream the delimiters enclose.
+        inner: Handle,
+    },
 }
 
-impl HostToken {
-    /// Creates a token that is not a group.
-    pub fn plain(token: Token) -> Self {
-        Self {
-            token,
-            group: None,
-            trivia: None,
-        }
+impl TokenBody {
+    /// Returns a body for a lexer token that is not a group.
+    pub fn leaf(token: Token) -> Self {
+        Self::Leaf(token)
     }
 
-    /// Creates a group token covering `span`.
-    pub fn group(span: Token, group: Group) -> Self {
-        Self {
-            token: span,
-            group: Some(group),
-            trivia: None,
-        }
-    }
-
-    /// Creates a token that reports a comment.
+    /// Returns a body that reports a comment.
     ///
     /// The span is the comment's own range, so `token.text` returns the comment
     /// exactly as written. The lexer keeps comments outside its token kinds, so
-    /// the token's kind is `Error` and the tag comes from the trivia, not from
-    /// it: nothing but the boundary reads the kind.
-    pub fn trivia(kind: TriviaKind, span: seal_span::Span) -> Self {
-        Self {
-            token: Token::new(TokenKind::Error, span, false),
-            group: None,
-            trivia: Some(kind),
+    /// the kind the boundary reads is `Error` and the tag comes from the trivia:
+    /// nothing but the boundary reads the kind.
+    pub fn trivia(kind: TriviaKind, span: Span) -> Self {
+        Self::Trivia { kind, span }
+    }
+
+    /// Returns a body for a group covering `span`.
+    pub fn grouped(span: Span, delimiter: Delimiter, inner: Handle) -> Self {
+        Self::Group {
+            span,
+            delimiter,
+            inner,
         }
     }
 
-    /// Returns whether this token is a comment.
+    /// Returns the token the boundary sees.
+    ///
+    /// A group is its opening delimiter and a comment is an `Error` token; both
+    /// carry the span the body covers, so a diagnostic on either points where
+    /// the source does.
+    pub fn token(&self) -> Token {
+        match self {
+            Self::Leaf(token) => *token,
+            Self::Trivia { span, .. } => Token::new(TokenKind::Error, *span, false),
+            Self::Group {
+                span, delimiter, ..
+            } => Token::new(delimiter.open(), *span, false),
+        }
+    }
+
+    /// Returns the range the body covers.
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Leaf(token) => token.span,
+            Self::Trivia { span, .. } | Self::Group { span, .. } => *span,
+        }
+    }
+
+    /// Returns whether this body is a comment.
     pub fn is_trivia(&self) -> bool {
-        self.trivia.is_some()
+        matches!(self, Self::Trivia { .. })
+    }
+
+    /// Returns the group this body is, when it is one.
+    pub fn group(&self) -> Option<Group> {
+        match self {
+            Self::Group {
+                delimiter, inner, ..
+            } => Some(Group {
+                delimiter: *delimiter,
+                inner: *inner,
+            }),
+            Self::Leaf(_) | Self::Trivia { .. } => None,
+        }
     }
 
     /// Returns the tag `token.kind` reports.
@@ -122,13 +198,76 @@ impl HostToken {
     /// happens to be a parenthesis, and a comment has one so a macro can tell a
     /// doc comment from a line comment without reading its text.
     pub fn tag(&self) -> u64 {
-        if let Some(kind) = self.trivia {
-            return trivia_tag(kind);
+        match self {
+            Self::Leaf(token) => kind_tag(token.kind),
+            Self::Trivia { kind, .. } => trivia_tag(*kind),
+            Self::Group { .. } => GROUP_TAG,
         }
-        match self.group {
-            Some(_) => GROUP_TAG,
-            None => kind_tag(self.token.kind),
-        }
+    }
+}
+
+/// The bytes one token slot takes, and the most it may take.
+///
+/// The slot is what a run allocates once per token, so its size is a budget, not
+/// an accident: the body and the origin share one slot instead of a table entry
+/// plus a side map entry. The budget is 64 bytes of body — a lexer token is 64
+/// — plus 28 bytes of origin plus the padding the two need when they are
+/// adjacent, so a field that pushes the slot past this number has to earn the
+/// growth here, with the reason written next to it.
+pub const TOKEN_SLOT_BYTES: usize = 96;
+
+/// One slot of the token table: what the token is, and where it came from.
+///
+/// The origin lives beside the body so creating a token is one slot write. Every
+/// token a run created used to pay a second insertion into a side map, which is
+/// the cost this shape removes.
+#[derive(Clone, Debug)]
+pub struct TokenSlot {
+    /// What the token is.
+    pub(crate) body: TokenBody,
+    /// The macro-body call that produced it, or the source range it came from.
+    pub(crate) origin: Origin,
+}
+
+impl TokenSlot {
+    /// Puts `body` in the table with the origin it was created with.
+    pub fn new(body: TokenBody, origin: Origin) -> Self {
+        Self { body, origin }
+    }
+
+    /// Returns what the token is.
+    pub fn body(&self) -> &TokenBody {
+        &self.body
+    }
+
+    /// Returns the token the boundary sees.
+    pub fn token(&self) -> Token {
+        self.body.token()
+    }
+
+    /// Returns the range the token covers.
+    pub fn span(&self) -> Span {
+        self.body.span()
+    }
+
+    /// Returns where the token came from.
+    pub fn origin(&self) -> Origin {
+        self.origin
+    }
+
+    /// Returns whether this token is a comment.
+    pub fn is_trivia(&self) -> bool {
+        self.body.is_trivia()
+    }
+
+    /// Returns the tag `token.kind` reports.
+    pub fn tag(&self) -> u64 {
+        self.body.tag()
+    }
+
+    /// Returns the group this token is, when it is one.
+    pub fn group(&self) -> Option<Group> {
+        self.body.group()
     }
 }
 
@@ -232,7 +371,7 @@ pub fn kind_tag(kind: TokenKind) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{GROUP_TAG, Group, HostToken, kind_tag};
+    use super::{Delimiter, GROUP_TAG, TOKEN_SLOT_BYTES, TokenBody, TokenSlot, kind_tag};
     use crate::handle::Handle;
     use seal_lexer::{Token, TokenKind};
     use seal_span::Span;
@@ -338,37 +477,45 @@ mod tests {
     }
 
     #[test]
-    fn a_group_reports_the_group_tag_and_keeps_its_delimiters() {
-        let (open, close) =
-            Group::of(TokenKind::LParen, TokenKind::RParen).expect("a matched pair");
-        let host = HostToken::group(
-            token(TokenKind::LParen),
-            Group {
-                open,
-                close,
-                inner: Handle::from_word(1 << 48).expect("a stream tag"),
-            },
-        );
-        assert_eq!(host.tag(), GROUP_TAG);
-        let group = host.group.expect("a group token keeps its delimiters");
+    fn a_token_slot_stays_inside_its_budget() {
         assert_eq!(
-            (group.open, group.close),
+            std::mem::size_of::<TokenSlot>(),
+            TOKEN_SLOT_BYTES,
+            "a token slot grew: the budget in `TOKEN_SLOT_BYTES` says why it may"
+        );
+    }
+
+    #[test]
+    fn a_group_reports_the_group_tag_and_keeps_its_delimiters() {
+        let delimiter =
+            Delimiter::pair(TokenKind::LParen, TokenKind::RParen).expect("a matched pair");
+        let body = TokenBody::grouped(
+            Span::default(),
+            delimiter,
+            Handle::from_word(1 << 48).expect("a stream tag"),
+        );
+        assert_eq!(body.tag(), GROUP_TAG);
+        assert_eq!(body.token().kind, TokenKind::LParen);
+        let group = body.group().expect("a group token keeps its delimiters");
+        assert_eq!(
+            group.delimiter.kinds(),
             (TokenKind::LParen, TokenKind::RParen)
         );
     }
 
     #[test]
     fn delimiters_must_match() {
-        assert!(Group::of(TokenKind::LParen, TokenKind::RBracket).is_none());
-        assert!(Group::of(TokenKind::LBrace, TokenKind::RBrace).is_some());
-        assert!(Group::of(TokenKind::Comma, TokenKind::RParen).is_none());
+        assert!(Delimiter::pair(TokenKind::LParen, TokenKind::RBracket).is_none());
+        assert!(Delimiter::pair(TokenKind::LBrace, TokenKind::RBrace).is_some());
+        assert!(Delimiter::pair(TokenKind::Comma, TokenKind::RParen).is_none());
+        assert_eq!(Delimiter::Brace.close(), TokenKind::RBrace);
     }
 
     #[test]
     fn a_flat_token_carries_its_kind_tag() {
-        let host = HostToken::plain(token(TokenKind::Comma));
-        assert_eq!(host.tag(), kind_tag(TokenKind::Comma));
-        assert_ne!(host.tag(), kind_tag(TokenKind::Semicolon));
+        let body = TokenBody::leaf(token(TokenKind::Comma));
+        assert_eq!(body.tag(), kind_tag(TokenKind::Comma));
+        assert_ne!(body.tag(), kind_tag(TokenKind::Semicolon));
     }
 
     #[test]
@@ -384,10 +531,10 @@ mod tests {
         ];
         for (kind, tag) in tags {
             assert_eq!(crate::token::trivia_tag(kind), tag);
-            let host = HostToken::trivia(kind, Span::default());
-            assert_eq!(host.tag(), tag);
-            assert!(host.is_trivia());
-            assert!(host.group.is_none());
+            let body = TokenBody::trivia(kind, Span::default());
+            assert_eq!(body.tag(), tag);
+            assert!(body.is_trivia());
+            assert!(body.group().is_none());
         }
         assert!(
             tags.iter().all(|(_, tag)| *tag > 87),

@@ -1739,6 +1739,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "seal-alloc-count"
+version = "0.1.0"
+
+[[package]]
 name = "seal-api"
 version = "0.1.0"
 dependencies = [
@@ -2443,6 +2447,7 @@ dependencies = [
 name = "seal-supermacro"
 version = "0.1.0"
 dependencies = [
+ "seal-alloc-count",
  "seal-ast",
  "seal-attributes",
  "seal-def",

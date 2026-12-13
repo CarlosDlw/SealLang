@@ -11,6 +11,7 @@ mod cursor;
 mod diagnostic;
 mod invoke;
 mod kernel;
+mod lifecycle;
 mod lists;
 mod parity;
 mod parse;

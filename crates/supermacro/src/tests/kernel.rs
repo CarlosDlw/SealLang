@@ -163,9 +163,8 @@ impl Queries for Fake {
 fn a_query_answer_is_part_of_the_invocation_fingerprint() {
     let ask = |answer: QueryOutcome| {
         let fixture = Fixture::new();
-        let mut kernel = fixture
-            .kernel()
-            .with_queries(Box::new(Fake::answering(answer)));
+        let mut fake = Fake::answering(answer);
+        let mut kernel = fixture.kernel().with_queries(&mut fake);
         let stream = word(&mut kernel, "token.empty", &[]);
         let _ = word(
             &mut kernel,
@@ -188,9 +187,8 @@ fn a_query_answer_is_part_of_the_invocation_fingerprint() {
 #[test]
 fn a_type_answer_carries_its_type_layout_and_source() {
     let fixture = Fixture::new();
-    let mut kernel = fixture
-        .kernel()
-        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let mut fake = Fake::answering(QueryOutcome::Type(7));
+    let mut kernel = fixture.kernel().with_queries(&mut fake);
     let span = Span::default();
     let stream = word(&mut kernel, "token.empty", &[]);
     let answer = word(
@@ -234,13 +232,12 @@ fn a_type_answer_carries_its_type_layout_and_source() {
 fn a_refused_answer_carries_its_kind_message_and_span() {
     let fixture = Fixture::new();
     let span = Span::default();
-    let mut kernel = fixture
-        .kernel()
-        .with_queries(Box::new(Fake::answering(QueryOutcome::Error(QueryError {
-            kind: 2,
-            message: "no such type".to_owned(),
-            span,
-        }))));
+    let mut fake = Fake::answering(QueryOutcome::Error(QueryError {
+        kind: 2,
+        message: "no such type".to_owned(),
+        span,
+    }));
+    let mut kernel = fixture.kernel().with_queries(&mut fake);
     let stream = word(&mut kernel, "token.empty", &[]);
     let answer = word(
         &mut kernel,
@@ -268,13 +265,12 @@ fn a_refused_answer_carries_its_kind_message_and_span() {
 #[test]
 fn asking_a_refusal_for_its_type_is_refused() {
     let fixture = Fixture::new();
-    let mut kernel = fixture
-        .kernel()
-        .with_queries(Box::new(Fake::answering(QueryOutcome::Error(QueryError {
-            kind: 2,
-            message: "no such type".to_owned(),
-            span: Span::default(),
-        }))));
+    let mut fake = Fake::answering(QueryOutcome::Error(QueryError {
+        kind: 2,
+        message: "no such type".to_owned(),
+        span: Span::default(),
+    }));
+    let mut kernel = fixture.kernel().with_queries(&mut fake);
     let stream = word(&mut kernel, "token.empty", &[]);
     let answer = word(
         &mut kernel,
@@ -305,9 +301,8 @@ fn a_kernel_without_a_provider_refuses_type_questions() {
 #[test]
 fn a_query_handle_does_not_survive_the_invocation() {
     let fixture = Fixture::new();
-    let mut kernel = fixture
-        .kernel()
-        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let mut fake = Fake::answering(QueryOutcome::Type(7));
+    let mut kernel = fixture.kernel().with_queries(&mut fake);
     let stream = word(&mut kernel, "token.empty", &[]);
     let answer = word(
         &mut kernel,
@@ -365,7 +360,7 @@ fn a_caller_token_keeps_its_own_span() {
     let mut kernel = fixture.kernel();
     let span = Span::default();
     let token = Token::new(TokenKind::Comma, span, false);
-    let token = crate::token::HostToken::plain(token);
+    let token = crate::token::TokenBody::leaf(token);
     let stream = kernel.push_stream(vec![token]);
     let tokens = kernel.stream_tokens(stream).expect("a live stream");
     assert_eq!(tokens.len(), 1);
@@ -651,9 +646,8 @@ fn resolved_type(kernel: &mut crate::Kernel<'_>) -> u64 {
 #[test]
 fn a_definition_answer_carries_items_and_a_boolean() {
     let fixture = Fixture::new();
-    let mut kernel = fixture
-        .kernel()
-        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let mut fake = Fake::answering(QueryOutcome::Type(7));
+    let mut kernel = fixture.kernel().with_queries(&mut fake);
     let ty = resolved_type(&mut kernel);
 
     let answer = word(&mut kernel, "query.ty_def", &[HostValue::Usize(ty)]);
@@ -771,9 +765,8 @@ fn a_definition_answer_carries_items_and_a_boolean() {
 #[test]
 fn a_definition_list_index_past_the_end_is_refused() {
     let fixture = Fixture::new();
-    let mut kernel = fixture
-        .kernel()
-        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let mut fake = Fake::answering(QueryOutcome::Type(7));
+    let mut kernel = fixture.kernel().with_queries(&mut fake);
     let ty = resolved_type(&mut kernel);
     let answer = word(&mut kernel, "query.ty_def", &[HostValue::Usize(ty)]);
     let def = word(&mut kernel, "query.def", &[HostValue::Usize(answer)]);
@@ -792,9 +785,8 @@ fn a_definition_list_index_past_the_end_is_refused() {
 #[test]
 fn a_definition_or_list_handle_does_not_survive_the_invocation() {
     let fixture = Fixture::new();
-    let mut kernel = fixture
-        .kernel()
-        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let mut fake = Fake::answering(QueryOutcome::Type(7));
+    let mut kernel = fixture.kernel().with_queries(&mut fake);
     let ty = resolved_type(&mut kernel);
     let answer = word(&mut kernel, "query.ty_def", &[HostValue::Usize(ty)]);
     let def = word(&mut kernel, "query.def", &[HostValue::Usize(answer)]);
@@ -808,9 +800,8 @@ fn a_definition_or_list_handle_does_not_survive_the_invocation() {
 #[test]
 fn asking_a_type_answer_for_its_definition_is_refused() {
     let fixture = Fixture::new();
-    let mut kernel = fixture
-        .kernel()
-        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let mut fake = Fake::answering(QueryOutcome::Type(7));
+    let mut kernel = fixture.kernel().with_queries(&mut fake);
     let stream = word(&mut kernel, "token.empty", &[]);
     let answer = word(
         &mut kernel,
@@ -826,9 +817,8 @@ fn asking_a_type_answer_for_its_definition_is_refused() {
 #[test]
 fn asking_a_definition_answer_for_its_type_is_refused() {
     let fixture = Fixture::new();
-    let mut kernel = fixture
-        .kernel()
-        .with_queries(Box::new(Fake::answering(QueryOutcome::Type(7))));
+    let mut fake = Fake::answering(QueryOutcome::Type(7));
+    let mut kernel = fixture.kernel().with_queries(&mut fake);
     let ty = resolved_type(&mut kernel);
     let answer = word(&mut kernel, "query.ty_def", &[HostValue::Usize(ty)]);
     assert!(matches!(

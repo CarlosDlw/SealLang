@@ -36,7 +36,7 @@ use crate::op::{ArgKind, OpSpec, OpTable};
 use crate::origin::Origin;
 use crate::queries::{ConfigValue, ConstValue, Queries, QueryOutcome};
 use crate::scope::ScopeOps;
-use crate::token::{GROUP_TAG, Group, HostToken};
+use crate::token::{Delimiter, GROUP_TAG, TokenBody, TokenSlot};
 use crate::value::HostValue;
 use crate::{BudgetRemaining, TargetFacts};
 
@@ -233,7 +233,11 @@ pub struct HelperGroup {
 /// The host side of one invocation.
 pub struct Kernel<'a> {
     streams: HandleTable<StreamState>,
-    tokens: HandleTable<HostToken>,
+    /// The tokens one invocation created.
+    ///
+    /// A slot holds the token and its origin together, so creating a token is
+    /// one write: the origin used to be a second insertion into a side map.
+    tokens: HandleTable<TokenSlot>,
     spans: HandleTable<Span>,
     cursors: HandleTable<CursorState>,
     /// The syntax nodes a macro holds, each with the tree it belongs to.
@@ -297,7 +301,6 @@ pub struct Kernel<'a> {
     reported: HandleTable<DiagnosticState>,
     /// The diagnostics the macro asked the compiler to report without failing.
     emitted: Vec<Handle>,
-    origins: HashMap<Handle, Origin>,
     /// The comments the lexer found in each file a macro asked about.
     ///
     /// Comments are not tokens, so the only way a cursor can report one is to
@@ -330,18 +333,20 @@ pub struct Kernel<'a> {
     /// The front end behind the type questions.
     ///
     /// It is absent in a kernel built without one, and every type operation
-    /// refuses instead of inventing an empty answer.
-    provider: Option<Box<dyn Queries + 'a>>,
+    /// refuses instead of inventing an empty answer. The reference is borrowed
+    /// rather than boxed: installing a provider costs nothing, which is what
+    /// lets a worker hold one kernel and lend it to each invocation.
+    provider: Option<&'a mut dyn Queries>,
     /// The compiler behind programmatic expansion.
     ///
     /// It is absent in a kernel built outside an invocation, and every
     /// expansion operation refuses instead of resolving nothing.
-    expansions: Option<Box<dyn Expansions + 'a>>,
+    expansions: Option<&'a mut dyn Expansions>,
     /// The compiler behind context operations.
     ///
     /// It is absent in a kernel built outside an invocation, and every context
     /// operation refuses instead of inventing a context.
-    scopes: Option<Box<dyn ScopeOps + 'a>>,
+    scopes: Option<&'a mut dyn ScopeOps>,
     diagnostics: DiagCtxt,
     stats: KernelStats,
     synthetic: u32,
@@ -380,7 +385,6 @@ impl<'a> Kernel<'a> {
             contexts: HandleTable::new(HandleKind::Context),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
-            origins: HashMap::new(),
             comments: HashMap::new(),
             capabilities: grants,
             target: TargetFacts::default(),
@@ -451,7 +455,7 @@ impl<'a> Kernel<'a> {
     /// The driver installs one per invocation, over the pass lowering the call,
     /// so a query resolves at the call's own site. A kernel without a provider
     /// still runs: only the type operations refuse.
-    pub fn with_queries(mut self, provider: Box<dyn Queries + 'a>) -> Self {
+    pub fn with_queries(mut self, provider: &'a mut dyn Queries) -> Self {
         self.provider = Some(provider);
         self
     }
@@ -461,7 +465,7 @@ impl<'a> Kernel<'a> {
     /// The driver installs one per invocation over the same runtime the
     /// enclosing macro runs with, so a nested run shares the chain budget and
     /// the cycle stack.
-    pub fn with_expansions(mut self, expansions: Box<dyn Expansions + 'a>) -> Self {
+    pub fn with_expansions(mut self, expansions: &'a mut dyn Expansions) -> Self {
         self.expansions = Some(expansions);
         self
     }
@@ -471,7 +475,7 @@ impl<'a> Kernel<'a> {
     /// The driver installs one per invocation over the live hygiene table, so a
     /// fresh context, a join, and a strip all use the table the resolver reads.
     /// A kernel without one refuses every context operation.
-    pub fn with_scopes(mut self, scopes: Box<dyn ScopeOps + 'a>) -> Self {
+    pub fn with_scopes(mut self, scopes: &'a mut dyn ScopeOps) -> Self {
         self.scopes = Some(scopes);
         self
     }
@@ -486,28 +490,47 @@ impl<'a> Kernel<'a> {
     /// A handle the macro kept resolves as stale afterwards, which is what
     /// `E2327` reports, and the next invocation starts from empty tables.
     pub fn finish(&mut self) {
+        self.reset();
+    }
+
+    /// Empties every table and drops what the run cached, keeping the memory.
+    ///
+    /// This is what lets one kernel serve successive invocations: the tables
+    /// keep the slots they allocated, so the run after a warm-up inserts into
+    /// existing capacity instead of asking the allocator again. Clearing every
+    /// table is also what makes a stale handle report as stale — a table left
+    /// untouched would let the next invocation resolve a handle this one owned
+    /// and read another macro's tokens.
+    ///
+    /// The compiler the kernel was built over, and the front end that answers
+    /// for it, survive: they belong to the session, not to the invocation.
+    pub fn reset(&mut self) {
         self.streams.clear();
         self.tokens.clear();
         self.spans.clear();
         self.cursors.clear();
-        self.lists.clear();
         self.syntaxes.clear();
         self.syntax_lists.clear();
+        self.builders.clear();
         self.types.clear();
         self.queries.clear();
         self.defs.clear();
         self.def_lists.clear();
         self.consts.clear();
         self.configs.clear();
-        self.reported.clear();
+        self.helper_groups.clear();
+        self.helper_lists.clear();
+        self.helper_attributes.clear();
         self.macro_refs.clear();
         self.macro_infos.clear();
         self.expand_outcomes.clear();
         self.diagnostic_lists.clear();
         self.contexts.clear();
+        self.lists.clear();
+        self.reported.clear();
         self.emitted.clear();
-        self.origins.clear();
         self.comments.clear();
+        self.synthetic = 0;
     }
 
     /// Returns how many streams, tokens, and spans are still live.
@@ -520,8 +543,8 @@ impl<'a> Kernel<'a> {
     /// Each token is a caller token, so its origin is its own span. A token a
     /// macro generated goes through [`Self::push_generated_stream`], which
     /// records the macro-body site instead.
-    pub fn push_stream(&mut self, tokens: Vec<HostToken>) -> HostValue {
-        self.push_stream_with(tokens, |token| Origin::Source(token.token.span))
+    pub fn push_stream(&mut self, tokens: Vec<TokenBody>) -> HostValue {
+        self.push_stream_with(tokens, |body| Origin::Source(body.span()))
     }
 
     /// Adds a stream the compiler built from a token tree, starting at `boundary`.
@@ -535,7 +558,7 @@ impl<'a> Kernel<'a> {
     }
 
     /// Adds a stream the invocation generated at `site`.
-    fn push_generated_stream(&mut self, tokens: Vec<HostToken>, site: Span) -> HostValue {
+    fn push_generated_stream(&mut self, tokens: Vec<TokenBody>, site: Span) -> HostValue {
         HostValue::Usize(self.push_generated_handle(tokens, site).to_word())
     }
 
@@ -544,19 +567,19 @@ impl<'a> Kernel<'a> {
     /// The handle is what a group needs: a group token names its content by
     /// handle, and a macro that rebuilds one — respanning, for instance — passes
     /// the handle rather than the value the surfaces use.
-    fn push_generated_handle(&mut self, tokens: Vec<HostToken>, site: Span) -> Handle {
+    fn push_generated_handle(&mut self, tokens: Vec<TokenBody>, site: Span) -> Handle {
         let boundary = match tokens.first() {
-            Some(token) => self.empty_at(token.token.span),
+            Some(body) => self.empty_at(body.span()),
             None => Span::default(),
         };
         let handles: Vec<Handle> = tokens
             .into_iter()
-            .map(|token| {
+            .map(|body| {
                 let origin = Origin::Expanded {
                     site,
-                    span: token.token.span,
+                    span: body.span(),
                 };
-                self.insert_token(token, origin)
+                self.insert_token(body, origin)
             })
             .collect();
         self.stats.streams += 1;
@@ -570,11 +593,9 @@ impl<'a> Kernel<'a> {
     /// kernel invariant violation that surfaces as a refused expansion. Creating
     /// tokens here is what keeps that invariant true by construction, so a new
     /// operation cannot introduce a token the splicer has no answer for.
-    fn insert_token(&mut self, token: HostToken, origin: Origin) -> Handle {
+    pub(crate) fn insert_token(&mut self, body: TokenBody, origin: Origin) -> Handle {
         self.stats.tokens += 1;
-        let handle = self.tokens.insert(token);
-        self.origins.insert(handle, origin);
-        handle
+        self.tokens.insert(TokenSlot::new(body, origin))
     }
 
     /// Returns the tokens of `handles` with every span replaced by `span`.
@@ -592,49 +613,40 @@ impl<'a> Kernel<'a> {
         op: &'static str,
         handles: &[Handle],
         span: Span,
-    ) -> Result<Vec<(HostToken, Origin)>, HostError> {
+    ) -> Result<Vec<TokenSlot>, HostError> {
         let mut tokens = Vec::with_capacity(handles.len());
         for handle in handles {
-            let token = self.token_at(op, *handle)?.clone();
-            let origin = self
-                .origins
-                .get(handle)
-                .cloned()
-                .unwrap_or(Origin::Expanded { site: span, span });
-            let group = match token.group {
-                Some(group) => {
-                    let value = HostValue::Usize(group.inner.to_word());
+            let slot = self.token_at(op, *handle)?.clone();
+            let body = match slot.body {
+                TokenBody::Leaf(token) => TokenBody::Leaf(Token { span, ..token }),
+                TokenBody::Trivia { kind, .. } => TokenBody::Trivia { kind, span },
+                TokenBody::Group {
+                    delimiter, inner, ..
+                } => {
+                    let value = HostValue::Usize(inner.to_word());
                     let inner = self.stream(op, &value)?.handles.clone();
                     let inner = self.respan_tokens(op, &inner, span)?;
-                    let inner = self.push_respan_handle(inner);
-                    Some(Group { inner, ..group })
-                }
-                None => None,
-            };
-            tokens.push((
-                HostToken {
-                    token: Token {
+                    TokenBody::Group {
                         span,
-                        ..token.token
-                    },
-                    group,
-                    trivia: token.trivia,
-                },
-                origin,
-            ));
+                        delimiter,
+                        inner: self.push_respan_handle(inner),
+                    }
+                }
+            };
+            tokens.push(TokenSlot::new(body, slot.origin));
         }
         Ok(tokens)
     }
 
     /// Inserts respanned tokens, each with the origin it already had.
-    fn push_respan_handle(&mut self, tokens: Vec<(HostToken, Origin)>) -> Handle {
+    fn push_respan_handle(&mut self, tokens: Vec<TokenSlot>) -> Handle {
         let boundary = match tokens.first() {
-            Some((token, _)) => self.empty_at(token.token.span),
+            Some(slot) => self.empty_at(slot.span()),
             None => Span::default(),
         };
         let handles: Vec<Handle> = tokens
             .into_iter()
-            .map(|(token, origin)| self.insert_token(token, origin))
+            .map(|slot| self.insert_token(slot.body, slot.origin))
             .collect();
         self.stats.streams += 1;
         self.streams.insert(StreamState { handles, boundary })
@@ -643,18 +655,18 @@ impl<'a> Kernel<'a> {
     /// Inserts the tokens and records the origin each one gets.
     fn push_stream_with(
         &mut self,
-        tokens: Vec<HostToken>,
-        origin: impl Fn(&HostToken) -> Origin,
+        tokens: Vec<TokenBody>,
+        origin: impl Fn(&TokenBody) -> Origin,
     ) -> HostValue {
         let boundary = match tokens.first() {
-            Some(token) => self.empty_at(token.token.span),
+            Some(body) => self.empty_at(body.span()),
             None => Span::default(),
         };
         let handles: Vec<Handle> = tokens
             .into_iter()
-            .map(|token| {
-                let origin = origin(&token);
-                self.insert_token(token, origin)
+            .map(|body| {
+                let origin = origin(&body);
+                self.insert_token(body, origin)
             })
             .collect();
         self.stats.streams += 1;
@@ -755,7 +767,7 @@ impl<'a> Kernel<'a> {
     fn push_tree_token(&mut self, tree: &seal_ast::TokenTree) -> Handle {
         match tree {
             seal_ast::TokenTree::Token(token) => {
-                self.insert_token(HostToken::plain(*token), Origin::Source(token.span))
+                self.insert_token(TokenBody::leaf(*token), Origin::Source(token.span))
             }
             seal_ast::TokenTree::Group {
                 open,
@@ -765,17 +777,15 @@ impl<'a> Kernel<'a> {
             } => {
                 let inner = self.push_tree_stream(tokens, None);
                 let span = open.span.cover(close.span);
-                let token = HostToken::group(
-                    Token::new(open.kind, span, false),
-                    Group {
-                        open: open.kind,
-                        close: close.kind,
-                        inner,
-                    },
-                );
                 // The parser matched the delimiters before the tree reached the
                 // kernel, so the pair is kept as written rather than re-checked.
-                self.insert_token(token, Origin::Source(span))
+                // A tree can only hold a matched pair, so the delimiter exists.
+                let delimiter = Delimiter::pair(open.kind, close.kind)
+                    .expect("a parsed group has a matched delimiter pair");
+                self.insert_token(
+                    TokenBody::grouped(span, delimiter, inner),
+                    Origin::Source(span),
+                )
             }
         }
     }
@@ -1156,7 +1166,7 @@ impl<'a> Kernel<'a> {
     /// token is reported.
     pub fn cursor_token_span(&self, cursor: HostValue) -> Option<Span> {
         let handle = self.cursor_state(cursor)?.current()?;
-        Some(self.token_at("cursor.peek", handle).ok()?.token.span)
+        Some(self.token_at("cursor.peek", handle).ok()?.token().span)
     }
 
     /// Returns the span a span handle names, when it is live.
@@ -1307,12 +1317,12 @@ impl<'a> Kernel<'a> {
         let Some(current) = cursor.current() else {
             return Ok(None);
         };
-        let current_span = self.token_at(op, current)?.token.span;
+        let current_span = self.token_at(op, current)?.token().span;
         let (file, from) = if cursor.position == 0 {
             (cursor.boundary.file(), cursor.boundary.lo().to_u32())
         } else {
             let previous = cursor.handles[cursor.position - 1];
-            let previous_span = self.token_at(op, previous)?.token.span;
+            let previous_span = self.token_at(op, previous)?.token().span;
             (previous_span.file(), previous_span.hi().to_u32())
         };
         if file != current_span.file() {
@@ -1484,7 +1494,7 @@ impl<'a> Kernel<'a> {
                     return Ok(HostValue::Bool(false));
                 };
                 let token = self.token_at(spec.name, handle)?;
-                Ok(HostValue::Bool(token.group.is_some()))
+                Ok(HostValue::Bool(token.group().is_some()))
             }
             "cursor.ungroup" => {
                 let (inner, boundary) = {
@@ -1497,8 +1507,8 @@ impl<'a> Kernel<'a> {
                     };
                     let token = self.token_at(spec.name, handle)?;
                     (
-                        token.group.map(|group| group.inner),
-                        self.empty_at(token.token.span),
+                        token.group().map(|group| group.inner),
+                        self.empty_at(token.token().span),
                     )
                 };
                 let Some(inner) = inner else {
@@ -1529,9 +1539,9 @@ impl<'a> Kernel<'a> {
                     })
                     .map(|comment| (comment.kind, comment.span))
                     .collect();
-                let tokens: Vec<HostToken> = found
+                let tokens: Vec<TokenBody> = found
                     .into_iter()
-                    .map(|(kind, span)| HostToken::trivia(kind, span))
+                    .map(|(kind, span)| TokenBody::trivia(kind, span))
                     .collect();
                 Ok(self.push_stream(tokens))
             }
@@ -1584,7 +1594,7 @@ impl<'a> Kernel<'a> {
                 let token = self.token_at(spec.name, handle)?;
                 if token.tag() != kind {
                     return Err(HostError::Parse {
-                        span: token.token.span,
+                        span: token.token().span,
                         message: "expected a token of another kind".to_owned(),
                     });
                 }
@@ -1639,21 +1649,21 @@ impl<'a> Kernel<'a> {
                         });
                     };
                     let token = self.token_at(spec.name, handle)?;
-                    token.group.map(|group| group.inner)
+                    token.group().map(|group| group.inner)
                 };
                 let Some(inner) = inner else {
                     let cursor = self.cursor(spec.name, &args[0])?;
                     let handle = cursor.current().expect("the cursor is not at the end");
                     let token = self.token_at(spec.name, handle)?;
                     return Err(HostError::Parse {
-                        span: token.token.span,
+                        span: token.token().span,
                         message: "expected a delimited group".to_owned(),
                     });
                 };
                 let boundary = {
                     let cursor = self.cursor(spec.name, &args[0])?;
                     let handle = cursor.current().expect("the cursor is not at the end");
-                    self.empty_at(self.token_at(spec.name, handle)?.token.span)
+                    self.empty_at(self.token_at(spec.name, handle)?.token().span)
                 };
                 {
                     let cursor = self.cursor_mut(spec.name, &args[0])?;
@@ -1675,7 +1685,7 @@ impl<'a> Kernel<'a> {
                         cursor.boundary
                     } else {
                         let previous = cursor.handles[cursor.position - 1];
-                        self.empty_after(self.token_at(spec.name, previous)?.token.span)
+                        self.empty_after(self.token_at(spec.name, previous)?.token().span)
                     };
                     (cursor.handles[cursor.position..].to_vec(), boundary)
                 };
@@ -1840,7 +1850,7 @@ impl<'a> Kernel<'a> {
                         detail: "a syntax handle for a node that does not exist",
                     })?
                     .iter()
-                    .map(|token| HostToken::plain(*token))
+                    .map(|token| TokenBody::leaf(*token))
                     .collect();
                 Ok(self.push_stream(tokens))
             }
@@ -1868,13 +1878,13 @@ impl<'a> Kernel<'a> {
                 }
                 let token_handle = self.token(spec.name, &args[1])?;
                 let token = self.token_at(spec.name, token_handle)?.clone();
-                if token.group.is_some() {
+                if token.group().is_some() {
                     return Err(HostError::Invalid {
                         op: spec.name,
                         detail: "a group is not a builder anchor",
                     });
                 }
-                let handle = self.builders.insert(BuilderState::new(kind, token.token));
+                let handle = self.builders.insert(BuilderState::new(kind, token.token()));
                 Ok(HostValue::Usize(handle.to_word()))
             }
             "builder.push" => {
@@ -1994,7 +2004,7 @@ impl<'a> Kernel<'a> {
                             detail: "a syntax handle for a node that does not exist",
                         });
                     };
-                    tokens.extend(node_tokens.iter().map(|token| HostToken::plain(*token)));
+                    tokens.extend(node_tokens.iter().map(|token| TokenBody::leaf(*token)));
                 }
                 Ok(self.push_stream(tokens))
             }
@@ -2051,7 +2061,7 @@ impl<'a> Kernel<'a> {
                 // The name is a caller token written at the item's source, so the
                 // origin is its own span, exactly as `view.attribute_arguments`
                 // records the tokens it returns.
-                let handle = self.insert_token(HostToken::plain(token), Origin::Source(token.span));
+                let handle = self.insert_token(TokenBody::leaf(token), Origin::Source(token.span));
                 Ok(HostValue::Usize(handle.to_word()))
             }
             "view.visibility" => {
@@ -2205,12 +2215,7 @@ impl<'a> Kernel<'a> {
                     .find(|id| state.tree.kind(*id) == Some(NodeKind::TraitRef));
                 let tokens = path
                     .and_then(|node| state.tree.tokens_of(node))
-                    .map(|tokens| {
-                        tokens
-                            .iter()
-                            .map(|token| HostToken::plain(*token))
-                            .collect()
-                    })
+                    .map(|tokens| tokens.iter().map(|token| TokenBody::leaf(*token)).collect())
                     .unwrap_or_default();
                 Ok(self.push_stream(tokens))
             }
@@ -2239,7 +2244,7 @@ impl<'a> Kernel<'a> {
                 // The name is a caller token written at the item's source, so the
                 // origin is its own span, exactly as `view.attribute_arguments`
                 // records the tokens it returns.
-                let handle = self.insert_token(HostToken::plain(token), Origin::Source(token.span));
+                let handle = self.insert_token(TokenBody::leaf(token), Origin::Source(token.span));
                 Ok(HostValue::Usize(handle.to_word()))
             }
             "view.attribute_arguments" => {
@@ -2249,12 +2254,7 @@ impl<'a> Kernel<'a> {
                     .node(state.node)
                     .and_then(|node| node.arguments)
                     .and_then(|range| state.tree.tokens_of_range(range))
-                    .map(|tokens| {
-                        tokens
-                            .iter()
-                            .map(|token| HostToken::plain(*token))
-                            .collect()
-                    })
+                    .map(|tokens| tokens.iter().map(|token| TokenBody::leaf(*token)).collect())
                     .unwrap_or_default();
                 Ok(self.push_stream(tokens))
             }
@@ -2575,16 +2575,33 @@ impl<'a> Kernel<'a> {
             }
             "context.token" => {
                 let handle = self.token(spec.name, &args[0])?;
-                let token = self.token_at(spec.name, handle)?;
-                self.push_context(token.token.ctx)
+                let ctx = self.token_at(spec.name, handle)?.token().ctx;
+                self.push_context(ctx)
             }
             "context.with_token" => {
                 let handle = self.token(spec.name, &args[0])?;
                 let context = self.context(spec.name, &args[1])?.context;
-                let mut token = self.token_at(spec.name, handle)?.clone();
-                token.token.ctx = context;
-                let span = token.token.span;
-                let new = self.insert_token(token, Origin::Contextual { site: span, span });
+                let slot = self.token_at(spec.name, handle)?.clone();
+                let span = slot.span();
+                // A group keeps its content; only the token the boundary reads
+                // carries the context the macro chose.
+                let body = match slot.body {
+                    TokenBody::Leaf(token) => TokenBody::Leaf(Token {
+                        ctx: context,
+                        ..token
+                    }),
+                    TokenBody::Group {
+                        span,
+                        delimiter,
+                        inner,
+                    } => TokenBody::Group {
+                        span,
+                        delimiter,
+                        inner,
+                    },
+                    TokenBody::Trivia { kind, span } => TokenBody::Trivia { kind, span },
+                };
+                let new = self.insert_token(body, Origin::Contextual { site: span, span });
                 Ok(HostValue::Usize(new.to_word()))
             }
             "context.ident" => {
@@ -2609,7 +2626,7 @@ impl<'a> Kernel<'a> {
                 token.ctx = context;
                 token.span = span;
                 let handle = self.insert_token(
-                    HostToken::plain(token),
+                    TokenBody::leaf(token),
                     Origin::Contextual { site: span, span },
                 );
                 Ok(HostValue::Usize(handle.to_word()))
@@ -2675,8 +2692,8 @@ impl<'a> Kernel<'a> {
                     .expand(reference, &arguments, attachment);
                 let outcome = match run {
                     Ok(run) => {
-                        let handle = self
-                            .push_stream(run.tokens.into_iter().map(HostToken::plain).collect());
+                        let handle =
+                            self.push_stream(run.tokens.into_iter().map(TokenBody::leaf).collect());
                         let tokens = Handle::from_word(handle.as_usize().unwrap_or_default());
                         let diagnostics = if run.diagnostics.is_empty() {
                             None
@@ -3298,7 +3315,7 @@ impl<'a> Kernel<'a> {
             }
             "token.span" => {
                 let handle = self.token(spec.name, &args[0])?;
-                let span = self.token_at(spec.name, handle)?.token.span;
+                let span = self.token_at(spec.name, handle)?.token().span;
                 Ok(self.push_span(span))
             }
             "token.respan" => {
@@ -3334,7 +3351,7 @@ impl<'a> Kernel<'a> {
                     stream.boundary
                 } else {
                     let previous = stream.handles[start as usize - 1];
-                    self.empty_after(self.token_at(spec.name, previous)?.token.span)
+                    self.empty_after(self.token_at(spec.name, previous)?.token().span)
                 };
                 let slice = stream.handles[start as usize..end as usize].to_vec();
                 Ok(self.push_stream_at(slice, boundary))
@@ -3381,16 +3398,11 @@ impl<'a> Kernel<'a> {
                 let content = self.stream(spec.name, &args[0])?.handles.clone();
                 let mut group_span = call_span;
                 if let (Some(first), Some(last)) = (content.first(), content.last()) {
-                    let first = self.token_at(spec.name, *first)?.token.span;
-                    let last = self.token_at(spec.name, *last)?.token.span;
+                    let first = self.token_at(spec.name, *first)?.token().span;
+                    let last = self.token_at(spec.name, *last)?.token().span;
                     group_span = first.cover(last);
                 }
-                let (open, close) = Group::of(TokenKind::LParen, TokenKind::RParen)
-                    .expect("parentheses are a matched pair");
-                let token = HostToken::group(
-                    Token::new(TokenKind::LParen, group_span, false),
-                    Group { open, close, inner },
-                );
+                let token = TokenBody::grouped(group_span, Delimiter::Paren, inner);
                 let handle = self.insert_token(
                     token,
                     Origin::Expanded {
@@ -3398,7 +3410,7 @@ impl<'a> Kernel<'a> {
                         span: group_span,
                     },
                 );
-                let boundary = self.empty_at(self.token_at(spec.name, handle)?.token.span);
+                let boundary = self.empty_at(self.token_at(spec.name, handle)?.token().span);
                 Ok(self.push_stream_at(vec![handle], boundary))
             }
             "token.to_text" => {
@@ -3466,7 +3478,7 @@ impl<'a> Kernel<'a> {
         let tokens = self
             .lex_text(text, "token.lex")?
             .into_iter()
-            .map(HostToken::plain)
+            .map(TokenBody::leaf)
             .collect();
         Ok(self.push_generated_stream(tokens, site))
     }
@@ -3501,7 +3513,7 @@ impl<'a> Kernel<'a> {
         let tokens = tokens
             .into_iter()
             .map(|token| Token { ctx, span, ..token })
-            .map(HostToken::plain)
+            .map(TokenBody::leaf)
             .collect();
         Ok(self.push_generated_stream(tokens, span))
     }
@@ -3509,7 +3521,7 @@ impl<'a> Kernel<'a> {
     /// Returns the provider, or the refusal an unconfigured kernel raises.
     fn queries_mut(&mut self, op: &'static str) -> Result<&mut (dyn Queries + 'a), HostError> {
         match self.provider.as_mut() {
-            Some(provider) => Ok(provider.as_mut()),
+            Some(provider) => Ok(&mut **provider),
             None => Err(HostError::Invalid {
                 op,
                 detail: "a build without type queries",
@@ -3523,7 +3535,7 @@ impl<'a> Kernel<'a> {
         op: &'static str,
     ) -> Result<&mut (dyn Expansions + 'a), HostError> {
         match self.expansions.as_mut() {
-            Some(expansions) => Ok(expansions.as_mut()),
+            Some(expansions) => Ok(&mut **expansions),
             None => Err(HostError::Invalid {
                 op,
                 detail: "a build without programmatic expansion",
@@ -3539,7 +3551,7 @@ impl<'a> Kernel<'a> {
     /// Returns the compiler behind context operations.
     fn scopes_mut(&mut self, op: &'static str) -> Result<&mut (dyn ScopeOps + 'a), HostError> {
         match self.scopes.as_mut() {
-            Some(scopes) => Ok(scopes.as_mut()),
+            Some(scopes) => Ok(&mut **scopes),
             None => Err(HostError::Invalid {
                 op,
                 detail: "a build without a hygiene table",
@@ -3550,7 +3562,7 @@ impl<'a> Kernel<'a> {
     /// Returns the compiler behind context operations, for a read.
     fn scopes_ref(&self, op: &'static str) -> Result<&(dyn ScopeOps + 'a), HostError> {
         match self.scopes.as_ref() {
-            Some(scopes) => Ok(scopes.as_ref()),
+            Some(scopes) => Ok(&**scopes),
             None => Err(HostError::Invalid {
                 op,
                 detail: "a build without a hygiene table",
@@ -3891,7 +3903,7 @@ impl<'a> Kernel<'a> {
         let tokens = tokens
             .into_iter()
             .map(|token| Token { ctx, span, ..token })
-            .map(HostToken::plain)
+            .map(TokenBody::leaf)
             .collect();
         Ok(self.push_generated_stream(tokens, span))
     }
@@ -3954,50 +3966,42 @@ impl<'a> Kernel<'a> {
                     detail: "a token stream that holds a comment",
                 });
             }
-            let origin = self.origin_of(op, *handle)?;
-            let Some(group) = token.group else {
-                out.push((token.token, origin));
+            let TokenBody::Group {
+                span,
+                delimiter,
+                inner,
+            } = token.body()
+            else {
+                out.push((token.token(), token.origin()));
                 continue;
             };
+            let (span, inner) = (*span, *inner);
+            let origin = token.origin();
             out.push((
                 Token {
-                    kind: group.open,
-                    span: token.token.span,
-                    preceded_by_newline: token.token.preceded_by_newline,
-                    ctx: token.token.ctx,
+                    kind: delimiter.open(),
+                    span,
+                    preceded_by_newline: false,
+                    ctx: token.token().ctx,
                 },
                 origin,
             ));
             let inner = self
                 .streams
-                .get(group.inner)
+                .get(inner)
                 .map_err(|error| HostError::from_handle(op, error, "a group with no content"))?;
             self.flat_handles(op, &inner.handles, depth + 1, out)?;
             out.push((
                 Token {
-                    kind: group.close,
-                    span: token.token.span,
+                    kind: delimiter.close(),
+                    span,
                     preceded_by_newline: false,
-                    ctx: token.token.ctx,
+                    ctx: token.token().ctx,
                 },
                 origin,
             ));
         }
         Ok(())
-    }
-
-    /// Returns the origin recorded for a token handle.
-    ///
-    /// Every token handle is inserted with one, so a missing origin is a kernel
-    /// invariant violation rather than a macro's mistake.
-    fn origin_of(&self, op: &'static str, handle: Handle) -> Result<Origin, HostError> {
-        self.origins
-            .get(&handle)
-            .copied()
-            .ok_or(HostError::Invalid {
-                op,
-                detail: "a token with no recorded origin",
-            })
     }
 
     /// Returns the source text a span covers.
@@ -4010,18 +4014,19 @@ impl<'a> Kernel<'a> {
     /// The answer is then the token's own spelling, which is what the lexer reads
     /// back, so a format literal a macro builds still parses as a literal.
     fn token_text(&mut self, op: &'static str, handle: Handle) -> Result<String, HostError> {
-        let token = self.token_at(op, handle)?.clone();
-        let source = self.source_text(token.token.span);
-        if token.group.is_some() || token.is_trivia() {
+        let slot = self.token_at(op, handle)?.clone();
+        let token = slot.token();
+        let source = self.source_text(token.span);
+        if !matches!(slot.body, TokenBody::Leaf(_)) {
             return Ok(source);
         }
-        let spelled = self.lex_text(&source, op).is_ok_and(
-            |tokens| matches!(tokens.as_slice(), [only] if only.kind == token.token.kind),
-        );
+        let spelled = self
+            .lex_text(&source, op)
+            .is_ok_and(|tokens| matches!(tokens.as_slice(), [only] if only.kind == token.kind));
         if spelled {
             return Ok(source);
         }
-        Ok(seal_expand::token_text(token.token, self.interner))
+        Ok(seal_expand::token_text(token, self.interner))
     }
 
     fn source_text(&self, span: Span) -> String {
@@ -4042,7 +4047,7 @@ impl<'a> Kernel<'a> {
         let boundary = match handles.first() {
             Some(handle) => self
                 .token_at("stream", *handle)
-                .map(|token| self.empty_at(token.token.span))
+                .map(|token| self.empty_at(token.token().span))
                 .unwrap_or_default(),
             None => Span::default(),
         };
@@ -4099,12 +4104,12 @@ impl<'a> Kernel<'a> {
             let Some(handle) = cursor.current() else {
                 return Ok(call_span);
             };
-            return Ok(self.token_at(op, handle)?.token.span);
+            return Ok(self.token_at(op, handle)?.token().span);
         }
-        let first = self.token_at(op, cursor.handles[0])?.token.span;
+        let first = self.token_at(op, cursor.handles[0])?.token().span;
         let last = self
             .token_at(op, cursor.handles[cursor.position - 1])?
-            .token
+            .token()
             .span;
         Ok(first.cover(last))
     }
@@ -4123,7 +4128,7 @@ impl<'a> Kernel<'a> {
             });
         }
         let token = self.token_at(op, handle)?;
-        let Some(group) = token.group else {
+        let Some(group) = token.group() else {
             return Ok(1);
         };
         let inner = self
@@ -4161,8 +4166,8 @@ impl<'a> Kernel<'a> {
         Ok(handle)
     }
 
-    /// Resolves a token handle to its token.
-    fn token_at(&self, op: &'static str, handle: Handle) -> Result<&HostToken, HostError> {
+    /// Resolves a token handle to its slot.
+    fn token_at(&self, op: &'static str, handle: Handle) -> Result<&TokenSlot, HostError> {
         self.tokens
             .get(handle)
             .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
@@ -4172,7 +4177,7 @@ impl<'a> Kernel<'a> {
     #[cfg(test)]
     pub(crate) fn quoted_context(&self, word: u64) -> Option<SyntaxContextId> {
         let handle = crate::handle::Handle::from_word(word)?;
-        self.tokens.get(handle).ok().map(|token| token.token.ctx)
+        self.tokens.get(handle).ok().map(|slot| slot.token().ctx)
     }
 
     /// Resolves a type handle to the type it names.
