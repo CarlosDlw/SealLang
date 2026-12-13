@@ -911,6 +911,66 @@ fn a_freestanding_program_divides_128_bit_integers() {
 }
 
 #[test]
+fn a_freestanding_program_converts_128_bit_integers_and_floats() {
+    // The same freestanding link provides the conversions LLVM emits between a
+    // 128-bit integer and a floating-point value. Each wrong answer returns its own
+    // status, so a conversion that rounds twice, rounds a tie away from even, or
+    // loses the high half is a distinct failure.
+    let fixture = fixture("kernel-int128-float");
+    assert_success(&output(
+        seal()
+            .arg("new")
+            .arg(&fixture.root)
+            .arg("--template")
+            .arg("kernel")
+            .arg("--vcs")
+            .arg("none")
+            .arg("--yes"),
+    ));
+    let source = fixture.root.join("src/main.sl");
+    write(
+        &source,
+        "func _start() -> i32 {\n\
+         let big: u128 = (1u128 << 100u128) + 12345u128;\n\
+         let wide: f64 = big as f64;\n\
+         if wide != 1267650600228229401496703205376.0 {\n\
+           return 1;\n\
+         }\n\
+         let back: u128 = wide as u128;\n\
+         if back != (1u128 << 100u128) {\n\
+           return 2;\n\
+         }\n\
+         let exact: f64 = 9007199254740992.0;\n\
+         let tied: f64 = ((1u128 << 53u128) + 1u128) as f64;\n\
+         if tied != exact {\n\
+           return 3;\n\
+         }\n\
+         let odd: f64 = ((1u128 << 53u128) + 3u128) as f64;\n\
+         let rounded: f64 = 9007199254740996.0;\n\
+         if odd != rounded {\n\
+           return 4;\n\
+         }\n\
+         let negative: i128 = (-1267650600228229401496703205376.0) as i128;\n\
+         if negative != -1267650600228229401496703205376i128 {\n\
+           return 5;\n\
+         }\n\
+         let top: f64 = (1u128 << 127u128) as f64;\n\
+         if top != 170141183460469231731687303715884105728.0 {\n\
+           return 6;\n\
+         }\n\
+         0\n\
+         }\n",
+    );
+    let run = output(seal().arg("run").arg("--project").arg(&fixture.root));
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "the 128-bit conversions are exact: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn a_compiler_template_builds_the_multi_file_pipeline() {
     let fixture = fixture("compiler");
     assert_success(&output(

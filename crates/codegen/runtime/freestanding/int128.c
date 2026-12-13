@@ -250,6 +250,138 @@ __attribute__((visibility("default"))) seal_i128 __ashrti3(seal_i128 value, int 
     return seal_shift_right_signed(value, (unsigned)count);
 }
 
+/*
+ * Floating-point conversions.
+ *
+ * LLVM lowers a conversion between a 128-bit integer and a floating-point value
+ * to a compiler-rt entry point, which a freestanding link does not have either.
+ * The C conversion cannot implement it: casting an `unsigned __int128` to a
+ * `double` compiles back into a call to the very function being defined. Every
+ * routine below therefore works on 64-bit halves, and the scaling and the
+ * truncation are exact: a power of two is subtracted or multiplied only when the
+ * result is representable, so no operation rounds twice.
+ *
+ * The rounding is the one a conversion to a narrower precision promises: to the
+ * nearest value, with a tie going to the even mantissa.
+ */
+
+/* The bit scan the conversion below rounds with, defined with the builtins. */
+int __clzti2(seal_u128 value);
+
+/* Returns whether any of the `bits` lowest bits of `value` is set. */
+static int seal_below(seal_u128 value, unsigned bits) {
+    seal_halves halves = seal_split(value);
+    if (bits == 0) {
+        return 0;
+    }
+    if (bits < 64) {
+        return (halves.low & ((1ull << bits) - 1ull)) != 0;
+    }
+    if (bits == 64) {
+        return halves.low != 0;
+    }
+    if (halves.low != 0) {
+        return 1;
+    }
+    if (bits < 128) {
+        return (halves.high & ((1ull << (bits - 64)) - 1ull)) != 0;
+    }
+    return value != 0;
+}
+
+/* Returns `value` scaled by `2^shift`, without a library call. */
+static double seal_scale(double value, int shift) {
+    double factor = 1.0;
+    double power = 2.0;
+    while (shift > 0) {
+        if ((shift & 1) != 0) {
+            factor *= power;
+        }
+        power *= power;
+        shift >>= 1;
+    }
+    return value * factor;
+}
+
+/* Returns the double nearest to the unsigned value `value`. */
+static double seal_to_binary64(seal_u128 value) {
+    if (value == 0) {
+        return 0.0;
+    }
+    int significant = 128 - __clzti2(value);
+    /* Keep at most the 53 bits the mantissa holds; everything else decides how
+     * the kept part is rounded. */
+    int shift = significant > 53 ? significant - 53 : 0;
+    seal_u128 kept = seal_shift_right(value, (unsigned)shift);
+    uint64_t mantissa = seal_split(kept).low;
+    double result = (double)(int64_t)mantissa;
+    if (shift > 0) {
+        int round = (int)(seal_split(seal_shift_right(value, (unsigned)(shift - 1))).low & 1u);
+        int sticky = seal_below(value, (unsigned)(shift - 1));
+        if (round != 0 && (sticky != 0 || (mantissa & 1u) != 0)) {
+            /* The kept mantissa gains one; it is still at most 2^53, which a
+             * double represents exactly. */
+            result += 1.0;
+        }
+    }
+    return seal_scale(result, shift);
+}
+
+/* Returns the unsigned value `value` truncated toward zero. */
+static seal_u128 seal_from_binary64(double value) {
+    seal_u128 result = 0;
+    double power = 170141183460469231731687303715884105728.0; /* 2^127 */
+    if (!(value > 0.0)) {
+        return 0;
+    }
+    /* Peeling the value from the top is exact at every step: subtracting a power
+     * of two from a double at least as large as it changes only bits the double
+     * still holds, and the remainder stays below the next power. */
+    for (int exponent = 127; exponent >= 0; exponent--) {
+        if (value >= power) {
+            value -= power;
+            result += seal_shift_left(1u, (unsigned)exponent);
+        }
+        power *= 0.5;
+    }
+    return result;
+}
+
+__attribute__((visibility("default"))) double __floatuntidf(seal_u128 value) {
+    return seal_to_binary64(value);
+}
+
+__attribute__((visibility("default"))) float __floatuntisf(seal_u128 value) {
+    return (float)seal_to_binary64(value);
+}
+
+__attribute__((visibility("default"))) double __floattidf(seal_i128 value) {
+    double wide = seal_to_binary64(seal_magnitude(value));
+    return value < 0 ? -wide : wide;
+}
+
+__attribute__((visibility("default"))) float __floattisf(seal_i128 value) {
+    double wide = seal_to_binary64(seal_magnitude(value));
+    return (float)(value < 0 ? -wide : wide);
+}
+
+__attribute__((visibility("default"))) seal_u128 __fixunsdfti(double value) {
+    return seal_from_binary64(value);
+}
+
+__attribute__((visibility("default"))) seal_u128 __fixunssfti(float value) {
+    return seal_from_binary64((double)value);
+}
+
+__attribute__((visibility("default"))) seal_i128 __fixdfti(double value) {
+    seal_u128 magnitude = seal_from_binary64(value < 0.0 ? -value : value);
+    return value < 0.0 ? (seal_i128)((seal_u128)0 - magnitude) : (seal_i128)magnitude;
+}
+
+__attribute__((visibility("default"))) seal_i128 __fixsfti(float value) {
+    return __fixdfti((double)value);
+}
+
 __attribute__((visibility("default"))) int __clzti2(seal_u128 value) {
     seal_halves halves = seal_split(value);
     if (halves.high != 0) {
