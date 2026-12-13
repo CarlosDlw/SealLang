@@ -95,6 +95,22 @@ fn propagation_does_not_carry_a_loan_the_callee_never_returns() {
 }
 
 #[test]
+fn a_view_carried_by_propagation_cannot_escape() {
+    let fixture = check_errors(&with_stubs(
+        "func read(value: i32) -> Result<*i32, i32> { \
+             let x = 1; \
+             let held: Result<*i32, i32> = match value { \
+                 0 => Result::Ok(&x), \
+                 _ => Result::Err(1), \
+             }; \
+             let view = held?; \
+             Result::Ok(view) \
+         }",
+    ));
+    fixture.expect("E5004", "local");
+}
+
+#[test]
 fn a_carrier_moved_again_by_propagation_is_rejected() {
     let fixture = check_errors(&with_stubs(
         "struct Pair { left: Result<i32, i32>, right: i32 } \

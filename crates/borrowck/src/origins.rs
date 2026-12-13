@@ -17,8 +17,8 @@ use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_hir::Hir;
 use seal_mir::{
-    Body, Constant, LocalId, LocalKind, Operand, Place, PlaceRoot, Projection, Rvalue, Statement,
-    StatementKind,
+    AggregateKind, Body, Constant, LocalId, LocalKind, Operand, Place, PlaceRoot, Projection,
+    Rvalue, Statement, StatementKind,
 };
 use seal_ty::{TyId, TyKind};
 
@@ -598,13 +598,13 @@ fn transfer(
                 state.clear(place);
             }
         }
-        Rvalue::Aggregate { fields, .. } => {
+        Rvalue::Aggregate { kind, fields } => {
             state.clear(place);
             if destination_holds_references {
                 for (field, operand) in fields {
                     let origins = operand_origins(hir, body, program, state, const_locals, operand);
                     if !origins.is_empty() {
-                        state.assign(&place.clone().field(*field), origins);
+                        state.assign(&aggregate_field_place(place, kind, *field), origins);
                     }
                 }
             }
@@ -1174,6 +1174,32 @@ fn overlaps(left: &[Projection], right: &[Projection]) -> bool {
     let left = union_normalized(left);
     let right = union_normalized(right);
     left.starts_with(right) || right.starts_with(left)
+}
+
+/// Returns the projections that select `field` of the aggregate `kind`.
+///
+/// A variant field lives inside the payload of one variant, so its path names
+/// the variant, while a struct field selects the field directly. The two must
+/// match the projection a later read writes: a read of a payload uses
+/// `VariantField`, so recording the field as `Field` loses the path and the
+/// loan it carries.
+pub(crate) fn aggregate_field_projections(kind: &AggregateKind, field: DefId) -> Vec<Projection> {
+    match kind {
+        AggregateKind::Variant { variant, .. } => vec![Projection::VariantField {
+            variant: *variant,
+            field,
+        }],
+        AggregateKind::Struct { .. } | AggregateKind::Union { .. } => {
+            vec![Projection::Field(field)]
+        }
+    }
+}
+
+/// Returns the place an aggregate literal stores `field` in.
+pub(crate) fn aggregate_field_place(place: &Place, kind: &AggregateKind, field: DefId) -> Place {
+    let mut projections = place.projections.clone();
+    projections.extend(aggregate_field_projections(kind, field));
+    Place::with_root(place.root, projections)
 }
 
 /// Truncates a projection path at its outermost union field.

@@ -430,15 +430,18 @@ fn transfer(
     }
 
     match rvalue {
-        Rvalue::Aggregate { fields, .. } => {
+        Rvalue::Aggregate { kind, fields } => {
             // Record loans per field, not for the whole aggregate: a later write
-            // to one field must drop only that field's loans.
+            // to one field must drop only that field's loans. The path names
+            // the variant when the literal builds one, because that is the path
+            // a read of the payload uses.
             state.clear(place);
             if destination.has_reference {
                 for (field, operand) in fields {
                     let loans = operand_loans(state, origins_before, const_locals, operand);
                     if !loans.is_empty() {
-                        state.assign(&place.clone().field(*field), loans);
+                        let target = origins::aggregate_field_place(place, kind, *field);
+                        state.assign(&target, loans);
                     }
                 }
             }

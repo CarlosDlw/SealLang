@@ -344,11 +344,14 @@ fn rvalue_paths(
                 whole.extend(extend_operand(argument, body, state));
             }
         }
-        Rvalue::Aggregate { fields, .. } => {
+        Rvalue::Aggregate { kind, fields } => {
             for (field, operand) in fields {
                 let taint = extend_operand(operand, body, state);
                 if !taint.is_empty() {
-                    entries.push((vec![Projection::Field(*field)], taint));
+                    entries.push((
+                        crate::origins::aggregate_field_projections(kind, *field),
+                        taint,
+                    ));
                 }
             }
         }

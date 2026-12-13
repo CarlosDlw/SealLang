@@ -558,7 +558,11 @@ vtable, heap object, or runtime lookup.
     Storing a reference to a frame local into storage reached through a pointer
     is also `E5004`, at the store: the storage may outlive the frame, so the
     local would die before it. Writing through a pointer that names frame
-    storage is an ordinary local write and stays accepted.
+    storage is an ordinary local write and stays accepted. A reference carried
+    inside an aggregate travels with it, and the path names the projection a
+    read uses: a variant payload is recorded at its variant field, so binding
+    the payload and returning it is `E5004` exactly like returning the field of
+    a struct or an element of a tuple.
 42. **Initialization is rechecked on places.** The checker tracks
     uninitialized, initialized, and moved for every local on the MIR graph. A
     read of a moved place is `E5005`, and a read that is not initialized on

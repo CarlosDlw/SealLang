@@ -124,7 +124,7 @@ The checks that report a region problem:
 | `E3148` | A raw pointer cannot carry a region. |
 | `E3151` | A function-pointer type captures a region from an enclosing scope. |
 | `E3152` | A region argument list does not match the declaration. |
-| `E5004` | A function returns a reference to a local. |
+| `E5004` | A function returns a reference to a local, including one read out of an aggregate payload owned by the frame. |
 | `E5022` | A trait method names a different region contract than its trait. |
 
 ## Erasure
