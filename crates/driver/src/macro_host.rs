@@ -69,14 +69,24 @@ struct Unit {
 /// definition declares, and the API version must be one the compiler implements.
 /// The checks run once, when the definition compiles: a call to an operation the
 /// macro never asked for is a property of the macro, not of one invocation.
+/// What checking a definition established about its unit.
+struct Check {
+    /// Whether every operation the unit calls is declared, deterministic and
+    /// implemented.
+    ok: bool,
+    /// Whether a run of the unit can leave the lowering pass.
+    parallel_safe: bool,
+}
+
 fn check_definition(
     session: &Session,
     dcx: &DiagCtxt,
     hir: &Hir,
     request: &MacroDefinition<'_>,
     bodies: &[Arc<seal_mir::Body>],
-) -> bool {
+) -> Check {
     let mut ok = true;
+    let mut parallel_safe = true;
     let api = request.spec.api.unwrap_or(1);
     if api != 1 {
         error(
@@ -110,6 +120,9 @@ fn check_definition(
                     continue;
                 };
                 let op = session.interner().resolve(function.op);
+                if seal_supermacro::needs_live_pass(op) {
+                    parallel_safe = false;
+                }
                 if seal_supermacro::is_nondeterministic(op) {
                     error(
                         dcx,
@@ -150,7 +163,7 @@ fn check_definition(
             }
         }
     }
-    ok
+    Check { ok, parallel_safe }
 }
 
 #[cfg(test)]
@@ -377,10 +390,11 @@ impl<'a> DefinitionHost<'a> {
             missing.dedup();
             return Err(missing);
         }
-        if !check_definition(session, dcx, hir, request, &unit.bodies) {
+        let check = check_definition(session, dcx, hir, request, &unit.bodies);
+        if !check.ok {
             return Ok(unit);
         }
-        unit.definition = self.describe(hir, request, &unit.bodies);
+        unit.definition = self.describe(hir, request, &unit.bodies, check.parallel_safe);
         Ok(unit)
     }
 
@@ -394,6 +408,7 @@ impl<'a> DefinitionHost<'a> {
         hir: &Hir,
         request: &MacroDefinition<'_>,
         bodies: &[Arc<seal_mir::Body>],
+        parallel_safe: bool,
     ) -> Option<MacroDef> {
         let owner = request.owner;
         // The contract pass validated the return type, so a definition with no
@@ -451,6 +466,7 @@ impl<'a> DefinitionHost<'a> {
             limits,
             fingerprint,
             body,
+            parallel_safe,
         })
     }
 

@@ -1452,6 +1452,20 @@ pub fn is_nondeterministic(name: &str) -> bool {
     )
 }
 
+/// Returns whether an operation needs the live lowering pass to answer.
+///
+/// `query.*` asks the front end about a declaration, `expand.*` runs another
+/// expansion, and `context.*` reads or extends the hygiene table. All three
+/// reach state only the pass that is running owns, so a definition that calls
+/// one cannot run on a worker holding a frozen view of the program (design D13);
+/// every other family works on the tokens and values the run already holds.
+pub fn needs_live_pass(name: &str) -> bool {
+    let Some((family, _)) = name.split_once('.') else {
+        return false;
+    };
+    matches!(family, "query" | "expand" | "context")
+}
+
 /// The table, frozen and sorted.
 ///
 /// A `const` cannot sort, so the table is written sorted and checked by a test.

@@ -229,6 +229,7 @@ fn a_supermacro_invocation_is_recorded() {
             expansions: 1,
         },
         diagnostics: 0,
+        parallel_safe: true,
         tokens: std::sync::Arc::from([emitted]),
         provenance: std::sync::Arc::from([crate::Provenance {
             token: 0,

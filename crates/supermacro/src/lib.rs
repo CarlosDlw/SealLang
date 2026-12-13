@@ -71,7 +71,7 @@ pub use error::HostError;
 pub use expand::{Engine, ExpandFailure, ExpansionRun, Expansions, MacroFacts, ResolveOutcome};
 pub use handle::{Handle, HandleError, HandleKind, HandleTable};
 pub use kernel::{HelperAttribute, HelperGroup, Kernel, KernelStats, MAX_GROUP_DEPTH};
-pub use op::{ArgKind, OpSpec, OpTable, is_nondeterministic};
+pub use op::{ArgKind, OpSpec, OpTable, is_nondeterministic, needs_live_pass};
 pub use origin::Origin;
 pub use queries::{ConfigValue, ConstValue, Queries, QueryError, QueryOutcome};
 pub use scope::ScopeOps;

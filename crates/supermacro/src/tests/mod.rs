@@ -10,6 +10,7 @@ mod chain;
 mod cursor;
 mod cursor_equivalence;
 mod diagnostic;
+mod eligibility;
 mod invoke;
 mod kernel;
 mod lifecycle;

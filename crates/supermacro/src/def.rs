@@ -256,6 +256,14 @@ pub struct MacroDef {
     /// than copying it: a definition compiled after the table was built hands over
     /// the allocation it already owns.
     pub body: Arc<Body>,
+    /// Whether a run of this definition can leave the lowering pass.
+    ///
+    /// The unit calls no operation that needs the live pass — no `query.*`, no
+    /// `expand.*`, no `context.*` — so a run reads only the bodies, definitions
+    /// and types it was handed, and a batch of such runs may share a frozen view
+    /// of the program on another thread (design D13). A definition that asks the
+    /// front end anything is false, and its runs stay on the pass's own thread.
+    pub parallel_safe: bool,
 }
 
 impl MacroDef {

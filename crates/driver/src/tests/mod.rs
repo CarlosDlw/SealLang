@@ -7,6 +7,7 @@
 
 mod definitions;
 mod determinism;
+mod eligibility;
 mod errors;
 mod order;
 mod retention;

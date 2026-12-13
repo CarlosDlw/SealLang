@@ -219,6 +219,13 @@ pub struct SupermacroExpansion {
     /// respans an expansion, and the report reads it when it explains one, so
     /// neither should copy it.
     pub provenance: Arc<[Provenance]>,
+    /// Whether a run of the definition could leave the lowering pass.
+    ///
+    /// The definition's unit calls no operation that needs the live pass, so its
+    /// runs read only the bodies, definitions and types they were handed. The
+    /// record carries the fact so a tool can say which calls a batch may run
+    /// elsewhere, and so a test can prove the predicate reached the boundary.
+    pub parallel_safe: bool,
     /// Whether the invocation refused the call.
     ///
     /// A refusal expands to nothing and its record still exists: a tool that

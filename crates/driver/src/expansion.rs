@@ -241,6 +241,7 @@ pub(crate) fn run(
             .unwrap_or(u32::MAX),
         tokens: Arc::clone(&tokens),
         provenance: provenance_of(&produced),
+        parallel_safe: definition.parallel_safe,
         failed,
     };
     // The measurement is taken from the record, so an invocation that failed
