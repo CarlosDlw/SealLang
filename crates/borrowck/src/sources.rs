@@ -19,6 +19,11 @@
 //! came from a call carries its borrow only in the field that continues it, so
 //! reading another field of the same value carries nothing.
 //!
+//! A source also names the path inside the parameter. Reading a parameter's
+//! payload says which payload the reference comes from, so a caller keeps the
+//! argument's own fields apart: a callee that returns `self.Ok` borrows from the
+//! caller's `Ok` field and not from the `Err` field of the same value.
+//!
 //! Summaries are a fixed point. A body's answer depends on the bodies it calls,
 //! so the pass starts with every body borrowing nothing and repeats until no
 //! summary grows. Recursion therefore converges instead of recursing.
@@ -34,10 +39,16 @@ use seal_mir::{
     TerminatorKind,
 };
 
-/// One field of a value and the parameter positions reachable through it.
+/// One source of a borrow: the parameter position and the path inside it.
+///
+/// An empty path names the whole argument, which is the honest answer for a
+/// load through a reference.
+pub(crate) type Source = (u32, Vec<Projection>);
+
+/// One field of a value and the parameter sources reachable through it.
 ///
 /// An empty path names the whole value.
-pub(crate) type Entries = Vec<(Vec<Projection>, Vec<u32>)>;
+pub(crate) type Entries = Vec<(Vec<Projection>, Vec<Source>)>;
 
 /// The parameter positions whose references may reach a body's result.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,31 +117,31 @@ fn summary(body: &Body, table: &SourceTable) -> Entries {
             if taint.is_empty() {
                 continue;
             }
-            let mut positions: Vec<u32> = taint.iter().copied().collect();
-            positions.sort_unstable();
+            let mut sources: Vec<Source> = taint.iter().cloned().collect();
+            sources.sort_unstable();
             match entries.iter_mut().find(|(existing, _)| *existing == *path) {
                 Some((_, recorded)) => {
-                    for position in positions {
-                        if !recorded.contains(&position) {
-                            recorded.push(position);
+                    for source in sources {
+                        if !recorded.contains(&source) {
+                            recorded.push(source);
                         }
                     }
                     recorded.sort_unstable();
                 }
                 None => {
-                    entries.push((path.clone(), positions));
+                    entries.push((path.clone(), sources));
                 }
             }
         }
     }
-    entries.retain(|(_, positions)| !positions.is_empty());
+    entries.retain(|(_, sources)| !sources.is_empty());
     entries
 }
 
-/// The parameter positions that may reach every path of every local.
+/// The parameter sources that may reach every path of every local.
 #[derive(Clone, Default)]
 struct Taint {
-    locals: Vec<Vec<(Vec<Projection>, FxHashSet<u32>)>>,
+    locals: Vec<Vec<(Vec<Projection>, FxHashSet<Source>)>>,
 }
 
 impl Taint {
@@ -145,8 +156,10 @@ impl Taint {
         let mut state = Self::empty(body.locals.len());
         for index in 0..body.arg_count {
             let local = LocalId::from_usize(index + 1);
-            state.locals[local.index() as usize]
-                .push((Vec::new(), FxHashSet::from_iter([index as u32])));
+            state.locals[local.index() as usize].push((
+                Vec::new(),
+                FxHashSet::from_iter([(index as u32, Vec::new())]),
+            ));
         }
         state
     }
@@ -159,8 +172,8 @@ impl Taint {
                 let paths = &mut self.locals[local];
                 match paths.iter_mut().find(|(existing, _)| existing == path) {
                     Some((_, recorded)) => {
-                        for position in positions {
-                            changed |= recorded.insert(*position);
+                        for source in positions {
+                            changed |= recorded.insert(source.clone());
                         }
                     }
                     None => {
@@ -174,32 +187,41 @@ impl Taint {
     }
 
     /// Returns the entries of one local, for a summary.
-    fn paths(&self, local: LocalId) -> &[(Vec<Projection>, FxHashSet<u32>)] {
+    fn paths(&self, local: LocalId) -> &[(Vec<Projection>, FxHashSet<Source>)] {
         &self.locals[local.index() as usize]
     }
 
-    /// Returns the positions a read of `place` may reach.
+    /// Returns the sources a read of `place` may reach.
     ///
     /// Paths overlap when one is a prefix of the other: reading a whole
     /// aggregate includes every field, and reading a field of a value written
-    /// wholesale includes the whole.
-    fn at(&self, place: &Place) -> FxHashSet<u32> {
+    /// wholesale includes the whole. When the read reaches deeper than what the
+    /// entry recorded, the extra steps extend the path inside the parameter, so
+    /// reading a payload names that payload and not its siblings.
+    fn at(&self, place: &Place) -> FxHashSet<Source> {
         let mut set = FxHashSet::default();
         let Some(local) = place.local_id() else {
             return set;
         };
         let access = crate::origins::union_normalized(&place.projections);
-        for (path, positions) in self.paths(local) {
+        for (path, sources) in self.paths(local) {
             let stored = crate::origins::union_normalized(path);
-            if stored.starts_with(access) || access.starts_with(stored) {
-                set.extend(positions.iter().copied());
+            if access.starts_with(stored) {
+                let extra = &access[stored.len()..];
+                for (position, from) in sources {
+                    let mut full = from.clone();
+                    full.extend_from_slice(extra);
+                    set.insert((*position, full));
+                }
+            } else if stored.starts_with(access) {
+                set.extend(sources.iter().cloned());
             }
         }
         set
     }
 
     /// Records `incoming` at `place`, dropping what the write replaces.
-    fn assign(&mut self, place: &Place, incoming: Vec<(Vec<Projection>, FxHashSet<u32>)>) {
+    fn assign(&mut self, place: &Place, incoming: Vec<(Vec<Projection>, FxHashSet<Source>)>) {
         let Some(local) = place.local_id() else {
             return;
         };
@@ -300,8 +322,8 @@ fn rvalue_paths(
     body: &Body,
     table: &SourceTable,
     state: &Taint,
-) -> Vec<(Vec<Projection>, FxHashSet<u32>)> {
-    let mut entries: Vec<(Vec<Projection>, FxHashSet<u32>)> = Vec::new();
+) -> Vec<(Vec<Projection>, FxHashSet<Source>)> {
+    let mut entries: Vec<(Vec<Projection>, FxHashSet<Source>)> = Vec::new();
     let mut whole = FxHashSet::default();
     match rvalue {
         // A borrow of storage reached through a pointer names the pointee, and
@@ -391,21 +413,21 @@ fn call_paths(
     args: &[Operand],
     table: &SourceTable,
     state: &Taint,
-) -> Vec<(Vec<Projection>, FxHashSet<u32>)> {
+) -> Vec<(Vec<Projection>, FxHashSet<Source>)> {
     let selected = target
         .try_instance()
         .map(|instance| table.of(instance.def))
         .unwrap_or(Sources::Unknown);
-    let mut entries: Vec<(Vec<Projection>, FxHashSet<u32>)> = Vec::new();
+    let mut entries: Vec<(Vec<Projection>, FxHashSet<Source>)> = Vec::new();
     match selected {
         Sources::Params(paths) => {
-            for (path, positions) in paths {
+            for (path, sources) in paths {
                 let mut taint = FxHashSet::default();
-                for position in positions {
+                for (position, from) in sources {
                     if let Some(argument) = args.get(position as usize)
                         && let Some(place) = argument.place()
                     {
-                        taint.extend(state.at(&place));
+                        taint.extend(state.at(&project_argument(&place, &from)));
                     }
                 }
                 if !taint.is_empty() {
@@ -428,6 +450,16 @@ fn call_paths(
     entries
 }
 
+/// Returns the place a summary names inside an argument.
+fn project_argument(place: &Place, inside: &[Projection]) -> Place {
+    if inside.is_empty() {
+        return place.clone();
+    }
+    let mut projections = place.projections.clone();
+    projections.extend_from_slice(inside);
+    Place::with_root(place.root, projections)
+}
+
 /// Returns the index of the first dereference in `place`.
 fn first_deref(place: &Place) -> Option<usize> {
     place
@@ -444,21 +476,24 @@ fn pointer_place(place: &Place, deref: usize) -> Place {
     Place::with_projections(local, place.projections[..deref].to_vec())
 }
 
-/// Returns the positions a read of `operand` may reach.
-fn extend_operand(operand: &Operand, body: &Body, state: &Taint) -> FxHashSet<u32> {
+/// Returns the sources a read of `operand` may reach.
+fn extend_operand(operand: &Operand, body: &Body, state: &Taint) -> FxHashSet<Source> {
     match operand.place() {
         Some(place) => extend_place(&place, body, state),
         None => FxHashSet::default(),
     }
 }
 
-/// Returns the positions a read of `place` may reach.
+/// Returns the sources a read of `place` may reach.
 ///
 /// A load through a reference names no location: the pointee could hold a
-/// reference to any parameter's storage, so it carries every parameter.
-fn extend_place(place: &Place, body: &Body, state: &Taint) -> FxHashSet<u32> {
+/// reference to any parameter's storage, so it carries every parameter, and the
+/// path inside the argument stays open.
+fn extend_place(place: &Place, body: &Body, state: &Taint) -> FxHashSet<Source> {
     if place.is_deref() {
-        return (0..body.arg_count as u32).collect();
+        return (0..body.arg_count as u32)
+            .map(|position| (position, Vec::new()))
+            .collect();
     }
     state.at(place)
 }

@@ -6,7 +6,10 @@ use seal_ty::VariantIdx;
 use crate::id::LocalId;
 
 /// One step from a place to a sub-place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// The order is the declaration order of the variants, so a stored path sorts
+/// the same way everywhere it is compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Projection {
     /// Reads through a shared reference.
     Deref,

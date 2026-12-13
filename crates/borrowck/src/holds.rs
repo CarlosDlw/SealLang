@@ -471,7 +471,10 @@ fn transfer(
             let whole = |indices: &Vec<usize>| {
                 vec![(
                     Vec::new(),
-                    indices.iter().map(|index| *index as u32).collect(),
+                    indices
+                        .iter()
+                        .map(|index| (*index as u32, Vec::new()))
+                        .collect(),
                 )]
             };
             let summarized = destination
@@ -491,15 +494,16 @@ fn transfer(
                     // arguments and a read of another field stays clean.
                     state.clear(place);
                     if destination.carries_reference {
-                        for (path, positions) in entries {
+                        for (path, sources) in entries {
                             let mut assigned = LoanSet::default();
-                            for position in positions {
+                            for (position, from) in sources {
                                 if let Some(argument) = args.get(position as usize) {
-                                    assigned.extend(operand_loans(
+                                    assigned.extend(argument_loans(
                                         state,
                                         origins_before,
                                         const_locals,
                                         argument,
+                                        &from,
                                     ));
                                 }
                             }
@@ -619,6 +623,34 @@ fn operand_loans(
         Some(source) => state.at(&source),
         None => LoanSet::default(),
     }
+}
+
+/// Returns the loans an argument carries at `inside`.
+///
+/// A call summary names the field of the argument its result continues, so a
+/// value that returns `self.Ok` borrows from the caller's `Ok` field and not
+/// from its siblings. An empty path is the whole argument.
+fn argument_loans(
+    state: &HoldState,
+    origins_before: &OriginState,
+    const_locals: &ConstLocals,
+    operand: &Operand,
+    inside: &[Projection],
+) -> LoanSet {
+    if inside.is_empty() {
+        return operand_loans(state, origins_before, const_locals, operand);
+    }
+    let Some(source) = operand.place() else {
+        return LoanSet::default();
+    };
+    let mut projections = source.projections.clone();
+    projections.extend_from_slice(inside);
+    let projected = Place::with_root(source.root, projections);
+    if projected.is_deref() && !projected.is_raw_deref() {
+        let keys = origins::keys_of(origins_before, &projected, const_locals);
+        return state.loaded_loans(&keys);
+    }
+    state.at(&projected)
 }
 
 /// Returns the loans an assignment stores, for escape checks outside this
