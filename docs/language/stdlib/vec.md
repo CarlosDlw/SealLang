@@ -295,10 +295,22 @@ tables carries `@track_caller`, so the report names the line that called it
 rather than a line inside the library; indexing through `Index` keeps the library
 position, because a trait implementation cannot take the attribute.
 
+## Comparison and hashing
+
+`Vec<T, A>` implements `PartialEq`, `Eq`, and `Hash` when `T` does, so a vector
+of an owned type is itself a key type for `HashMap` and `HashSet`:
+
+- `eq` compares the lengths and then the elements in order.
+- `hash` writes the length and then every element, exactly as `*[T]` does, so a
+  vector and the view of the same elements hash the same value.
+- `==` and `!=` call the implementation, so `left == right` compares the
+  elements. An array, a tuple, or a `*[T]` still compares structurally; see
+  [`cmp.md`](cmp.md).
+
 ## Current limits
 
-- `Vec` has no `Clone`, `PartialEq`, `Ord`, `Hash`, `Display`, `Debug`, `Extend`,
-  or `FromIterator` implementation. Those protocols are not shipped yet.
+- `Vec` has no `Ord`, `PartialOrd`, `Display`, `Debug`, `Extend`, or
+  `FromIterator` implementation. Those protocols are not shipped yet.
 - The owned UTF-8 string is `std::string::String<A = Global>`, which stores a `Vec<u8, A>`; see [`string.md`](string.md).
 - There is no `drain`, `splice`, `windows`, or `chunks` iterator.
 - `IntoIter` is a cursor over one vector. It does not implement `DoubleEndedIterator`

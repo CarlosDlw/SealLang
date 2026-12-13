@@ -7,6 +7,9 @@ use std::alloc::AllocError;
 use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::alloc::TestAllocator;
+use std::hash::BuildHasher;
+use std::hash::DefaultBuildHasher;
+use std::hash::Hash;
 use std::string::FromUtf8Error;
 use std::vec::TryReserveError;
 
@@ -327,4 +330,41 @@ test func string_failed_reservations_leave_contents_unchanged() {
     Result::Ok(_) => panic("a refusing allocator must not copy the string"),
     Result::Err(_) => {}
   }
+}
+
+// `PartialEq`, `Eq`, and `Hash` read the text, so two strings with the same
+// bytes compare equal and hash the same.
+
+func digest<T: Hash>(value: *T) -> u64 {
+  let factory = DefaultBuildHasher::default();
+  let mut hasher = factory.build_hasher();
+  value.hash(&mut hasher);
+  hasher.finish()
+}
+
+test func strings_compare_by_their_text() {
+  let left = String::from_str("seal").unwrap();
+  let right = String::from_str("seal").unwrap();
+  let other = String::from_str("seal!").unwrap();
+  assert(left == right);
+  assert(!(left == other));
+  assert(left != other);
+  assert(!(left != right));
+  // The assertions compare exactly like the operator.
+  assert_eq(left, right);
+  assert_ne(left, other);
+}
+
+test func equal_strings_hash_the_same() {
+  let left = String::from_str("seal").unwrap();
+  let right = String::from_str("seal").unwrap();
+  assert_eq(digest(&left), digest(&right));
+  let other = String::from_str("seal!").unwrap();
+  assert(digest(&left) != digest(&other));
+}
+
+test func a_string_hashes_like_the_view_of_its_text() {
+  let text = String::from_str("view").unwrap();
+  let view = text.as_str();
+  assert_eq(digest(&text), digest(&view));
 }

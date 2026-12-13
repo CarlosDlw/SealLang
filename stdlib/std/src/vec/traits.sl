@@ -1,6 +1,10 @@
 module vec;
 
 use alloc::Allocator;
+use core::cmp::Eq;
+use core::cmp::PartialEq;
+use core::hash::Hash;
+use core::hash::Hasher;
 use core::option::Option;
 use core::ptr::drop_in_place;
 use core::result::Result;
@@ -36,6 +40,41 @@ impl<T, A: Allocator> Deref for Vec<T, A> {
 
   func deref(self: *Vec<T, A>) -> *[T] {
     self.as_slice()
+  }
+}
+
+impl<T: PartialEq, A: Allocator> PartialEq for Vec<T, A> {
+  /// Compares the elements in order after the lengths agree.
+  func eq(self: *Vec<T, A>, other: *Vec<T, A>) -> bool {
+    let left = (*self).as_slice();
+    let right = (*other).as_slice();
+    if left.len() != right.len() {
+      return false;
+    }
+    let mut index = 0usize;
+    while index < left.len() {
+      if !left[index].eq(&right[index]) {
+        return false;
+      }
+      index += 1;
+    }
+    true
+  }
+}
+
+impl<T: Eq, A: Allocator> Eq for Vec<T, A> {}
+
+impl<T: Hash, A: Allocator> Hash for Vec<T, A> {
+  /// Feeds the length and then every element, exactly as a `*[T]` view does, so
+  /// a vector and a slice of the same elements hash the same.
+  func hash<H: Hasher>(self: *Vec<T, A>, state: *mut H) {
+    let values = (*self).as_slice();
+    (*state).write_usize(values.len());
+    let mut index = 0usize;
+    while index < values.len() {
+      values[index].hash(state);
+      index += 1;
+    }
   }
 }
 

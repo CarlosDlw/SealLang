@@ -7,6 +7,9 @@ use std::alloc::AllocError;
 use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::alloc::TestAllocator;
+use std::hash::BuildHasher;
+use std::hash::DefaultBuildHasher;
+use std::hash::Hash;
 use std::vec::TryReserveError;
 
 static mut ALLOCATIONS: usize = 0;
@@ -436,4 +439,61 @@ test func vec_failed_shrink_keeps_the_original_block() {
   }
   assert_eq(values.capacity(), capacity);
   assert_eq(values[0], 1);
+}
+
+// `PartialEq`, `Eq`, and `Hash` read the elements, so two vectors with the same
+// elements compare equal and hash the same.
+
+func digest<T: Hash>(value: *T) -> u64 {
+  let factory = DefaultBuildHasher::default();
+  let mut hasher = factory.build_hasher();
+  value.hash(&mut hasher);
+  hasher.finish()
+}
+
+func numbers(values: *[i32]) -> Vec<i32> {
+  Vec::<i32>::from_slice(values).unwrap()
+}
+
+test func vectors_compare_element_by_element() {
+  let first = [1, 2, 3];
+  let shorter_items = [1, 2];
+  let different_items = [1, 2, 4];
+  let left = numbers(&first);
+  let right = numbers(&first);
+  let shorter = numbers(&shorter_items);
+  let different = numbers(&different_items);
+  assert(left == right);
+  assert(!(left == shorter));
+  assert(!(left == different));
+  assert(left != different);
+  assert(!(left != right));
+}
+
+test func equal_vectors_hash_the_same() {
+  let same = [4, 5];
+  let other = [4, 6];
+  let left = numbers(&same);
+  let right = numbers(&same);
+  assert_eq(digest(&left), digest(&right));
+  let different = numbers(&other);
+  assert(digest(&left) != digest(&different));
+}
+
+test func a_vector_hashes_like_the_view_of_its_elements() {
+  let items = [1u8, 2u8];
+  let values = Vec::<u8>::from_slice(&items).unwrap();
+  let view = values.as_slice();
+  assert_eq(digest(&values), digest(&view));
+}
+
+test func vectors_of_owned_text_compare_and_hash_by_their_elements() {
+  let mut left = Vec::<String>::new();
+  left.push(String::from_str("a").unwrap());
+  left.push(String::from_str("b").unwrap());
+  let mut right = Vec::<String>::new();
+  right.push(String::from_str("a").unwrap());
+  right.push(String::from_str("b").unwrap());
+  assert(left == right);
+  assert_eq(digest(&left), digest(&right));
 }

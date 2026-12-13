@@ -1,5 +1,7 @@
-// The hash table: storage, lookup, removal, growth, iteration, and indexing.
+// The hash table: storage, lookup, removal, growth, iteration, indexing, and
+// owned text keys.
 
+use std::string::String;
 use std::hashmap::HashMap;
 
 test func a_map_stores_and_reads_a_value() {
@@ -193,4 +195,38 @@ test func a_reserved_map_grows_no_bucket_before_it_fills() {
   assert(map.capacity() >= 32);
   map.insert(1, 1);
   assert(map.capacity() >= 32);
+}
+
+// An owned string is a key like any other: `Eq` and `Hash` read the text, so a
+// probe with the same bytes reads and replaces the stored entry.
+
+test func a_map_of_owned_string_keys_reads_them_by_text() {
+  let mut map = HashMap::<String, i32>::new();
+  assert(map.insert(String::from_str("ada").unwrap(), 1).is_none());
+  let key = String::from_str("ada").unwrap();
+  assert(map.contains_key(&key));
+  assert_eq(*map.get(&key).unwrap(), 1);
+  assert_eq(map.insert(String::from_str("ada").unwrap(), 2).unwrap(), 1);
+  assert_eq(map.len(), 1);
+  assert_eq(*map.get(&key).unwrap(), 2);
+  let other = String::from_str("grace").unwrap();
+  assert(!map.contains_key(&other));
+  assert_eq(map.remove(&key).unwrap(), 2);
+  assert(map.is_empty());
+}
+
+test func a_map_of_owned_string_keys_iterates_its_pairs() {
+  let mut map = HashMap::<String, i32>::new();
+  map.insert(String::from_str("a").unwrap(), 1);
+  map.insert(String::from_str("b").unwrap(), 2);
+  let mut total = 0i32;
+  let mut walked = 0usize;
+  let mut iter = map.iter();
+  while iter.has_next() {
+    let pair = iter.next();
+    total += *pair.1;
+    walked += 1;
+  }
+  assert_eq(total, 3);
+  assert_eq(walked, 2);
 }

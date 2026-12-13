@@ -439,3 +439,48 @@ test func a_set_of_owned_elements_finds_and_removes_them() {
   let kept = new_payload(2);
   assert(set.contains(&kept));
 }
+
+// An owned string is a key like any other: `Eq` and `Hash` read the text, so a
+// probe built at the call site finds the element the set stored.
+
+test func a_set_of_owned_strings_finds_and_removes_them() {
+  let mut set = HashSet::<String>::new();
+  let key = String::from_str("seal").unwrap();
+  assert(set.insert(String::from_str("seal").unwrap()));
+  assert(!set.insert(String::from_str("seal").unwrap()));
+  assert_eq(set.len(), 1);
+  assert(set.contains(&key));
+  match set.get(&key) {
+    Option::Some(found) => assert(found.as_str() == "seal"),
+    Option::None => panic("the stored text must be found"),
+  }
+  assert(set.remove(&key));
+  assert(set.is_empty());
+}
+
+func filled_string_set() {
+  let mut set = HashSet::<
+    String<CountingAllocator>,
+    DefaultBuildHasher,
+    CountingAllocator,
+  >::with_hasher_in(DefaultBuildHasher {}, CountingAllocator { tag: 1 });
+  let mut index = 0i32;
+  while index < 8 {
+    let text = String::<CountingAllocator>::from_str_in(
+      "seal",
+      CountingAllocator { tag: 1 },
+    ).unwrap();
+    set.insert(text);
+    index += 1;
+  }
+  assert_eq(set.len(), 1);
+}
+
+test func a_set_of_owned_strings_drops_every_block_it_owns() {
+  reset_counters();
+  filled_string_set();
+  // Every duplicate key is dropped by `insert`, and the set drops the surviving
+  // key and its own blocks when it goes out of scope.
+  assert_eq(live_blocks(), 0);
+  assert_eq(unsafe { ELEMENT_DROPS }, 0);
+}

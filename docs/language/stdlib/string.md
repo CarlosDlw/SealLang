@@ -313,11 +313,37 @@ releases the byte block and drops the allocator state. `into_bytes` transfers
 the vector to the caller, and `split_off` creates a second owner for the copied
 tail. The vector's element type is `u8`, so there are no per-byte destructors.
 
+## Comparison and hashing
+
+`String` implements `PartialEq`, `Eq`, and `Hash`, so it is a key type for
+`HashMap` and `HashSet`. All three read the UTF-8 bytes and nothing else:
+
+- `eq` compares the text, so two strings with the same bytes are equal however
+they were built and wherever they are stored.
+- `hash` writes the bytes followed by `0xff`, exactly as `*str` does, so a
+string and the view of the same text hash the same value.
+- `==` and `!=` call the implementation, so `left == right` compares the text.
+  Before this operator rule existed, `==` compared the representation — the
+  pointer, length, capacity, and allocator — and two equal strings answered
+  `false`. See [`cmp.md`](cmp.md).
+
+```seal
+let left = String::from_str("seal").unwrap();
+let right = String::from_str("seal").unwrap();
+assert(left == right);
+let mut tags = HashSet::<String>::new();
+assert(tags.insert(left));
+assert(tags.contains(&right));
+```
+
+A temporary `String` cannot be used as a `*str` probe: `HashSet<String>` looks
+up with `*String`. Allocate the probe once or compare through `as_str`.
+
 ## Current limits
 
-- `String` has no `Clone`, `PartialEq`, `Eq`, `Ord`, `Hash`, `Display`, `Debug`,
-  `Extend`, `FromIterator`, `From<&str>`, or `From<String>` implementations.
-  Those protocols are not shipped yet.
+- `String` has no `Ord`, `PartialOrd`, `Display`, `Debug`, `Extend`,
+  `FromIterator`, `From<&str>`, or `From<String>` implementations. Those
+  protocols are not shipped yet.
 - There is no `DerefMut` and no safe `*mut str` view. Mutation goes through the
   methods or the unsafe `as_mut_vec`.
 - There is no `shrink_to`, `drain`, `retain`, `replace_range`, or

@@ -3,7 +3,11 @@ module string;
 use alloc::Allocator;
 use core::clone::Clone;
 use alloc::Global;
+use core::cmp::Eq;
+use core::cmp::PartialEq;
 use core::default::Default;
+use core::hash::Hash;
+use core::hash::Hasher;
 use core::option::Option;
 use core::result::Result;
 use core::str::from_utf8_checked;
@@ -532,6 +536,36 @@ impl<'a, A: Allocator> Deref<'a> for String<A> {
   /// Returns the string as a borrowed `str` view.
   func deref(self: *'a String<A>) -> *'a str {
     self.as_str()
+  }
+}
+
+impl<A: Allocator> PartialEq for String<A> {
+  /// Compares the UTF-8 bytes, so equal text is equal however it is stored.
+  func eq(self: *String<A>, other: *String<A>) -> bool {
+    let left = (*self).as_bytes();
+    let right = (*other).as_bytes();
+    if left.len() != right.len() {
+      return false;
+    }
+    let mut index = 0usize;
+    while index < left.len() {
+      if left[index] != right[index] {
+        return false;
+      }
+      index += 1;
+    }
+    true
+  }
+}
+
+impl<A: Allocator> Eq for String<A> {}
+
+impl<A: Allocator> Hash for String<A> {
+  /// Feeds the bytes and a terminator, exactly as a `*str` view does, so equal
+  /// text hashes the same in either form.
+  func hash<H: Hasher>(self: *String<A>, state: *mut H) {
+    (*state).write((*self).as_bytes());
+    (*state).write_u8(0xffu8);
   }
 }
 
