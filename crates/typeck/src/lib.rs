@@ -47,9 +47,9 @@ mod tests;
 
 pub use results::{
     BindingMode, CaptureInfo, CaptureStorage, ClosureInfo, Coercion, DerefCoercion, DerefStep,
-    EntryReturn, IndexProtocol, IterationProtocol, MethodKind, PlaceProjection, PlaceRoot,
-    ProtocolCall, ReceiverAdjust, ReceiverForm, ResolvedCall, ResolvedMethod, ResolvedPlace,
-    Signature, TryCall, TryExpression, TypeckResults,
+    EntryReturn, EqualityCall, IndexProtocol, IterationProtocol, MethodKind, PlaceProjection,
+    PlaceRoot, ProtocolCall, ReceiverAdjust, ReceiverForm, ResolvedCall, ResolvedMethod,
+    ResolvedPlace, Signature, TryCall, TryExpression, TypeckResults,
 };
 
 use seal_def::DefId;

@@ -69,12 +69,12 @@ impl Checker<'_> {
 
     pub(super) fn check_binary(
         &mut self,
+        expr: HirExprId,
         op: BinaryOp,
         lhs: HirExprId,
         rhs: HirExprId,
         expected: Option<TyId>,
         flow: &mut Flow,
-        _span: Span,
     ) -> TyId {
         match op {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
@@ -101,10 +101,16 @@ impl Checker<'_> {
                 // comparison does not perform.
                 let lhs_ty = self.infer_expr_mode(lhs, None, flow, PlaceMode::Borrow);
                 let lhs_span = self.body().expr(lhs).span;
-                if let seal_ty::TyKind::Param(param) = self.hir.ty_ctxt().kind(lhs_ty) {
-                    self.report_parameter_operation(op.as_str(), param, lhs_span);
-                } else if !self.is_error(lhs_ty) {
-                    self.check_comparable(op.as_str(), lhs_ty, lhs_span);
+                // An implementation owns the comparison. Only a type without one
+                // falls back to the structural rule and its diagnostics.
+                if !self.is_error(lhs_ty)
+                    && self.equality_call(expr, op, lhs_ty, lhs_span).is_none()
+                {
+                    if let seal_ty::TyKind::Param(param) = self.hir.ty_ctxt().kind(lhs_ty) {
+                        self.report_parameter_operation(op.as_str(), param, lhs_span);
+                    } else {
+                        self.check_comparable(op.as_str(), lhs_ty, lhs_span);
+                    }
                 }
                 self.check_expr_read(rhs, lhs_ty, flow);
                 self.bool_ty()

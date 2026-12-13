@@ -168,6 +168,12 @@ impl<'a> TypeckView<'a> {
             .or_else(|| self.declarations.method(self.body, expr))
     }
 
+    fn equality(&self, expr: HirExprId) -> Option<&seal_typeck::EqualityCall> {
+        self.results
+            .equality(self.body, expr)
+            .or_else(|| self.declarations.equality(self.body, expr))
+    }
+
     fn index_protocol(&self, expr: HirExprId) -> Option<&IndexProtocol> {
         self.results
             .index_protocol(self.body, expr)
@@ -484,6 +490,10 @@ impl<'a> BodyLowering<'a> {
 
     fn push_local(&mut self, declaration: LocalDecl) -> LocalId {
         self.locals.push(declaration)
+    }
+
+    fn equality(&self, expr: HirExprId) -> Option<&seal_typeck::EqualityCall> {
+        self.typeck.equality(expr)
     }
 
     fn new_temp(&mut self, ty: TyId, span: Span) -> Place {
@@ -1404,24 +1414,44 @@ impl<'a> BodyLowering<'a> {
                 equal,
                 message,
             } => {
-                let lhs = self.lower_operand_for(lhs, true);
-                let rhs = self.lower_operand_for(rhs, true);
                 let bool_ty = self
                     .hir
                     .ty_ctxt()
                     .lookup(TyKind::Bool)
                     .expect("HIR lowering interns `bool`");
                 let compared = self.new_temp(bool_ty, span);
-                self.assign_rvalue(
-                    compared.clone(),
-                    Rvalue::Binary {
-                        op: if equal { BinOp::Eq } else { BinOp::Ne },
-                        lhs,
-                        rhs,
-                        span,
-                    },
-                    span,
-                );
+                // The assertion compares exactly like the operator: through the
+                // implementation when the type has one, and structurally when
+                // it does not.
+                let recorded = self.equality(expr).cloned();
+                match recorded {
+                    Some(equality) => {
+                        let lhs_span = self.body.expr(lhs).span;
+                        let rhs_span = self.body.expr(rhs).span;
+                        self.lower_equality_call(
+                            &equality,
+                            lhs,
+                            rhs,
+                            Some(compared.clone()),
+                            vec![lhs_span, rhs_span],
+                            span,
+                        );
+                    }
+                    None => {
+                        let lhs = self.lower_operand_for(lhs, true);
+                        let rhs = self.lower_operand_for(rhs, true);
+                        self.assign_rvalue(
+                            compared.clone(),
+                            Rvalue::Binary {
+                                op: if equal { BinOp::Eq } else { BinOp::Ne },
+                                lhs,
+                                rhs,
+                                span,
+                            },
+                            span,
+                        );
+                    }
+                }
                 let success = self.new_block();
                 let failure = self.new_block();
                 self.terminate(
@@ -1785,25 +1815,33 @@ impl<'a> BodyLowering<'a> {
                 self.lower_logical(op, lhs, rhs, dest, span)
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                // Equality only reads its operands, so it never takes ownership
-                // of them: after `a == b` both values are still usable. Lowering
-                // the operands as `Copy` expresses that read even for an
-                // aggregate that is not `Copy`; code generation loads the value
-                // and the owner keeps dropping it exactly once.
-                let reads = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
-                let lhs = self.lower_operand_for(lhs, reads);
-                let rhs = self.lower_operand_for(rhs, reads);
-                if let Some(dest) = dest {
-                    self.assign_rvalue(
-                        dest,
-                        Rvalue::Binary {
-                            op: bin_op(op),
-                            lhs,
-                            rhs,
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && self.lower_equality_operator(expr, lhs, rhs, dest.clone(), span)
+                {
+                    // The type implements `PartialEq`, so the operator is a
+                    // call and the structural comparison below does not apply.
+                } else {
+                    // Equality only reads its operands, so it never takes
+                    // ownership of them: after `a == b` both values are still
+                    // usable. Lowering the operands as `Copy` expresses that
+                    // read even for an aggregate that is not `Copy`; code
+                    // generation loads the value and the owner keeps dropping it
+                    // exactly once.
+                    let reads = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+                    let lhs = self.lower_operand_for(lhs, reads);
+                    let rhs = self.lower_operand_for(rhs, reads);
+                    if let Some(dest) = dest {
+                        self.assign_rvalue(
+                            dest,
+                            Rvalue::Binary {
+                                op: bin_op(op),
+                                lhs,
+                                rhs,
+                                span,
+                            },
                             span,
-                        },
-                        span,
-                    );
+                        );
+                    }
                 }
             }
             ExprKind::Cast { operand, .. } => {
@@ -2479,6 +2517,79 @@ impl<'a> BodyLowering<'a> {
             },
             span,
         );
+    }
+
+    /// Lowers an equality operator whose type implements `PartialEq`.
+    ///
+    /// The operands become shared borrows, because the trait compares views and
+    /// never takes ownership. Returns `false` when no call was recorded, which
+    /// leaves the structural comparison for a type without an implementation.
+    fn lower_equality_operator(
+        &mut self,
+        expr: HirExprId,
+        lhs: HirExprId,
+        rhs: HirExprId,
+        dest: Option<Place>,
+        span: Span,
+    ) -> bool {
+        let Some(equality) = self.equality(expr).cloned() else {
+            return false;
+        };
+        let lhs_span = self.body.expr(lhs).span;
+        let rhs_span = self.body.expr(rhs).span;
+        self.lower_equality_call(&equality, lhs, rhs, dest, vec![lhs_span, rhs_span], span);
+        true
+    }
+
+    /// Emits the recorded `PartialEq` call and, when the implementation
+    /// inherits `ne`, the negation of its result.
+    fn lower_equality_call(
+        &mut self,
+        equality: &seal_typeck::EqualityCall,
+        lhs: HirExprId,
+        rhs: HirExprId,
+        dest: Option<Place>,
+        arg_spans: Vec<Span>,
+        span: Span,
+    ) {
+        let call_dest = if equality.negate {
+            let bool_ty = self
+                .hir
+                .ty_ctxt()
+                .lookup(TyKind::Bool)
+                .expect("HIR lowering interns `bool`");
+            Some(self.new_temp(bool_ty, span))
+        } else {
+            dest.clone()
+        };
+        let receiver = self.lower_borrowed_receiver(lhs, &equality.call.method, None);
+        let other = self.lower_borrowed_receiver(rhs, &equality.call.method, None);
+        self.lower_protocol_call(
+            &equality.call,
+            receiver,
+            vec![other],
+            arg_spans,
+            call_dest.clone(),
+            span,
+        );
+        if !equality.negate {
+            return;
+        }
+        let Some(compared) = call_dest else {
+            return;
+        };
+        let bool_ty = self.hir.ty_ctxt().lookup(TyKind::Bool).expect("bool");
+        let operand = self.place_operand(compared, bool_ty);
+        if let Some(dest) = dest {
+            self.assign_rvalue(
+                dest,
+                Rvalue::Unary {
+                    op: UnOp::Not,
+                    operand,
+                },
+                span,
+            );
+        }
     }
 
     /// Emits a call recorded by a built-in protocol.

@@ -21,6 +21,7 @@ mod drop_in_place;
 mod dyn_types;
 mod entry_return;
 mod enums;
+mod equality;
 mod examples;
 mod exports;
 mod ffi;

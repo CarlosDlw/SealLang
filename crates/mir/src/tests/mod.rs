@@ -16,6 +16,7 @@ mod drop_statements;
 mod drops;
 mod dyn_types;
 mod enums;
+mod equality;
 mod examples;
 mod fn_pointers;
 mod fn_ptrs;

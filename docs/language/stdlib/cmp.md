@@ -65,8 +65,30 @@ The split follows the values each contract can promise:
 - `f32` and `f64` implement only `PartialEq` and `PartialOrd`: `NaN` is
   comparable with nothing, not even itself, so it has no place in an order.
 
-An implementation must agree with the operators. `a.eq(b)` reads the same as
-`a == b`, and `a.cmp(b)` reads the same as comparing `a` and `b` with `<`.
+An implementation owns the operator. When `T` implements `PartialEq`, `a == b`
+calls `a.eq(b)` and `a != b` calls `a.ne(b)`, or negates `eq` when the
+implementation inherits `ne` from the trait. Both operands are passed by shared
+reference, so a comparison never moves them.
+
+Three kinds of type answer without a call, because the compiler compares them
+itself:
+
+- the scalars `bool`, `char`, the integers, the floats, and `()`: by value;
+- `*str`: by its UTF-8 bytes;
+- every type without an implementation: structurally, field by field through the
+  layout. This is also the rule for arrays, tuples, and `*[T]`, which have no
+  implementation of their own.
+
+A type parameter participates only through its bound: `T: PartialEq` makes
+`left == right` a call through the bound, and a parameter without the bound is
+reported with `E3041`.
+
+## `PartialEq` and the container contract
+
+A container that finds a stored key needs equality to be an equivalence, which
+is what `Eq` promises. Two values that compare equal must also hash the same, so
+a key type implements `PartialEq`, `Eq`, and `Hash` together; a type whose
+comparison is not an equivalence implements only `PartialEq`.
 
 ## Implementations
 
@@ -77,6 +99,8 @@ An implementation must agree with the operators. `a.eq(b)` reads the same as
 | `bool` | yes | yes | yes | yes |
 | `char` | yes | yes | yes | yes |
 | `*str` | yes | yes | yes | yes |
+| `String<A>` | yes | yes | no | no |
+| `Vec<T, A>` (with `T: PartialEq` / `T: Eq`) | yes | yes | no | no |
 | `f32`, `f64` | yes | no | yes | no |
 
 - Integers order by value. `isize` and `usize` order by their value, not by
@@ -88,6 +112,9 @@ An implementation must agree with the operators. `a.eq(b)` reads the same as
   a sorted map of text keys needs; it is not locale-aware collation.
 - `f32` and `f64` return `Option::None` from `partial_cmp` when either side is
   `NaN`, and `eq` is `false` for `NaN` against anything, including itself.
+- `String` compares its UTF-8 bytes and `Vec<T, A>` its elements in order. Both
+  are container key types, so both also implement `Hash`; see
+  [`string.md`](string.md) and [`vec.md`](vec.md).
 
 ## Implementing a trait
 

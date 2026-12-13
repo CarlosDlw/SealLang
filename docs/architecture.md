@@ -882,6 +882,15 @@ vtable, heap object, or runtime lookup.
     the ordinary call-return loan rules, including the conflict checks for a
     live base borrow. Built-in arrays, slices, and ranges keep their dedicated
     bounds-checked paths and never require a protocol implementation.
+    Equality follows the same shape without a compiler-installed trait: when the
+    operand type implements the standard `core::cmp::PartialEq`, type checking
+    records the `eq` call (or `ne`, when the implementation declares it, and
+    otherwise `eq` plus a negation flag) and lowering emits the call with both
+    operands as shared borrows. The compiler keeps the comparison of the
+    scalars and of `*str`, so an implementation for those types never becomes a
+    call and cannot recurse into itself; every type without an implementation —
+    an array, a tuple, a `*[T]`, an aggregate — keeps the layout comparison, and
+    a comparison never moves its operands.
     The entry contract follows the same rule. For a return type that is neither
     `()` nor `i32`, type checking resolves one concrete `EntryReturn`
     implementation and records its instance; the driver adds that instance as a

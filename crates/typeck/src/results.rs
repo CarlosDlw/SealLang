@@ -515,6 +515,21 @@ pub struct ProtocolCall {
     pub lowering_instance: Option<Instance>,
 }
 
+/// One `==` or `!=` expression lowered through `PartialEq`.
+///
+/// The operator borrows both operands and calls the implementation, so the
+/// record carries the complete call plus the one decision MIR cannot repeat:
+/// whether the result still has to be negated because the implementation
+/// inherits `ne` from the trait instead of writing it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EqualityCall {
+    /// The call to `eq` or `ne`, with both operands already adjusted to the
+    /// shared references the methods take.
+    pub call: ProtocolCall,
+    /// Whether MIR must negate the call's result.
+    pub negate: bool,
+}
+
 /// One call recorded for a `?` expression.
 ///
 /// `branch` consumes the carrier and returns the control-flow value.
@@ -672,6 +687,7 @@ pub struct TypeckResults {
     methods: FxHashMap<ExprKey, ResolvedMethod>,
     index_protocols: FxHashMap<ExprKey, IndexProtocol>,
     try_expressions: FxHashMap<ExprKey, TryExpression>,
+    equalities: FxHashMap<ExprKey, EqualityCall>,
     iterations: FxHashMap<ExprKey, IterationProtocol>,
     instantiations: FxHashMap<ExprKey, Instance>,
     function_addresses: FxHashMap<ExprKey, Instance>,
@@ -759,6 +775,13 @@ impl TypeckResults {
     /// Returns the protocol selected for a `?` expression.
     pub fn try_expression(&self, body: &Body, expr: HirExprId) -> Option<&TryExpression> {
         self.try_expressions.get(&ExprKey::new(body.id(), expr))
+    }
+
+    /// Returns the `PartialEq` call recorded for an equality operator.
+    ///
+    /// `None` means the operator compares the two operands structurally.
+    pub fn equality(&self, body: &Body, expr: HirExprId) -> Option<&EqualityCall> {
+        self.equalities.get(&ExprKey::new(body.id(), expr))
     }
 
     /// Returns the custom iteration protocol selected for a `for` source.
@@ -871,6 +894,7 @@ impl TypeckResults {
         self.methods.extend(other.methods);
         self.index_protocols.extend(other.index_protocols);
         self.try_expressions.extend(other.try_expressions);
+        self.equalities.extend(other.equalities);
         self.iterations.extend(other.iterations);
         self.instantiations.extend(other.instantiations);
         self.function_addresses.extend(other.function_addresses);
@@ -912,6 +936,7 @@ impl TypeckResults {
             methods: FxHashMap::default(),
             index_protocols: FxHashMap::default(),
             try_expressions: FxHashMap::default(),
+            equalities: FxHashMap::default(),
             iterations: FxHashMap::default(),
             instantiations: FxHashMap::default(),
             function_addresses: FxHashMap::default(),
@@ -972,6 +997,10 @@ impl TypeckResults {
     ) {
         self.index_protocols
             .insert(ExprKey::new(body, expr), protocol);
+    }
+
+    pub(crate) fn record_equality(&mut self, body: BodyId, expr: HirExprId, call: EqualityCall) {
+        self.equalities.insert(ExprKey::new(body, expr), call);
     }
 
     pub(crate) fn record_try_expression(

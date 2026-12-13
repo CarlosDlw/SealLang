@@ -295,7 +295,9 @@ impl Checker<'_> {
             } => self.check_slice_ref(base, start, end, kind, span, flow),
             ExprKind::Len { operand } => self.check_len(operand, span, flow),
             ExprKind::Assert { condition, .. } => self.check_assert(condition, span, flow),
-            ExprKind::AssertEq { lhs, rhs, .. } => self.check_equality_assert(lhs, rhs, span, flow),
+            ExprKind::AssertEq {
+                lhs, rhs, equal, ..
+            } => self.check_equality_assert(expr, lhs, rhs, equal, flow),
             ExprKind::Panic { message } => self.check_panic(message, flow),
             ExprKind::Exit { code } => self.check_exit(code, flow),
             ExprKind::CallerLocation { location_ty, .. } => self.check_caller_location(location_ty),
@@ -317,7 +319,7 @@ impl Checker<'_> {
             ExprKind::DropInPlace { pointer } => self.check_drop_in_place(pointer, span, flow),
             ExprKind::Unary { op, operand } => self.check_unary(op, operand, expected, flow, span),
             ExprKind::Binary { op, lhs, rhs } => {
-                self.check_binary(op, lhs, rhs, expected, flow, span)
+                self.check_binary(expr, op, lhs, rhs, expected, flow)
             }
             ExprKind::Cast {
                 operand,

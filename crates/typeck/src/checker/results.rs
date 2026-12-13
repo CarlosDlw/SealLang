@@ -10,8 +10,8 @@ use seal_ty::{CastKind, ConstRef, Instance, TyId};
 
 use super::Checker;
 use crate::results::{
-    Coercion, DerefCoercion, IndexProtocol, IterationProtocol, ProtocolCall, ResolvedCall,
-    ResolvedMethod, ResolvedPlace, TryExpression,
+    Coercion, DerefCoercion, EqualityCall, IndexProtocol, IterationProtocol, ProtocolCall,
+    ResolvedCall, ResolvedMethod, ResolvedPlace, TryExpression,
 };
 
 impl Checker<'_> {
@@ -43,6 +43,11 @@ impl Checker<'_> {
     pub(super) fn record_index_protocol(&mut self, expr: HirExprId, protocol: IndexProtocol) {
         let body = self.body_of_expr();
         self.results.record_index_protocol(body, expr, protocol);
+    }
+
+    pub(super) fn record_equality(&mut self, expr: HirExprId, call: EqualityCall) {
+        let body = self.body_of_expr();
+        self.results.record_equality(body, expr, call);
     }
 
     pub(super) fn record_try_expression(&mut self, expr: HirExprId, protocol: TryExpression) {

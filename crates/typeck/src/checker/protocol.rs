@@ -225,7 +225,7 @@ impl Checker<'_> {
     }
 
     /// Instantiates one concrete impl header against `layer_ty`.
-    fn impl_candidate(
+    pub(super) fn impl_candidate(
         &mut self,
         implementation: &TraitImplDef,
         layer_ty: TyId,

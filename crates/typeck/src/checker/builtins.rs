@@ -20,15 +20,18 @@ impl Checker<'_> {
     ///
     /// The operands follow exactly the same rules as `==` and `!=`: both are
     /// read, the left type selects the comparison, and the right operand must
-    /// match it. The call itself produces `()`.
+    /// match it. The comparison itself is recorded against the assertion, so
+    /// lowering runs the same call the operator would. The call produces `()`.
     pub(super) fn check_equality_assert(
         &mut self,
+        expr: HirExprId,
         lhs: HirExprId,
         rhs: HirExprId,
-        span: Span,
+        equal: bool,
         flow: &mut Flow,
     ) -> TyId {
-        self.check_binary(BinaryOp::Eq, lhs, rhs, None, flow, span);
+        let op = if equal { BinaryOp::Eq } else { BinaryOp::Ne };
+        self.check_binary(expr, op, lhs, rhs, None, flow);
         self.unit()
     }
 
