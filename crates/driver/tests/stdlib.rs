@@ -391,6 +391,212 @@ fn a_plan_with_another_digest_is_e8141() {
     assert!(stderr.contains("E8141"), "stderr: {stderr}");
 }
 
+/// Builds one program against the installed standard library and returns the
+/// path of the executable.
+fn build_program(fixture: &Fixture, name: &str, source: &str) -> PathBuf {
+    let source_path = fixture.root.join(format!("{name}.sl"));
+    std::fs::write(&source_path, source).expect("the test source is writable");
+    let binary = fixture.root.join(name);
+    let output = run(
+        &[
+            "build",
+            &source_path.display().to_string(),
+            "-o",
+            &binary.display().to_string(),
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    binary
+}
+
+#[test]
+fn env_reports_arguments_and_variables_of_the_running_process() {
+    let fixture = temporary("env");
+    let binary = build_program(
+        &fixture,
+        "env-probe",
+        r#"use std::env;
+use std::env::VarError;
+use std::env::VarWriteError;
+use std::result::Result;
+
+func main() -> i32 {
+  let arguments = env::args();
+  println!("args={}", arguments.len());
+  let mut index = 0usize;
+  while index < arguments.len() {
+    println!("arg={}", arguments[index].as_str());
+    index += 1;
+  }
+  let raw = env::args_bytes();
+  println!("raw={}", raw.len());
+  println!("raw-second={}", raw[1].len());
+
+  match env::var("SEAL_ENV_PROBE") {
+    Result::Ok(value) => println!("probe={}", value.as_str()),
+    Result::Err(_) => println!("probe=none"),
+  }
+  match env::var("SEAL_ENV_EMPTY") {
+    Result::Ok(value) => println!("empty={}", value.len()),
+    Result::Err(_) => println!("empty=none"),
+  }
+  match env::var("SEAL_ENV_ABSENT") {
+    Result::Ok(_) => println!("absent=value"),
+    Result::Err(error) => match error {
+      VarError::NotPresent => println!("absent=none"),
+      VarError::NotUnicode => println!("absent=not-unicode"),
+    },
+  }
+
+  let variables = env::vars();
+  let mut found = 0usize;
+  let mut index = 0usize;
+  while index < variables.len() {
+    if variables[index].0.as_str() == "SEAL_ENV_PROBE" {
+      found += 1;
+      println!("vars={}", variables[index].1.as_str());
+    }
+    index += 1;
+  }
+  println!("vars-found={}", found);
+
+  match env::set_var("SEAL_ENV_SET", "written") {
+    Result::Ok(_) => println!("set=ok"),
+    Result::Err(_) => println!("set=failed"),
+  }
+  match env::var("SEAL_ENV_SET") {
+    Result::Ok(value) => println!("set-value={}", value.as_str()),
+    Result::Err(_) => println!("set-value=none"),
+  }
+  match env::remove_var("SEAL_ENV_SET") {
+    Result::Ok(_) => println!("remove=ok"),
+    Result::Err(_) => println!("remove=failed"),
+  }
+  match env::remove_var("SEAL_ENV_SET") {
+    Result::Ok(_) => println!("remove-again=ok"),
+    Result::Err(error) => match error {
+      VarWriteError::NotPresent => println!("remove-again=none"),
+      _ => println!("remove-again=other"),
+    },
+  }
+  match env::set_var("SEAL=BAD", "x") {
+    Result::Ok(_) => println!("bad-name=accepted"),
+    Result::Err(error) => match error {
+      VarWriteError::InvalidName => println!("bad-name=invalid"),
+      _ => println!("bad-name=other"),
+    },
+  }
+  0
+}
+"#,
+    );
+    let output = Command::new(&binary)
+        .args(["alpha", "beta gamma"])
+        .env("SEAL_ENV_PROBE", "value")
+        .env("SEAL_ENV_EMPTY", "")
+        .env_remove("SEAL_ENV_ABSENT")
+        .env_remove("SEAL_ENV_SET")
+        .output()
+        .expect("the program runs");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "args=2\narg=alpha\narg=beta gamma\nraw=2\nraw-second=10\nprobe=value\nempty=0\nabsent=none\nvars=value\nvars-found=1\nset=ok\nset-value=written\nremove=ok\nremove-again=none\nbad-name=invalid\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn env_keeps_bytes_that_have_no_text_form_separate() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = temporary("env-bytes");
+    let binary = build_program(
+        &fixture,
+        "env-bytes",
+        r#"use std::env;
+use std::env::VarError;
+use std::result::Result;
+
+func main() -> i32 {
+  let raw = env::args_bytes();
+  println!("args={}", raw.len());
+  println!("first={}", raw[0].len());
+  match env::var("SEAL_ENV_BYTES") {
+    Result::Ok(value) => println!("value={}", value.len()),
+    Result::Err(error) => match error {
+      VarError::NotUnicode => println!("value=not-unicode"),
+      VarError::NotPresent => println!("value=absent"),
+    },
+  }
+  let variables = env::vars();
+  let mut found = 0usize;
+  let mut index = 0usize;
+  while index < variables.len() {
+    if variables[index].0.as_str() == "SEAL_ENV_BYTES" {
+      found += 1;
+    }
+    index += 1;
+  }
+  println!("vars-found={}", found);
+  0
+}
+"#,
+    );
+    let output = Command::new(&binary)
+        .arg(OsStr::from_bytes(b"\xff"))
+        .env("SEAL_ENV_BYTES", OsStr::from_bytes(b"\xff\xfe"))
+        .output()
+        .expect("the program runs");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "args=1\nfirst=1\nvalue=not-unicode\nvars-found=0\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn args_stops_the_run_when_an_argument_has_no_text_form() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = temporary("env-args-panic");
+    let binary = build_program(
+        &fixture,
+        "env-args",
+        r#"use std::env;
+
+func main() -> i32 {
+  let arguments = env::args();
+  println!("{}", arguments.len());
+  0
+}
+"#,
+    );
+    let output = Command::new(&binary)
+        .arg(OsStr::from_bytes(b"\xff"))
+        .output()
+        .expect("the program runs");
+    assert_eq!(output.status.code(), Some(101));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("args_bytes"), "stderr: {stderr}");
+}
+
 #[test]
 fn a_standard_library_diagnostic_uses_the_stdlib_placeholder() {
     let fixture = temporary("diagnostic");

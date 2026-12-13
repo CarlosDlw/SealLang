@@ -70,6 +70,75 @@ SEAL_NORETURN SEAL_EXPORT void seal_exit(int32_t code);
 SEAL_EXPORT int seal_clock_now(int32_t clock, int64_t *seconds, int32_t *nanos);
 
 /*
+ * Records the process arguments. The generated C entry calls this once, before
+ * any Seal code runs. `argc` and `argv` must be the values the system passed
+ * to `main`; Windows ignores them and reads the wide command line instead, so
+ * every argument keeps its exact text. The recorded array stays valid for the
+ * whole process, as the C runtime guarantees for the arguments of `main`.
+ */
+SEAL_EXPORT void seal_args_init(int32_t argc, char **argv);
+
+/*
+ * Copies the process arguments, including the program path at index zero.
+ *
+ * The block holds each argument followed by one zero byte, in order. When the
+ * block fits in `capacity`, the function copies it, stores its size in
+ * `length`, and returns 0. When it does not fit, nothing is copied, `length`
+ * receives the required size, and the function returns 1. A NULL `length`
+ * returns -1 and writes nothing; an argument block that cannot be read at all
+ * also returns -1.
+ */
+SEAL_EXPORT int32_t seal_args_block(uint8_t *buffer, size_t capacity,
+                                    size_t *length);
+
+/*
+ * Copies the value of environment variable `name` into `buffer`.
+ *
+ * `name` is a byte string and is not NUL-terminated; an empty name and a name
+ * that contains a zero byte never name a variable. Returns 0 after copying the
+ * value and storing its size in `length`; returns 1 when no entry has that
+ * name (and stores 0 in `length`); returns 2 when the value does not fit in
+ * `capacity` (nothing is copied and `length` receives the required size);
+ * returns -1 for a NULL `length` or an unreadable environment. An empty value
+ * is a valid value of size 0, so an empty buffer with a zero capacity reports
+ * the exact size of every non-empty value in one call.
+ */
+SEAL_EXPORT int32_t seal_env_get(const uint8_t *name, size_t name_length,
+                                 uint8_t *buffer, size_t capacity,
+                                 size_t *length);
+
+/*
+ * Copies every environment entry as `name=value` followed by one zero byte.
+ *
+ * Entries without a name part (`=name=value`, the per-drive current
+ * directories on Windows) and entries without `=` are skipped. The status
+ * codes match `seal_args_block`: 0 copied, 1 too small with the required size
+ * stored in `length`, and -1 for a NULL `length` or an unreadable environment.
+ */
+SEAL_EXPORT int32_t seal_env_block(uint8_t *buffer, size_t capacity,
+                                   size_t *length);
+
+/*
+ * Sets environment variable `name` to `value` in the current process.
+ *
+ * Returns 0 on success, 1 when the name is empty or contains `=` or a zero
+ * byte, 2 when the value contains a zero byte, and 3 when the operating system
+ * refuses the change or the temporary copy cannot be allocated. The value is
+ * copied, so the caller keeps its buffer.
+ */
+SEAL_EXPORT int32_t seal_env_set(const uint8_t *name, size_t name_length,
+                                 const uint8_t *value, size_t value_length);
+
+/*
+ * Removes environment variable `name`.
+ *
+ * Returns 0 when an entry was removed, 1 when no entry had that name, 2 when
+ * the name is empty or contains `=` or a zero byte, and 3 when the operating
+ * system refuses the change or the temporary copy cannot be allocated.
+ */
+SEAL_EXPORT int32_t seal_env_remove(const uint8_t *name, size_t name_length);
+
+/*
  * Allocates `size` bytes aligned to `align`, which must be a power of two.
  * Returns NULL for invalid alignment, layout overflow, or allocation failure.
  * A zero size returns a non-null dangling pointer equal to `align` without

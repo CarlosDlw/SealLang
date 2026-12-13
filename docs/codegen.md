@@ -618,8 +618,8 @@ Raw pointer code generation keeps the source contract visible in the IR:
 
 `build.rs` compiles the runtime's C11 translation units under `runtime/core/`
 and `runtime/heap/` with the `cc` crate and embeds the resulting archive in the
-compiler. The core runtime is minimal C11 with no allocation, locks, stdio,
-locale, or `atexit` handlers:
+compiler. The core runtime is minimal C11 with no locks, stdio, locale, or
+`atexit` handlers, and it never allocates for a read:
 
 - `seal_write` writes exactly the requested bytes to a descriptor, retrying
   `EINTR` and partial writes. `seal_print` and `seal_eprint` select stdout and
@@ -637,6 +637,15 @@ locale, or `atexit` handlers:
   without flushing or running `atexit` handlers. A freestanding target has no
   runtime archive, so `exit(code)` calls the `exit` implementation supplied by
   the freestanding link instead.
+- The entry wrapper receives `argc` and `argv` and passes them to
+  `seal_args_init` before it calls the Seal entry; the generated test harness
+  does the same. `seal_args_block` copies the process arguments, and
+  `seal_env_get`, `seal_env_block`, `seal_env_set`, and `seal_env_remove` read
+  and write the environment. Every read copies into a caller buffer with a
+  measure-then-copy protocol, so the runtime keeps no text and allocates
+  nothing for a read; a POSIX write allocates one temporary NUL-terminated
+  copy. Windows reads the wide command line through `CommandLineToArgvW`, so
+  the Windows link adds `shell32` after the user libraries.
 - The archive is linked after the generated object and only into executables;
   unused members do not enter the output. Object and assembly emission never
   need the runtime.

@@ -361,6 +361,7 @@ pub(crate) fn run_linker(request: &LinkRequest<'_>) -> Result<(), CodegenError> 
         link_args.push(OsString::from("-Wl,--build-id=none"));
     }
     let runtime = request.runtime.map(|_| runtime_path.as_path());
+    let runtime_libraries = crate::runtime::libraries();
     let inputs = linker::LinkInputs {
         objects,
         runtime,
@@ -368,6 +369,7 @@ pub(crate) fn run_linker(request: &LinkRequest<'_>) -> Result<(), CodegenError> 
         shared: request.shared,
         source_libraries: request.source_libraries,
         libraries: request.libraries,
+        runtime_libraries: &runtime_libraries,
         search_paths: request.search_paths,
         link_args: &link_args,
         freestanding: request.freestanding,

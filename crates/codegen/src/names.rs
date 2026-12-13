@@ -15,6 +15,12 @@ use seal_symbol::Interner;
 /// The C entry point symbol.
 pub(crate) const ENTRY_POINT: &str = "main";
 
+/// The runtime symbol that records the process arguments.
+///
+/// The C `main` wrapper hands `argc` and `argv` to the runtime before the Seal
+/// entry runs, so `std::env` reads exactly what the process received.
+pub(crate) const ARGS_INIT: &str = "seal_args_init";
+
 /// Returns the linker symbol for the Seal function `name`.
 ///
 /// An impl function includes its parent type, so `Point::new` and `Line::new`

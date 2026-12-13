@@ -24,6 +24,20 @@ pub(crate) fn supports(target: &TargetSpec) -> bool {
     target.triple().arch() == host.arch() && target.triple().os() == host.os()
 }
 
+/// Returns the native libraries the embedded runtime needs on this host.
+///
+/// The runtime archive uses only the C library, except on Windows: reading the
+/// exact command line there calls the system argument parser in `shell32`.
+/// The list follows the user libraries in every link, so a program never has to
+/// name a system library the runtime already uses.
+pub(crate) fn libraries() -> Vec<String> {
+    if cfg!(windows) {
+        vec!["shell32".to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ARCHIVE, supports};

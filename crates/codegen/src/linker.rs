@@ -28,6 +28,11 @@ pub(crate) struct LinkInputs<'a> {
     pub(crate) source_libraries: &'a [String],
     /// Libraries requested with `-l`, in request order.
     pub(crate) libraries: &'a [String],
+    /// Libraries the Seal runtime itself needs on this host.
+    ///
+    /// They follow the user libraries so a static archive resolves the symbols
+    /// the runtime uses, and they are never reported as user inputs.
+    pub(crate) runtime_libraries: &'a [String],
     /// Directories added with `-L`, in request order.
     pub(crate) search_paths: &'a [PathBuf],
     /// Arguments passed through with `--link-arg`, in request order.
@@ -43,7 +48,10 @@ pub(crate) struct LinkInputs<'a> {
 impl LinkInputs<'_> {
     /// Returns every library in the order it reaches the linker.
     fn libraries_in_order(&self) -> impl Iterator<Item = &String> {
-        self.source_libraries.iter().chain(self.libraries)
+        self.source_libraries
+            .iter()
+            .chain(self.libraries)
+            .chain(self.runtime_libraries)
     }
 }
 
@@ -300,6 +308,16 @@ mod tests {
         search_paths: &'a [PathBuf],
         link_args: &'a [OsString],
     ) -> LinkInputs<'a> {
+        inputs_with_runtime(source_libraries, libraries, &[], search_paths, link_args)
+    }
+
+    fn inputs_with_runtime<'a>(
+        source_libraries: &'a [String],
+        libraries: &'a [String],
+        runtime_libraries: &'a [String],
+        search_paths: &'a [PathBuf],
+        link_args: &'a [OsString],
+    ) -> LinkInputs<'a> {
         LinkInputs {
             objects: vec![PathBuf::from("app.o")],
             runtime: Some(Path::new("seal_rt.lib")),
@@ -307,12 +325,50 @@ mod tests {
             shared: false,
             source_libraries,
             libraries,
+            runtime_libraries,
             search_paths,
             link_args,
             freestanding: false,
             linker_script: None,
             sysroot: None,
         }
+    }
+
+    #[test]
+    fn runtime_libraries_follow_every_user_library() {
+        let source = vec!["fixture".to_owned()];
+        let cli = vec!["m".to_owned()];
+        let runtime = vec!["shell32".to_owned()];
+        let inputs = inputs_with_runtime(&source, &cli, &runtime, &[], &[]);
+        assert_eq!(
+            arguments("cc", &inputs),
+            vec![
+                "app.o",
+                "-lfixture",
+                "-lm",
+                "-lshell32",
+                "seal_rt.lib",
+                "-o",
+                "app.exe",
+            ]
+        );
+        assert_eq!(
+            arguments("cl", &inputs),
+            vec![
+                "/nologo",
+                "app.o",
+                "/Fe:app.exe",
+                "/link",
+                "fixture.lib",
+                "m.lib",
+                "shell32.lib",
+                "seal_rt.lib",
+            ]
+        );
+        assert!(
+            validate(&inputs).is_ok(),
+            "a runtime library is not a user input"
+        );
     }
 
     #[test]

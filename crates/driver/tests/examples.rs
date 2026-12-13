@@ -79,6 +79,8 @@ const ENTRY_RETURN_EXAMPLES: [&str; 1] = ["077_entry_return.sl"];
 
 const ASSOCIATED_CONST_EXAMPLES: [&str; 1] = ["082_associated_consts.sl"];
 
+const ENV_EXAMPLES: [&str; 1] = ["083_env.sl"];
+
 const MACRO_EXAMPLES: [(&str, i32); 4] = [
     ("078_macros.sl", 45),
     ("079_macro_items.sl", 42),
@@ -125,6 +127,32 @@ fn associated_const_example_checks_and_runs_at_both_optimization_levels() {
         assert_eq!(
             output.status.code(),
             Some(42),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn env_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&ENV_EXAMPLES);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/083_env.sl");
+    for level in ["0", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("run")
+            .arg(&path)
+            .arg("-O")
+            .arg(level)
+            .output()
+            .expect("the compiler runs");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
             "-O{level}: {}",
             String::from_utf8_lossy(&output.stderr)
         );

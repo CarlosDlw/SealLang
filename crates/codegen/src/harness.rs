@@ -73,6 +73,9 @@ pub(crate) fn emit<'ctx>(
         .collect();
 
     builder.position_at_end(entry);
+    // A test binary is a process too: `std::env` inside a test must see the
+    // arguments the runner launched it with, exactly as a normal program does.
+    crate::entry::init_process_arguments(context, module, builder, &main)?;
     let has_mode = builder
         .build_int_compare(
             IntPredicate::UGE,

@@ -265,7 +265,8 @@ pub(crate) const FREESTANDING_ENTRY: &str = "_start";
 ///
 /// The wrapper always returns `i32`. The status comes from the entry point's
 /// own `i32` result, from zero for a unit entry, or from the resolved
-/// `into_exit_code` conversion.
+/// `into_exit_code` conversion. It receives `argc` and `argv` so it can record
+/// the process arguments before any Seal code runs.
 pub(crate) fn emit_wrapper<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
@@ -276,13 +277,15 @@ pub(crate) fn emit_wrapper<'ctx>(
     debug: Option<&DebugContext<'_, 'ctx>>,
 ) -> Result<(), CodegenError> {
     let i32_type = context.i32_type();
-    let wrapper_type = i32_type.fn_type(&[], false);
+    let pointer_type = context.ptr_type(inkwell::AddressSpace::default());
+    let wrapper_type = i32_type.fn_type(&[i32_type.into(), pointer_type.into()], false);
     let wrapper = module.add_function(names::ENTRY_POINT, wrapper_type, Some(Linkage::External));
     let entry_block = context.append_basic_block(wrapper, "entry");
     builder.position_at_end(entry_block);
     if let Some(debug) = debug {
         debug.declare_entry_wrapper(builder, wrapper)?;
     }
+    init_process_arguments(context, module, builder, &wrapper)?;
     let arguments = entry_arguments(context, module, mapper, track_caller)?;
     let call = builder
         .build_call(target.entry, &arguments, "seal_main_result")
@@ -293,6 +296,45 @@ pub(crate) fn emit_wrapper<'ctx>(
     builder.build_return(Some(&status)).map_err(|error| {
         CodegenError::internal(format!("cannot build the entry point return: {error:?}"))
     })?;
+    Ok(())
+}
+
+/// Records the process arguments before the Seal entry runs.
+///
+/// A process wrapper is the only code that sees `argc` and `argv`. Handing them
+/// to the runtime here keeps `std::env` exact on every platform without a
+/// second parse of the command line, and the runtime keeps them for as long as
+/// the process lives. The call is emitted only for a hosted entry: a
+/// freestanding link has no runtime and no arguments.
+pub(crate) fn init_process_arguments<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    wrapper: &FunctionValue<'ctx>,
+) -> Result<(), CodegenError> {
+    let argc = wrapper
+        .get_nth_param(0)
+        .ok_or_else(|| CodegenError::internal("the process wrapper has no argument count"))?
+        .into_int_value();
+    let argv = wrapper
+        .get_nth_param(1)
+        .ok_or_else(|| CodegenError::internal("the process wrapper has no argument vector"))?
+        .into_pointer_value();
+    let pointer_type = context.ptr_type(inkwell::AddressSpace::default());
+    let init_type = context
+        .void_type()
+        .fn_type(&[context.i32_type().into(), pointer_type.into()], false);
+    let init = match module.get_function(names::ARGS_INIT) {
+        Some(function) => function,
+        None => module.add_function(names::ARGS_INIT, init_type, None),
+    };
+    builder
+        .build_call(init, &[argc.into(), argv.into()], "seal.args")
+        .map_err(|error| {
+            CodegenError::internal(format!(
+                "cannot build the argument initialization call: {error:?}"
+            ))
+        })?;
     Ok(())
 }
 

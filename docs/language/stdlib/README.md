@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::ffi`, `std::log`, `std::vec`, `std::string`, and `std::time` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::env`, `std::ffi`, `std::log`, `std::vec`, `std::string`, and `std::time` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -38,6 +38,7 @@ the compiler.
 | [`hash.md`](hash.md) | `core::hash`: the `Hash` contract, the `Hasher` sink, the SipHash-1-3 `DefaultHasher` with its reference vectors, the `BuildHasher` factory and `DefaultBuildHasher`, the scalar, text, slice, and `Ordering` implementations, and the rule that equal values hash the same |
 | [`hashmap.md`](hashmap.md) | `std::hashmap`: `HashMap<K, V, S, A>` with its bucket chains, slot vector, free list, load factor, insertion, lookup, removal, iteration, `Default`, and indexed access |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
+| [`env.md`](env.md) | `std::env`: the program arguments (`args`, `args_bytes`), variables (`var`, `vars`), process writes (`set_var`, `remove_var`), the `VarError` and `VarWriteError` kinds, empty values, and how bytes without a text form are reported |
 | [`time.md`](time.md) | `core::time`: `Duration` (construction from every unit, accessors, checked and saturating arithmetic, and the human and developer presentations), `Timestamp`, the ISO 8601 renderer, and the hosted `std::time::now` clock |
 | [`logging.md`](logging.md) | `std::log`: `Level` and `LevelFilter`, targets, the logger slot (`set_logger`, `with_logger`, `set_max_level`, `emit`), `Filter` parsing and matching, the `Terminal` and `Json` backends, `Multi` and `Filtered`, and the `error!`/`warn!`/`info!`/`debug!`/`trace!` macros |
 | [`panic.md`](panic.md) | `std::panic`: `panic!`, `unreachable!`, `todo!`, `assert!`, `assert_eq!`, `assert_ne!`, and `debug_assert!` — their messages, the failing path, the exit status, and the location a report names |
@@ -135,6 +136,14 @@ std::fmt::format_message
 std::fmt::ToString
 std::io::Stdout
 std::io::Stderr
+std::env::args
+std::env::args_bytes
+std::env::var
+std::env::vars
+std::env::set_var
+std::env::remove_var
+std::env::VarError
+std::env::VarWriteError
 std::time::Duration
 std::time::Timestamp
 std::time::now
@@ -254,8 +263,8 @@ public use panic::{assert, assert_eq, assert_ne, debug_assert};
 public use panic::{panic, todo, unreachable};
 ```
 
-The root does not re-export `alloc`, `boxed`, `ffi`, `vec`, or `string`; those
-are hosted modules provided by their own source files. This keeps one definition of `Default`,
+The root does not re-export `alloc`, `boxed`, `env`, `ffi`, `vec`, or
+`string`; those are hosted modules provided by their own source files. This keeps one definition of `Default`,
 `Option`, and `Result` in the program, whether a file reaches them through
 `core`, `std`, or the prelude. It also keeps
 the bootstrap honest: `core` and `std` select `stdlib = "none"` and
@@ -289,6 +298,9 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
 - [`examples/stdlib/tests/ffi.sl`](../../../examples/stdlib/tests/ffi.sl)
   covers `CStr` and `CString`: both scans, every error variant, UTF-8 and lossy
   conversion, allocator failure and accounting, raw ownership, and C interop.
+- [`examples/083_env.sl`](../../../examples/083_env.sl) is the
+  process-environment tour: the arguments after the program path, one variable,
+  the full table, and the `set_var`/`remove_var` round trip.
 - [`examples/068_box.sl`](../../../examples/068_box.sl) exercises the owned
   sized `Box` surface, default and custom allocators, safe views, extraction,
   drop order, allocation failure, raw ownership, leak, zero-sized payloads, and
