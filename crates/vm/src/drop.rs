@@ -56,7 +56,7 @@ impl Machine<'_> {
             Resolved::Slice { .. } => {}
         }
         let ty = place.ty();
-        if !self.tcx.needs_drop(ty) {
+        if !self.env.ty().needs_drop(ty) {
             return self.take_resolved(place, span).map(|_| ());
         }
         // A destructor receives a pointer to the value. A place with an address
@@ -97,7 +97,7 @@ impl Machine<'_> {
         element: seal_ty::TyId,
         span: Span,
     ) -> Result<(), VmError> {
-        if !self.tcx.needs_drop(element) {
+        if !self.env.ty().needs_drop(element) {
             return Ok(());
         }
         for index in 0..length {
@@ -110,7 +110,7 @@ impl Machine<'_> {
     /// Runs the drop glue of the value stored in `place`, leaving it in place.
     fn drop_storage(&mut self, place: &Resolved, span: Span) -> Result<(), VmError> {
         let ty = place.ty();
-        if !self.tcx.needs_drop(ty) {
+        if !self.env.ty().needs_drop(ty) {
             return Ok(());
         }
         match self.kind(ty) {
@@ -123,8 +123,8 @@ impl Machine<'_> {
                 Ok(())
             }
             TyKind::Tuple(tuple) => {
-                for index in 0..self.tcx.tuple_len(tuple) {
-                    let Some(element) = self.tcx.tuple_element(tuple, index) else {
+                for index in 0..self.env.ty().tuple_len(tuple) {
+                    let Some(element) = self.env.ty().tuple_element(tuple, index) else {
                         return Err(self.projection_fault("tuple field", span));
                     };
                     let child = self.tuple_field_place(place, ty, index, element, span)?;
@@ -151,10 +151,10 @@ impl Machine<'_> {
         args: SubstsId,
         span: Span,
     ) -> Result<(), VmError> {
-        if let Some(method) = self.tcx.drop_method(adt) {
+        if let Some(method) = self.env.ty().drop_method(adt) {
             self.run_destructor(method, args, place, span)?;
         }
-        let declaration = self.tcx.adt(adt);
+        let declaration = self.env.ty().adt(adt);
         // A union has no active member to drop: the language leaves that to
         // whoever knows which member was written.
         if declaration.is_union() {
@@ -195,11 +195,11 @@ impl Machine<'_> {
     ) -> Result<(), VmError> {
         let ty = place.ty();
         let (index, field_ty) = match variant {
-            Some(variant) => projection::variant_field(self.tcx, ty, variant, field),
-            None => projection::struct_field(self.tcx, ty, field),
+            Some(variant) => projection::variant_field(self.env.ty(), ty, variant, field),
+            None => projection::struct_field(self.env.ty(), ty, field),
         }
         .ok_or_else(|| self.projection_fault("field", span))?;
-        if !self.tcx.needs_drop(field_ty) {
+        if !self.env.ty().needs_drop(field_ty) {
             return Ok(());
         }
         let child = match variant {

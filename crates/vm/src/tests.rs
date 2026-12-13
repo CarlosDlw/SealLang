@@ -12,6 +12,7 @@ mod dispatch;
 mod drop;
 mod faults;
 mod frames;
+mod frozen;
 mod heap;
 mod host;
 mod limits;

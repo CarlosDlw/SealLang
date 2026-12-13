@@ -63,7 +63,7 @@ pub fn specialize(
     body: &Body,
     instance: Instance,
 ) -> SpecializedBody {
-    let specialized = seal_mir::instantiate_body(hir, body, instance);
+    let specialized = seal_mir::instantiate_body(hir.ty_ctxt(), body, instance);
     let (body, events) = resolve_body(hir, dcx, interner, specialized);
     SpecializedBody { body, events }
 }

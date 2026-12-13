@@ -26,10 +26,10 @@ impl Machine<'_> {
         let length = match &value {
             ConstValue::Slice { length, .. } | ConstValue::RawSlice { length, .. } => *length,
             ConstValue::Str { value, .. } | ConstValue::RawStr { value, .. } => {
-                self.interner.resolve(*value).len() as u64
+                self.env.interner().resolve(*value).len() as u64
             }
             ConstValue::RawStrData { value, offset, .. } => {
-                (self.interner.resolve(*value).len() as u64).saturating_sub(*offset)
+                (self.env.interner().resolve(*value).len() as u64).saturating_sub(*offset)
             }
             other => {
                 return Err(self.shape_fault("slice length", crate::store::shape(other), span));
@@ -37,7 +37,7 @@ impl Machine<'_> {
         };
         Ok(ConstValue::Int {
             bits: u128::from(length),
-            ty: self.tcx.uint_ty(seal_ty::UintTy::Usize),
+            ty: self.env.ty().uint_ty(seal_ty::UintTy::Usize),
         })
     }
 
@@ -212,15 +212,15 @@ impl Machine<'_> {
                     target,
                     offset,
                     length,
-                    element: self.tcx.uint_ty(seal_ty::UintTy::U8),
+                    element: self.env.ty().uint_ty(seal_ty::UintTy::U8),
                 },
                 Text::Interned { value, offset, .. } => {
                     let target = self.static_bytes(value, span)?;
                     ConstValue::Slice {
                         target,
                         offset,
-                        length: self.interner.resolve(value).len() as u64,
-                        element: self.tcx.uint_ty(seal_ty::UintTy::U8),
+                        length: self.env.interner().resolve(value).len() as u64,
+                        element: self.env.ty().uint_ty(seal_ty::UintTy::U8),
                     }
                 }
             }),
@@ -270,7 +270,8 @@ impl Machine<'_> {
                 let text = Text::Interned {
                     value,
                     offset,
-                    length: (self.interner.resolve(value).len() as u64).saturating_sub(offset),
+                    length: (self.env.interner().resolve(value).len() as u64)
+                        .saturating_sub(offset),
                 };
                 self.substring(&text, 0, text.len())?
             }

@@ -36,7 +36,10 @@ impl Machine<'_> {
                 Ok(left == right)
             }
             (ConstValue::Float { bits: left, ty }, ConstValue::Float { bits: right, .. }) => {
-                let width = if matches!(self.tcx.kind(*ty), TyKind::Float(seal_ty::FloatTy::F32)) {
+                let width = if matches!(
+                    self.env.ty().kind(*ty),
+                    TyKind::Float(seal_ty::FloatTy::F32)
+                ) {
                     32
                 } else {
                     64
@@ -87,10 +90,11 @@ impl Machine<'_> {
                 self.fields_equal(left, right, span)
             }
             (ConstValue::Str { value: left, .. }, ConstValue::Str { value: right, .. }) => Ok(self
-                .interner
+                .env
+                .interner()
                 .resolve(*left)
                 .as_bytes()
-                .eq(self.interner.resolve(*right).as_bytes())),
+                .eq(self.env.interner().resolve(*right).as_bytes())),
             (ConstValue::Ref { .. }, ConstValue::Ref { .. })
             | (ConstValue::RawPtr { .. }, ConstValue::RawPtr { .. }) => {
                 self.pointers_equal(lhs, rhs, span)
@@ -179,7 +183,10 @@ impl Machine<'_> {
                 },
             ) => {
                 let thin = !matches!(
-                    (self.tcx.kind(*left_pointee), self.tcx.kind(*right_pointee)),
+                    (
+                        self.env.ty().kind(*left_pointee),
+                        self.env.ty().kind(*right_pointee)
+                    ),
                     (TyKind::Str, TyKind::Str) | (TyKind::Slice { .. }, TyKind::Slice { .. })
                 );
                 if thin {

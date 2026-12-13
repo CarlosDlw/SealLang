@@ -71,7 +71,8 @@ impl Machine<'_> {
                 let mut elements = Vec::with_capacity(layouts.len());
                 for (index, field) in layouts.iter().enumerate() {
                     let element = self
-                        .tcx
+                        .env
+                        .ty()
                         .tuple_element(tuple, index)
                         .ok_or_else(|| self.projection_fault("tuple field", span))?;
                     elements.push(self.load_bytes(base, offset + field.offset, element, span)?);
@@ -160,7 +161,7 @@ impl Machine<'_> {
             }
             (TyKind::Unit | TyKind::Never, ConstValue::Unit) => Ok(()),
             (TyKind::Tuple(tuple), ConstValue::Tuple(elements)) => {
-                if self.tcx.tuple_len(tuple) != elements.len() {
+                if self.env.ty().tuple_len(tuple) != elements.len() {
                     return Err(self.shape_fault("tuple", shape(value), span));
                 }
                 let layouts = self
@@ -169,7 +170,8 @@ impl Machine<'_> {
                     .map_err(|error| self.layout_fault(error, span))?;
                 for (index, element) in elements.iter().enumerate() {
                     let element_ty = self
-                        .tcx
+                        .env
+                        .ty()
                         .tuple_element(tuple, index)
                         .ok_or_else(|| self.projection_fault("tuple field", span))?;
                     self.store_bytes(
@@ -219,13 +221,13 @@ impl Machine<'_> {
         args: seal_ty::SubstsId,
         span: Span,
     ) -> Result<ConstValue, VmError> {
-        let declaration = self.tcx.adt(adt);
+        let declaration = self.env.ty().adt(adt);
         if declaration.is_union() {
             let field = declaration
                 .fields
                 .first()
                 .ok_or_else(|| self.projection_fault("union field", span))?;
-            let field_ty = crate::projection::union_field_of(self.tcx, adt, args, field.def)
+            let field_ty = crate::projection::union_field_of(self.env.ty(), adt, args, field.def)
                 .ok_or_else(|| self.projection_fault("union field", span))?;
             let value = self.load_bytes(base, offset, field_ty, span)?;
             return Ok(ConstValue::Union {
@@ -257,7 +259,8 @@ impl Machine<'_> {
             let mut fields = Vec::with_capacity(variant.fields.len());
             for (field_index, field) in variant.fields.iter().enumerate() {
                 let field_ty = self
-                    .tcx
+                    .env
+                    .ty()
                     .variant_field_ty(adt, args, index, field.def)
                     .ok_or_else(|| self.projection_fault("variant field", span))?;
                 let field_offset = variant_layout.fields[field_index].offset;
@@ -280,7 +283,8 @@ impl Machine<'_> {
         let mut fields = Vec::with_capacity(declaration.fields.len());
         for (index, field) in declaration.fields.iter().enumerate() {
             let field_ty = self
-                .tcx
+                .env
+                .ty()
                 .field_ty(adt, args, field.def)
                 .ok_or_else(|| self.projection_fault("field", span))?;
             fields.push((
@@ -304,14 +308,14 @@ impl Machine<'_> {
         value: &ConstValue,
         span: Span,
     ) -> Result<(), VmError> {
-        let declaration = self.tcx.adt(adt);
+        let declaration = self.env.ty().adt(adt);
         match value {
             ConstValue::Union {
                 field,
                 value: active,
                 ..
             } => {
-                let field_ty = crate::projection::union_field_of(self.tcx, adt, args, *field)
+                let field_ty = crate::projection::union_field_of(self.env.ty(), adt, args, *field)
                     .ok_or_else(|| self.projection_fault("union field", span))?;
                 self.store_bytes(base, offset, field_ty, active, span)
             }
@@ -331,7 +335,8 @@ impl Machine<'_> {
                     .ok_or_else(|| self.fault(FaultKind::InvalidVariant { found: tag }, span))?;
                 for (index, (def, field_value)) in fields.iter().enumerate() {
                     let field_ty = self
-                        .tcx
+                        .env
+                        .ty()
                         .variant_field_ty(adt, args, *variant, *def)
                         .ok_or_else(|| self.projection_fault("variant field", span))?;
                     let field_offset = variant_layout
@@ -353,7 +358,8 @@ impl Machine<'_> {
                 }
                 for (index, (def, field_value)) in fields.iter().enumerate() {
                     let field_ty = self
-                        .tcx
+                        .env
+                        .ty()
                         .field_ty(adt, args, *def)
                         .ok_or_else(|| self.projection_fault("field", span))?;
                     self.store_bytes(
@@ -466,7 +472,7 @@ impl Machine<'_> {
     }
 
     pub(crate) fn layouts(&self) -> LayoutCtxt<'_> {
-        LayoutCtxt::new(self.tcx, self.pointer_width)
+        LayoutCtxt::new(self.env.ty(), self.pointer_width)
     }
 
     pub(crate) fn heap_fault(&self, fault: HeapFault, span: Span) -> VmError {

@@ -508,7 +508,7 @@ impl<'a> Interpreter<'a> {
         let (mir_body, args) = match key {
             Key::Def(_) => (mir_body, self.tcx.empty_substs()),
             Key::Instance(instance) => (
-                seal_mir::instantiate_body(self.hir, &mir_body, instance),
+                seal_mir::instantiate_body(self.hir.ty_ctxt(), &mir_body, instance),
                 instance.args,
             ),
         };

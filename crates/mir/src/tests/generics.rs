@@ -294,7 +294,8 @@ fn instantiation_normalizes_every_projection_in_the_body() {
         .ty_ctxt()
         .adt_ty(hir.adt(bytes).expect("the struct is an aggregate"));
     let args = hir.ty_ctxt().substs(&[bytes_ty]);
-    let instantiated = crate::instantiate_body(&hir, body, Instance::new(body.owner, args));
+    let instantiated =
+        crate::instantiate_body(hir.ty_ctxt(), body, Instance::new(body.owner, args));
     for declaration in &instantiated.locals {
         assert!(
             !matches!(
@@ -341,8 +342,11 @@ fn instantiation_erases_every_region_in_the_body() {
         "the test body names a region before instantiation"
     );
     let int = tcx.int_ty(IntTy::I32);
-    let instantiated =
-        crate::instantiate_body(&hir, &body, Instance::new(body.owner, tcx.substs(&[int])));
+    let instantiated = crate::instantiate_body(
+        hir.ty_ctxt(),
+        &body,
+        Instance::new(body.owner, tcx.substs(&[int])),
+    );
     for declaration in &instantiated.locals {
         assert!(
             tcx.is_region_erased(declaration.ty),

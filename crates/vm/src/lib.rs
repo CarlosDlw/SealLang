@@ -43,6 +43,7 @@
 mod address;
 mod allocator;
 mod drop;
+mod env;
 mod equality;
 mod error;
 mod heap;
@@ -53,6 +54,7 @@ mod memory;
 mod ops;
 mod place;
 mod projection;
+mod snapshot;
 mod store;
 mod trace;
 mod typeinfo;
@@ -62,9 +64,11 @@ mod view;
 mod tests;
 
 pub use allocator::AllocatorSymbol;
+pub use env::{DefinitionFacts, Env, Program};
 pub use error::{Backtrace, BudgetView, FaultKind, FrameInfo, PanicReport, VmError};
 pub use heap::{HeapFault, HeapPointer, HeapStats, Pointee, VmHeap};
 pub use limits::Limits;
+pub use snapshot::Snapshot;
 pub use trace::{Trace, TraceEvent};
 
 use seal_def::DefId;
@@ -105,9 +109,13 @@ pub struct TracedOutcome {
 /// One `Vm` is a view over already-lowered MIR; a run keeps its own counter,
 /// store, and frames, so two runs cannot share a budget by accident.
 pub struct Vm<'a> {
-    hir: &'a Hir,
-    mir: &'a seal_mir::Mir,
-    interner: &'a Interner,
+    /// The program this interpreter reads.
+    ///
+    /// Boxed so the two ways to build one — the live front end and a frozen
+    /// snapshot — share one type: a caller that adds a run over a batch does not
+    /// change the signature of every entry point here. The allocation happens
+    /// once per `Vm`, not once per run.
+    env: Box<dyn Env + 'a>,
     pointer_width: u8,
 }
 
@@ -119,10 +127,21 @@ impl<'a> Vm<'a> {
         interner: &'a Interner,
         pointer_width: u8,
     ) -> Self {
+        Self::over(Program::new(hir, mir, interner), pointer_width)
+    }
+
+    /// Creates an interpreter over a frozen program.
+    ///
+    /// A run over a snapshot reads the same tables a live run does, copied once
+    /// by the caller, so a batch of runs can share it across threads.
+    pub fn over_snapshot(snapshot: &'a Snapshot, pointer_width: u8) -> Self {
+        Self::over(snapshot, pointer_width)
+    }
+
+    /// Creates an interpreter over any program view.
+    pub fn over(env: impl Env + 'a, pointer_width: u8) -> Self {
         Self {
-            hir,
-            mir,
-            interner,
+            env: Box::new(env),
             pointer_width,
         }
     }
@@ -183,7 +202,7 @@ impl<'a> Vm<'a> {
         budget: &BudgetHandle,
         limits: Limits,
     ) -> Result<Outcome, VmError> {
-        let span = self.hir.definitions().get(instance.def).span;
+        let span = self.entry_span(instance.def);
         let mut machine = self.machine(limits, budget, span, false);
         let value = machine.run(instance, args, span)?;
         Ok(Outcome {
@@ -231,7 +250,7 @@ impl<'a> Vm<'a> {
         limits: Limits,
         host: &mut dyn seal_supermacro::Host,
     ) -> Result<Outcome, VmError> {
-        let span = self.hir.definitions().get(instance.def).span;
+        let span = self.entry_span(instance.def);
         let mut machine = self.machine_with_host(limits, budget, span, false, Some(host));
         let value = machine.run(instance, args, span)?;
         Ok(Outcome {
@@ -261,14 +280,14 @@ impl<'a> Vm<'a> {
     ) -> Machine<'h> {
         let mut setup = interp::Setup::new(limits, budget, entry_span, trace);
         setup.host = host;
-        Machine::new(self.hir, self.mir, self.interner, self.pointer_width, setup)
+        Machine::new(self.env.as_ref(), self.pointer_width, setup)
     }
 
     fn instance(&self, def: DefId) -> Instance {
-        Instance::new(def, self.hir.ty_ctxt().empty_substs())
+        Instance::new(def, self.env.ty().empty_substs())
     }
 
     fn entry_span(&self, def: DefId) -> seal_span::Span {
-        self.hir.definitions().get(def).span
+        self.env.definition(def).span
     }
 }

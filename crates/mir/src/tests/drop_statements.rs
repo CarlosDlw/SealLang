@@ -143,7 +143,7 @@ fn instantiation_keeps_drop_statements() {
         .lookup(TyKind::Int(IntTy::I32))
         .expect("HIR lowering interns `i32`");
     let args = tcx.substs(&[int]);
-    let instantiated = instantiate_body(&hir, &body, Instance::new(body.owner, args));
+    let instantiated = instantiate_body(hir.ty_ctxt(), &body, Instance::new(body.owner, args));
     assert_eq!(
         instantiated.local(array).ty,
         tcx.array_ty(int, 2),

@@ -39,8 +39,11 @@ impl Specialize for TyCtxt {
 }
 
 /// Returns `body` with every type replaced by the instance's arguments.
-pub fn instantiate_body(hir: &seal_hir::Hir, body: &Body, instance: Instance) -> Body {
-    let tcx = hir.ty_ctxt();
+///
+/// The instantiation is a property of the type context, not of the HIR that
+/// built it, so a run over a frozen copy of the tables specializes exactly as a
+/// run over the live front end does.
+pub fn instantiate_body(tcx: &seal_ty::TyCtxt, body: &Body, instance: Instance) -> Body {
     let substs = instance.args;
     let mut specialized = body.clone();
     for declaration in &mut specialized.locals {

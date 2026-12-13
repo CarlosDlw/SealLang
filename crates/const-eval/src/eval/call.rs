@@ -82,7 +82,7 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         }
-        let specialized = seal_mir::instantiate_body(self.hir, &body, instance);
+        let specialized = seal_mir::instantiate_body(self.hir.ty_ctxt(), &body, instance);
         self.eval_body_frame(instance.def, instance, &specialized, &values)
     }
 

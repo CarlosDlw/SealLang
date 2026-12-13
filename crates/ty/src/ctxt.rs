@@ -8,6 +8,7 @@ use seal_index::IndexVec;
 use seal_symbol::Symbol;
 use seal_target::CAbiProperties;
 
+use crate::TemplateUnifier;
 use crate::adt::{AdtDef, AdtKind, FieldDef, VariantDef};
 use crate::copy::CopyImpls;
 use crate::drop::DropImpls;
@@ -289,6 +290,58 @@ impl TyCtxt {
         let id = self.kinds.borrow_mut().push(kind);
         self.interner.borrow_mut().insert(kind, id);
         id
+    }
+
+    /// Selects the unique implementation whose header unifies with `trait_ref`.
+    ///
+    /// Returns the implementation and its own arguments, resolved from the
+    /// unification: `impl<T> Trait for Vec<T>` matched against `Trait for Vec<u8>`
+    /// answers `[u8]`. Returns `None` when nothing matches, when more than one
+    /// implementation matches, or when a parameter is not determined by the
+    /// header; coherence rejects the middle case before any phase asks.
+    ///
+    /// The selection is a property of the type context alone, so the interpreter
+    /// can ask it of a frozen copy of the tables it was handed, without the HIR
+    /// that built them.
+    pub fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
+        let arguments = self.substs_args(trait_ref.args);
+        let implementations = self.trait_impls.borrow();
+        let mut selected = None;
+        for implementation in implementations.iter() {
+            if implementation.trait_ref.trait_def != trait_ref.trait_def {
+                continue;
+            }
+            let mut unifier = TemplateUnifier::new(self);
+            if !unifier.unify(implementation.trait_ref.self_ty, trait_ref.self_ty) {
+                continue;
+            }
+            let pattern = self.substs_args(implementation.trait_ref.args);
+            if pattern.len() != arguments.len()
+                || !pattern
+                    .into_iter()
+                    .zip(arguments.iter().copied())
+                    .all(|(pattern, argument)| unifier.unify(pattern, argument))
+            {
+                continue;
+            }
+            let matched = unifier.into_match();
+            let mut impl_arguments = Vec::with_capacity(implementation.generics.params.len());
+            let mut complete = true;
+            for parameter in &implementation.generics.params {
+                match matched.left().get(&parameter.param).copied() {
+                    Some(argument) => impl_arguments.push(argument),
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if !complete || selected.is_some() {
+                return None;
+            }
+            selected = Some((implementation.clone(), impl_arguments));
+        }
+        selected
     }
 
     /// Returns the kind of `ty`.

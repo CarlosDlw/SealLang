@@ -132,7 +132,7 @@ fn a_parameter_read_is_projected_until_instantiation() {
     );
 
     let instantiated = instantiate_body(
-        &hir,
+        hir.ty_ctxt(),
         body,
         Instance::new(body.owner, hir.ty_ctxt().substs(&[counter_ty])),
     );
@@ -171,7 +171,7 @@ fn a_generic_impl_read_takes_the_instance_arguments() {
     );
 
     let instantiated = instantiate_body(
-        &hir,
+        hir.ty_ctxt(),
         body,
         Instance::new(body.owner, hir.ty_ctxt().substs(&[int])),
     );

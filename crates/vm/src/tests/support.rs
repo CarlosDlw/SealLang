@@ -36,7 +36,11 @@ pub(crate) struct Fixture {
     map: Arc<SourceMap>,
     #[allow(dead_code)]
     file: Arc<SourceFile>,
-    pub(crate) interner: Interner,
+    /// The table that resolves the program's strings.
+    ///
+    /// Shared, because a frozen view needs the same table as the fixture that
+    /// built it: a symbol interned on one side must resolve on the other.
+    pub(crate) interner: Arc<Interner>,
     recording: Recording,
     pub(crate) hir: Hir,
     pub(crate) mir: Mir,
@@ -91,7 +95,7 @@ impl Fixture {
         let file = map.file(id).expect("registered file exists");
         let recording = Recording::default();
         let dcx = DiagCtxt::new(Box::new(recording.clone()), Arc::clone(&map));
-        let interner = Interner::new();
+        let interner = Arc::new(Interner::new());
         let lexed = seal_lexer::lex(&file, &dcx, &interner);
         let ast = seal_parser::parse(&lexed, &dcx, &interner);
         let hir = seal_hir::lower(&ast, &dcx, &interner);
@@ -158,6 +162,11 @@ impl Fixture {
     /// Resolves a symbol.
     pub(crate) fn symbol(&self, symbol: Symbol) -> String {
         self.interner.resolve(symbol).to_owned()
+    }
+
+    /// Returns the shared table that resolves this program's strings.
+    pub(crate) fn shared_interner(&self) -> Arc<Interner> {
+        Arc::clone(&self.interner)
     }
 
     /// Creates an interpreter over this program.

@@ -1293,6 +1293,31 @@ impl Hir {
         self.host_functions.get(&def)
     }
 
+    /// Returns the host operation table, keyed by the declaration's definition.
+    ///
+    /// A run over a frozen copy of the program needs the whole table, not one
+    /// entry: the interpreter resolves the operation of every host declaration it
+    /// reaches.
+    pub fn host_function_table(&self) -> &FxHashMap<DefId, host::HostFunction> {
+        &self.host_functions
+    }
+
+    /// Returns every closure aggregate, keyed by the aggregate it owns.
+    ///
+    /// A call through a function-trait bound reaches a closure body from the
+    /// aggregate of its environment, which is why a frozen view keeps the map.
+    pub fn closure_adt_table(&self) -> &FxHashMap<AdtId, DefId> {
+        &self.closure_adt
+    }
+
+    /// Returns the external declaration table, keyed by the declaring definition.
+    ///
+    /// A run that calls a C function resolves its declaration here, so a frozen
+    /// view keeps the whole table for the same reason it keeps the host one.
+    pub fn extern_function_table(&self) -> &FxHashMap<DefId, extern_decl::ExternFunction> {
+        &self.extern_functions
+    }
+
     /// Returns every host operation definition, in declaration order.
     pub fn host_functions(&self) -> &[DefId] {
         &self.host_function_order
@@ -1674,44 +1699,7 @@ impl Hir {
     /// implementation matches, or when a parameter is not determined by the
     /// header; coherence rejects the middle case before any phase asks.
     pub fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
-        let tcx = self.ty_ctxt();
-        let arguments = tcx.substs_args(trait_ref.args);
-        let mut selected = None;
-        for implementation in self.trait_impls() {
-            if implementation.trait_ref.trait_def != trait_ref.trait_def {
-                continue;
-            }
-            let mut unifier = seal_ty::TemplateUnifier::new(tcx);
-            if !unifier.unify(implementation.trait_ref.self_ty, trait_ref.self_ty) {
-                continue;
-            }
-            let pattern = tcx.substs_args(implementation.trait_ref.args);
-            if pattern.len() != arguments.len()
-                || !pattern
-                    .into_iter()
-                    .zip(arguments.iter().copied())
-                    .all(|(pattern, argument)| unifier.unify(pattern, argument))
-            {
-                continue;
-            }
-            let matched = unifier.into_match();
-            let mut impl_arguments = Vec::with_capacity(implementation.generics.params.len());
-            let mut complete = true;
-            for parameter in &implementation.generics.params {
-                match matched.left().get(&parameter.param).copied() {
-                    Some(argument) => impl_arguments.push(argument),
-                    None => {
-                        complete = false;
-                        break;
-                    }
-                }
-            }
-            if !complete || selected.is_some() {
-                return None;
-            }
-            selected = Some((implementation, impl_arguments));
-        }
-        selected
+        self.ty_ctxt().select_trait_impl(trait_ref)
     }
 
     /// Returns whether the trait constant `constant` declares a default value.

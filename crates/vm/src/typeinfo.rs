@@ -35,8 +35,12 @@ impl Machine<'_> {
     ) -> Result<ConstValue, VmError> {
         match query {
             TypeInfoKind::Name => {
-                let name = self.tcx.display_with(ty, self.interner).to_string();
-                let value = self.interner.intern(&name);
+                let name = self
+                    .env
+                    .ty()
+                    .display_with(ty, self.env.interner())
+                    .to_string();
+                let value = self.env.interner().intern(&name);
                 Ok(ConstValue::Str {
                     value,
                     ty: result_ty,
@@ -82,7 +86,7 @@ impl Machine<'_> {
                     ty: result_ty,
                 })
             }
-            TypeInfoKind::NeedsDrop => Ok(ConstValue::Bool(self.tcx.needs_drop(ty))),
+            TypeInfoKind::NeedsDrop => Ok(ConstValue::Bool(self.env.ty().needs_drop(ty))),
         }
     }
 
@@ -96,7 +100,7 @@ impl Machine<'_> {
         value: &ConstValue,
         span: Span,
     ) -> Result<(u64, u64), VmError> {
-        if self.tcx.is_sized(ty) {
+        if self.env.ty().is_sized(ty) {
             let layout = self
                 .layouts()
                 .layout_of(ty)
@@ -107,10 +111,10 @@ impl Machine<'_> {
             TyKind::Str => {
                 let length = match value {
                     ConstValue::Str { value, .. } | ConstValue::RawStr { value, .. } => {
-                        self.interner.resolve(*value).len() as u64
+                        self.env.interner().resolve(*value).len() as u64
                     }
                     ConstValue::RawStrData { value, .. } => {
-                        self.interner.resolve(*value).len() as u64
+                        self.env.interner().resolve(*value).len() as u64
                     }
                     other => {
                         return Err(self.shape_fault(
