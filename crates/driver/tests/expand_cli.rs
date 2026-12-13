@@ -415,27 +415,65 @@ fn the_json_document_records_supermacro_provenance() {
     assert_eq!(stdout, again, "two runs print the same bytes");
 }
 
+/// Every fixture of the corpus matches the document stored beside it.
+///
+/// The corpus is the schema's regression test: a change to the record shape, a
+/// span, a provenance entry, or a counter shows up as a diff in one of these
+/// files. It is regenerated deliberately, never by the test:
+///
+/// ```text
+/// cd crates/driver
+/// for source in tests/golden/expand/*.sl; do
+///   ../../target/release/sealc expand --json "$source" > "${source%.sl}.json"
+/// done
+/// ```
+///
+/// The flag is deliberately absent: a document written with `--timings=macros`
+/// carries clock readings, and a golden can only be a function of its source.
 #[test]
-fn the_declarative_json_matches_its_golden() {
-    let manifest = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
-        .current_dir(manifest)
-        .arg("expand")
-        .arg("--json")
-        .arg("tests/golden/expand/declarative.sl")
-        .output()
-        .expect("the compiler runs");
+fn every_golden_expansion_matches_its_document() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = manifest.join("tests/golden/expand");
+    let mut sources: Vec<std::path::PathBuf> = std::fs::read_dir(&directory)
+        .expect("the golden directory exists")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sl"))
+        .collect();
+    sources.sort();
     assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+        sources.len() > 1,
+        "the corpus covers more than one expansion form"
     );
-    let golden = include_str!("golden/expand/declarative.json");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        golden,
-        "the declarative schema is pinned"
-    );
+    for source in sources {
+        let name = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // The record names the file as the command named it, so the corpus is
+        // read relative to the manifest: an absolute path would make the golden
+        // a fact about this checkout's location.
+        let relative = source.strip_prefix(manifest).unwrap_or(&source);
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .current_dir(manifest)
+            .arg("expand")
+            .arg("--json")
+            .arg(relative)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            output.status.success(),
+            "{name} expands: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let golden = std::fs::read_to_string(source.with_extension("json")).unwrap_or_else(|_| {
+            panic!("{name} has no document beside it; regenerate the corpus with the command in this test's documentation")
+        });
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            golden,
+            "{name} differs from its golden"
+        );
+    }
 }
 
 #[test]

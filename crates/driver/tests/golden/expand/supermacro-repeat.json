@@ -1,0 +1,304 @@
+{
+  "contexts": [
+    {
+      "def_sites": [],
+      "id": 0,
+      "mark": null,
+      "marks": [],
+      "scopes": []
+    },
+    {
+      "def_sites": [
+        3
+      ],
+      "id": 1,
+      "mark": 1,
+      "marks": [
+        1
+      ],
+      "scopes": [
+        1,
+        2
+      ]
+    }
+  ],
+  "records": [
+    {
+      "api": 1,
+      "arguments": "2b91df2c408666a27605d9585b0195b6",
+      "budget": {
+        "heap_bytes": 268435456,
+        "steps": 10000000
+      },
+      "call": {
+        "end": {
+          "column": 10,
+          "line": 24,
+          "offset": 794
+        },
+        "file": "tests/golden/expand/supermacro-repeat.sl",
+        "start": {
+          "column": 3,
+          "line": 24,
+          "offset": 787
+        }
+      },
+      "context": 1,
+      "cost": {
+        "expansions": 1,
+        "host_calls": 21,
+        "steps": 66,
+        "tokens": 6
+      },
+      "definition": {
+        "end": {
+          "column": 10,
+          "line": 15,
+          "offset": 496
+        },
+        "file": "tests/golden/expand/supermacro-repeat.sl",
+        "start": {
+          "column": 6,
+          "line": 15,
+          "offset": 492
+        }
+      },
+      "depth": 0,
+      "diagnostics": 0,
+      "failed": false,
+      "form": "bang",
+      "grants": [
+        "emit",
+        "query",
+        "expand",
+        "diag",
+        "trace",
+        "target",
+        "budget"
+      ],
+      "kind": "supermacro",
+      "macro": "call",
+      "mark": null,
+      "mode": "Expr",
+      "module": "root",
+      "output": "3e299128dc5db5b3c11d89cdf7504485",
+      "parent": null,
+      "position": "expr",
+      "printed": "add (\n  20 , 22\n)\n",
+      "provenance": [
+        {
+          "origin": {
+            "expanded": {
+              "site": {
+                "end": {
+                  "column": 29,
+                  "line": 19,
+                  "offset": 715
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 25,
+                  "line": 19,
+                  "offset": 711
+                }
+              },
+              "span": {
+                "end": {
+                  "column": 29,
+                  "line": 19,
+                  "offset": 715
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 25,
+                  "line": 19,
+                  "offset": 711
+                }
+              }
+            }
+          },
+          "token": 0
+        },
+        {
+          "origin": {
+            "expanded": {
+              "site": {
+                "end": {
+                  "column": 29,
+                  "line": 19,
+                  "offset": 715
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 25,
+                  "line": 19,
+                  "offset": 711
+                }
+              },
+              "span": {
+                "end": {
+                  "column": 29,
+                  "line": 19,
+                  "offset": 715
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 25,
+                  "line": 19,
+                  "offset": 711
+                }
+              }
+            }
+          },
+          "token": 1
+        },
+        {
+          "origin": {
+            "expanded": {
+              "site": {
+                "end": {
+                  "column": 56,
+                  "line": 17,
+                  "offset": 624
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 39,
+                  "line": 17,
+                  "offset": 607
+                }
+              },
+              "span": {
+                "end": {
+                  "column": 56,
+                  "line": 17,
+                  "offset": 624
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 39,
+                  "line": 17,
+                  "offset": 607
+                }
+              }
+            }
+          },
+          "token": 2
+        },
+        {
+          "origin": {
+            "expanded": {
+              "site": {
+                "end": {
+                  "column": 41,
+                  "line": 19,
+                  "offset": 727
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 40,
+                  "line": 19,
+                  "offset": 726
+                }
+              },
+              "span": {
+                "end": {
+                  "column": 41,
+                  "line": 19,
+                  "offset": 727
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 40,
+                  "line": 19,
+                  "offset": 726
+                }
+              }
+            }
+          },
+          "token": 3
+        },
+        {
+          "origin": {
+            "expanded": {
+              "site": {
+                "end": {
+                  "column": 56,
+                  "line": 18,
+                  "offset": 683
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 39,
+                  "line": 18,
+                  "offset": 666
+                }
+              },
+              "span": {
+                "end": {
+                  "column": 56,
+                  "line": 18,
+                  "offset": 683
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 39,
+                  "line": 18,
+                  "offset": 666
+                }
+              }
+            }
+          },
+          "token": 4
+        },
+        {
+          "origin": {
+            "expanded": {
+              "site": {
+                "end": {
+                  "column": 43,
+                  "line": 19,
+                  "offset": 729
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 42,
+                  "line": 19,
+                  "offset": 728
+                }
+              },
+              "span": {
+                "end": {
+                  "column": 43,
+                  "line": 19,
+                  "offset": 729
+                },
+                "file": "tests/golden/expand/supermacro-repeat.sl",
+                "start": {
+                  "column": 42,
+                  "line": 19,
+                  "offset": 728
+                }
+              }
+            }
+          },
+          "token": 5
+        }
+      ],
+      "reads": [],
+      "target": "2b91df2c408666a27605d9585b0195b6",
+      "trace": null
+    }
+  ],
+  "stats": {
+    "backdated": 0,
+    "chains": 1,
+    "evicted": 0,
+    "executed": 1,
+    "hits": 0,
+    "max_depth": 0,
+    "max_expansions": 1,
+    "resident_bytes": 576
+  },
+  "version": 1
+}

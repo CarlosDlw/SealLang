@@ -1,0 +1,592 @@
+{
+  "contexts": [
+    {
+      "def_sites": [],
+      "id": 0,
+      "mark": null,
+      "marks": [],
+      "scopes": []
+    },
+    {
+      "def_sites": [
+        3
+      ],
+      "id": 1,
+      "mark": 1,
+      "marks": [
+        1
+      ],
+      "scopes": [
+        1,
+        2
+      ]
+    }
+  ],
+  "records": [
+    {
+      "api": 1,
+      "arguments": "2b91df2c408666a27605d9585b0195b6",
+      "budget": {
+        "heap_bytes": 268435456,
+        "steps": 10000000
+      },
+      "call": {
+        "end": {
+          "column": 15,
+          "line": 37,
+          "offset": 1264
+        },
+        "file": "tests/golden/expand/supermacro-derive.sl",
+        "start": {
+          "column": 1,
+          "line": 37,
+          "offset": 1250
+        }
+      },
+      "context": 1,
+      "cost": {
+        "expansions": 1,
+        "host_calls": 59,
+        "steps": 215,
+        "tokens": 27
+      },
+      "definition": {
+        "end": {
+          "column": 11,
+          "line": 9,
+          "offset": 363
+        },
+        "file": "tests/golden/expand/supermacro-derive.sl",
+        "start": {
+          "column": 6,
+          "line": 9,
+          "offset": 358
+        }
+      },
+      "depth": 0,
+      "diagnostics": 0,
+      "failed": false,
+      "form": "derive",
+      "grants": [
+        "emit",
+        "query",
+        "expand",
+        "diag",
+        "trace",
+        "target",
+        "budget"
+      ],
+      "kind": "supermacro",
+      "macro": "total",
+      "mark": null,
+      "mode": "Items",
+      "module": "root",
+      "output": "9310730351c9bf39842fdb6ff6f23c2f",
+      "parent": null,
+      "position": "item",
+      "printed": "impl Counter {\n  func total (\n    self : * Counter\n  ) -> i32 {\n    self . first + self . second + self . third\n  }\n}\n",
+      "provenance": [
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 55,
+                "line": 23,
+                "offset": 907
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 34,
+                "line": 23,
+                "offset": 886
+              }
+            }
+          },
+          "token": 0
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 50,
+                "line": 24,
+                "offset": 959
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 29,
+                "line": 24,
+                "offset": 938
+              }
+            }
+          },
+          "token": 1
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 55,
+                "line": 23,
+                "offset": 907
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 34,
+                "line": 23,
+                "offset": 886
+              }
+            }
+          },
+          "token": 2
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 3
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 4
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 5
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 6
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 7
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 8
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 9
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 10
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 11
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 12
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 60,
+                "line": 22,
+                "offset": 841
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 22,
+                "offset": 806
+              }
+            }
+          },
+          "token": 13
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 30,
+                "line": 17,
+                "offset": 664
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 17,
+                "offset": 659
+              }
+            }
+          },
+          "token": 14
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 30,
+                "line": 17,
+                "offset": 664
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 17,
+                "offset": 659
+              }
+            }
+          },
+          "token": 15
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 8,
+                "line": 39,
+                "offset": 1289
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 3,
+                "line": 39,
+                "offset": 1284
+              }
+            }
+          },
+          "token": 16
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 49,
+                "line": 21,
+                "offset": 779
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 34,
+                "line": 21,
+                "offset": 764
+              }
+            }
+          },
+          "token": 17
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 30,
+                "line": 17,
+                "offset": 664
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 17,
+                "offset": 659
+              }
+            }
+          },
+          "token": 18
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 30,
+                "line": 17,
+                "offset": 664
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 17,
+                "offset": 659
+              }
+            }
+          },
+          "token": 19
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 9,
+                "line": 40,
+                "offset": 1304
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 3,
+                "line": 40,
+                "offset": 1298
+              }
+            }
+          },
+          "token": 20
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 49,
+                "line": 21,
+                "offset": 779
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 34,
+                "line": 21,
+                "offset": 764
+              }
+            }
+          },
+          "token": 21
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 30,
+                "line": 17,
+                "offset": 664
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 17,
+                "offset": 659
+              }
+            }
+          },
+          "token": 22
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 30,
+                "line": 17,
+                "offset": 664
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 25,
+                "line": 17,
+                "offset": 659
+              }
+            }
+          },
+          "token": 23
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 8,
+                "line": 41,
+                "offset": 1318
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 3,
+                "line": 41,
+                "offset": 1313
+              }
+            }
+          },
+          "token": 24
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 68,
+                "line": 22,
+                "offset": 849
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 67,
+                "line": 22,
+                "offset": 848
+              }
+            }
+          },
+          "token": 25
+        },
+        {
+          "origin": {
+            "source": {
+              "end": {
+                "column": 55,
+                "line": 23,
+                "offset": 907
+              },
+              "file": "tests/golden/expand/supermacro-derive.sl",
+              "start": {
+                "column": 34,
+                "line": 23,
+                "offset": 886
+              }
+            }
+          },
+          "token": 26
+        }
+      ],
+      "reads": [],
+      "target": "12977e199ec313f3cbff729820745e17",
+      "trace": null
+    }
+  ],
+  "stats": {
+    "backdated": 0,
+    "chains": 1,
+    "evicted": 0,
+    "executed": 1,
+    "hits": 0,
+    "max_depth": 0,
+    "max_expansions": 1,
+    "resident_bytes": 2592
+  },
+  "version": 1
+}
