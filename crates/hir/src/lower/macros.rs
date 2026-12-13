@@ -11,9 +11,11 @@
 //! the caller's context and refers to what the call site could see.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use seal_ast::{MacroCall, MacroKind, MacroPath, TokenTree};
 use seal_def::DefId;
+use seal_lexer::Token;
 
 use crate::ModuleId;
 use crate::module::Namespace;
@@ -482,18 +484,9 @@ impl<'a> Lowering<'a> {
         };
         let expansion = host.expand(request);
         self.host = Some(host);
-        let crate::Expansion { mut tokens, record } = expansion?;
+        let crate::Expansion { tokens, record } = expansion?;
         let failed = record.failed;
-        // A token the macro generated carries the invocation's context, so a
-        // name written in the body cannot be spelled by the caller. A token the
-        // macro passed through keeps the caller's context and stays visible.
-        for provenance in &record.provenance {
-            if matches!(provenance.origin, crate::ExpansionOrigin::Expanded { .. })
-                && let Some(token) = tokens.get_mut(provenance.token as usize)
-            {
-                token.ctx = ctx;
-            }
-        }
+        let tokens = with_invocation_context(tokens, &record.provenance, ctx);
         self.hir_mut().push_supermacro_expansion(record);
         // A refused invocation expands to nothing; its diagnostic was already
         // reported, and its record is kept for the tools. Parsing the empty
@@ -666,15 +659,9 @@ impl<'a> Lowering<'a> {
         };
         let expansion = host.expand(request);
         self.host = Some(host);
-        let crate::Expansion { mut tokens, record } = expansion?;
+        let crate::Expansion { tokens, record } = expansion?;
         let failed = record.failed;
-        for provenance in &record.provenance {
-            if matches!(provenance.origin, crate::ExpansionOrigin::Expanded { .. })
-                && let Some(token) = tokens.get_mut(provenance.token as usize)
-            {
-                token.ctx = ctx;
-            }
-        }
+        let tokens = with_invocation_context(tokens, &record.provenance, ctx);
         self.hir_mut().push_supermacro_expansion(record);
         if failed {
             return None;
@@ -987,4 +974,36 @@ fn invocation_position(kind: MacroKind) -> crate::InvocationPosition {
         MacroKind::Stmt => crate::InvocationPosition::Stmt,
         MacroKind::Item => crate::InvocationPosition::Item,
     }
+}
+
+/// Gives every generated token the invocation's context.
+///
+/// A token the macro generated carries the invocation's context, so a name
+/// written in the body cannot be spelled by the caller. A token the macro passed
+/// through keeps the caller's context and stays visible, and a token it emitted
+/// with a context of its own keeps that context too.
+///
+/// The stream is shared with the memo entry, so the rewrite copies it once, and
+/// an expansion that generated no token is lowered from the shared buffer.
+fn with_invocation_context(
+    tokens: Arc<[Token]>,
+    provenance: &[crate::Provenance],
+    ctx: SyntaxContextId,
+) -> Arc<[Token]> {
+    if !provenance
+        .iter()
+        .any(|entry| matches!(entry.origin, crate::ExpansionOrigin::Expanded { .. }))
+    {
+        return tokens;
+    }
+    let mut tokens = tokens;
+    let buffer = Arc::make_mut(&mut tokens);
+    for entry in provenance {
+        if matches!(entry.origin, crate::ExpansionOrigin::Expanded { .. })
+            && let Some(token) = buffer.get_mut(entry.token as usize)
+        {
+            token.ctx = ctx;
+        }
+    }
+    tokens
 }

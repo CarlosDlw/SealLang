@@ -2756,8 +2756,8 @@ impl<'a> Kernel<'a> {
                     .expand(reference, &arguments, attachment);
                 let outcome = match run {
                     Ok(run) => {
-                        let handle =
-                            self.push_stream(run.tokens.into_iter().map(TokenBody::leaf).collect());
+                        let handle = self
+                            .push_stream(run.tokens.iter().copied().map(TokenBody::leaf).collect());
                         let tokens = Handle::from_word(handle.as_usize().unwrap_or_default());
                         let diagnostics = if run.diagnostics.is_empty() {
                             None

@@ -9,6 +9,7 @@ mod definitions;
 mod determinism;
 mod errors;
 mod retention;
+mod reuse;
 mod stats;
 pub(crate) mod support;
 mod watchdog;

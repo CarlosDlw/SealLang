@@ -1256,8 +1256,9 @@ fn print_expansions(
             // the flag's output complete instead of silently omitting the line.
             let _ = writeln!(output, "  trace: none");
         }
-        if !record.printed.trim().is_empty() {
-            let _ = writeln!(output, "  printed: {}", one_line(&record.printed));
+        let printed = record.printed(interner);
+        if !printed.trim().is_empty() {
+            let _ = writeln!(output, "  printed: {}", one_line(&printed));
         }
         let _ = writeln!(
             output,

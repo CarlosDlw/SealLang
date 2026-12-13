@@ -531,7 +531,7 @@ fn supermacro_json(
             "expansions": record.cost.expansions,
         },
         "diagnostics": record.diagnostics,
-        "printed": record.printed,
+        "printed": record.printed(interner),
         "provenance": provenance,
         "failed": record.failed,
     })

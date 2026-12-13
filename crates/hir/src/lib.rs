@@ -68,6 +68,7 @@ pub use closure::{CaptureDef, CaptureSource, ClosureDef};
 pub use deprecation::warn_deprecated;
 pub use expansion::{
     ExpansionCost, ExpansionForm, ExpansionMode, ExpansionOrigin, Provenance, SupermacroExpansion,
+    printed_count,
 };
 pub use export::Export;
 pub use expr::{Expr, ExprKind, OffsetSelector, Place, Projection};
@@ -253,7 +254,12 @@ pub struct Hir {
     declared_signatures: FxHashMap<DefId, signature::FunctionSignature>,
     /// Completed expansions, in call order.
     expansions: Vec<macros::ExpansionRecord>,
-    supermacro_expansions: Vec<expansion::SupermacroExpansion>,
+    /// Completed supermacro invocations, in call order.
+    ///
+    /// Shared with the memo entry that holds them while the package lowers: a
+    /// report reads the same allocation the interpreter kept, and a reuse of the
+    /// expansion does not copy it.
+    supermacro_expansions: Vec<std::sync::Arc<expansion::SupermacroExpansion>>,
     /// The hygiene table when lowering finished, as an owned snapshot.
     ///
     /// The table itself belongs to the pass and is dropped with it; a report
@@ -1199,12 +1205,15 @@ impl Hir {
     }
 
     /// Records one supermacro invocation.
-    pub(crate) fn push_supermacro_expansion(&mut self, record: expansion::SupermacroExpansion) {
+    pub(crate) fn push_supermacro_expansion(
+        &mut self,
+        record: std::sync::Arc<expansion::SupermacroExpansion>,
+    ) {
         self.supermacro_expansions.push(record);
     }
 
     /// Returns every supermacro invocation that ran, in call order.
-    pub fn supermacro_expansions(&self) -> &[expansion::SupermacroExpansion] {
+    pub fn supermacro_expansions(&self) -> &[std::sync::Arc<expansion::SupermacroExpansion>] {
         &self.supermacro_expansions
     }
 

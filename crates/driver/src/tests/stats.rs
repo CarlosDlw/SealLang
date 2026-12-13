@@ -375,7 +375,11 @@ fn the_program_stats_measure_the_same_document() {
 
     let measured = {
         let hir = lowered.hir.lock().expect("the HIR is not poisoned");
-        ProgramStats::measure(&session, &baseline, hir.supermacro_expansions().iter())
+        ProgramStats::measure(
+            &session,
+            &baseline,
+            hir.supermacro_expansions().iter().map(|record| &**record),
+        )
     };
     // The lock is released before the document is rendered: it takes the same
     // mutex, and a `std::sync::Mutex` is not reentrant.

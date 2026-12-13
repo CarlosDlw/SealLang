@@ -207,7 +207,7 @@ impl<'a> ExpansionHost<'a> {
                 .expand_declarative(definition, arguments, self.call_span);
         let tokens = expanded.map_err(|error| ExpandFailure::Limit(error.message))?;
         Ok(ExpansionRun {
-            tokens,
+            tokens: tokens.into(),
             diagnostics: Vec::new(),
         })
     }

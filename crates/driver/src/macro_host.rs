@@ -175,11 +175,13 @@ pub(crate) fn with_budget_limits<T>(limits: BudgetLimits, body: impl FnOnce() ->
 ///
 /// The tokens and the record are what a hit returns; the diagnostics are the
 /// ones the run reported, replayed on every request so a cached expansion never
-/// hides why it failed.
+/// hides why it failed. Both halves are shared: the front end lowers the same
+/// token stream the entry holds and pushes the same record it returns, so a hit
+/// clones two pointers and copies no token, no origin, and no printout.
 #[derive(Clone)]
 struct ReplayableExpansion {
-    tokens: Vec<seal_lexer::Token>,
-    record: seal_hir::SupermacroExpansion,
+    tokens: Arc<[seal_lexer::Token]>,
+    record: Arc<seal_hir::SupermacroExpansion>,
 }
 
 /// The host that compiles one package's macro definitions.

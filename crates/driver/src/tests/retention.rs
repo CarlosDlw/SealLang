@@ -85,7 +85,8 @@ fn recomputation_after_eviction_is_byte_identical() {
         "the recomputation emits the same tokens"
     );
     assert_eq!(
-        first_record.printed, second_record.printed,
+        first_record.printed(session.interner()),
+        second_record.printed(session.interner()),
         "the printed stream is identical"
     );
     assert_eq!(first_record.arguments, second_record.arguments);

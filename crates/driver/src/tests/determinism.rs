@@ -5,6 +5,8 @@
 //! the program produced: tokens, contexts, diagnostics, fingerprints, and record
 //! order are properties of the source.
 
+use std::sync::Arc;
+
 use seal_diagnostics::SilentEmitter;
 use seal_expand::ContextSnapshot;
 use seal_hir::{ExpansionOrigin, Hir, SupermacroExpansion};
@@ -57,7 +59,7 @@ fn document(session: &Session, baseline: &Baseline, lowered: &Lowered) -> Value 
 }
 
 /// Returns the first supermacro record of `hir`.
-fn only_record(hir: &Hir) -> SupermacroExpansion {
+fn only_record(hir: &Hir) -> Arc<SupermacroExpansion> {
     hir.supermacro_expansions()
         .first()
         .cloned()
@@ -134,7 +136,10 @@ fn a_warm_session_produces_the_same_tokens() {
         only_record(&hir)
     };
 
-    assert_eq!(first_record.printed, second_record.printed);
+    assert_eq!(
+        first_record.printed(session.interner()),
+        second_record.printed(session.interner())
+    );
     assert_eq!(first_record.output, second_record.output);
     assert_eq!(
         origins(&first_record),

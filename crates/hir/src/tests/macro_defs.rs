@@ -200,7 +200,8 @@ fn a_supermacro_invocation_is_recorded() {
     let owner = definition(&fixture, &hir, "count");
     let module = hir.module_of_def(owner);
     let span = hir.definitions().get(owner).name_span;
-    hir.push_supermacro_expansion(crate::SupermacroExpansion {
+    let emitted = seal_lexer::Token::new(seal_lexer::TokenKind::Plus, span, false);
+    hir.push_supermacro_expansion(std::sync::Arc::new(crate::SupermacroExpansion {
         definition: owner,
         form: crate::ExpansionForm::Bang,
         mode: crate::ExpansionMode::Expr,
@@ -228,20 +229,24 @@ fn a_supermacro_invocation_is_recorded() {
             expansions: 1,
         },
         diagnostics: 0,
-        printed: "1".to_owned(),
-        provenance: vec![crate::Provenance {
+        tokens: std::sync::Arc::from([emitted]),
+        provenance: std::sync::Arc::from([crate::Provenance {
             token: 0,
             origin: crate::ExpansionOrigin::Source(span),
-        }],
+        }]),
         failed: false,
-    });
+    }));
     let records = hir.supermacro_expansions();
     assert_eq!(records.len(), 1, "one invocation, one record");
     assert_eq!(records[0].definition, owner);
     assert_eq!(records[0].module, module);
     assert_eq!(records[0].form, crate::ExpansionForm::Bang);
     assert_eq!(records[0].cost.steps, 3);
-    assert_eq!(records[0].printed, "1");
+    assert_eq!(
+        records[0].printed(&seal_symbol::Interner::new()).trim(),
+        "+",
+        "the record keeps the stream its printout is made of"
+    );
     assert_eq!(
         records[0].provenance[0].origin,
         crate::ExpansionOrigin::Source(span),

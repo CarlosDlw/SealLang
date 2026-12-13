@@ -17,6 +17,7 @@
 //! message.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use seal_ast::TokenTree;
 use seal_attributes::SupermacroSpec;
@@ -580,12 +581,17 @@ pub enum HelperMemberKind {
 /// The tokens are what the front end lowers; the record is what the tools read.
 /// Both come back together because the driver builds the record from the same
 /// run that produced the tokens, and splitting would let a caller keep one
-/// without the other.
+/// without the other. Both are shared with the memoized expansion, so a reuse
+/// hands back the same allocation instead of a copy of it.
 pub struct Expansion {
     /// The tokens the invocation emitted, in the order the macro produced them.
-    pub tokens: Vec<Token>,
-    /// What the invocation did.
-    pub record: crate::SupermacroExpansion,
+    ///
+    /// The front end rewrites the context of a generated token, and it copies
+    /// the stream once at that point: the memo and the record below still name
+    /// the run's own tokens.
+    pub tokens: Arc<[Token]>,
+    /// What the invocation did. Shared with the memo entry.
+    pub record: Arc<crate::SupermacroExpansion>,
 }
 
 /// A host that compiles nothing.

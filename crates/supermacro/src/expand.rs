@@ -97,7 +97,10 @@ pub enum ExpandFailure {
 #[derive(Clone, Debug)]
 pub struct ExpansionRun {
     /// The tokens the callee produced.
-    pub tokens: Vec<Token>,
+    ///
+    /// Shared with the memoized expansion the host returned, so a run that is
+    /// replayed does not copy its stream to hand it over.
+    pub tokens: std::sync::Arc<[Token]>,
     /// The diagnostics the callee reported, ready for the caller to forward.
     pub diagnostics: Vec<DiagnosticState>,
 }

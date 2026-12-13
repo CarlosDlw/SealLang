@@ -204,7 +204,7 @@ pub(crate) fn run(
     let failed = produced.is_none();
     let (produced, query_fingerprint) =
         produced.unwrap_or_else(|| (Vec::new(), seal_hash::Fingerprint::ZERO));
-    let tokens: Vec<Token> = produced.iter().map(|(token, _)| *token).collect();
+    let tokens: Arc<[Token]> = produced.iter().map(|(token, _)| *token).collect();
     let record = SupermacroExpansion {
         definition: request.owner,
         form: form_of(definition.form),
@@ -239,7 +239,7 @@ pub(crate) fn run(
             .saturating_sub(errors_before)
             .try_into()
             .unwrap_or(u32::MAX),
-        printed: seal_expand::print_tokens(&tokens, session.interner()),
+        tokens: Arc::clone(&tokens),
         provenance: provenance_of(&produced),
         failed,
     };
@@ -247,11 +247,17 @@ pub(crate) fn run(
     // still reports the steps it spent before it stopped: a build that refuses a
     // call is as expensive as the work that refused it.
     timings.invocation(started, record.cost, retained_bytes(tokens.len()));
-    Expansion { tokens, record }
+    Expansion {
+        tokens,
+        record: Arc::new(record),
+    }
 }
 
 /// Maps the kernel's origins onto the record's, in stream order.
-fn provenance_of(produced: &[(Token, HostOrigin)]) -> Vec<Provenance> {
+///
+/// The origins are shared with the record and read by both the front end and the
+/// report, so they are collected once, into one allocation.
+fn provenance_of(produced: &[(Token, HostOrigin)]) -> Arc<[Provenance]> {
     produced
         .iter()
         .enumerate()
@@ -303,7 +309,9 @@ fn cost_since(
 /// The tokens and their provenance are what the chain retains after a run: the
 /// arena is dropped, but the expansion lives on until the front end parses it.
 /// Every produced token has exactly one provenance entry, so the count of tokens
-/// sizes both vectors.
+/// sizes both allocations. A memo entry weighs what its run retained: the
+/// streams are shared with the front end instead of copied into it, and the
+/// printout a report would build is not part of the entry at all.
 pub(crate) fn retained_bytes(tokens: usize) -> u64 {
     let per_token = size_of::<Token>().saturating_add(size_of::<Provenance>());
     (tokens as u64).saturating_mul(per_token as u64)
