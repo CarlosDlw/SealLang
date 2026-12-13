@@ -53,6 +53,7 @@ pub mod op;
 pub mod origin;
 pub mod queries;
 pub mod scope;
+mod stream;
 pub mod token;
 pub mod value;
 

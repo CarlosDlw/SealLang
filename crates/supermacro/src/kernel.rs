@@ -36,23 +36,10 @@ use crate::op::{ArgKind, OpSpec, OpTable};
 use crate::origin::Origin;
 use crate::queries::{ConfigValue, ConstValue, Queries, QueryOutcome};
 use crate::scope::ScopeOps;
+use crate::stream::{MAX_STREAM_DEPTH, Shape, StreamBody, StreamNode};
 use crate::token::{Delimiter, GROUP_TAG, TokenBody, TokenSlot};
 use crate::value::HostValue;
 use crate::{BudgetRemaining, TargetFacts};
-
-/// One stream in the kernel: its tokens and where its source starts.
-///
-/// The boundary is what makes leading trivia answerable. A stream built from an
-/// invocation's argument group starts at the group's opening delimiter, so the
-/// comments before the first token are part of the call; a stream a macro sliced
-/// out of another starts where the slice does. Keeping it here instead of in the
-/// cursor means `Cursor::new(stream)` reads the same leading trivia a cursor the
-/// compiler opened does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct StreamState {
-    handles: Vec<Handle>,
-    boundary: Span,
-}
 
 /// One syntax node handle: a shared tree and the node inside it.
 #[derive(Clone, Debug)]
@@ -232,7 +219,7 @@ pub struct HelperGroup {
 
 /// The host side of one invocation.
 pub struct Kernel<'a> {
-    streams: HandleTable<StreamState>,
+    streams: HandleTable<StreamNode>,
     /// The tokens one invocation created.
     ///
     /// A slot holds the token and its origin together, so creating a token is
@@ -301,6 +288,12 @@ pub struct Kernel<'a> {
     reported: HandleTable<DiagnosticState>,
     /// The diagnostics the macro asked the compiler to report without failing.
     emitted: Vec<Handle>,
+    /// The tokens read out of a respanned stream, keyed by token and span.
+    ///
+    /// Respanning is a property of a stream: nothing is copied until a token is
+    /// read by itself, and then the copy is cached here so a second read of the
+    /// same token at the same span answers with the same handle.
+    respans: HashMap<(Handle, Span), Handle>,
     /// The comments the lexer found in each file a macro asked about.
     ///
     /// Comments are not tokens, so the only way a cursor can report one is to
@@ -385,6 +378,7 @@ impl<'a> Kernel<'a> {
             contexts: HandleTable::new(HandleKind::Context),
             reported: HandleTable::new(HandleKind::Diagnostic),
             emitted: Vec::new(),
+            respans: HashMap::new(),
             comments: HashMap::new(),
             capabilities: grants,
             target: TargetFacts::default(),
@@ -529,6 +523,7 @@ impl<'a> Kernel<'a> {
         self.lists.clear();
         self.reported.clear();
         self.emitted.clear();
+        self.respans.clear();
         self.comments.clear();
         self.synthetic = 0;
     }
@@ -582,8 +577,7 @@ impl<'a> Kernel<'a> {
                 self.insert_token(body, origin)
             })
             .collect();
-        self.stats.streams += 1;
-        self.streams.insert(StreamState { handles, boundary })
+        self.push_node(StreamNode::leaf(handles, boundary))
     }
 
     /// Inserts one token handle and records the origin it was created with.
@@ -598,58 +592,10 @@ impl<'a> Kernel<'a> {
         self.tokens.insert(TokenSlot::new(body, origin))
     }
 
-    /// Returns the tokens of `handles` with every span replaced by `span`.
-    ///
-    /// A macro that reports at the caller's line respans the tokens it reports
-    /// with: the span of a generated token is otherwise the template line that
-    /// wrote it, which is the right place for a diagnostic about the template
-    /// and the wrong place for a location the run prints.
-    ///
-    /// Everything that decides what a token means is kept: the context it
-    /// resolves with and the origin that says whether the caller or the template
-    /// wrote it. A group is one token, so its content is respanned with it.
-    fn respan_tokens(
-        &mut self,
-        op: &'static str,
-        handles: &[Handle],
-        span: Span,
-    ) -> Result<Vec<TokenSlot>, HostError> {
-        let mut tokens = Vec::with_capacity(handles.len());
-        for handle in handles {
-            let slot = self.token_at(op, *handle)?.clone();
-            let body = match slot.body {
-                TokenBody::Leaf(token) => TokenBody::Leaf(Token { span, ..token }),
-                TokenBody::Trivia { kind, .. } => TokenBody::Trivia { kind, span },
-                TokenBody::Group {
-                    delimiter, inner, ..
-                } => {
-                    let value = HostValue::Usize(inner.to_word());
-                    let inner = self.stream(op, &value)?.handles.clone();
-                    let inner = self.respan_tokens(op, &inner, span)?;
-                    TokenBody::Group {
-                        span,
-                        delimiter,
-                        inner: self.push_respan_handle(inner),
-                    }
-                }
-            };
-            tokens.push(TokenSlot::new(body, slot.origin));
-        }
-        Ok(tokens)
-    }
-
-    /// Inserts respanned tokens, each with the origin it already had.
-    fn push_respan_handle(&mut self, tokens: Vec<TokenSlot>) -> Handle {
-        let boundary = match tokens.first() {
-            Some(slot) => self.empty_at(slot.span()),
-            None => Span::default(),
-        };
-        let handles: Vec<Handle> = tokens
-            .into_iter()
-            .map(|slot| self.insert_token(slot.body, slot.origin))
-            .collect();
+    /// Inserts a stream node and returns its handle.
+    fn push_node(&mut self, node: StreamNode) -> Handle {
         self.stats.streams += 1;
-        self.streams.insert(StreamState { handles, boundary })
+        self.streams.insert(node)
     }
 
     /// Inserts the tokens and records the origin each one gets.
@@ -669,10 +615,8 @@ impl<'a> Kernel<'a> {
                 self.insert_token(body, origin)
             })
             .collect();
-        self.stats.streams += 1;
         HostValue::Usize(
-            self.streams
-                .insert(StreamState { handles, boundary })
+            self.push_node(StreamNode::leaf(handles, boundary))
                 .to_word(),
         )
     }
@@ -751,7 +695,6 @@ impl<'a> Kernel<'a> {
         tokens: &[seal_ast::TokenTree],
         boundary: Option<Span>,
     ) -> Handle {
-        self.stats.streams += 1;
         let handles: Vec<Handle> = tokens
             .iter()
             .map(|tree| self.push_tree_token(tree))
@@ -760,7 +703,7 @@ impl<'a> Kernel<'a> {
             Some(tree) => self.empty_at(tree.span()),
             None => Span::default(),
         });
-        self.streams.insert(StreamState { handles, boundary })
+        self.push_node(StreamNode::leaf(handles, boundary))
     }
 
     /// Adds one tree and returns the handle it was given.
@@ -1002,13 +945,16 @@ impl<'a> Kernel<'a> {
         &mut self,
         op: &'static str,
         cursor_value: &HostValue,
-    ) -> Result<(usize, Vec<Handle>, Vec<Token>), HostError> {
-        let (remaining, start) = {
+    ) -> Result<(u32, Vec<Handle>, Vec<Token>), HostError> {
+        let (stream, start) = {
             let cursor = self.cursor(op, cursor_value)?;
-            (cursor.handles[cursor.position..].to_vec(), cursor.position)
+            (cursor.stream, cursor.position)
         };
+        let len = self.stream_len(op, stream)?;
+        let mut remaining = Vec::with_capacity((len - start) as usize);
+        self.handles_in(op, stream, start, len, &mut remaining)?;
         let mut flat = Vec::new();
-        self.flat_handles(op, &remaining, 0, &mut flat)?;
+        self.flatten(op, stream, start, &mut flat)?;
         let tokens = flat.into_iter().map(|(token, _origin)| token).collect();
         Ok((start, remaining, tokens))
     }
@@ -1018,7 +964,7 @@ impl<'a> Kernel<'a> {
         op: &'static str,
         cursor_value: &HostValue,
         kind: FragmentKind,
-    ) -> Result<(usize, usize, usize, Vec<Token>), HostError> {
+    ) -> Result<(u32, usize, usize, Vec<Token>), HostError> {
         let (start, remaining, tokens) = self.cursor_flat_tokens(op, cursor_value)?;
         let consumed = match seal_parser::try_parse_fragment(
             kind,
@@ -1113,7 +1059,7 @@ impl<'a> Kernel<'a> {
         self.stats.trees += 1;
         let tree = Arc::new(tree);
         let node = tree.roots().first().copied().unwrap_or(NodeId::from_u32(0));
-        self.cursor_mut(op, cursor_value)?.position = start + taken;
+        self.cursor_mut(op, cursor_value)?.position = start + taken as u32;
         Ok(self.push_syntax(SyntaxState { tree, node }))
     }
 
@@ -1134,7 +1080,7 @@ impl<'a> Kernel<'a> {
         self.stats.trees += 1;
         let tree = Arc::new(tree);
         let node = tree.roots().first().copied().unwrap_or(NodeId::from_u32(0));
-        self.cursor_mut(op, cursor_value)?.position = start + taken;
+        self.cursor_mut(op, cursor_value)?.position = start + taken as u32;
         Ok(self.push_syntax(SyntaxState { tree, node }))
     }
 
@@ -1149,15 +1095,21 @@ impl<'a> Kernel<'a> {
     /// argument group reads the comments before the first token and a cursor
     /// over a slice does not reach past the slice.
     pub fn open_cursor(&mut self, stream: HostValue) -> Option<HostValue> {
+        let handle = Handle::from_word(stream.as_usize()?)?;
+        if handle.kind() != HandleKind::Stream {
+            return None;
+        }
         let state = self.stream_content(stream)?;
-        Some(self.push_cursor(CursorState::new(state.handles, state.boundary)))
+        Some(self.push_cursor(CursorState::new(handle, state.boundary)))
     }
 
     /// Returns whether the cursor passed every token it holds.
     ///
     /// `None` means the value is not a live cursor of this invocation.
     pub fn cursor_at_end(&self, cursor: HostValue) -> Option<bool> {
-        Some(self.cursor_state(cursor)?.is_eof())
+        let state = self.cursor_state(cursor)?;
+        let len = self.stream_len("cursor.at_end", state.stream).ok()?;
+        Some(state.position >= len)
     }
 
     /// Returns the span of the token at the cursor, when there is one.
@@ -1165,8 +1117,10 @@ impl<'a> Kernel<'a> {
     /// This is the first token a parse left behind, which is where a trailing
     /// token is reported.
     pub fn cursor_token_span(&self, cursor: HostValue) -> Option<Span> {
-        let handle = self.cursor_state(cursor)?.current()?;
-        Some(self.token_at("cursor.peek", handle).ok()?.token().span)
+        let state = self.cursor_state(cursor)?;
+        let (handle, respan) = self.cursor_current("cursor.peek", state).ok()??;
+        let span = self.token_at("cursor.peek", handle).ok()?.token().span;
+        Some(respan.unwrap_or(span))
     }
 
     /// Returns the span a span handle names, when it is live.
@@ -1254,7 +1208,7 @@ impl<'a> Kernel<'a> {
     ///
     /// `None` means the value is not a stream of this invocation; the caller
     /// reports that instead of reading a table with a word it did not get.
-    fn stream_content(&self, value: HostValue) -> Option<StreamState> {
+    fn stream_content(&self, value: HostValue) -> Option<StreamNode> {
         let handle = Handle::from_word(value.as_usize()?)?;
         if handle.kind() != HandleKind::Stream {
             return None;
@@ -1313,16 +1267,21 @@ impl<'a> Kernel<'a> {
         op: &'static str,
         value: &HostValue,
     ) -> Result<Option<(FileId, u32, u32)>, HostError> {
-        let cursor = self.cursor(op, value)?;
-        let Some(current) = cursor.current() else {
+        let (stream, position, boundary) = {
+            let cursor = self.cursor(op, value)?;
+            (cursor.stream, cursor.position, cursor.boundary)
+        };
+        let Some((current, respan)) = self.cursor_current(op, self.cursor(op, value)?)? else {
             return Ok(None);
         };
         let current_span = self.token_at(op, current)?.token().span;
-        let (file, from) = if cursor.position == 0 {
-            (cursor.boundary.file(), cursor.boundary.lo().to_u32())
+        let current_span = respan.unwrap_or(current_span);
+        let (file, from) = if position == 0 {
+            (boundary.file(), boundary.lo().to_u32())
         } else {
-            let previous = cursor.handles[cursor.position - 1];
+            let (previous, respan) = self.handle_at(op, stream, position - 1, None)?;
             let previous_span = self.token_at(op, previous)?.token().span;
+            let previous_span = respan.unwrap_or(previous_span);
             (previous_span.file(), previous_span.hi().to_u32())
         };
         if file != current_span.file() {
@@ -1333,6 +1292,115 @@ impl<'a> Kernel<'a> {
             return Ok(None);
         }
         Ok(Some((current_span.file(), from, to)))
+    }
+
+    /// Returns the token at a cursor, and the span that respans it.
+    ///
+    /// `None` means the cursor is past the last token. The token is resolved
+    /// through the stream's rope, so the cursor itself holds no tokens and a fork
+    /// copies no more than a position.
+    fn cursor_current(
+        &self,
+        op: &'static str,
+        cursor: &CursorState,
+    ) -> Result<Option<(Handle, Option<Span>)>, HostError> {
+        let len = self.stream_len(op, cursor.stream)?;
+        if cursor.position >= len {
+            return Ok(None);
+        }
+        self.handle_at(op, cursor.stream, cursor.position, None)
+            .map(Some)
+    }
+
+    /// Returns the token at a cursor with any respan applied.
+    ///
+    /// A token read out of a respanned stream reports at the respan's span, so
+    /// the handle a macro gets is the copy the memo keeps, not the token the rope
+    /// names. A stream that was never respanned answers with the token itself.
+    fn cursor_token(
+        &mut self,
+        op: &'static str,
+        value: &HostValue,
+    ) -> Result<Option<Handle>, HostError> {
+        let current = {
+            let cursor = self.cursor(op, value)?;
+            self.cursor_current(op, cursor)?
+        };
+        match current {
+            Some((handle, Some(span))) => Ok(Some(self.respan_copy(op, handle, span)?)),
+            Some((handle, None)) => Ok(Some(handle)),
+            None => Ok(None),
+        }
+    }
+
+    /// Returns a handle for the token at `handle` that reports at `span`.
+    ///
+    /// Respanning is a property of a stream, not of a token, so a token read out
+    /// of a respanned stream is copied when it is read and cached here: one copy
+    /// per token per span, however many reads ask for it. The copy keeps
+    /// everything that decides what the token means — its kind, its context, and
+    /// the origin that says who wrote it — and changes only where it reports. A
+    /// group's content is part of the group, so it is respanned too.
+    fn respan_copy(
+        &mut self,
+        op: &'static str,
+        handle: Handle,
+        span: Span,
+    ) -> Result<Handle, HostError> {
+        if let Some(copy) = self.respans.get(&(handle, span)) {
+            return Ok(*copy);
+        }
+        let slot = self.token_at(op, handle)?.clone();
+        let body = match slot.body {
+            TokenBody::Leaf(token) => TokenBody::Leaf(Token { span, ..token }),
+            TokenBody::Trivia { kind, .. } => TokenBody::Trivia { kind, span },
+            TokenBody::Group {
+                delimiter, inner, ..
+            } => {
+                let source = {
+                    let node = self.streams.get(inner).map_err(|error| {
+                        HostError::from_handle(op, error, "a group with no content")
+                    })?;
+                    node.shape(inner)
+                };
+                let node = StreamNode::respan(source, span);
+                let node = self.collapse(op, node)?;
+                TokenBody::Group {
+                    span,
+                    delimiter,
+                    inner: self.push_node(node),
+                }
+            }
+        };
+        let copy = self.insert_token(body, slot.origin);
+        // A group's copy names a content stream of its own, so the memo entry is
+        // the token and not the stream: two tokens never share a respan copy.
+        self.respans.insert((handle, span), copy);
+        Ok(copy)
+    }
+
+    /// Returns the tokens of a stream starting at `boundary`.
+    ///
+    /// A stream a macro cut out of another keeps the tokens and changes where its
+    /// leading trivia starts, so the result is a slice of the whole stream with
+    /// the boundary it was given.
+    fn reanchor(
+        &mut self,
+        op: &'static str,
+        stream: Handle,
+        boundary: Span,
+    ) -> Result<Handle, HostError> {
+        let source = {
+            let node = self
+                .streams
+                .get(stream)
+                .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))?;
+            node.shape(stream)
+        };
+        let mut slice = StreamNode::slice(source, 0, source.len);
+        slice.boundary = boundary;
+        let slice = self.collapse(op, slice)?;
+        Ok(self.push_node(slice))
     }
 
     /// Resolves a cursor value, without an operation name to report.
@@ -1358,10 +1426,9 @@ impl<'a> Kernel<'a> {
     /// reports.
     pub fn stream_tokens(&self, value: HostValue) -> Option<Vec<(Token, Origin)>> {
         let handle = Handle::from_word(value.as_usize()?)?;
-        let state = self.streams.get(handle).ok()?;
-        let mut flat = Vec::with_capacity(state.handles.len());
-        self.flat_handles("expand", &state.handles, 0, &mut flat)
-            .ok()?;
+        let len = self.streams.get(handle).ok()?.len;
+        let mut flat = Vec::with_capacity(len as usize);
+        self.flatten("expand", handle, 0, &mut flat).ok()?;
         Some(flat)
     }
 
@@ -1481,50 +1548,39 @@ impl<'a> Kernel<'a> {
                 Ok(HostValue::Usize(self.emitted.len() as u64))
             }
             "cursor.new" => {
-                let state = self.stream(spec.name, &args[0])?.clone();
-                Ok(self.push_cursor(CursorState::new(state.handles, state.boundary)))
+                let stream = self.stream_handle(spec.name, &args[0])?;
+                let boundary = self.stream(spec.name, &args[0])?.boundary;
+                Ok(self.push_cursor(CursorState::new(stream, boundary)))
             }
             "cursor.fork" => {
                 let fork = self.cursor(spec.name, &args[0])?.fork();
                 Ok(self.push_cursor(fork))
             }
             "cursor.is_group" => {
-                let cursor = self.cursor(spec.name, &args[0])?;
-                let Some(handle) = cursor.current() else {
+                let Some(handle) = self.cursor_token(spec.name, &args[0])? else {
                     return Ok(HostValue::Bool(false));
                 };
                 let token = self.token_at(spec.name, handle)?;
                 Ok(HostValue::Bool(token.group().is_some()))
             }
             "cursor.ungroup" => {
-                let (inner, boundary) = {
-                    let cursor = self.cursor(spec.name, &args[0])?;
-                    let Some(handle) = cursor.current() else {
-                        return Err(HostError::Invalid {
-                            op: spec.name,
-                            detail: "an ungroup at the end of the stream",
-                        });
-                    };
-                    let token = self.token_at(spec.name, handle)?;
-                    (
-                        token.group().map(|group| group.inner),
-                        self.empty_at(token.token().span),
-                    )
+                let Some(handle) = self.cursor_token(spec.name, &args[0])? else {
+                    return Err(HostError::Invalid {
+                        op: spec.name,
+                        detail: "an ungroup at the end of the stream",
+                    });
                 };
-                let Some(inner) = inner else {
+                let token = self.token_at(spec.name, handle)?;
+                let Some(group) = token.group() else {
                     return Err(HostError::Invalid {
                         op: spec.name,
                         detail: "an ungroup of a token that is not a group",
                     });
                 };
-                let state = self
-                    .streams
-                    .get(inner)
-                    .map_err(|error| {
-                        HostError::from_handle(spec.name, error, "a group with no content")
-                    })?
-                    .clone();
-                Ok(self.push_stream_at(state.handles, boundary))
+                let boundary = self.empty_at(token.token().span);
+                Ok(HostValue::Usize(
+                    self.reanchor(spec.name, group.inner, boundary)?.to_word(),
+                ))
             }
             "cursor.trivia" => {
                 let gap = self.trivia_gap(spec.name, &args[0])?;
@@ -1547,11 +1603,11 @@ impl<'a> Kernel<'a> {
             }
             "cursor.is_eof" => {
                 let cursor = self.cursor(spec.name, &args[0])?;
-                Ok(HostValue::Bool(cursor.is_eof()))
+                let len = self.stream_len(spec.name, cursor.stream)?;
+                Ok(HostValue::Bool(cursor.position >= len))
             }
             "cursor.peek" => {
-                let cursor = self.cursor(spec.name, &args[0])?;
-                let Some(handle) = cursor.current() else {
+                let Some(handle) = self.cursor_token(spec.name, &args[0])? else {
                     return Err(HostError::Invalid {
                         op: spec.name,
                         detail: "a peek past the end of the stream",
@@ -1560,19 +1616,18 @@ impl<'a> Kernel<'a> {
                 Ok(HostValue::Usize(handle.to_word()))
             }
             "cursor.bump" => {
-                let cursor = self.cursor_mut(spec.name, &args[0])?;
-                let Some(handle) = cursor.bump() else {
+                let Some(handle) = self.cursor_token(spec.name, &args[0])? else {
                     return Err(HostError::Invalid {
                         op: spec.name,
                         detail: "a bump past the end of the stream",
                     });
                 };
+                self.cursor_mut(spec.name, &args[0])?.position += 1;
                 Ok(HostValue::Usize(handle.to_word()))
             }
             "cursor.eat" => {
                 let kind = self.integer(spec.name, &args[1])?;
-                let current = self.cursor(spec.name, &args[0])?.current();
-                let Some(handle) = current else {
+                let Some(handle) = self.cursor_token(spec.name, &args[0])? else {
                     return Ok(HostValue::Bool(false));
                 };
                 let token = self.token_at(spec.name, handle)?;
@@ -1584,8 +1639,7 @@ impl<'a> Kernel<'a> {
             }
             "cursor.expect" => {
                 let kind = self.integer(spec.name, &args[1])?;
-                let current = self.cursor(spec.name, &args[0])?.current();
-                let Some(handle) = current else {
+                let Some(handle) = self.cursor_token(spec.name, &args[0])? else {
                     return Err(HostError::Parse {
                         span: call_span,
                         message: "the input ended before the expected token".to_owned(),
@@ -1606,9 +1660,11 @@ impl<'a> Kernel<'a> {
                 Ok(HostValue::Usize(cursor.position as u64))
             }
             "cursor.reset" => {
-                let mark = self.integer(spec.name, &args[1])? as usize;
+                let mark = self.integer(spec.name, &args[1])? as u32;
+                let stream = self.cursor(spec.name, &args[0])?.stream;
+                let len = self.stream_len(spec.name, stream)?;
                 let cursor = self.cursor_mut(spec.name, &args[0])?;
-                if !cursor.reset(mark) {
+                if !cursor.reset(mark, len) {
                     return Err(HostError::Invalid {
                         op: spec.name,
                         detail: "a mark past the end of the stream",
@@ -1617,7 +1673,9 @@ impl<'a> Kernel<'a> {
                 Ok(HostValue::Usize(mark as u64))
             }
             "cursor.advance" => {
-                let count = self.integer(spec.name, &args[1])? as usize;
+                let count = self.integer(spec.name, &args[1])? as u32;
+                let stream = self.cursor(spec.name, &args[0])?.stream;
+                let len = self.stream_len(spec.name, stream)?;
                 let cursor = self.cursor_mut(spec.name, &args[0])?;
                 let Some(position) = cursor.position.checked_add(count) else {
                     return Err(HostError::Invalid {
@@ -1625,7 +1683,7 @@ impl<'a> Kernel<'a> {
                         detail: "an advance that overflows the position",
                     });
                 };
-                if position > cursor.handles.len() {
+                if position > len {
                     return Err(HostError::Invalid {
                         op: spec.name,
                         detail: "an advance past the end of the stream",
@@ -1640,56 +1698,45 @@ impl<'a> Kernel<'a> {
                 Ok(self.push_span(span))
             }
             "cursor.delimited" => {
-                let inner = {
-                    let cursor = self.cursor(spec.name, &args[0])?;
-                    let Some(handle) = cursor.current() else {
-                        return Err(HostError::Parse {
-                            span: call_span,
-                            message: "the input ended before a delimited group".to_owned(),
-                        });
-                    };
-                    let token = self.token_at(spec.name, handle)?;
-                    token.group().map(|group| group.inner)
+                let Some(handle) = self.cursor_token(spec.name, &args[0])? else {
+                    return Err(HostError::Parse {
+                        span: call_span,
+                        message: "the input ended before a delimited group".to_owned(),
+                    });
                 };
-                let Some(inner) = inner else {
-                    let cursor = self.cursor(spec.name, &args[0])?;
-                    let handle = cursor.current().expect("the cursor is not at the end");
-                    let token = self.token_at(spec.name, handle)?;
+                let token = self.token_at(spec.name, handle)?;
+                let Some(group) = token.group() else {
                     return Err(HostError::Parse {
                         span: token.token().span,
                         message: "expected a delimited group".to_owned(),
                     });
                 };
-                let boundary = {
-                    let cursor = self.cursor(spec.name, &args[0])?;
-                    let handle = cursor.current().expect("the cursor is not at the end");
-                    self.empty_at(self.token_at(spec.name, handle)?.token().span)
-                };
-                {
-                    let cursor = self.cursor_mut(spec.name, &args[0])?;
-                    cursor.position += 1;
-                }
-                let state = self
-                    .streams
-                    .get(inner)
-                    .map_err(|error| {
-                        HostError::from_handle(spec.name, error, "a handle it did not create")
-                    })?
-                    .clone();
-                Ok(self.push_cursor(CursorState::new(state.handles, boundary)))
+                let boundary = self.empty_at(token.token().span);
+                self.cursor_mut(spec.name, &args[0])?.position += 1;
+                Ok(self.push_cursor(CursorState::new(group.inner, boundary)))
             }
             "cursor.rest" => {
-                let (handles, boundary) = {
+                let (stream, position, boundary) = {
                     let cursor = self.cursor(spec.name, &args[0])?;
                     let boundary = if cursor.position == 0 {
                         cursor.boundary
                     } else {
-                        let previous = cursor.handles[cursor.position - 1];
-                        self.empty_after(self.token_at(spec.name, previous)?.token().span)
+                        let previous =
+                            self.handle_at(spec.name, cursor.stream, cursor.position - 1, None)?;
+                        self.empty_after(self.token_at(spec.name, previous.0)?.token().span)
                     };
-                    (cursor.handles[cursor.position..].to_vec(), boundary)
+                    (cursor.stream, cursor.position, boundary)
                 };
-                Ok(self.push_stream_at(handles, boundary))
+                let source = {
+                    let node = self.streams.get(stream).map_err(|error| {
+                        HostError::from_handle(spec.name, error, "a handle it did not create")
+                    })?;
+                    node.shape(stream)
+                };
+                let mut rest = StreamNode::slice(source, position, source.len);
+                rest.boundary = boundary;
+                let rest = self.collapse(spec.name, rest)?;
+                Ok(HostValue::Usize(self.push_node(rest).to_word()))
             }
             "attribute.helpers" => {
                 let list = {
@@ -2277,7 +2324,7 @@ impl<'a> Kernel<'a> {
                 let kind = parse_kind(self.integer(spec.name, &args[1])?)?;
                 let (start, taken, consumed, _tokens) =
                     self.parse_cursor_fragment(spec.name, &args[0], kind)?;
-                self.cursor_mut(spec.name, &args[0])?.position = start + taken;
+                self.cursor_mut(spec.name, &args[0])?.position = start + taken as u32;
                 Ok(HostValue::Usize(consumed as u64))
             }
             "parse.fragment" => {
@@ -3282,20 +3329,26 @@ impl<'a> Kernel<'a> {
             }
             "token.len" => {
                 let stream = self.stream(spec.name, &args[0])?;
-                Ok(HostValue::Usize(stream.handles.len() as u64))
+                Ok(HostValue::Usize(u64::from(stream.len)))
             }
             "token.is_empty" => {
                 let stream = self.stream(spec.name, &args[0])?;
-                Ok(HostValue::Bool(stream.handles.is_empty()))
+                Ok(HostValue::Bool(stream.is_empty()))
             }
             "token.at" => {
                 let index = self.integer(spec.name, &args[1])?;
-                let stream = self.stream(spec.name, &args[0])?;
-                let Some(handle) = stream.handles.get(index as usize).copied() else {
+                let stream = self.stream_handle(spec.name, &args[0])?;
+                let len = self.stream_len(spec.name, stream)?;
+                if index >= u64::from(len) {
                     return Err(HostError::Invalid {
                         op: spec.name,
                         detail: "an index past the end of the stream",
                     });
+                }
+                let (handle, respan) = self.handle_at(spec.name, stream, index as u32, None)?;
+                let handle = match respan {
+                    Some(span) => self.respan_copy(spec.name, handle, span)?,
+                    None => handle,
                 };
                 Ok(HostValue::Usize(handle.to_word()))
             }
@@ -3323,9 +3376,10 @@ impl<'a> Kernel<'a> {
                     op: spec.name,
                     detail: "a value that is not a span",
                 })?;
-                let handles = self.stream(spec.name, &args[0])?.handles.clone();
-                let tokens = self.respan_tokens(spec.name, &handles, span)?;
-                Ok(HostValue::Usize(self.push_respan_handle(tokens).to_word()))
+                let source = self.shape(spec.name, &args[0])?;
+                let node = StreamNode::respan(source, span);
+                let node = self.collapse(spec.name, node)?;
+                Ok(HostValue::Usize(self.push_node(node).to_word()))
             }
             "invocation.span" => {
                 let Some(span) = self.call_span else {
@@ -3339,27 +3393,32 @@ impl<'a> Kernel<'a> {
             "token.slice" => {
                 let start = self.integer(spec.name, &args[1])?;
                 let end = self.integer(spec.name, &args[2])?;
-                let stream = self.stream(spec.name, &args[0])?.clone();
-                let len = stream.handles.len() as u64;
-                if start > end || end > len {
+                let source = self.shape(spec.name, &args[0])?;
+                if start > end || end > u64::from(source.len) {
                     return Err(HostError::Invalid {
                         op: spec.name,
                         detail: "a range outside the stream",
                     });
                 }
+                let (start, end) = (start as u32, end as u32);
                 let boundary = if start == 0 {
-                    stream.boundary
+                    source.boundary
                 } else {
-                    let previous = stream.handles[start as usize - 1];
-                    self.empty_after(self.token_at(spec.name, previous)?.token().span)
+                    let (previous, respan) =
+                        self.handle_at(spec.name, source.handle, start - 1, None)?;
+                    let span = self.token_at(spec.name, previous)?.token().span;
+                    self.empty_after(respan.unwrap_or(span))
                 };
-                let slice = stream.handles[start as usize..end as usize].to_vec();
-                Ok(self.push_stream_at(slice, boundary))
+                let mut slice = StreamNode::slice(source, start, end);
+                slice.boundary = boundary;
+                let slice = self.collapse(spec.name, slice)?;
+                Ok(HostValue::Usize(self.push_node(slice).to_word()))
             }
             "token.balanced" => {
-                let handles = self.stream(spec.name, &args[0])?.handles.clone();
-                let mut flat = Vec::with_capacity(handles.len());
-                self.flat_handles(spec.name, &handles, 0, &mut flat)?;
+                let stream = self.stream_handle(spec.name, &args[0])?;
+                let len = self.stream_len(spec.name, stream)?;
+                let mut flat = Vec::with_capacity(len as usize);
+                self.flatten(spec.name, stream, 0, &mut flat)?;
                 // A group token is flattened into its open token, its content,
                 // and its close token, so walking the flat list answers for the
                 // whole stream: an opener pushes, a closer must pop the same
@@ -3387,20 +3446,27 @@ impl<'a> Kernel<'a> {
                 Ok(HostValue::Bool(open.is_empty()))
             }
             "token.concat" => {
-                let left = self.stream(spec.name, &args[0])?.clone();
-                let right = self.stream(spec.name, &args[1])?.clone();
-                let mut joined = left.handles;
-                joined.extend(right.handles);
-                Ok(self.push_stream_at(joined, left.boundary))
+                let left = self.shape(spec.name, &args[0])?;
+                let right = self.shape(spec.name, &args[1])?;
+                let node = StreamNode::concat(left, right).ok_or(HostError::Invalid {
+                    op: spec.name,
+                    detail: "a stream longer than the boundary can count",
+                })?;
+                let node = self.collapse(spec.name, node)?;
+                Ok(HostValue::Usize(self.push_node(node).to_word()))
             }
             "token.group" => {
                 let inner = self.stream_handle(spec.name, &args[0])?;
-                let content = self.stream(spec.name, &args[0])?.handles.clone();
+                let len = self.stream_len(spec.name, inner)?;
                 let mut group_span = call_span;
-                if let (Some(first), Some(last)) = (content.first(), content.last()) {
-                    let first = self.token_at(spec.name, *first)?.token().span;
-                    let last = self.token_at(spec.name, *last)?.token().span;
-                    group_span = first.cover(last);
+                if len > 0 {
+                    let (first, first_respan) = self.handle_at(spec.name, inner, 0, None)?;
+                    let (last, last_respan) = self.handle_at(spec.name, inner, len - 1, None)?;
+                    let first = self.token_at(spec.name, first)?.token().span;
+                    let last = self.token_at(spec.name, last)?.token().span;
+                    group_span = first_respan
+                        .unwrap_or(first)
+                        .cover(last_respan.unwrap_or(last));
                 }
                 let token = TokenBody::grouped(group_span, Delimiter::Paren, inner);
                 let handle = self.insert_token(
@@ -3414,9 +3480,10 @@ impl<'a> Kernel<'a> {
                 Ok(self.push_stream_at(vec![handle], boundary))
             }
             "token.to_text" => {
-                let handles = self.stream(spec.name, &args[0])?.handles.clone();
-                let mut flat = Vec::with_capacity(handles.len());
-                self.flat_handles(spec.name, &handles, 0, &mut flat)?;
+                let stream = self.stream_handle(spec.name, &args[0])?;
+                let len = self.stream_len(spec.name, stream)?;
+                let mut flat = Vec::with_capacity(len as usize);
+                self.flatten(spec.name, stream, 0, &mut flat)?;
                 let tokens: Vec<Token> = flat.into_iter().map(|(token, _)| token).collect();
                 Ok(HostValue::Text(print_tokens(&tokens, self.interner)))
             }
@@ -3935,28 +4002,67 @@ impl<'a> Kernel<'a> {
             .collect())
     }
 
-    /// Flattens token handles into the sequence the printer reads.
+    /// Flattens a stream into the sequence the printer reads.
     ///
     /// A group contributes its opening delimiter, its content, and its closing
     /// delimiter, so the printer sees `( a, b )` as written instead of an empty
-    /// pair. Nesting is bounded: a stream nested deeper than
-    /// [`MAX_GROUP_DEPTH`] is refused rather than recursed into, which keeps a
-    /// macro's own output from exhausting the compiler's stack.
-    fn flat_handles(
+    /// pair. The walk holds its own stack: a stream and a group are both nesting,
+    /// so one explicit stack covers both, and a macro's own output cannot exhaust
+    /// the compiler's stack however deeply it nests.
+    ///
+    /// Nesting is still bounded: a stream nested deeper than [`MAX_GROUP_DEPTH`]
+    /// groups is refused, with the same message it has always had.
+    fn flatten(
         &self,
         op: &'static str,
-        handles: &[Handle],
-        depth: u32,
+        root: Handle,
+        start: u32,
         out: &mut Vec<(Token, Origin)>,
     ) -> Result<(), HostError> {
-        if depth > MAX_GROUP_DEPTH {
-            return Err(HostError::Invalid {
-                op,
-                detail: "a stream nested deeper than 128 groups",
-            });
+        /// One piece of the walk: tokens still to read, or a delimiter to close.
+        enum Step {
+            Tokens {
+                stream: Handle,
+                next: u32,
+                respan: Option<Span>,
+            },
+            Close {
+                token: Token,
+                origin: Origin,
+            },
         }
-        for handle in handles {
-            let token = self.token_at(op, *handle)?;
+        let mut stack = vec![Step::Tokens {
+            stream: root,
+            next: start,
+            respan: None,
+        }];
+        let mut groups: usize = 0;
+        while let Some(step) = stack.last_mut() {
+            let Step::Tokens {
+                stream,
+                next,
+                respan,
+            } = &mut *step
+            else {
+                let Some(Step::Close { token, origin }) = stack.pop() else {
+                    return Err(HostError::Invalid {
+                        op,
+                        detail: "a walk that ended without a closer",
+                    });
+                };
+                out.push((token, origin));
+                groups -= 1;
+                continue;
+            };
+            let (stream, respan) = (*stream, *respan);
+            let len = self.stream_len(op, stream)?;
+            if *next >= len {
+                stack.pop();
+                continue;
+            }
+            let (handle, respan) = self.handle_at(op, stream, *next, respan)?;
+            *next += 1;
+            let token = self.token_at(op, handle)?;
             if token.is_trivia() {
                 // A comment is trivia: an expansion that carried one would lose it
                 // in the parse that follows, and the printer would have to invent
@@ -3972,36 +4078,186 @@ impl<'a> Kernel<'a> {
                 inner,
             } = token.body()
             else {
-                out.push((token.token(), token.origin()));
+                let origin = token.origin();
+                let token = self.respanned(token.token(), respan);
+                out.push((token, origin));
                 continue;
             };
+            if groups >= MAX_GROUP_DEPTH as usize {
+                return Err(HostError::Invalid {
+                    op,
+                    detail: "a stream nested deeper than 128 groups",
+                });
+            }
             let (span, inner) = (*span, *inner);
+            let more = respan.unwrap_or(span);
             let origin = token.origin();
+            let ctx = token.token().ctx;
             out.push((
                 Token {
                     kind: delimiter.open(),
-                    span,
+                    span: more,
                     preceded_by_newline: false,
-                    ctx: token.token().ctx,
+                    ctx,
                 },
                 origin,
             ));
-            let inner = self
-                .streams
-                .get(inner)
-                .map_err(|error| HostError::from_handle(op, error, "a group with no content"))?;
-            self.flat_handles(op, &inner.handles, depth + 1, out)?;
-            out.push((
-                Token {
+            stack.push(Step::Close {
+                token: Token {
                     kind: delimiter.close(),
-                    span,
+                    span: more,
                     preceded_by_newline: false,
-                    ctx: token.token().ctx,
+                    ctx,
                 },
                 origin,
-            ));
+            });
+            stack.push(Step::Tokens {
+                stream: inner,
+                next: 0,
+                respan,
+            });
+            groups += 1;
         }
         Ok(())
+    }
+
+    /// Returns `token` with `span` applied, when a respan wrapper applies.
+    fn respanned(&self, token: Token, span: Option<Span>) -> Token {
+        match span {
+            Some(span) => Token { span, ..token },
+            None => token,
+        }
+    }
+
+    /// Returns how many top-level handles a stream holds.
+    fn stream_len(&self, op: &'static str, stream: Handle) -> Result<u32, HostError> {
+        self.streams
+            .get(stream)
+            .map(|node| node.len)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Returns the handle at `index` of `stream`, and the span that respans it.
+    ///
+    /// The walk is index arithmetic, not a materialized copy: a concatenation is
+    /// a subtraction, a slice is an addition, and a respan passes its span down.
+    /// The rope is at most [`MAX_STREAM_DEPTH`] deep, so a handle that sits in the
+    /// middle of a long stream costs a bounded number of steps.
+    ///
+    /// The outermost respan wins, because respanning a respanned stream reports
+    /// the new span, which is what the eager copy used to do.
+    fn handle_at(
+        &self,
+        op: &'static str,
+        root: Handle,
+        index: u32,
+        mut respan: Option<Span>,
+    ) -> Result<(Handle, Option<Span>), HostError> {
+        let mut node = root;
+        let mut index = index;
+        loop {
+            let state = self
+                .streams
+                .get(node)
+                .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))?;
+            if index >= state.len {
+                return Err(HostError::Invalid {
+                    op,
+                    detail: "an index past the end of the stream",
+                });
+            }
+            match &state.body {
+                StreamBody::Leaf(handles) => return Ok((handles[index as usize], respan)),
+                StreamBody::Concat { left, right } => {
+                    let left_len = self.stream_len(op, *left)?;
+                    if index < left_len {
+                        node = *left;
+                    } else {
+                        index -= left_len;
+                        node = *right;
+                    }
+                }
+                StreamBody::Slice { source, start, .. } => {
+                    index += start;
+                    node = *source;
+                }
+                StreamBody::Respan { source, span } => {
+                    respan.get_or_insert(*span);
+                    node = *source;
+                }
+            }
+        }
+    }
+
+    /// Collects the handles `start..end` of a stream, in order.
+    ///
+    /// This is the walk a stream needs when it has to name its own tokens rather
+    /// than print them: a group's content, a flattening that replaces a rope too
+    /// deep to keep. It reads the rope and never expands a group, so a handle that
+    /// is a group arrives as the group.
+    fn handles_in(
+        &self,
+        op: &'static str,
+        root: Handle,
+        start: u32,
+        end: u32,
+        out: &mut Vec<Handle>,
+    ) -> Result<(), HostError> {
+        if start >= end {
+            return Ok(());
+        }
+        let mut stack = vec![(root, start, end)];
+        while let Some((node, from, to)) = stack.pop() {
+            let state = self
+                .streams
+                .get(node)
+                .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))?;
+            match &state.body {
+                StreamBody::Leaf(handles) => {
+                    if to as usize > handles.len() {
+                        return Err(HostError::Invalid {
+                            op,
+                            detail: "a range past the end of the stream",
+                        });
+                    }
+                    out.extend_from_slice(&handles[from as usize..to as usize]);
+                }
+                StreamBody::Slice { source, start, .. } => {
+                    stack.push((*source, from + start, to + start));
+                }
+                StreamBody::Respan { source, .. } => stack.push((*source, from, to)),
+                StreamBody::Concat { left, right } => {
+                    let left_len = self.stream_len(op, *left)?;
+                    if from < left_len {
+                        if to > left_len {
+                            stack.push((*right, 0, to - left_len));
+                        }
+                        stack.push((*left, from, to.min(left_len)));
+                    } else {
+                        stack.push((*right, from - left_len, to - left_len));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a leaf over `node`'s handles, or `node` itself when it is one.
+    ///
+    /// This is the rebalancing step: a rope deeper than [`MAX_STREAM_DEPTH`] is
+    /// replaced by one leaf, so the next joins start from depth one. The cost is
+    /// paid once per depth > 32 joins, which is what keeps *n* joins amortized
+    /// O(n) instead of O(n·depth).
+    fn collapse(&mut self, op: &'static str, node: StreamNode) -> Result<StreamNode, HostError> {
+        if node.depth <= MAX_STREAM_DEPTH {
+            return Ok(node);
+        }
+        let handle = self.push_node(node.clone());
+        let mut handles = Vec::with_capacity(node.len as usize);
+        self.handles_in(op, handle, 0, node.len, &mut handles)?;
+        // The node exists only for the walk, and nothing else can name it.
+        let _ = self.streams.remove(handle);
+        Ok(StreamNode::leaf(handles, node.boundary))
     }
 
     /// Returns the source text a span covers.
@@ -4056,10 +4312,8 @@ impl<'a> Kernel<'a> {
 
     /// Wraps token handles into a stream value that starts at `boundary`.
     fn push_stream_at(&mut self, handles: Vec<Handle>, boundary: Span) -> HostValue {
-        self.stats.streams += 1;
         HostValue::Usize(
-            self.streams
-                .insert(StreamState { handles, boundary })
+            self.push_node(StreamNode::leaf(handles, boundary))
                 .to_word(),
         )
     }
@@ -4100,17 +4354,20 @@ impl<'a> Kernel<'a> {
         cursor: &CursorState,
         call_span: Span,
     ) -> Result<Span, HostError> {
+        let span_at = |index: u32| -> Result<Span, HostError> {
+            let (handle, respan) = self.handle_at(op, cursor.stream, index, None)?;
+            let span = self.token_at(op, handle)?.token().span;
+            Ok(respan.unwrap_or(span))
+        };
         if cursor.position == 0 {
-            let Some(handle) = cursor.current() else {
+            let len = self.stream_len(op, cursor.stream)?;
+            if len == 0 {
                 return Ok(call_span);
-            };
-            return Ok(self.token_at(op, handle)?.token().span);
+            }
+            return span_at(0);
         }
-        let first = self.token_at(op, cursor.handles[0])?.token().span;
-        let last = self
-            .token_at(op, cursor.handles[cursor.position - 1])?
-            .token()
-            .span;
+        let first = span_at(0)?;
+        let last = span_at(cursor.position - 1)?;
         Ok(first.cover(last))
     }
 
@@ -4131,19 +4388,32 @@ impl<'a> Kernel<'a> {
         let Some(group) = token.group() else {
             return Ok(1);
         };
-        let inner = self
-            .streams
-            .get(group.inner)
-            .map_err(|error| HostError::from_handle(op, error, "a group with no content"))?;
+        let len = self.stream_len(op, group.inner)?;
+        let mut handles = Vec::with_capacity(len as usize);
+        self.handles_in(op, group.inner, 0, len, &mut handles)?;
         let mut width = 2;
-        for handle in &inner.handles {
-            width += self.token_width(op, *handle, depth + 1)?;
+        for handle in handles {
+            width += self.token_width(op, handle, depth + 1)?;
         }
         Ok(width)
     }
 
+    /// Resolves a stream argument to the shape a new node over it needs.
+    ///
+    /// This is what a join and a slice read: the length, the depth and the
+    /// boundary, never the handles, so building a node over a long stream costs
+    /// three scalars instead of a copy of it.
+    fn shape(&self, op: &'static str, value: &HostValue) -> Result<Shape, HostError> {
+        let handle = self.stream_handle(op, value)?;
+        let node = self
+            .streams
+            .get(handle)
+            .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))?;
+        Ok(node.shape(handle))
+    }
+
     /// Resolves a stream argument.
-    fn stream(&self, op: &'static str, value: &HostValue) -> Result<&StreamState, HostError> {
+    fn stream(&self, op: &'static str, value: &HostValue) -> Result<&StreamNode, HostError> {
         let handle = self.stream_handle(op, value)?;
         self.streams
             .get(handle)
@@ -4171,6 +4441,15 @@ impl<'a> Kernel<'a> {
         self.tokens
             .get(handle)
             .map_err(|error| HostError::from_handle(op, error, "a handle it did not create"))
+    }
+
+    /// Returns how deep a stream's rope is, for the tests.
+    ///
+    /// `None` means the value is not a live stream of this invocation.
+    #[cfg(test)]
+    pub(crate) fn stream_depth(&self, value: HostValue) -> Option<u16> {
+        let handle = Handle::from_word(value.as_usize()?)?;
+        self.streams.get(handle).ok().map(|node| node.depth)
     }
 
     /// Returns the context a token handle carries, for the tests.
