@@ -884,6 +884,55 @@ fn a_slice_impl_does_not_match_a_different_pointer() {
 }
 
 #[test]
+fn a_binding_from_a_match_arm_keeps_its_type() {
+    let result = at(r#"enum Slot {
+  Empty,
+  Full(i32),
+}
+
+struct Point {
+  x: i32,
+}
+
+func read(slot: Slot, point: Point) {
+  match slot {
+    Slot::Full(value) => point.<|>
+    Slot::Empty => ()
+  }
+}
+"#);
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"x"),
+        "a parameter keeps its type in an arm body: {labels:?}"
+    );
+}
+
+#[test]
+fn a_chain_after_a_stdlib_method_keeps_its_type() {
+    let (host, file, offset) = stdlib_core_host(
+        "text",
+        "module text;\n\npublic trait Clone {\n  func clone(self: *Self) -> Self;\n}\n\npublic struct String {\n  length: usize,\n}\n\nimpl String {\n  public func len(self: *String) -> usize { (*self).length }\n  public func push_str(self: *String, other: *str) { }\n}\n\nimpl Clone for String {\n  public func clone(self: *String) -> String { String { length: (*self).length } }\n}\n",
+        "module app;\nuse core::text::String;\nuse core::text::Clone;\n\nfunc main(text: String) {\n  let copy = text.clone();\n  copy.<|>\n}\n",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let labels = labels(&result);
+    assert!(
+        labels.contains(&"len") && labels.contains(&"push_str"),
+        "a cloned String keeps its members: {labels:?}"
+    );
+}
+
+#[test]
 fn a_self_path_offers_associated_items() {
     let result = at(r#"struct Counter {
   value: i32,
