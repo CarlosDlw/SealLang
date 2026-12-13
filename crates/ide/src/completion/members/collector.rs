@@ -273,7 +273,11 @@ impl<S: MemberSink> Collector<'_, S> {
     fn primitive_impl_members(&mut self, display: &str) {
         let display = display.trim();
         let owner = strip_references(display);
-        if owner.len() == display.len() && !primitive_or_intrinsic(owner) {
+        // The table holds impls on a primitive, a slice, an array, a tuple, or a
+        // reference to one. Reading it lowers the whole core package, so a
+        // receiver no entry can match never pays for it: a parameter and a type
+        // with a declaration name something that is not a primitive head.
+        if !Self::may_match_primitive_impl(owner) {
             return;
         }
         // A method takes the receiver its impl names (`self: *str` for `impl
@@ -297,6 +301,20 @@ impl<S: MemberSink> Collector<'_, S> {
                 self.sink.method(member, owner, &map);
             }
         }
+    }
+
+    /// Returns whether a primitive impl table can hold an entry for `owner`.
+    ///
+    /// The head of the type decides: a slice, an array, a tuple, or a group
+    /// starts with a bracket, and a primitive starts with its own name, so a
+    /// parameter or a declared type matches no entry.
+    fn may_match_primitive_impl(owner: &str) -> bool {
+        let head = owner.trim_start_matches(['[', '(', '{']);
+        let end = head
+            .find(|character: char| !seal_unicode::is_ident_continue(character))
+            .unwrap_or(head.len());
+        let name = &head[..end];
+        name.is_empty() || primitive_or_intrinsic(name)
     }
 
     /// Adds the associated functions declared by impl blocks on a primitive.

@@ -1025,6 +1025,13 @@ public func main() {
 }
 
 #[test]
+fn an_unknown_receiver_answers_every_method_with_the_name() {
+    let source = "trait Draw {\n    func draw(self: *Self, paint: i32) -> i32 { paint }\n}\n\ntrait Paint {\n    func draw(self: *Self, colour: i32) -> i32 { colour }\n}\n\nfunc use<T>(value: *T) {\n    value.draw(1, <|>)\n}\n";
+    let help = help(source).expect("the call has signatures");
+    assert_eq!(help.signatures.len(), 2, "{help:?}");
+}
+
+#[test]
 fn a_trailing_comma_starts_the_next_argument() {
     let source = format!(
         "{MACRO_TYPES}\
