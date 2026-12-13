@@ -137,7 +137,7 @@ impl<'a> PackageHeaders<'a> {
         // The host is installed before the first definition compiles: a body
         // lowered for a definition's unit may expand an invocation, and a
         // definition a unit invokes may be compiled on demand (design D40).
-        self.lowering.host = Some(host);
+        self.lowering.install_host(host);
         self.lowering.lower_deferred_item_calls();
         self.lowering.compile_macro_definitions();
         self.refresh_requests();

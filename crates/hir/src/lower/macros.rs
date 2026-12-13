@@ -10,7 +10,6 @@
 //! the template refers to what the definition could see, while a capture carries
 //! the caller's context and refers to what the call site could see.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use seal_ast::{MacroCall, MacroKind, MacroPath, TokenTree};
@@ -453,13 +452,10 @@ impl<'a> Lowering<'a> {
             .iter()
             .map(|(definition, _)| *definition)
             .collect();
-        // The host is moved out for the duration of the invocation: the request
-        // lends the pass itself so a query can answer from the live tables, and
-        // the host is a separate owner from the pass's own fields.
-        let module = self.current_module;
-        let caller_owner = self.function;
-        let host = self.host.take()?;
-        let request = crate::ExpansionRequest {
+        // The invocation is one job of the queue, which owns the host: the pass
+        // describes what to run and the queue runs it, so no call site borrows
+        // the host out of the pass.
+        let job = super::queue::Job {
             attribute: None,
             target: Vec::new(),
             target_tree: Vec::new(),
@@ -468,23 +464,20 @@ impl<'a> Lowering<'a> {
             derive: None,
             id,
             owner: definition,
-            hir: Rc::clone(&self.hir),
-            queries: self,
             position: invocation_position(expected),
-            arguments: &flat,
+            arguments: flat,
             tree: arguments,
             arguments_span,
             call_span: call.span,
             call_path: call.path.span,
-            module,
-            caller_owner,
+            module: self.current_module,
+            caller_owner: self.function,
             caller_ctx,
             ctx,
-            chain: &chain,
+            chain,
         };
-        let expansion = host.expand(request);
-        self.host = Some(host);
-        let crate::Expansion { tokens, record } = expansion?;
+        let expansion = self.run_jobs(vec![job]).pop().flatten()?;
+        let crate::Expansion { tokens, record } = expansion;
         let failed = record.failed;
         let tokens = with_invocation_context(tokens, &record.provenance, ctx);
         self.hir_mut().push_supermacro_expansion(record);
@@ -632,9 +625,7 @@ impl<'a> Lowering<'a> {
             .iter()
             .map(|(definition, _)| *definition)
             .collect();
-        let caller_owner = self.function;
-        let host = self.host.take()?;
-        let request = crate::ExpansionRequest {
+        let job = super::queue::Job {
             attribute,
             target: Vec::new(),
             target_tree: Vec::new(),
@@ -643,23 +634,20 @@ impl<'a> Lowering<'a> {
             derive,
             id,
             owner: definition,
-            hir: Rc::clone(&self.hir),
-            queries: self,
             position: crate::InvocationPosition::Item,
-            arguments: &[],
+            arguments: Vec::new(),
             tree: &[],
             arguments_span: call,
             call_span: call,
             call_path: name,
             module,
-            caller_owner,
+            caller_owner: self.function,
             caller_ctx,
             ctx,
-            chain: &chain,
+            chain,
         };
-        let expansion = host.expand(request);
-        self.host = Some(host);
-        let crate::Expansion { tokens, record } = expansion?;
+        let expansion = self.run_jobs(vec![job]).pop().flatten()?;
+        let crate::Expansion { tokens, record } = expansion;
         let failed = record.failed;
         let tokens = with_invocation_context(tokens, &record.provenance, ctx);
         self.hir_mut().push_supermacro_expansion(record);

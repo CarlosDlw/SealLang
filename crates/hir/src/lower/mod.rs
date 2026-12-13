@@ -152,6 +152,7 @@ mod paths;
 mod patterns;
 mod prelude;
 mod queries;
+mod queue;
 mod quote;
 mod reexports;
 mod scope;
@@ -330,7 +331,9 @@ fn lower_plan<'a>(
         })
         .collect();
     let mut lowering = Lowering::new(files, graph, imports, plan.primary, dcx, interner, ty_ctxt);
-    lowering.host = host;
+    if let Some(host) = host {
+        lowering.install_host(host);
+    }
     lowering.lower_headers()
 }
 
@@ -434,13 +437,13 @@ pub(crate) struct Lowering<'a> {
     self_macro: Option<DefId>,
     /// The unit the enclosing generated macro was declared in.
     fragment_scope: Option<FragmentScope>,
-    /// The host that expands supermacro calls, when one is installed.
+    /// The queue every supermacro invocation goes through.
     ///
-    /// The package's header phase installs it before any body is lowered, so an
-    /// expression-position invocation meets a host. A pass without one still
-    /// resolves the call and reports what it can without running anything; the
-    /// call becomes an error expression.
-    host: Option<&'a mut dyn crate::MacroHost>,
+    /// The queue owns the host, so an invocation is never the pass calling a
+    /// borrowed host field: the pass describes a job and the queue runs it. A
+    /// pass without a host still resolves calls and reports what it can without
+    /// running anything; the call becomes an error expression.
+    queue: queue::ExpansionQueue<'a>,
     /// Every `@supermacro` definition of this pass, in declaration order.
     ///
     /// The pass records the plan before compiling the first definition, so a
@@ -831,7 +834,7 @@ impl<'a> Lowering<'a> {
             macro_group: FxHashMap::default(),
             self_macro: None,
             fragment_scope: None,
-            host: None,
+            queue: queue::ExpansionQueue::new(),
             macro_definitions: Vec::new(),
             compiling_definitions: Vec::new(),
             used_imports: RefCell::new(vec![FxHashSet::default(); import_count]),

@@ -157,17 +157,16 @@ impl Lowering<'_> {
             return false;
         };
         loop {
-            let outcome = match self.host.as_deref_mut() {
-                Some(host) => host.compile_definition(MacroDefinition {
-                    id,
-                    owner,
-                    body,
-                    hir: self.hir.as_ref(),
-                    spec: &spec,
-                }),
-                // Without a runtime the body is still lowered, under the module
-                // a macro body sees, but no definition is compiled.
-                None => return false,
+            // Without a runtime the body is still lowered, under the module a
+            // macro body sees, but no definition is compiled.
+            let Some(outcome) = self.queue.compile(MacroDefinition {
+                id,
+                owner,
+                body,
+                hir: self.hir.as_ref(),
+                spec: &spec,
+            }) else {
+                return false;
             };
             match outcome {
                 DefinitionOutcome::Compiled => return true,

@@ -8,6 +8,7 @@
 mod definitions;
 mod determinism;
 mod errors;
+mod order;
 mod retention;
 mod reuse;
 mod stats;
