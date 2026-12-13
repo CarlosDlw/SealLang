@@ -276,7 +276,7 @@ fn drop_in_place_runs_the_pointees_destructor() {
     let fixture = Fixture::compile_edited(&source, |hir, mir| {
         use seal_mir::{Operand, Place, PlaceRoot, Statement, StatementKind};
         use seal_ty::TyKind;
-        for body in mir.bodies.iter_mut() {
+        for body in mir.bodies_mut() {
             if body.arg_count == 1 {
                 let local = seal_mir::LocalId::from_u32(1).expect("the first parameter");
                 let Some(declaration) = body.locals.get(local) else {

@@ -68,7 +68,7 @@ pub struct LocalDecl {
 }
 
 /// One node of the control-flow graph.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct BasicBlock {
     /// Statements run in order.
     pub statements: Vec<Statement>,
@@ -134,6 +134,17 @@ impl Body {
     /// Iterates over the parameters, excluding the return place.
     pub fn args(&self) -> impl Iterator<Item = &LocalDecl> {
         self.locals.iter().skip(1).take(self.arg_count)
+    }
+
+    /// Returns the structural fingerprint of this body.
+    ///
+    /// The value covers every statement, terminator, type and constant the body
+    /// runs and skips the source ranges: adding a comment above a statement moves
+    /// its span and leaves the fingerprint alone, while an edit that changes what
+    /// the body does moves it. Two bodies with the same fingerprint execute the
+    /// same program, up to the identities of what they call.
+    pub fn structure_hash(&self) -> seal_hash::Fingerprint {
+        crate::structure::structure_hash(self)
     }
 
     /// Checks the structural invariants of this body.

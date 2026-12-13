@@ -68,7 +68,7 @@ pub enum Constant {
 }
 
 /// A value read by an operation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Operand {
     /// Reads a place without taking ownership.
     ///

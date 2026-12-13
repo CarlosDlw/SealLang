@@ -16,7 +16,7 @@ pub struct Statement {
 }
 
 /// What a drop statement is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DropKind {
     /// A drop site inserted by lowering for a lexical scope, an early exit, a
     /// parameter, or a temporary.
@@ -40,7 +40,7 @@ pub enum DropKind {
 }
 
 /// The kinds of statement.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub enum StatementKind {
     /// Evaluates `rvalue` and writes it to `place`.
     Assign {

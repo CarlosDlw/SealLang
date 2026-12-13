@@ -59,6 +59,7 @@ mod operand;
 mod place;
 mod rvalue;
 mod statement;
+mod structure;
 mod terminator;
 #[cfg(test)]
 mod tests;

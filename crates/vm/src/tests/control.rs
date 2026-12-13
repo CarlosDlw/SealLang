@@ -54,7 +54,7 @@ fn a_match_switch_selects_one_arm() {
 fn an_unreachable_terminator_is_a_fault() {
     let fixture = Fixture::compile_edited("func target() -> i32 { 1 }", |hir, mir| {
         let def = first_function(hir);
-        for body in mir.bodies.iter_mut() {
+        for body in mir.bodies_mut() {
             if body.owner == def {
                 let entry = body.entry;
                 let block = &mut body.blocks[entry];
@@ -125,7 +125,7 @@ fn a_return_inside_a_loop_exits_the_function() {
 fn a_terminator_targeting_a_missing_block_is_rejected_at_validation() {
     let fixture = Fixture::compile_edited("func target() -> i32 { 1 }", |hir, mir| {
         let def = first_function(hir);
-        for body in mir.bodies.iter_mut() {
+        for body in mir.bodies_mut() {
             if body.owner == def {
                 let entry = body.entry;
                 body.blocks[entry].terminator.kind =

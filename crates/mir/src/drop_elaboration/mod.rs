@@ -33,6 +33,7 @@ mod overwrite;
 mod tree;
 
 use std::fmt;
+use std::sync::Arc;
 
 use seal_def::DefId;
 use seal_hir::Hir;
@@ -107,7 +108,9 @@ impl fmt::Display for ElaborationError {
 /// rejected as a destructor call that never happens.
 pub fn elaborate_drops(hir: &Hir, mir: &mut Mir) -> Result<(), ElaborationError> {
     for body in mir.bodies.iter_mut() {
-        elaborate_body(hir, body)?;
+        // A body this table shares with the unit that lowered it is copied once,
+        // here, so elaboration never writes through another owner's allocation.
+        elaborate_body(hir, Arc::make_mut(body))?;
     }
     Ok(())
 }

@@ -164,7 +164,7 @@ fn a_call_naming_a_method_of_another_trait_is_refused() {
         else {
             panic!("the program has one trait implementation");
         };
-        for body in mir.bodies.iter_mut() {
+        for body in mir.bodies_mut() {
             for block in body.blocks.iter_mut() {
                 for statement in &mut block.statements {
                     if let StatementKind::Assign {
@@ -347,7 +347,7 @@ fn a_vtable_from_another_type_is_e2329() {
         else {
             panic!("the program has one trait implementation");
         };
-        for body in mir.bodies.iter_mut() {
+        for body in mir.bodies_mut() {
             for block in body.blocks.iter_mut() {
                 for statement in &mut block.statements {
                     if let StatementKind::Assign {

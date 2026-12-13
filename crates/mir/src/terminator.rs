@@ -6,7 +6,7 @@ use crate::id::BasicBlockId;
 use crate::operand::Operand;
 
 /// A value-to-block edge of a `SwitchInt`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SwitchTarget {
     /// The discriminant value.
     pub value: u128,
@@ -15,7 +15,7 @@ pub struct SwitchTarget {
 }
 
 /// What happens at the end of a basic block.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub enum TerminatorKind {
     /// Jumps to one block.
     Goto(BasicBlockId),

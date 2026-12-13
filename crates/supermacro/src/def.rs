@@ -16,6 +16,8 @@
 //! and MIR lowering, which live above this crate; this crate only owns what a
 //! compiled definition *is*, so the front end can stay free of the value model.
 
+use std::sync::Arc;
+
 use seal_hash::Fingerprint;
 use seal_mir::Body;
 
@@ -249,7 +251,11 @@ pub struct MacroDef {
     /// fingerprints produced the same macro.
     pub fingerprint: Fingerprint,
     /// The macro's body, type-checked and lowered to MIR.
-    pub body: Body,
+    ///
+    /// The body is shared with the interpreter's table, which appends it rather
+    /// than copying it: a definition compiled after the table was built hands over
+    /// the allocation it already owns.
+    pub body: Arc<Body>,
 }
 
 impl MacroDef {

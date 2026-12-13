@@ -1,5 +1,7 @@
 //! The MIR of one file.
 
+use std::sync::Arc;
+
 use seal_def::DefId;
 use seal_hash::FxHashMap;
 use seal_index::IndexVec;
@@ -9,10 +11,15 @@ use crate::id::BodyId;
 use crate::validate::{ValidationError, validate_body};
 
 /// All lowered bodies of a file.
+///
+/// A body is held behind an [`Arc`], so a table that grows by appending owns no
+/// copy of what a caller already lowered: a definition keeps its bodies in its
+/// compiled unit and hands the same allocation to the table. Readers see `&Body`
+/// either way.
 #[derive(Clone, Debug, Default)]
 pub struct Mir {
     /// Bodies in HIR order.
-    pub bodies: IndexVec<BodyId, Body>,
+    pub bodies: IndexVec<BodyId, Arc<Body>>,
     by_owner: FxHashMap<DefId, BodyId>,
 }
 
@@ -27,6 +34,15 @@ impl Mir {
 
     /// Appends one lowered body and returns its dense index.
     pub fn push_body(&mut self, body: Body) -> BodyId {
+        self.push_shared(Arc::new(body))
+    }
+
+    /// Appends a body another table already owns.
+    ///
+    /// The allocation is shared, not copied: an append-only table that a running
+    /// interpreter borrows can grow with a definition compiled after it was built
+    /// without cloning the bodies it already holds.
+    pub fn push_shared(&mut self, body: Arc<Body>) -> BodyId {
         let owner = body.owner;
         let id = self.bodies.push(body);
         self.by_owner.insert(owner, id);
@@ -35,7 +51,7 @@ impl Mir {
 
     /// Returns all bodies, indexable by [`BodyId`].
     #[inline]
-    pub fn bodies(&self) -> &IndexVec<BodyId, Body> {
+    pub fn bodies(&self) -> &IndexVec<BodyId, Arc<Body>> {
         &self.bodies
     }
 
@@ -51,7 +67,28 @@ impl Mir {
 
     /// Returns the body owned by `owner`, if it has one.
     pub fn body_of(&self, owner: DefId) -> Option<&Body> {
-        self.by_owner.get(&owner).map(|id| &self.bodies[*id])
+        self.by_owner
+            .get(&owner)
+            .map(|id| self.bodies[*id].as_ref())
+    }
+
+    /// Returns every body for editing.
+    ///
+    /// A body this table shares is copied as it is handed out, on the same terms
+    /// as [`Mir::body_mut`]. Reading the table is the common case; a caller that
+    /// rewrites it is the exception and says so here.
+    pub fn bodies_mut(&mut self) -> impl Iterator<Item = &mut Body> {
+        self.bodies.iter_mut().map(Arc::make_mut)
+    }
+
+    /// Returns the body owned by `owner` for editing.
+    ///
+    /// A body this table shares with the unit that lowered it, or with a run that
+    /// is reading it, is copied first: writing through the returned reference
+    /// never changes another owner's allocation.
+    pub fn body_mut(&mut self, owner: DefId) -> Option<&mut Body> {
+        let id = *self.by_owner.get(&owner)?;
+        Some(Arc::make_mut(&mut self.bodies[id]))
     }
 
     /// Checks the structural invariants of every body.

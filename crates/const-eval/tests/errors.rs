@@ -378,8 +378,7 @@ fn owning_unsizing_is_rejected_inside_a_const_function() {
 /// exercised directly.
 fn replace_first_assignment(mir: &mut seal_mir::Mir, select: impl Fn(&Body) -> bool) {
     let body = mir
-        .bodies
-        .iter_mut()
+        .bodies_mut()
         .find(|body| select(body))
         .expect("the fixture has the selected body");
     let ty = body.locals[Body::return_local()].ty;

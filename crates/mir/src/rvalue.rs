@@ -98,7 +98,7 @@ impl UnOp {
 }
 
 /// How an intrinsic method receives its subject.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub enum IntrinsicReceiver {
     /// A place holding a scalar, array, or aggregate. The method definition
     /// decides whether the call reads it or writes it.

@@ -25,7 +25,7 @@ use std::sync::Arc;
 use seal_attributes::{MacroForm, Signature};
 use seal_def::DefId;
 use seal_diagnostics::DiagCtxt;
-use seal_hash::{Fingerprint, FxHashSet, StableHasher, stable_hash_of};
+use seal_hash::{Fingerprint, FxHashSet, StableHash, StableHasher, stable_hash_of};
 use seal_hir::{
     BodyId, BodyKind, DefinitionOutcome, ExpansionRequest, Hir, MacroDefinition, MacroHost,
 };
@@ -55,7 +55,10 @@ struct Unit {
     /// The definition's compiled value, unless its body failed to check.
     definition: Option<MacroDef>,
     /// The definition body first, then the reached bodies.
-    bodies: Vec<seal_mir::Body>,
+    ///
+    /// The bodies are shared: the interpreter's table appends the same
+    /// allocations, so storing a unit and running it never copies a body.
+    bodies: Vec<Arc<seal_mir::Body>>,
     /// The HIR fingerprint of each body, aligned with `bodies`.
     structures: Vec<Fingerprint>,
 }
@@ -71,7 +74,7 @@ fn check_definition(
     dcx: &DiagCtxt,
     hir: &Hir,
     request: &MacroDefinition<'_>,
-    bodies: &[seal_mir::Body],
+    bodies: &[Arc<seal_mir::Body>],
 ) -> bool {
     let mut ok = true;
     let api = request.spec.api.unwrap_or(1);
@@ -199,16 +202,16 @@ pub(crate) struct DefinitionHost<'a> {
     /// The table is per package lowering, and it grows as definitions compile:
     /// a definition compiled on demand while a body is lowered adds its own
     /// unit here like any other.
-    unit_bodies: Vec<seal_mir::Body>,
+    unit_bodies: Vec<Arc<seal_mir::Body>>,
     /// The owners already in `unit_bodies`.
     unit_owners: FxHashSet<DefId>,
-    /// The bodies of those definitions, keyed by owner, built on the first
-    /// invocation.
+    /// The interpreter's table: one entry per body any definition reached.
     ///
-    /// A run looks its body up by owner, so the definitions are compiled into one
-    /// table rather than one per call. A unit that added a body after this was
-    /// built drops it, so the next invocation sees the new body.
-    bodies: Option<seal_mir::Mir>,
+    /// A run looks its body up by owner, so every definition is compiled into one
+    /// table rather than one per call. The table is append-only: a definition
+    /// compiled after the table was built shares its bodies with it instead of
+    /// dropping the table and lowering everything again.
+    bodies: seal_mir::Mir,
     /// A test's replacement for the effective chain limits.
     ///
     /// Production builds leave this `None` and every top-level invocation takes
@@ -239,7 +242,7 @@ impl<'a> DefinitionHost<'a> {
             table: Rc::new(MacroTable::new()),
             unit_bodies: Vec::new(),
             unit_owners: FxHashSet::default(),
-            bodies: None,
+            bodies: seal_mir::Mir::new(),
             limits_override: Self::test_limits(),
             timings,
         }
@@ -365,7 +368,7 @@ impl<'a> DefinitionHost<'a> {
                     None => missing.push(callee),
                 }
             }
-            unit.bodies.push(mir);
+            unit.bodies.push(Arc::new(mir));
         }
         if !missing.is_empty() {
             missing.sort_unstable_by_key(|definition| definition.index());
@@ -388,7 +391,7 @@ impl<'a> DefinitionHost<'a> {
         &self,
         hir: &Hir,
         request: &MacroDefinition<'_>,
-        bodies: &[seal_mir::Body],
+        bodies: &[Arc<seal_mir::Body>],
     ) -> Option<MacroDef> {
         let owner = request.owner;
         // The contract pass validated the return type, so a definition with no
@@ -418,7 +421,7 @@ impl<'a> DefinitionHost<'a> {
             }
         }
         let api = request.spec.api.unwrap_or(1);
-        let body = bodies.first().cloned()?;
+        let body = Arc::clone(bodies.first()?);
         let limits = BudgetLimits {
             steps: request.spec.budget.steps(),
             heap_bytes: request.spec.budget.heap_bytes(),
@@ -453,12 +456,13 @@ impl<'a> DefinitionHost<'a> {
     ///
     /// Discovery order is preserved and an owner is inserted once, so a body
     /// reached by two definitions is lowered once and the table is deterministic.
-    fn store(&mut self, bodies: Vec<seal_mir::Body>) {
+    /// The table appends the same allocations the unit owns, and it appends to a
+    /// table a run already used instead of rebuilding it.
+    fn store(&mut self, bodies: Vec<Arc<seal_mir::Body>>) {
         for body in bodies {
             if self.unit_owners.insert(body.owner) {
+                self.bodies.push_shared(Arc::clone(&body));
                 self.unit_bodies.push(body);
-                // A table built before this insertion is stale.
-                self.bodies = None;
             }
         }
     }
@@ -565,7 +569,6 @@ impl MacroHost for DefinitionHost<'_> {
         let DefinitionHost {
             table,
             bodies,
-            unit_bodies,
             limits_override,
             ..
         } = self;
@@ -610,21 +613,9 @@ impl MacroHost for DefinitionHost<'_> {
         chain_budget.observe_cancellation(session.cancellation_flag());
         let budget = chain_budget.shared();
         let chain = ChainHandle::new(effective);
-        let mir = bodies.get_or_insert_with(|| {
-            let mut mir = seal_mir::Mir::new();
-            let mut owners: FxHashSet<DefId> = FxHashSet::default();
-            for (_, definition) in table.iter() {
-                if owners.insert(definition.body.owner) {
-                    mir.push_body(definition.body.clone());
-                }
-            }
-            for body in unit_bodies.iter() {
-                if owners.insert(body.owner) {
-                    mir.push_body(body.clone());
-                }
-            }
-            mir
-        });
+        // The table holds every body a definition reached, each one once, and it
+        // was filled when those definitions compiled: a run borrows it as it is.
+        let mir: &seal_mir::Mir = bodies;
         // One invocation is one query value: two requests for the same call
         // (same definition, position, tokens, module, and call site) share the
         // run, its diagnostics, and its record. The definition's fingerprint
@@ -881,12 +872,12 @@ struct Identity<'a> {
     /// The call-site shape it accepts, when it declares one.
     signature: Option<&'a Signature>,
     /// The bodies of the unit, its own first.
-    bodies: &'a [seal_mir::Body],
+    bodies: &'a [Arc<seal_mir::Body>],
 }
 
 /// Hashes everything that makes two compilations of a definition the same macro.
 ///
-/// The bodies are hashed through their lowered form, so a comment, or an edit that
+/// The bodies are hashed through their structure, so a comment, or an edit that
 /// leaves the MIR unchanged, keeps the fingerprint: the definition still expands
 /// to the same tokens, and a helper that changed is a different macro.
 fn definition_fingerprint(interner: &Interner, identity: &Identity<'_>) -> Fingerprint {
@@ -925,45 +916,7 @@ fn definition_fingerprint(interner: &Interner, identity: &Identity<'_>) -> Finge
     }
     hasher.write_usize(bodies.len());
     for body in bodies {
-        hasher.write_str(&without_spans(&format!("{body:?}")));
+        body.structure_hash().stable_hash(&mut hasher);
     }
     hasher.finish()
-}
-
-/// Renders `debug` without the source ranges it carries.
-///
-/// A definition's identity is the macro it produces, not where it was written:
-/// adding a comment inside the body moves every span after it, and the macro is
-/// the same macro. Spans render as `lo..hi`, so blanking those ranges is the
-/// whole normalization; every other field of the rendering still distinguishes
-/// two definitions that differ in behaviour.
-fn without_spans(debug: &str) -> String {
-    let bytes = debug.as_bytes();
-    let mut text = String::with_capacity(debug.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if !bytes[index].is_ascii_digit() {
-            text.push(bytes[index] as char);
-            index += 1;
-            continue;
-        }
-        let start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-        }
-        let digits_end = index;
-        if bytes.get(index) == Some(&b'.')
-            && bytes.get(index + 1) == Some(&b'.')
-            && bytes.get(index + 2).is_some_and(u8::is_ascii_digit)
-        {
-            index += 2;
-            while index < bytes.len() && bytes[index].is_ascii_digit() {
-                index += 1;
-            }
-            text.push_str("..");
-            continue;
-        }
-        text.push_str(&debug[start..digits_end]);
-    }
-    text
 }

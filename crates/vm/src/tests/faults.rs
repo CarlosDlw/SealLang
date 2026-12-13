@@ -53,7 +53,7 @@ fn an_operation_the_vm_cannot_perform_is_e2329() {
     // A call through an extern function pointer needs a foreign target this value
     // model does not have, so the VM reports it instead of inventing one.
     let fixture = Fixture::compile_edited("func run() -> i32 { 1 }", |_, mir| {
-        for body in mir.bodies.iter_mut() {
+        for body in mir.bodies_mut() {
             for block in body.blocks.iter_mut() {
                 for statement in &mut block.statements {
                     if let StatementKind::Assign { rvalue, .. } = &mut statement.kind {
@@ -83,7 +83,7 @@ fn an_operation_the_vm_cannot_perform_is_e2329() {
 #[test]
 fn a_missing_local_is_an_internal_fault_not_ub() {
     let fixture = Fixture::compile_edited("func value(seed: i32) -> i32 { seed + 1 }", |_, mir| {
-        for body in mir.bodies.iter_mut() {
+        for body in mir.bodies_mut() {
             for block in body.blocks.iter_mut() {
                 for statement in &mut block.statements {
                     for place in statement_places(&mut statement.kind) {
@@ -118,7 +118,7 @@ fn reading_a_local_after_a_move_is_a_fault() {
             .find(|(_, data)| data.kind == seal_def::DefKind::Function)
             .map(|(def, _)| def)
             .expect("a function");
-        for body in mir.bodies.iter_mut() {
+        for body in mir.bodies_mut() {
             if body.owner != def {
                 continue;
             }
