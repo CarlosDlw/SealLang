@@ -18,6 +18,24 @@ impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Clone> HashMap<K, V, S, A> 
     }
   }
 
+  /// Returns shared views of the stored key and value for `key`.
+  ///
+  /// The key view names the stored key, not the argument, so a caller can read
+  /// the exact value the table holds even when the lookup key was built from
+  /// borrowed parts.
+  public func get_key_value(self: *HashMap<K, V, S, A>, key: *K) -> Option<(*K, *V)> {
+    match self.find_index(key) {
+      Option::Some(index) => match (*self).slots.get(index) {
+        Option::Some(entry) => match entry {
+          Option::Some(slot) => Option::Some((&(*slot).key, &(*slot).value)),
+          Option::None => Option::None,
+        },
+        Option::None => Option::None,
+      },
+      Option::None => Option::None,
+    }
+  }
+
   /// Returns a shared view of the value stored under `key`.
   public func get(self: *HashMap<K, V, S, A>, key: *K) -> Option<*V> {
     match self.find_index(key) {

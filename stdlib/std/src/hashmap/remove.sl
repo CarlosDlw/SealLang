@@ -10,12 +10,12 @@ use core::hash::Hash;
 use option::Option;
 
 impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Clone> HashMap<K, V, S, A> {
-  /// Removes `key` and returns its value.
+  /// Removes `key` and returns the stored pair.
   ///
   /// The pair leaves its chain, its slot becomes empty, and the index joins the
   /// free list. The slot vector does not shrink, so the address of every other
   /// pair stays the same while the map is borrowed.
-  public func remove(self: *mut HashMap<K, V, S, A>, key: *K) -> Option<V> {
+  public func remove_entry(self: *mut HashMap<K, V, S, A>, key: *K) -> Option<(K, V)> {
     let count = (*self).buckets.len();
     if count == 0 {
       return Option::None;
@@ -60,7 +60,7 @@ impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Clone> HashMap<K, V, S, A> 
         (*self).occupied = (*self).occupied - 1;
         (*self).len = (*self).len - 1;
         return match removed {
-          Option::Some(slot) => Option::Some(slot.value),
+          Option::Some(slot) => Option::Some((slot.key, slot.value)),
           Option::None => Option::None,
         };
       }
@@ -68,5 +68,16 @@ impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Clone> HashMap<K, V, S, A> 
       cursor = (*slot).next;
     }
     Option::None
+  }
+
+  /// Removes `key` and returns its value.
+  ///
+  /// The stored key is dropped, and the slot is freed exactly as
+  /// [`HashMap::remove_entry`] frees it.
+  public func remove(self: *mut HashMap<K, V, S, A>, key: *K) -> Option<V> {
+    match self.remove_entry(key) {
+      Option::Some(pair) => Option::Some(pair.1),
+      Option::None => Option::None,
+    }
   }
 }

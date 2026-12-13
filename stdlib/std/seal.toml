@@ -19,6 +19,7 @@ expose = [
   "ffi",
   "fmt",
   "hashmap",
+  "hashset",
   "io",
   "log",
   "panic",

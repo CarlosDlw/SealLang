@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::env`, `std::ffi`, `std::log`, `std::vec`, `std::string`, and `std::time` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::env`, `std::ffi`, `std::hashmap`, `std::hashset`, `std::log`, `std::vec`, `std::string`, and `std::time` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -37,6 +37,7 @@ the compiler.
 | [`cmp.md`](cmp.md) | `core::cmp`: `Ordering` and its queries, the `PartialEq`/`Eq` and `PartialOrd`/`Ord` split, the scalar, text, and float implementations, and how generic code states a comparison bound |
 | [`hash.md`](hash.md) | `core::hash`: the `Hash` contract, the `Hasher` sink, the SipHash-1-3 `DefaultHasher` with its reference vectors, the `BuildHasher` factory and `DefaultBuildHasher`, the scalar, text, slice, and `Ordering` implementations, and the rule that equal values hash the same |
 | [`hashmap.md`](hashmap.md) | `std::hashmap`: `HashMap<K, V, S, A>` with its bucket chains, slot vector, free list, load factor, insertion, lookup, removal, iteration, `Default`, and indexed access |
+| [`hashset.md`](hashset.md) | `std::hashset`: `HashSet<T, S, A>` over the same table, with membership, insertion, replacement, removal, retention, iteration, the set relationships, and the four set operations |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`env.md`](env.md) | `std::env`: the program arguments (`args`, `args_bytes`), variables (`var`, `vars`), process writes (`set_var`, `remove_var`), the `VarError` and `VarWriteError` kinds, empty values, and how bytes without a text form are reported |
 | [`time.md`](time.md) | `core::time`: `Duration` (construction from every unit, accessors, checked and saturating arithmetic, and the human and developer presentations), `Timestamp`, the ISO 8601 renderer, and the hosted `std::time::now` clock |
@@ -160,6 +161,17 @@ std::ffi::FromBytesWithNulError
 std::ffi::FromVecWithNulError
 std::ffi::IntoStringError
 std::ffi::CStringError
+std::hashmap::HashMap
+std::hashmap::Iter
+std::hashmap::IterMut
+std::hashmap::IntoIter
+std::hashset::HashSet
+std::hashset::Iter
+std::hashset::IntoIter
+std::hashset::Difference
+std::hashset::Intersection
+std::hashset::Union
+std::hashset::SymmetricDifference
 std::vec::Vec
 std::vec::TryReserveError
 std::vec::Iter
@@ -263,8 +275,9 @@ public use panic::{assert, assert_eq, assert_ne, debug_assert};
 public use panic::{panic, todo, unreachable};
 ```
 
-The root does not re-export `alloc`, `boxed`, `env`, `ffi`, `vec`, or
-`string`; those are hosted modules provided by their own source files. This keeps one definition of `Default`,
+The root does not re-export `alloc`, `boxed`, `env`, `ffi`, `hashmap`,
+`hashset`, `vec`, or `string`; those are hosted modules provided by their own
+source files. This keeps one definition of `Default`,
 `Option`, and `Result` in the program, whether a file reaches them through
 `core`, `std`, or the prelude. It also keeps
 the bootstrap honest: `core` and `std` select `stdlib = "none"` and
@@ -292,6 +305,10 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
   and zero-size attempts.
 - [`examples/stdlib/tests/vec.sl`](../../../examples/stdlib/tests/vec.sl) covers
   the growable `Vec` surface, allocator accounting, iterators, and drops.
+- [`examples/stdlib/tests/hashset.sl`](../../../examples/stdlib/tests/hashset.sl)
+  covers the set surface: membership, replacement, removal, retention with its
+  temporary block, growth, both iterators, the four set operations, and element
+  drop accounting.
 - [`examples/stdlib/tests/string.sl`](../../../examples/stdlib/tests/string.sl)
   covers the owned `String` surface, UTF-8 errors, allocator accounting, and
   allocation failure.

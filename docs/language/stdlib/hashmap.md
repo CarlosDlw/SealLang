@@ -56,6 +56,7 @@ its free holes do not change, so a pair keeps its address.
 | Method | Result |
 |--------|--------|
 | `get(&key)` | `Option<*V>`, a shared view |
+| `get_key_value(&key)` | `Option<(*K, *V)>`, shared views of the stored key and value |
 | `get_mut(&key)` | `Option<*mut V>`, an exclusive view |
 | `contains_key(&key)` | `bool` |
 | `map[&key]` | `*V`; a missing key stops the run |
@@ -71,14 +72,16 @@ different hash costs one integer comparison.
 |--------|--------|
 | `insert(key, value)` | `Option<V>`, the value it replaced |
 | `remove(&key)` | `Option<V>`, the value it removed |
+| `remove_entry(&key)` | `Option<(K, V)>`, the stored pair it removed |
 
 `insert` on a present key keeps its slot, so its chain position does not move.
 `insert` on a new key takes a free slot when one exists; the slot vector grows
 only when the free list is empty.
 
-`remove` unlinks the pair, leaves its slot empty, and pushes the index onto the
-free list. The slot vector does not shrink, so the address of every other pair
-stays the same while the map is borrowed.
+`remove_entry` unlinks the pair, leaves its slot empty, and pushes the index
+onto the free list. The slot vector does not shrink, so the address of every
+other pair stays the same while the map is borrowed. `remove` drops the stored
+key and returns only the value.
 
 ## Iteration
 
@@ -90,7 +93,9 @@ stays the same while the map is borrowed.
 
 The order is the slot order, which is insertion order until a removal frees a
 slot and a later insertion reuses it. A map is unordered, so a caller sorts the
-pairs when it needs a stable sequence.
+pairs when it needs a stable sequence. `Iter` is `Clone`: the copy keeps the
+cursor position, so a caller can probe the remaining pairs without moving the
+original.
 
 ```seal
 let mut total = 0u32;

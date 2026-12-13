@@ -144,6 +144,50 @@ test func clear_removes_every_pair_and_keeps_the_allocation() {
   assert(*map.get(&third).unwrap() == 3);
 }
 
+test func get_key_value_and_remove_entry_return_the_stored_pair() {
+  let key = "ada";
+  let mut map = HashMap::<*str, u32>::new();
+  map.insert(key, 36u32);
+  match map.get_key_value(&key) {
+    Option::Some(pair) => {
+      assert(*pair.0 == key);
+      assert(*pair.1 == 36u32);
+    }
+    Option::None => panic("the stored pair must be found"),
+  }
+  let absent = "grace";
+  assert(map.get_key_value(&absent).is_none());
+  match map.remove_entry(&key) {
+    Option::Some(pair) => {
+      assert(pair.0 == key);
+      assert(pair.1 == 36u32);
+    }
+    Option::None => panic("remove_entry must return the stored pair"),
+  }
+  assert(map.is_empty());
+  assert(map.remove_entry(&key).is_none());
+}
+
+test func a_copied_cursor_does_not_move_the_original() {
+  let mut map = HashMap::<i32, i32>::new();
+  map.insert(1, 1);
+  map.insert(2, 2);
+  let mut iter = map.iter();
+  let mut probe = iter.clone();
+  let mut probed = 0i32;
+  while probe.has_next() {
+    let _ = probe.next();
+    probed += 1;
+  }
+  assert_eq(probed, 2);
+  let mut walked = 0i32;
+  while iter.has_next() {
+    let _ = iter.next();
+    walked += 1;
+  }
+  assert_eq(walked, 2);
+}
+
 test func a_reserved_map_grows_no_bucket_before_it_fills() {
   let mut map = HashMap::<i32, i32>::with_capacity(32);
   assert(map.capacity() >= 32);

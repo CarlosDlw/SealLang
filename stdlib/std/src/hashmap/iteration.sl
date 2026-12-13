@@ -56,6 +56,19 @@ impl<K: Eq + Hash, V, S: BuildHasher, A: Allocator + Clone> HashMap<K, V, S, A> 
   }
 }
 
+impl<K, V> Clone for Iter<K, V> {
+  /// Returns a copy of the cursor over the same allocation.
+  ///
+  /// Both copies visit the pairs the other has not reached, so a caller can
+  /// probe ahead without moving the original cursor.
+  func clone(self: *Iter<K, V>) -> Iter<K, V> {
+    Iter {
+      slots: (*self).slots,
+      index: (*self).index,
+    }
+  }
+}
+
 impl<K, V> Iterator for Iter<K, V> {
   type Item = (*K, *V);
 
