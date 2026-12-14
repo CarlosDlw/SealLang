@@ -663,6 +663,7 @@ impl<'a> DefinitionHost<'a> {
             heap_bytes: request.spec.budget.heap_bytes(),
             ..BudgetLimits::default()
         };
+        let sources = self.unit_sources(hir, bodies);
         let fingerprint = definition_fingerprint(
             self.session.interner(),
             &Identity {
@@ -674,6 +675,7 @@ impl<'a> DefinitionHost<'a> {
                 limits,
                 signature: request.spec.signature.as_ref(),
                 bodies,
+                sources: &sources,
             },
         );
         Some(MacroDef {
@@ -687,6 +689,45 @@ impl<'a> DefinitionHost<'a> {
             body,
             parallel_safe,
         })
+    }
+
+    /// Returns the tokens of every file the unit's bodies came from, in order.
+    ///
+    /// The MIR cannot identify a definition on its own: a name, a string, and
+    /// a path literal reach the body as a symbol, which is an index into this
+    /// session's table. Two compilations that differ in one literal intern
+    /// different text at the same index, so their walks agree over every token
+    /// and the bodies are not the same program. The spelling is the ground
+    /// truth the run depends on, so the identity hashes it: a file the unit was
+    /// lowered from is part of what the definition is.
+    fn unit_sources(&self, hir: &Hir, bodies: &[Arc<seal_mir::Body>]) -> Vec<Fingerprint> {
+        let mut files: Vec<seal_span::FileId> = Vec::new();
+        for body in bodies {
+            let Some(file) = hir.definitions().get(body.owner).file else {
+                continue;
+            };
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        let map = self.session.source_map();
+        let context = crate::engine_context(self.session);
+        let interner = self.session.interner();
+        files
+            .into_iter()
+            .filter_map(|file| {
+                let tokens = self.lexed.tokens(&context, map.full_span(file).ok()?)?;
+                let mut hasher = StableHasher::new();
+                // Tokens, not bytes: a comment or a re-indentation is the same
+                // program, and the lexer already dropped both. Every token is
+                // spelled through the interner, so two sessions that read the
+                // same text hash the same words whatever symbols they interned.
+                for token in tokens.iter() {
+                    hasher.write_str(&seal_expand::token_text(*token, interner));
+                }
+                Some(hasher.finish())
+            })
+            .collect()
     }
 
     /// Adds the unit's bodies to the interpreter's table.
@@ -1077,7 +1118,14 @@ impl MacroHost for DefinitionHost<'_> {
             let record = Arc::clone(&cached.value.record);
             session
                 .queries()
-                .query(key, [dependency], || Ok(QueryOutput::new(cached, identity)))
+                .query_with_retained(
+                    key,
+                    [dependency],
+                    |cached: &Cached<ReplayableExpansion>| {
+                        crate::expansion::retained_bytes(cached.value.tokens.len())
+                    },
+                    || Ok(QueryOutput::new(cached, identity)),
+                )
                 .ok()?;
             return Some(seal_hir::Expansion { tokens, record });
         }
@@ -1349,6 +1397,8 @@ struct Identity<'a> {
     signature: Option<&'a Signature>,
     /// The bodies of the unit, its own first.
     bodies: &'a [Arc<seal_mir::Body>],
+    /// The text of every file those bodies came from.
+    sources: &'a [Fingerprint],
 }
 
 /// Hashes everything that makes two compilations of a definition the same macro.
@@ -1356,6 +1406,14 @@ struct Identity<'a> {
 /// The bodies are hashed through their structure, so a comment, or an edit that
 /// leaves the MIR unchanged, keeps the fingerprint: the definition still expands
 /// to the same tokens, and a helper that changed is a different macro.
+///
+/// The structure walk is not enough on its own, and the source text closes what
+/// it cannot see. A name, a string, and a path literal reach a body as a symbol,
+/// which is an index into the session's table; two compilations that differ in
+/// one literal intern different text at the same index, so their walks agree. A
+/// cached expansion kept under such an identity would answer a call that runs a
+/// different program, which is why the files the unit was lowered from are part
+/// of the identity.
 fn definition_fingerprint(interner: &Interner, identity: &Identity<'_>) -> Fingerprint {
     let Identity {
         name,
@@ -1366,6 +1424,7 @@ fn definition_fingerprint(interner: &Interner, identity: &Identity<'_>) -> Finge
         limits,
         signature,
         bodies,
+        sources,
     } = *identity;
     let mut hasher = StableHasher::new();
     hasher.write_str(name);
@@ -1393,6 +1452,10 @@ fn definition_fingerprint(interner: &Interner, identity: &Identity<'_>) -> Finge
     hasher.write_usize(bodies.len());
     for body in bodies {
         body.structure_hash().stable_hash(&mut hasher);
+    }
+    hasher.write_usize(sources.len());
+    for source in sources {
+        source.stable_hash(&mut hasher);
     }
     hasher.finish()
 }

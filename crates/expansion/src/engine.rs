@@ -411,7 +411,6 @@ pub fn contexts_fingerprint(tokens: &[Token], caller: SyntaxContextId) -> seal_h
 }
 
 /// Maps the engine's form onto the front end's vocabulary.
-/// Maps the engine's form onto the front end's vocabulary.
 pub fn form_of(form: Form) -> ExpansionForm {
     match form {
         Form::Bang => ExpansionForm::Bang,
