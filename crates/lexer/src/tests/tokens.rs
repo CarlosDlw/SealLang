@@ -334,3 +334,37 @@ fn empty_source_has_only_eof() {
     assert_eq!(lexed.tokens[0].kind, TokenKind::Eof);
     assert!(lexed.trivia.is_empty());
 }
+
+#[test]
+fn every_keyword_and_operator_names_its_own_token() {
+    let fixture = Fixture::new(
+        "func struct enum impl trait dyn for in if else let move mut while match break \
+         continue return true false where as const static unsafe \
+         ( ) { } [ ] , ; : :: . .. ..= ... @ -> => + - * / % ++ -- = == != < > <= >= \
+         && || ! ? & | ^ ~ << >> $ # += -= *= /= %= &= |= ^= <<= >>=",
+    );
+    let lexed = fixture.lex();
+    fixture.assert_clean();
+    let mut spelled = 0;
+    for token in &lexed.tokens {
+        if let Some(text) = token.kind.spelling() {
+            assert_eq!(
+                crate::token_from_spelling(text),
+                Some(token.kind),
+                "`{text}` names exactly one token"
+            );
+            spelled += 1;
+        }
+    }
+    // Every token of the corpus, except the end of the file, is a fixed token, so
+    // each one is named by its spelling and read back as itself. A keyword the
+    // spelling table forgets fails here instead of printing as nothing.
+    assert_eq!(spelled, lexed.tokens.len() - 1);
+    assert!(spelled >= 78, "the corpus names {spelled} tokens");
+}
+
+#[test]
+fn the_enum_keyword_spells_itself() {
+    assert_eq!(TokenKind::Enum.spelling(), Some("enum"));
+    assert_eq!(crate::token_from_spelling("enum"), Some(TokenKind::Enum));
+}

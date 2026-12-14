@@ -428,6 +428,7 @@ impl TokenKind {
         Some(match self {
             Self::Func => "func",
             Self::Struct => "struct",
+            Self::Enum => "enum",
             Self::Impl => "impl",
             Self::Trait => "trait",
             Self::Dyn => "dyn",

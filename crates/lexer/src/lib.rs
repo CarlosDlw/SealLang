@@ -65,6 +65,78 @@ pub fn keyword_token(text: &str) -> Option<TokenKind> {
     keyword::lookup(text)
 }
 
+/// Returns the fixed token whose source spelling is exactly `text`.
+///
+/// This is the inverse of [`TokenKind::spelling`]: a payload-free kind has one
+/// spelling, and that spelling names exactly one kind. A kind that carries a
+/// value — an identifier, a literal, a backtick template — has no fixed
+/// spelling and is never returned here.
+///
+/// The table exists because a phase that stores a token must be able to name it
+/// by text: a persistent cache writes the spelling and reads the kind back, so
+/// the two tables live in one crate, next to the enum they describe.
+pub fn token_from_spelling(text: &str) -> Option<TokenKind> {
+    if let Some(keyword) = keyword::lookup(text) {
+        return Some(keyword);
+    }
+    Some(match text {
+        "(" => TokenKind::LParen,
+        ")" => TokenKind::RParen,
+        "{" => TokenKind::LBrace,
+        "}" => TokenKind::RBrace,
+        "[" => TokenKind::LBracket,
+        "]" => TokenKind::RBracket,
+        "," => TokenKind::Comma,
+        ";" => TokenKind::Semicolon,
+        ":" => TokenKind::Colon,
+        "::" => TokenKind::ColonColon,
+        "." => TokenKind::Dot,
+        ".." => TokenKind::DotDot,
+        "..=" => TokenKind::DotDotEq,
+        "..." => TokenKind::DotDotDot,
+        "@" => TokenKind::At,
+        "->" => TokenKind::Arrow,
+        "=>" => TokenKind::FatArrow,
+        "+" => TokenKind::Plus,
+        "-" => TokenKind::Minus,
+        "*" => TokenKind::Star,
+        "/" => TokenKind::Slash,
+        "%" => TokenKind::Percent,
+        "++" => TokenKind::PlusPlus,
+        "--" => TokenKind::MinusMinus,
+        "=" => TokenKind::Eq,
+        "==" => TokenKind::EqEq,
+        "!=" => TokenKind::NotEq,
+        "<" => TokenKind::Lt,
+        ">" => TokenKind::Gt,
+        "<=" => TokenKind::LtEq,
+        ">=" => TokenKind::GtEq,
+        "&&" => TokenKind::AndAnd,
+        "||" => TokenKind::OrOr,
+        "!" => TokenKind::Bang,
+        "?" => TokenKind::Question,
+        "&" => TokenKind::Amp,
+        "|" => TokenKind::Pipe,
+        "^" => TokenKind::Caret,
+        "~" => TokenKind::Tilde,
+        "<<" => TokenKind::Shl,
+        ">>" => TokenKind::Shr,
+        "$" => TokenKind::Dollar,
+        "#" => TokenKind::Hash,
+        "+=" => TokenKind::PlusEq,
+        "-=" => TokenKind::MinusEq,
+        "*=" => TokenKind::StarEq,
+        "/=" => TokenKind::SlashEq,
+        "%=" => TokenKind::PercentEq,
+        "&=" => TokenKind::AmpEq,
+        "|=" => TokenKind::PipeEq,
+        "^=" => TokenKind::CaretEq,
+        "<<=" => TokenKind::ShlEq,
+        ">>=" => TokenKind::ShrEq,
+        _ => return None,
+    })
+}
+
 /// Lexes `file`, reporting errors through `dcx` and interning names and string
 /// contents in `interner`.
 ///
