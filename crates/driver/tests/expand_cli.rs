@@ -477,6 +477,38 @@ fn every_golden_expansion_matches_its_document() {
 }
 
 #[test]
+fn one_job_and_eight_jobs_print_the_same_document() {
+    let source = Source::new(
+        "macro-jobs-parity",
+        "use std::supermacro::{Expansion, Expr, Invocation, Outcome};\n\n\
+         @supermacro\n\
+         func pass(input: Invocation) -> Outcome<Expr> {\n\
+         \x20   Outcome::Ok(Expansion::of(input.tokens()))\n\
+         }\n\n\
+         func main() -> i32 {\n\
+         \x20   (pass!(1) + pass!(2) + pass!(3) + pass!(4)) as i32\n\
+         }\n",
+    );
+    let single = source.expand_with(&["--json", "--macro-jobs=1"]);
+    let many = source.expand_with(&["--json", "--macro-jobs=8"]);
+    assert!(
+        single.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&single.stderr)
+    );
+    assert!(
+        many.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&many.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&single.stdout),
+        String::from_utf8_lossy(&many.stdout),
+        "the worker count is not part of the report"
+    );
+}
+
+#[test]
 fn json_and_trace_are_rejected_together() {
     let source = Source::new("both-flags", "func main() -> i32 { 1 }\n");
     let output = source.expand_with(&["--json", "--trace"]);

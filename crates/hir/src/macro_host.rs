@@ -446,6 +446,25 @@ pub struct ExpansionRequest<'a> {
     pub ctx: SyntaxContextId,
     /// The definitions already expanding, outermost first.
     pub chain: &'a [DefId],
+    /// The run's value, when the host already produced it.
+    ///
+    /// A host may run an eligible invocation away from the lowering pass. The
+    /// request then arrives with the result the run produced, and the host's
+    /// job is the same either way: check the call, charge the chain, store the
+    /// value under the call's identity, and replay its diagnostics.
+    pub prepared: Option<&'a PreparedExpansion>,
+}
+
+/// An expansion a host already ran, with the diagnostics it reported.
+///
+/// The pair is what a run produces and what the query database stores, so a
+/// run that left the lowering pass and a run that happened inline can be
+/// completed by the same code path.
+pub struct PreparedExpansion {
+    /// The tokens and the record the run produced.
+    pub expansion: Expansion,
+    /// What the run reported, in the order it reported it.
+    pub diagnostics: Vec<seal_diagnostics::Diagnostic>,
 }
 
 /// What the host needs from the front end to finish a definition.
@@ -497,6 +516,30 @@ pub trait MacroHost {
     /// record comes back with them, and `None` means the invocation failed and
     /// the host has already reported why.
     fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<Expansion>;
+
+    /// Runs one batch of invocations and returns one result per job, in order.
+    ///
+    /// The default is the serial drain: every job is described as a request and
+    /// run in call order. A host that can run jobs away from the pass overrides
+    /// this with the same answer for every job, and the front end cannot tell
+    /// which path ran.
+    ///
+    /// The queue is drained once per fixed-point round, and no job's output is
+    /// applied before the batch returns, so every request in one batch reads the
+    /// same declarations.
+    fn expand_batch(
+        &mut self,
+        queries: &mut dyn TypeQueries,
+        hir: Rc<Hir>,
+        jobs: Vec<crate::lower::Job<'_>>,
+    ) -> Vec<Option<Expansion>> {
+        let mut results = Vec::with_capacity(jobs.len());
+        for job in &jobs {
+            let request = job.request(Rc::clone(&hir), &mut *queries, None);
+            results.push(self.expand(request));
+        }
+        results
+    }
 }
 
 /// The source ranges one attribute invocation covers.

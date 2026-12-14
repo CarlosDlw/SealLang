@@ -22,53 +22,90 @@ use seal_lexer::Token;
 use seal_span::Span;
 use seal_symbol::SyntaxContextId;
 
-use crate::{
-    Expansion, ExpansionRequest, Hir, InvocationPosition, MacroDefId, ModuleId, TypeQueries,
-};
+use crate::{Expansion, Hir, InvocationPosition, MacroDefId, ModuleId, TypeQueries};
 
 /// One invocation, as the front end described it.
 ///
 /// The fields are the request's, minus the pass itself: a batch is built before
 /// the pass is lent to the first job, so nothing in a job borrows the pass.
-pub(super) struct Job<'a> {
+pub struct Job<'a> {
     /// The attribute invocation this job expands, when it is one.
-    pub(super) attribute: Option<crate::AttributeInvocation>,
+    pub attribute: Option<crate::AttributeInvocation>,
     /// The target tokens of an attribute invocation.
-    pub(super) target: Vec<Token>,
+    pub target: Vec<Token>,
     /// The target tokens as a tree.
-    pub(super) target_tree: Vec<TokenTree>,
+    pub target_tree: Vec<TokenTree>,
     /// The attribute's argument tokens as a tree.
-    pub(super) attribute_arguments: Vec<TokenTree>,
+    pub attribute_arguments: Vec<TokenTree>,
     /// The attribute's argument tokens, flattened.
-    pub(super) attribute_argument_tokens: Vec<Token>,
+    pub attribute_argument_tokens: Vec<Token>,
     /// The derive invocation this job expands, when it is one.
-    pub(super) derive: Option<crate::DeriveInvocation>,
+    pub derive: Option<crate::DeriveInvocation>,
     /// The handle of the definition being expanded.
-    pub(super) id: MacroDefId,
+    pub id: MacroDefId,
     /// The declaration of the definition.
-    pub(super) owner: DefId,
+    pub owner: DefId,
     /// The position the call occupies.
-    pub(super) position: InvocationPosition,
+    pub position: InvocationPosition,
     /// The argument tokens, flattened.
-    pub(super) arguments: Vec<Token>,
+    pub arguments: Vec<Token>,
     /// The argument tokens as a tree, borrowed from the call's syntax tree.
-    pub(super) tree: &'a [TokenTree],
+    pub tree: &'a [TokenTree],
     /// Where the argument group starts.
-    pub(super) arguments_span: Span,
+    pub arguments_span: Span,
     /// The source range of the whole call.
-    pub(super) call_span: Span,
+    pub call_span: Span,
     /// The source range of the macro path.
-    pub(super) call_path: Span,
+    pub call_path: Span,
     /// The module the call was written in.
-    pub(super) module: ModuleId,
+    pub module: ModuleId,
     /// The body whose statements are being lowered, when the call is in one.
-    pub(super) caller_owner: Option<DefId>,
+    pub caller_owner: Option<DefId>,
     /// The context of the call's name token.
-    pub(super) caller_ctx: SyntaxContextId,
+    pub caller_ctx: SyntaxContextId,
     /// The context the expansion's generated tokens carry.
-    pub(super) ctx: SyntaxContextId,
+    pub ctx: SyntaxContextId,
     /// The definitions already expanding, outermost first.
-    pub(super) chain: Vec<DefId>,
+    pub chain: Vec<DefId>,
+}
+
+impl Job<'_> {
+    /// Describes this job as a request the host runs.
+    ///
+    /// The owned lists are copied into the request and the borrowed ones are
+    /// lent, so the job must stay alive while the request is used: a host that
+    /// runs the whole batch keeps the vector it was handed.
+    pub fn request<'b>(
+        &'b self,
+        hir: Rc<Hir>,
+        queries: &'b mut dyn crate::TypeQueries,
+        prepared: Option<&'b crate::PreparedExpansion>,
+    ) -> crate::ExpansionRequest<'b> {
+        crate::ExpansionRequest {
+            attribute: self.attribute.clone(),
+            target: self.target.clone(),
+            target_tree: self.target_tree.clone(),
+            attribute_arguments: self.attribute_arguments.clone(),
+            attribute_argument_tokens: self.attribute_argument_tokens.clone(),
+            derive: self.derive.clone(),
+            id: self.id,
+            owner: self.owner,
+            hir,
+            queries,
+            position: self.position,
+            arguments: &self.arguments,
+            tree: self.tree,
+            arguments_span: self.arguments_span,
+            call_span: self.call_span,
+            call_path: self.call_path,
+            module: self.module,
+            caller_owner: self.caller_owner,
+            caller_ctx: self.caller_ctx,
+            ctx: self.ctx,
+            chain: &self.chain,
+            prepared,
+        }
+    }
 }
 
 /// The queue every invocation goes through, and the host that runs it.
@@ -122,38 +159,10 @@ impl<'a> ExpansionQueue<'a> {
         hir: Rc<Hir>,
         jobs: Vec<Job<'_>>,
     ) -> Vec<Option<Expansion>> {
-        let mut results = Vec::with_capacity(jobs.len());
         let Some(host) = self.host.as_mut() else {
-            results.resize_with(jobs.len(), || None);
-            return results;
+            return (0..jobs.len()).map(|_| None).collect();
         };
-        for job in jobs {
-            let request = ExpansionRequest {
-                attribute: job.attribute,
-                target: job.target,
-                target_tree: job.target_tree,
-                attribute_arguments: job.attribute_arguments,
-                attribute_argument_tokens: job.attribute_argument_tokens,
-                derive: job.derive,
-                id: job.id,
-                owner: job.owner,
-                hir: Rc::clone(&hir),
-                queries,
-                position: job.position,
-                arguments: &job.arguments,
-                tree: job.tree,
-                arguments_span: job.arguments_span,
-                call_span: job.call_span,
-                call_path: job.call_path,
-                module: job.module,
-                caller_owner: job.caller_owner,
-                caller_ctx: job.caller_ctx,
-                ctx: job.ctx,
-                chain: &job.chain,
-            };
-            results.push(host.expand(request));
-        }
-        results
+        host.expand_batch(queries, hir, jobs)
     }
 }
 

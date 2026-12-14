@@ -166,6 +166,7 @@ mod values;
 mod wrappers;
 
 pub use headers::PackageHeaders;
+pub use queue::Job;
 
 pub(crate) use closure::CaptureContext;
 pub(crate) use types::intern_primitives;

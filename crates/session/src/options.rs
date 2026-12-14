@@ -138,6 +138,13 @@ pub struct Options {
     /// report for an explicit cancellation. Untracked, because the same program
     /// must produce the same artifacts whether or not a watchdog is running.
     pub macro_watchdog_secs: Option<u64>,
+    /// How many invocations may expand at the same time. Untracked: it changes
+    /// the schedule, never the result.
+    ///
+    /// Expansion is deterministic by construction — each run reads its input, a
+    /// frozen program and its own facts — so the count is not part of the build
+    /// identity. One means every invocation runs inline.
+    pub macro_jobs: usize,
 }
 
 impl Default for Options {
@@ -161,6 +168,7 @@ impl Default for Options {
             macro_timings: false,
             macro_memory_bytes: DEFAULT_MACRO_MEMORY_BYTES,
             macro_watchdog_secs: None,
+            macro_jobs: 1,
         }
     }
 }

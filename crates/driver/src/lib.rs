@@ -12,6 +12,7 @@ mod cli;
 mod expand_json;
 mod frontend;
 mod macro_host;
+mod macro_pool;
 mod macro_unit;
 mod mono_cache;
 mod options;

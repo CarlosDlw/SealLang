@@ -197,6 +197,71 @@ struct ReplayableExpansion {
     record: Arc<seal_hir::SupermacroExpansion>,
 }
 
+/// Stores an expansion a worker produced and charges the chain for it.
+///
+/// The value goes under the identity this thread computed, with the diagnostics
+/// the run reported, so a later request for the same call is a hit and the
+/// build's error counts do not depend on which thread ran it. The charge is the
+/// one the inline run would have made step by step: the record it produced.
+#[allow(clippy::too_many_arguments)]
+fn store_prepared(
+    session: &Session,
+    chain: &seal_supermacro::ChainHandle,
+    budget: &seal_supermacro::BudgetHandle,
+    key: QueryKey,
+    dependency: seal_query::Dependency,
+    identity: Fingerprint,
+    call_span: seal_span::Span,
+    name: &str,
+    prepared: &seal_hir::PreparedExpansion,
+) -> Option<seal_hir::Expansion> {
+    let cached = ReplayableExpansion {
+        tokens: Arc::clone(&prepared.expansion.tokens),
+        record: Arc::clone(&prepared.expansion.record),
+    };
+    let value = Cached::new(cached, prepared.diagnostics.clone());
+    let stored = session
+        .queries()
+        .query(key, [dependency], || Ok(QueryOutput::new(value, identity)))
+        .ok()?;
+    query_cache::replay(session, stored.value());
+    let cost = prepared.expansion.record.cost;
+    if let Err(exhausted) = budget.charge_record(seal_supermacro::Charge {
+        steps: cost.steps,
+        tokens: cost.tokens,
+        host_calls: cost.host_calls,
+        expansions: 0,
+    }) {
+        crate::expansion::report_budget(
+            session.diag(),
+            call_span,
+            name,
+            &exhausted,
+            Some(&chain.path()),
+        );
+        return None;
+    }
+    let nested = cost
+        .expansions
+        .saturating_sub(1)
+        .try_into()
+        .unwrap_or(u32::MAX);
+    if let Err(exhausted) = chain.charge_expansions(nested) {
+        crate::expansion::report_budget(
+            session.diag(),
+            call_span,
+            name,
+            &exhausted,
+            Some(&chain.path()),
+        );
+        return None;
+    }
+    Some(seal_hir::Expansion {
+        tokens: Arc::clone(&prepared.expansion.tokens),
+        record: Arc::clone(&prepared.expansion.record),
+    })
+}
+
 /// The host that compiles one package's macro definitions.
 pub(crate) struct DefinitionHost<'a> {
     session: &'a Session,
@@ -240,6 +305,13 @@ pub(crate) struct DefinitionHost<'a> {
     /// while a body runs is measured like any other. A disabled sink costs one
     /// branch per definition and per invocation and nothing else.
     timings: &'a crate::timings::MacroTimings,
+    /// How many invocations may run away from the pass at the same time.
+    ///
+    /// One means every batch is drained inline, which is the mode a build gets
+    /// with `--macro-jobs=1`. The count never changes what an invocation
+    /// produces: a pooled run and an inline run read the same facts and store
+    /// their value under the same identity.
+    pool: seal_expansion::pool::Pool,
 }
 
 impl<'a> DefinitionHost<'a> {
@@ -260,6 +332,7 @@ impl<'a> DefinitionHost<'a> {
             bodies: seal_mir::Mir::new(),
             limits_override: Self::test_limits(),
             timings,
+            pool: seal_expansion::pool::Pool::new(session.options().macro_jobs),
         }
     }
 
@@ -562,6 +635,67 @@ impl MacroHost for DefinitionHost<'_> {
         outcome
     }
 
+    /// Runs the round's invocations, pooling the ones that may leave the pass.
+    ///
+    /// The round is drained once, and no job's output is applied before the
+    /// last one returns, so every job reads the declarations it would read
+    /// inline. A job whose definition asks the pass a question runs here; the
+    /// rest run on the pool, and this thread stores and charges their results
+    /// in call order.
+    fn expand_batch(
+        &mut self,
+        queries: &mut dyn seal_hir::TypeQueries,
+        hir: Rc<Hir>,
+        jobs: Vec<seal_hir::Job<'_>>,
+    ) -> Vec<Option<seal_hir::Expansion>> {
+        let mut prepared: Vec<Option<Cached<seal_hir::Expansion>>> =
+            (0..jobs.len()).map(|_| None).collect();
+        if self.pool.workers() > 1 && jobs.len() > 1 {
+            // The batch borrows the host's tables, so it is built, used and
+            // dropped before `expand` needs the host mutably.
+            {
+                let batch = crate::macro_pool::Batch {
+                    context: crate::engine_context(self.session),
+                    hir: hir.as_ref(),
+                    mir: &self.bodies,
+                    table: &self.table,
+                    pool: self.pool,
+                    timings: self.timings,
+                    cancellation: self.session.cancellation_flag(),
+                    limits_override: self.limits_override,
+                };
+                let mut order = Vec::new();
+                let mut pooled = Vec::new();
+                for (index, job) in jobs.iter().enumerate() {
+                    if let Some(job) = batch.prepare(job) {
+                        order.push(index);
+                        pooled.push(job);
+                    }
+                }
+                if pooled.len() > 1 {
+                    for (index, outcome) in order.into_iter().zip(batch.run(&pooled)) {
+                        prepared[index] = Some(outcome);
+                    }
+                }
+            }
+        }
+        let mut results = Vec::with_capacity(jobs.len());
+        for (index, job) in jobs.iter().enumerate() {
+            let done = prepared[index]
+                .as_ref()
+                .map(|cached| seal_hir::PreparedExpansion {
+                    expansion: seal_hir::Expansion {
+                        tokens: Arc::clone(&cached.value.tokens),
+                        record: Arc::clone(&cached.value.record),
+                    },
+                    diagnostics: cached.diagnostics.clone(),
+                });
+            let request = job.request(Rc::clone(&hir), &mut *queries, done.as_ref());
+            results.push(self.expand(request));
+        }
+        results
+    }
+
     fn expand(&mut self, mut request: ExpansionRequest<'_>) -> Option<seal_hir::Expansion> {
         // The front end records spans; the driver owns the source map. Rebuild
         // the target and argument trees here, before the cache identity is
@@ -745,6 +879,40 @@ impl MacroHost for DefinitionHost<'_> {
         let dependency = session.queries().input_dependency(input).ok()?;
         let key = QueryKey::new(QueryKind::MacroExpansion, name);
         let call_span = request.call_span;
+        // A run that already happened away from the pass arrives here. The
+        // identity, the chain frame and the cancellation checks above are the
+        // same ones the inline path uses, so the value is stored and charged
+        // exactly as if this thread had produced it.
+        if let Some(prepared) = request.prepared {
+            return store_prepared(
+                session,
+                &chain,
+                &budget,
+                key,
+                dependency,
+                identity,
+                call_span,
+                &definition.name,
+                prepared,
+            );
+        }
+        // A run that already happened away from the pass arrives here. The
+        // identity, the chain frame and the cancellation checks above are the
+        // same ones the inline path uses, so the value is stored and charged
+        // exactly as if this thread had produced it.
+        if let Some(prepared) = request.prepared {
+            return store_prepared(
+                session,
+                &chain,
+                &budget,
+                key,
+                dependency,
+                identity,
+                call_span,
+                &definition.name,
+                prepared,
+            );
+        }
         // The memo entry is the expansion itself: its tokens and provenance are
         // what survives the run, so they are the bytes the table bounds. A hit
         // keeps the weight its own run declared.
