@@ -215,9 +215,20 @@ fn store_prepared(
     name: &str,
     prepared: &seal_hir::PreparedExpansion,
 ) -> Option<seal_hir::Expansion> {
+    // The worker ran the invocation on its own chain. The chain a record names
+    // and the cost it reports are this thread's: the inline path charges them
+    // here, so a pooled value must describe the same chain and the same cost it
+    // would have described inline.
+    let cost = prepared.expansion.record.cost;
+    let mut record = (*prepared.expansion.record).clone();
+    record.chain = chain.id().get();
+    // The worker counted the expansions its run nested; the invocation itself
+    // is this chain's frame, which the inline path enters before running.
+    record.cost.expansions = cost.expansions.saturating_add(1);
+    let record = Arc::new(record);
     let cached = ReplayableExpansion {
         tokens: Arc::clone(&prepared.expansion.tokens),
-        record: Arc::clone(&prepared.expansion.record),
+        record: Arc::clone(&record),
     };
     let value = Cached::new(cached, prepared.diagnostics.clone());
     let stored = session
@@ -225,7 +236,6 @@ fn store_prepared(
         .query(key, [dependency], || Ok(QueryOutput::new(value, identity)))
         .ok()?;
     query_cache::replay(session, stored.value());
-    let cost = prepared.expansion.record.cost;
     if let Err(exhausted) = budget.charge_record(seal_supermacro::Charge {
         steps: cost.steps,
         tokens: cost.tokens,
@@ -258,7 +268,7 @@ fn store_prepared(
     }
     Some(seal_hir::Expansion {
         tokens: Arc::clone(&prepared.expansion.tokens),
-        record: Arc::clone(&prepared.expansion.record),
+        record,
     })
 }
 

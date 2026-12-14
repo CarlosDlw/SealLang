@@ -36,6 +36,10 @@ impl Lowering<'_> {
             self.register_derive_groups();
             let items = self.top_level_items();
             let mut progress = false;
+            // The round's derive groups, described in source order and run in
+            // one drain after the loop.
+            let mut pending: Vec<super::derive_pass::DerivePending> = Vec::new();
+            let mut jobs = Vec::new();
             for item in items {
                 if self.attribute_passes.contains(&(item.unit, item.id)) {
                     continue;
@@ -55,12 +59,31 @@ impl Lowering<'_> {
                 // the attribute replaced the item, the output carries the same
                 // span in a generated unit, and the next round finds the group
                 // there.
+                //
+                // The group is described now and run with the round's other
+                // groups: describing reads nothing an expansion produces, so the
+                // round's runs are independent, and the results are applied in
+                // source order below.
                 if !replaced && let Some(group) = self.derive_group_for(ast.item(item.id).span) {
-                    self.expand_derive_group(item, &ast, group);
-                    progress = true;
+                    if let Some((described, described_jobs)) =
+                        self.describe_derive_group(item, &ast, group)
+                    {
+                        pending.push(described);
+                        jobs.extend(described_jobs);
+                    }
                 }
                 progress = progress || replaced;
                 self.attribute_passes.insert((item.unit, item.id));
+            }
+            if !pending.is_empty() {
+                let mut results = self.run_jobs(jobs).into_iter();
+                for described in pending {
+                    let count = described.len();
+                    let expansions: Vec<Option<crate::Expansion>> =
+                        results.by_ref().take(count).collect();
+                    self.apply_derive_group(described, expansions);
+                    progress = true;
+                }
             }
             if !progress {
                 break;

@@ -21,6 +21,23 @@ use seal_symbol::Symbol;
 use super::item_calls::GeneratedUnit;
 use super::{DeriveGroup, ItemRef, Lowering};
 
+/// One item's derive group, described and ready to run.
+pub(super) struct DerivePending {
+    /// The item the group annotates.
+    item: ItemRef,
+    /// The context of the group's name tokens.
+    caller_ctx: seal_symbol::SyntaxContextId,
+    /// One entry per derive, in the order the group wrote them.
+    plans: Vec<(DefId, super::macros::ItemPlan)>,
+}
+
+impl DerivePending {
+    /// Returns how many derives the group holds.
+    pub(super) fn len(&self) -> usize {
+        self.plans.len()
+    }
+}
+
 /// One helper declaration a group's derives claim.
 #[derive(Clone, Copy)]
 pub(super) struct HelperClaim {
@@ -116,12 +133,12 @@ impl Lowering<'_> {
     }
 
     /// Runs the group bound to `item`.
-    pub(super) fn expand_derive_group(
+    pub(super) fn describe_derive_group(
         &mut self,
         item: ItemRef,
         ast: &super::ast_ref::AstRef<'_>,
         index: usize,
-    ) {
+    ) -> Option<(DerivePending, Vec<super::queue::Job<'static>>)> {
         let paths = self.derive_groups[index].paths.clone();
         let group_span = self.derive_groups[index].span;
         self.derive_groups[index].done = true;
@@ -137,22 +154,18 @@ impl Lowering<'_> {
             )
             .help("write `@derive(...)` on a struct, enum, or union")
             .emit();
-            return;
+            return None;
         }
 
-        let Some(derives) = self.resolve_derives(item, &paths) else {
-            return;
-        };
+        let derives = self.resolve_derives(item, &paths)?;
         let owners: Vec<DefId> = derives.iter().map(|(definition, _)| *definition).collect();
-        let Some(claims) = self.claim_helpers(item, &owners) else {
-            return;
-        };
-        let Some(helpers) = self.collect_helpers(item, ast, &claims) else {
-            return;
-        };
+        let claims = self.claim_helpers(item, &owners)?;
+        let helpers = self.collect_helpers(item, ast, &claims)?;
         let target = self.attribute_target(item.id, ast);
         let caller_ctx = self.files[item.unit].ctx;
         let module = self.files[item.unit].module;
+        let mut plans = Vec::with_capacity(derives.len());
+        let mut jobs = Vec::with_capacity(derives.len());
         for (definition, path) in &derives {
             let Some(segment) = path.segments.last() else {
                 continue;
@@ -164,13 +177,51 @@ impl Lowering<'_> {
                 name: segment.name_span,
                 helpers: helpers.clone(),
             };
-            let Some(expansion) = self.expand_supermacro_item(
+            let Some((plan, job)) = self.describe_supermacro_item(
                 *definition,
                 None,
                 Some(invocation),
                 caller_ctx,
                 module,
             ) else {
+                continue;
+            };
+            plans.push((*definition, plan));
+            jobs.push(job);
+        }
+        Some((
+            DerivePending {
+                item,
+                caller_ctx,
+                plans,
+            },
+            jobs,
+        ))
+    }
+
+    /// Applies one described derive group.
+    ///
+    /// A derive that refused the item has no expansion: its diagnostic is
+    /// already reported, and the rest of the group still runs in the order the
+    /// group wrote it.
+    pub(super) fn apply_derive_group(
+        &mut self,
+        pending: DerivePending,
+        expansions: Vec<Option<crate::Expansion>>,
+    ) {
+        let DerivePending {
+            item,
+            caller_ctx,
+            plans,
+        } = pending;
+        self.enter_unit(item.unit);
+        for ((definition, plan), expansion) in plans.into_iter().zip(expansions) {
+            let Some(expansion) = expansion else {
+                continue;
+            };
+            let Some(expansion) =
+                self.finish_supermacro_item(plan.definition, plan.call, plan.ctx, expansion)
+            else {
                 continue;
             };
             self.expansion_stack.pop();
@@ -196,7 +247,7 @@ impl Lowering<'_> {
                 item,
                 GeneratedUnit {
                     ast: generated.ast,
-                    definition: *definition,
+                    definition,
                     arguments: Fingerprint::ZERO,
                     ctx: self.supermacro_ctx,
                     trace: None,

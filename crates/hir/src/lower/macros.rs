@@ -595,6 +595,25 @@ impl<'a> Lowering<'a> {
         caller_ctx: SyntaxContextId,
         module: ModuleId,
     ) -> Option<ExpandedFragment> {
+        let (plan, job) =
+            self.describe_supermacro_item(definition, attribute, derive, caller_ctx, module)?;
+        let expansion = self.run_jobs(vec![job]).pop().flatten()?;
+        self.finish_supermacro_item(plan.definition, plan.call, plan.ctx, expansion)
+    }
+
+    /// Describes one attribute or derive invocation without running it.
+    ///
+    /// The description holds everything the run reads and nothing the run
+    /// produces, so a round of items can describe its calls, run them in one
+    /// drain, and finish them in the order the source wrote them.
+    pub(super) fn describe_supermacro_item(
+        &mut self,
+        definition: DefId,
+        attribute: Option<crate::AttributeInvocation>,
+        derive: Option<crate::DeriveInvocation>,
+        caller_ctx: SyntaxContextId,
+        module: ModuleId,
+    ) -> Option<(ItemPlan, super::queue::Job<'static>)> {
         let name = attribute
             .as_ref()
             .map(|invocation| invocation.name)
@@ -646,7 +665,28 @@ impl<'a> Lowering<'a> {
             ctx,
             chain,
         };
-        let expansion = self.run_jobs(vec![job]).pop().flatten()?;
+        Some((
+            ItemPlan {
+                definition,
+                call,
+                ctx,
+            },
+            job,
+        ))
+    }
+
+    /// Finishes an invocation whose job already ran.
+    ///
+    /// The record, the context and the parse are the invocation's own; nothing
+    /// here reads the module, so a value a worker produced finishes exactly as
+    /// the value the queue's drain produced inline.
+    pub(super) fn finish_supermacro_item(
+        &mut self,
+        definition: DefId,
+        call: Span,
+        ctx: SyntaxContextId,
+        expansion: crate::Expansion,
+    ) -> Option<ExpandedFragment> {
         let crate::Expansion { tokens, record } = expansion;
         let failed = record.failed;
         let tokens = with_invocation_context(tokens, &record.provenance, ctx);
@@ -907,6 +947,16 @@ impl<'a> Lowering<'a> {
         }
         Some(statements)
     }
+}
+
+/// One attribute or derive invocation, described and ready to run.
+pub(super) struct ItemPlan {
+    /// The definition being invoked.
+    pub(super) definition: DefId,
+    /// The attribute or derive the call was written as.
+    pub(super) call: Span,
+    /// The context the expansion's tokens carry.
+    pub(super) ctx: SyntaxContextId,
 }
 
 /// What one successful expansion hands to the body lowering.
