@@ -33,7 +33,8 @@ use seal_ty::TyCtxt;
 use seal_version::{Edition, FeatureGates, LanguageVersion};
 
 pub use options::{
-    DEFAULT_MACRO_MEMORY_BYTES, DEFAULT_MACRO_RETAINED_BYTES, ErrorFormat, OptLevel, Options,
+    DEFAULT_MACRO_CACHE_BYTES, DEFAULT_MACRO_MEMORY_BYTES, DEFAULT_MACRO_RETAINED_BYTES,
+    ErrorFormat, OptLevel, Options,
 };
 
 /// Failure to create a session.

@@ -5,6 +5,8 @@
 //! **untracked** (presentation or bookkeeping only). The split is documented per
 //! field and enforced by [`Options::tracked_fingerprint`].
 
+use std::path::PathBuf;
+
 use seal_diagnostics::{ColorChoice, DEFAULT_ERROR_LIMIT};
 use seal_hash::{Fingerprint, StableHash, StableHasher};
 use seal_target::{TargetSpec, TargetTriple};
@@ -54,6 +56,14 @@ fn hash_lint_names(names: &[String], hasher: &mut StableHasher) {
 /// is a language budget, and this is the machine-side admission limit used when
 /// a build lowers it deliberately.
 pub const DEFAULT_MACRO_MEMORY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// How many bytes of stored expansions the persistent cache keeps by default.
+///
+/// The cache holds the result of a run that a second build would otherwise
+/// repeat, so it is bounded by the disk, not by the language. A directory over
+/// this total is pruned oldest first; the number can never change what an
+/// invocation produces.
+pub const DEFAULT_MACRO_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// The share of the physical macro memory the retained table may use.
 ///
@@ -145,6 +155,18 @@ pub struct Options {
     /// frozen program and its own facts — so the count is not part of the build
     /// identity. One means every invocation runs inline.
     pub macro_jobs: usize,
+    /// The directory of the persistent expansion cache, or `None` for no cache.
+    ///
+    /// A cache is a tool, not a language rule: every entry is keyed by the
+    /// identity of the invocation that produced it, and a hit is a pure
+    /// function of that identity, so the directory can never change what a
+    /// program means. Untracked for the same reason: two builds that differ
+    /// only in whether the cache is on must produce identical artifacts.
+    pub macro_cache: Option<PathBuf>,
+    /// Bytes of stored expansions the cache keeps before it prunes.
+    ///
+    /// Untracked: an evicted entry is recomputed to the same value.
+    pub macro_cache_bytes: u64,
 }
 
 impl Default for Options {
@@ -169,6 +191,8 @@ impl Default for Options {
             macro_memory_bytes: DEFAULT_MACRO_MEMORY_BYTES,
             macro_watchdog_secs: None,
             macro_jobs: 1,
+            macro_cache: None,
+            macro_cache_bytes: DEFAULT_MACRO_CACHE_BYTES,
         }
     }
 }
@@ -239,6 +263,8 @@ impl Options {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use seal_diagnostics::ColorChoice;
     use seal_hash::StableHash;
     use seal_target::TargetTriple;
@@ -267,6 +293,8 @@ mod tests {
         presentation.macro_timings = true;
         presentation.macro_memory_bytes = 64 * 1024 * 1024;
         presentation.macro_watchdog_secs = Some(30);
+        presentation.macro_cache = Some(PathBuf::from("cache"));
+        presentation.macro_cache_bytes = 1024;
         assert_eq!(
             base.tracked_fingerprint(),
             presentation.tracked_fingerprint()

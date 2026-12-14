@@ -272,6 +272,122 @@ fn store_prepared(
     })
 }
 
+/// Answers one invocation from the persistent cache, or returns `None`.
+///
+/// The lookup runs on the thread that owns the pass, because naming the stored
+/// contexts needs the session's hygiene table and a worker has none. A miss is
+/// the answer for every failure, so the caller simply runs the invocation.
+fn from_cache(
+    session: &Session,
+    cache: &crate::macro_cache::Cache,
+    identity: Fingerprint,
+    queries: &mut dyn seal_hir::TypeQueries,
+    invocation: crate::macro_cache::Invocation,
+) -> Option<Cached<ReplayableExpansion>> {
+    let mut contexts = crate::macro_cache::PassContexts::new(queries);
+    let entry = cache.lookup(
+        identity,
+        session.source_map(),
+        &mut contexts,
+        session.interner(),
+    )?;
+    let (record, diagnostics) = crate::macro_cache::expansion(entry, invocation);
+    let record = Arc::new(record);
+    let replayable = ReplayableExpansion {
+        tokens: Arc::clone(&record.tokens),
+        record,
+    };
+    Some(Cached::new(replayable, diagnostics))
+}
+
+/// Charges one chain for an invocation this thread did not run.
+///
+/// A memo hit and a stored entry are the same from the caller's side: both
+/// replay a record instead of producing it, so both charge that record. The
+/// counters a consumer observes must not depend on where the value came from.
+/// Returns `false` when the charge was refused, and the refusal is reported.
+fn charge_unrun(
+    session: &Session,
+    chain: &seal_supermacro::ChainHandle,
+    budget: &seal_supermacro::BudgetHandle,
+    call_span: seal_span::Span,
+    name: &str,
+    cost: seal_hir::ExpansionCost,
+) -> bool {
+    if let Err(exhausted) = budget.charge_record(seal_supermacro::Charge {
+        steps: cost.steps,
+        tokens: cost.tokens,
+        host_calls: cost.host_calls,
+        expansions: 0,
+    }) {
+        crate::expansion::report_budget(
+            session.diag(),
+            call_span,
+            name,
+            &exhausted,
+            Some(&chain.path()),
+        );
+        return false;
+    }
+    // The invocation itself was counted by `enter_frame`, so the recorded
+    // nested count is one short of what the run counted.
+    let nested = cost
+        .expansions
+        .saturating_sub(1)
+        .try_into()
+        .unwrap_or(u32::MAX);
+    if let Err(exhausted) = chain.charge_expansions(nested) {
+        crate::expansion::report_budget(
+            session.diag(),
+            call_span,
+            name,
+            &exhausted,
+            Some(&chain.path()),
+        );
+        return false;
+    }
+    true
+}
+
+/// Stores one produced expansion, so a second build does not run it again.
+///
+/// Only what the run produced is written: the tokens, their provenance, the
+/// cost, the reads, both fingerprints, the two flags and the diagnostics. The
+/// definition, the module, the spans and the chain stay with the invocation, so
+/// no identifier of this session can reach another one through the entry.
+fn store_in_cache(
+    session: &Session,
+    cache: &crate::macro_cache::Cache,
+    identity: Fingerprint,
+    record: &seal_hir::SupermacroExpansion,
+    diagnostics: &[seal_diagnostics::Diagnostic],
+    queries: &mut dyn seal_hir::TypeQueries,
+) {
+    let entry = seal_expansion::cache::Entry {
+        facts: seal_expansion::cache::Facts {
+            api: record.api,
+            cost: record.cost,
+            reads: record.reads.clone(),
+            output: record.output,
+            query: record.query_fingerprint,
+            parallel_safe: record.parallel_safe,
+            failed: record.failed,
+            diagnostics: record.diagnostics,
+        },
+        tokens: Arc::clone(&record.tokens),
+        provenance: Arc::clone(&record.provenance),
+        diagnostics: diagnostics.to_vec(),
+    };
+    let contexts = crate::macro_cache::PassContexts::new(queries);
+    cache.store(
+        identity,
+        &entry,
+        session.source_map(),
+        &contexts,
+        session.interner(),
+    );
+}
+
 /// The host that compiles one package's macro definitions.
 pub(crate) struct DefinitionHost<'a> {
     session: &'a Session,
@@ -327,6 +443,17 @@ pub(crate) struct DefinitionHost<'a> {
     /// produces: a pooled run and an inline run read the same facts and store
     /// their value under the same identity.
     pool: seal_expansion::pool::Pool,
+    /// The persistent cache, or `None` when the session runs without one.
+    ///
+    /// One directory serves the whole package lowering. A build that finds an
+    /// entry replays it; a build that does not runs the invocation and writes
+    /// one, so the next build repeats none of the work.
+    cache: Option<crate::macro_cache::Cache>,
+    /// The tokens of every file this build has already lexed for an item.
+    ///
+    /// Shared with the workers, so a drain that expands two hundred items of one
+    /// file lexes that file once instead of once per invocation.
+    lexed: Arc<seal_expansion::item_source::Lexed>,
 }
 
 impl<'a> DefinitionHost<'a> {
@@ -349,6 +476,8 @@ impl<'a> DefinitionHost<'a> {
             limits_override: Self::test_limits(),
             timings,
             pool: seal_expansion::pool::Pool::new(session.options().macro_jobs),
+            cache: crate::macro_cache::Cache::from_options(session.options()),
+            lexed: Arc::new(seal_expansion::item_source::Lexed::new()),
         }
     }
 
@@ -682,6 +811,7 @@ impl MacroHost for DefinitionHost<'_> {
                     timings: self.timings,
                     cancellation: self.session.cancellation_flag(),
                     limits_override: self.limits_override,
+                    lexed: Arc::clone(&self.lexed),
                 };
                 let mut order = Vec::new();
                 let mut pooled = Vec::new();
@@ -738,11 +868,13 @@ impl MacroHost for DefinitionHost<'_> {
                     Some(invocation) => Some(crate::attribute_source::attribute(
                         &crate::engine_context(self.session),
                         invocation,
+                        &self.lexed,
                     )?),
                     None => request.derive.clone().and_then(|invocation| {
                         crate::attribute_source::derive(
                             &crate::engine_context(self.session),
                             invocation,
+                            &self.lexed,
                         )
                     }),
                 };
@@ -762,6 +894,7 @@ impl MacroHost for DefinitionHost<'_> {
             table,
             bodies,
             limits_override,
+            cache,
             ..
         } = self;
         let timings = self.timings;
@@ -825,39 +958,17 @@ impl MacroHost for DefinitionHost<'_> {
             request.arguments
         };
         let arguments = crate::expansion::tokens_fingerprint(given);
-        let contexts = crate::expansion::contexts_fingerprint(given, request.caller_ctx);
-        // An attribute's input is the item it annotates, not the attribute
-        // itself: editing the item must invalidate the run even though the
-        // attribute's spans did not move. A generated item's tokens carry the
-        // generating expansion's contexts, so those are part of the input too.
-        let target = stable_hash_of(&(
-            crate::expansion::tokens_fingerprint(&request.target),
-            crate::expansion::contexts_fingerprint(&request.target, request.caller_ctx),
-        ));
-        let position = match request.position {
-            seal_hir::InvocationPosition::Expr => 0u8,
-            seal_hir::InvocationPosition::Ty => 1,
-            seal_hir::InvocationPosition::Pat => 2,
-            seal_hir::InvocationPosition::Stmt => 3,
-            seal_hir::InvocationPosition::Item => 4,
-        };
-        let identity = stable_hash_of(&(
-            stable_hash_of(&(
-                definition.fingerprint,
-                policy_fingerprint,
-                position,
-                arguments,
-                contexts,
-            )),
-            stable_hash_of(&(
-                request.module.index(),
-                request.call_path.lo().to_u32(),
-                request.call_path.hi().to_u32(),
-                request.call_span.lo().to_u32(),
-                request.call_span.hi().to_u32(),
-                target,
-            )),
-        ));
+        let identity = invocation_identity(&InvocationKey {
+            definition: definition.fingerprint,
+            policy: policy_fingerprint,
+            position: request.position,
+            arguments: given,
+            caller_ctx: request.caller_ctx,
+            target: &request.target,
+            module: request.module,
+            call_path: request.call_path,
+            call_span: request.call_span,
+        });
         let runtime =
             crate::expansion_runtime::Runtime::new(Rc::clone(table), budget.clone(), chain.clone());
         // The cost is read before the frame is entered: the record of a run must
@@ -919,12 +1030,63 @@ impl MacroHost for DefinitionHost<'_> {
         let dependency = session.queries().input_dependency(input).ok()?;
         let key = QueryKey::new(QueryKind::MacroExpansion, name);
         let call_span = request.call_span;
+        // A previous build may have run this very invocation. The lookup comes
+        // before the memo because a value that arrived from a worker has no
+        // closure to look in: it is stored by `store_prepared`, so the one place
+        // that answers both paths is here, where the pass is available.
+        if let Some(cache) = cache
+            && let Some(cached) = from_cache(
+                session,
+                cache,
+                identity,
+                &mut *request.queries,
+                crate::macro_cache::Invocation {
+                    owner: request.owner,
+                    form: definition.form,
+                    mode: definition.mode,
+                    parallel_safe: definition.parallel_safe,
+                    position: request.position,
+                    call_span,
+                    call_path: request.call_path,
+                    module: request.module,
+                    depth: u32::try_from(request.chain.len()).unwrap_or(u32::MAX),
+                    chain: chain.id().get(),
+                    context: request.ctx,
+                    arguments,
+                    // The record names the target the run read, which is the
+                    // rebuilt item's tokens; the identity hashes those tokens
+                    // together with their contexts, which is a different value.
+                    target: crate::expansion::tokens_fingerprint(&request.target),
+                    grants: policy.grants(&definition.capabilities).names(),
+                    step_limit: effective.steps,
+                    heap_limit: effective.heap_bytes,
+                },
+            )
+        {
+            // A stored entry is charged exactly like a memo hit: the counters a
+            // caller observes must not depend on where the value came from.
+            let cost = cached.value.record.cost;
+            if !charge_unrun(session, &chain, &budget, call_span, &definition.name, cost) {
+                return None;
+            }
+            query_cache::replay(session, &cached);
+            // The value joins the in-process table as any produced value does,
+            // so a second request for the same call inside this build is a memo
+            // hit and the report counts the invocation like a run's.
+            let tokens = Arc::clone(&cached.value.tokens);
+            let record = Arc::clone(&cached.value.record);
+            session
+                .queries()
+                .query(key, [dependency], || Ok(QueryOutput::new(cached, identity)))
+                .ok()?;
+            return Some(seal_hir::Expansion { tokens, record });
+        }
         // A run that already happened away from the pass arrives here. The
         // identity, the chain frame and the cancellation checks above are the
         // same ones the inline path uses, so the value is stored and charged
         // exactly as if this thread had produced it.
         if let Some(prepared) = request.prepared {
-            return store_prepared(
+            let expansion = store_prepared(
                 session,
                 &chain,
                 &budget,
@@ -934,7 +1096,21 @@ impl MacroHost for DefinitionHost<'_> {
                 call_span,
                 &definition.name,
                 prepared,
-            );
+            )?;
+            if let Some(cache) = cache {
+                // The stored record is the one this thread returns, not the one
+                // the worker produced: the pooled value's cost names this
+                // chain's frame, and an entry must replay what the caller saw.
+                store_in_cache(
+                    session,
+                    cache,
+                    identity,
+                    &expansion.record,
+                    &prepared.diagnostics,
+                    &mut *request.queries,
+                );
+            }
+            return Some(expansion);
         }
         // The memo entry is the expansion itself: its tokens and provenance are
         // what survives the run, so they are the bytes the table bounds. A hit
@@ -977,7 +1153,10 @@ impl MacroHost for DefinitionHost<'_> {
                         let live = crate::expansion::Live {
                             hir: Rc::clone(&hir),
                             mir,
-                            queries: request.queries,
+                            // A reborrow, so this thread keeps the pass for the
+                            // store that follows the run: the value's contexts
+                            // are named through it.
+                            queries: &mut *request.queries,
                             caller_owner: request.caller_owner,
                             caller_ctx: request.caller_ctx,
                         };
@@ -1053,43 +1232,99 @@ impl MacroHost for DefinitionHost<'_> {
             // been: the counters a caller observes must not depend on the
             // cache. The invocation itself was counted by `enter_frame`, so the
             // recorded nested count is one short of the run's.
-            let cost = replayable.record.cost;
-            if let Err(exhausted) = budget.charge_record(seal_supermacro::Charge {
-                steps: cost.steps,
-                tokens: cost.tokens,
-                host_calls: cost.host_calls,
-                expansions: 0,
-            }) {
-                crate::expansion::report_budget(
-                    session.diag(),
-                    call_span,
-                    &definition.name,
-                    &exhausted,
-                    Some(&chain.path()),
-                );
+            if !charge_unrun(
+                session,
+                &chain,
+                &budget,
+                call_span,
+                &definition.name,
+                replayable.record.cost,
+            ) {
                 return None;
             }
-            let nested = cost
-                .expansions
-                .saturating_sub(1)
-                .try_into()
-                .unwrap_or(u32::MAX);
-            if let Err(exhausted) = chain.charge_expansions(nested) {
-                crate::expansion::report_budget(
-                    session.diag(),
-                    call_span,
-                    &definition.name,
-                    &exhausted,
-                    Some(&chain.path()),
-                );
-                return None;
-            }
+        } else if let Some(cache) = cache {
+            // The run produced a value, so the next build can reuse it. A
+            // cancelled run never reaches here: it returned an error from the
+            // closure above, which stores nothing.
+            store_in_cache(
+                session,
+                cache,
+                identity,
+                &replayable.record,
+                &output.value().diagnostics,
+                &mut *request.queries,
+            );
         }
         Some(seal_hir::Expansion {
             tokens: replayable.tokens.clone(),
             record: replayable.record.clone(),
         })
     }
+}
+
+/// Everything the identity of one invocation covers.
+///
+/// The identity is the memo key and the persistent cache's file name, so it is
+/// computed by one function for both callers: the invocation that is about to
+/// run, and the batch that asks the cache before it lets a worker run anything.
+/// A second formula would let a pre-check disagree with the run it precedes.
+struct InvocationKey<'a> {
+    /// The fingerprint of the compiled definition.
+    definition: Fingerprint,
+    /// The fingerprint of the invoking package's policy.
+    policy: Fingerprint,
+    /// The position the call occupies.
+    position: seal_hir::InvocationPosition,
+    /// The tokens the invocation receives.
+    arguments: &'a [seal_lexer::Token],
+    /// The context the calling tokens carry.
+    caller_ctx: seal_symbol::SyntaxContextId,
+    /// The tokens of the item an attribute or derive annotates.
+    target: &'a [seal_lexer::Token],
+    /// The module the call was written in.
+    module: seal_def::ModuleId,
+    /// The span of the macro path.
+    call_path: seal_span::Span,
+    /// The span of the whole call.
+    call_span: seal_span::Span,
+}
+
+/// Returns the identity of one invocation.
+///
+/// The tokens enter with the syntax contexts they carry: a macro reads a context
+/// through `token_context`, builds names from it, and keeps it on a spliced
+/// token, so two calls that spell the same names but received them from
+/// different expansions run different programs.
+///
+/// An attribute's input is the item it annotates, not the attribute itself:
+/// editing the item must invalidate the run even though the attribute's spans
+/// did not move. A generated item's tokens carry the generating expansion's
+/// contexts, so those enter too.
+fn invocation_identity(key: &InvocationKey<'_>) -> Fingerprint {
+    let arguments = crate::expansion::tokens_fingerprint(key.arguments);
+    let contexts = crate::expansion::contexts_fingerprint(key.arguments, key.caller_ctx);
+    let target = stable_hash_of(&(
+        crate::expansion::tokens_fingerprint(key.target),
+        crate::expansion::contexts_fingerprint(key.target, key.caller_ctx),
+    ));
+    let position = match key.position {
+        seal_hir::InvocationPosition::Expr => 0u8,
+        seal_hir::InvocationPosition::Ty => 1,
+        seal_hir::InvocationPosition::Pat => 2,
+        seal_hir::InvocationPosition::Stmt => 3,
+        seal_hir::InvocationPosition::Item => 4,
+    };
+    stable_hash_of(&(
+        stable_hash_of(&(key.definition, key.policy, position, arguments, contexts)),
+        stable_hash_of(&(
+            key.module.index(),
+            key.call_path.lo().to_u32(),
+            key.call_path.hi().to_u32(),
+            key.call_span.lo().to_u32(),
+            key.call_span.hi().to_u32(),
+            target,
+        )),
+    ))
 }
 
 /// Everything the fingerprint of a definition covers.

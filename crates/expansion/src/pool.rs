@@ -84,6 +84,12 @@ pub struct Job {
     /// The chain observes it at every step and host call, so a build that is
     /// abandoned stops a pooled run the same way it stops an inline one.
     pub cancellation: Arc<AtomicBool>,
+    /// The tokens of every file this build has already lexed.
+    ///
+    /// A worker rebuilds the annotated item, and rebuilding it starts from the
+    /// file's tokens. The table is shared by every worker, so the file is lexed
+    /// once per build instead of once per invocation.
+    pub lexed: Arc<crate::item_source::Lexed>,
 }
 
 /// The threads a pool may use.
@@ -213,17 +219,17 @@ pub fn run_job(
         host_calls: 0,
         expansions: 0,
     };
-    // The item is rebuilt here, on the worker: the walk is the expensive part of
-    // an invocation, the source map is shared safely, and the result travels
-    // back so the live thread applies the expansion against the same tokens. A
-    // call form has no item to build, and that is not a failure.
+    // The item is rebuilt here, on the worker: the source map is shared safely,
+    // and the result travels back so the live thread applies the expansion
+    // against the same tokens. A batch that needed the item earlier hands its
+    // own rebuild over, so the source is walked once. A call form has no item to
+    // build, and that is not a failure.
     let rebuilt = if job.attribute.is_some() || job.derive.is_some() {
         let source = match job.attribute.clone() {
-            Some(invocation) => crate::item_source::attribute(&context, invocation),
-            None => job
-                .derive
-                .clone()
-                .and_then(|invocation| crate::item_source::derive(&context, invocation)),
+            Some(invocation) => crate::item_source::attribute(&context, invocation, &job.lexed),
+            None => job.derive.clone().and_then(|invocation| {
+                crate::item_source::derive(&context, invocation, &job.lexed)
+            }),
         };
         let Some(source) = source else {
             return Outcome {

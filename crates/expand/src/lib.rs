@@ -65,7 +65,7 @@ pub use definition::{
 };
 pub use error::{ExpandError, RuleAttempt};
 pub use hygiene::{
-    ContextInfo, ContextSnapshot, DefSite, DefSiteId, Hygiene, HygieneError, MarkId,
+    ContextInfo, ContextKey, ContextSnapshot, DefSite, DefSiteId, Hygiene, HygieneError, MarkId,
 };
 pub use ident::{IdentPart, IdentTemplate};
 pub use limits::{Budget, LimitKind, Limits};

@@ -313,6 +313,14 @@ impl TypeQueries for Lowering<'_> {
             })
     }
 
+    fn context_key(&self, ctx: SyntaxContextId) -> Option<seal_expand::ContextKey> {
+        self.expander.hygiene().name_context(ctx)
+    }
+
+    fn intern_context(&mut self, key: seal_expand::ContextKey) -> Option<SyntaxContextId> {
+        Some(self.expander.hygiene_mut().intern_named(key))
+    }
+
     fn context_scopes(&self, ctx: SyntaxContextId) -> Result<Vec<u32>, ContextError> {
         self.expander
             .hygiene()

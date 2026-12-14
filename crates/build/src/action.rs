@@ -270,6 +270,23 @@ impl FrontendAction {
             arguments.push("--remap-path-prefix".to_owned());
             arguments.push(format!("{}=<stdlib>", root.display()));
         }
+        // The expansion cache belongs to the project, so the build names its
+        // directory: the front end is invoked from wherever the build runs and
+        // cannot guess the project root. `--no-cache` turns it off with every
+        // other reuse of earlier work.
+        if context.use_cache {
+            arguments.push("--macro-cache-dir".to_owned());
+            arguments.push(
+                self.project_root
+                    .join("seal")
+                    .join("cache")
+                    .join("expand")
+                    .display()
+                    .to_string(),
+            );
+        } else {
+            arguments.push("--no-macro-cache".to_owned());
+        }
         // The driver still shares process-wide LLVM state. Serializing the
         // frontend keeps concurrent links, generators, and probes meaningful
         // while codegen stays single-threaded until the split pipeline lands.

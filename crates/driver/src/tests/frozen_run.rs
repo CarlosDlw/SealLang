@@ -257,6 +257,7 @@ fn eight_workers_produce_what_one_worker_produces() {
 
             limits,
             cancellation: std::sync::Arc::clone(&cancellation),
+            lexed: std::sync::Arc::new(seal_expansion::item_source::Lexed::new()),
         });
     }
     let mut bodies = seal_mir::lower(

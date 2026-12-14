@@ -19,15 +19,11 @@ use super::wire::{Reader, Writer};
 
 /// What one syntax context was interned from.
 ///
-/// Two contexts with the same definition site and the same mark are the same
-/// context, so this pair is a context's identity across a process boundary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ContextKey {
-    /// The module and file the macro body resolves in.
-    pub site: DefSite,
-    /// The mark the expansion allocated.
-    pub mark: u32,
-}
+/// The type lives in the engine, which is where a context gets its meaning; the
+/// cache only writes the pair down. Two contexts with the same definition site
+/// and the same mark are the same context, so the pair is a context's identity
+/// across a process boundary.
+pub use seal_expand::ContextKey;
 
 /// Answers what a syntax context was interned from.
 pub trait ContextSource {

@@ -1007,6 +1007,32 @@ same tokens, contexts, diagnostics, and fingerprint.
 expiry it requests cooperative cancellation; the running chain stops at its next
 step or host call with `E2326`, and the timer never emits a diagnostic itself.
 
+### 8.1 The expansion cache
+
+The front end stores the result of every invocation it runs in
+`seal/cache/expand/`, one file per invocation, so a later build replays it
+instead of running the macro again. The entry is keyed by the invocation's
+identity — the compiled definition, the invoking package's policy, the call
+position, the argument and target tokens with their contexts, the module and the
+spans — so editing anything the macro read is a different entry, never a stale
+hit.
+
+An entry holds only what the run produced: its tokens, where each token came
+from, its cost, the declared inputs it read, both fingerprints, and its
+diagnostics. It holds no definition identifier, module identifier or call span,
+because those name one compilation; a hit rebuilds the record from the
+invocation it is answering. A file another compiler build wrote, a file whose
+checksum disagrees, an entry whose files this build does not have, and an entry
+whose token fingerprint does not match are all misses: the invocation runs, so
+the cache can only save work, never change a verdict.
+
+The directory is bounded: when it grows past 512 MiB, entries are removed
+oldest-first, and a hit counts as a use. `--no-macro-cache` turns the cache off
+for one invocation, `--macro-cache-dir=<PATH>` and `--macro-cache-size=<MIB>`
+place it and bound it, and `seal build --no-cache` turns it off with every other
+reuse of earlier work. The directory is owner-only, and deleting it is always
+safe.
+
 ## 9. `@host`
 
 `@host("namespace.op")` declares a host operation: a typed function whose

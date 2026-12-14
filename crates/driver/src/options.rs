@@ -4,7 +4,7 @@
 //! only place that decides how a flag maps onto it.
 
 use seal_diagnostics::{DEFAULT_ERROR_LIMIT, KNOWN_LINTS, known_lint};
-use seal_session::{DEFAULT_MACRO_MEMORY_BYTES, OptLevel, Options};
+use seal_session::{DEFAULT_MACRO_CACHE_BYTES, DEFAULT_MACRO_MEMORY_BYTES, OptLevel, Options};
 use seal_target::host_triple;
 use seal_version::{Edition, LanguageVersion};
 
@@ -46,6 +46,11 @@ pub(crate) fn session_options(arguments: &CompileArgs, output: Option<&OutputArg
             .unwrap_or(DEFAULT_MACRO_MEMORY_BYTES),
         macro_watchdog_secs: arguments.resources.macro_watchdog_secs(),
         macro_jobs: arguments.resources.macro_jobs(),
+        macro_cache: arguments.resources.macro_cache(),
+        macro_cache_bytes: arguments
+            .resources
+            .macro_cache_bytes()
+            .unwrap_or(DEFAULT_MACRO_CACHE_BYTES),
         ..Options::default()
     }
 }

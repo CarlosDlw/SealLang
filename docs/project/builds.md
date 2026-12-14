@@ -31,6 +31,7 @@ not change.
 | `seal/cache/actions/` | One JSON record per action key |
 | `seal/cache/locks/` | Short-lived advisory locks |
 | `seal/cache/tmp/` | Atomic staging for objects, plans, and link outputs |
+| `seal/cache/expand/` | One file per macro invocation the front end already ran |
 | `seal/toolchains/<version>/` | Installed, checksum-verified toolchain bundles |
 
 Cache directories are owner-only (`0700`) and objects are `0600`. Objects are

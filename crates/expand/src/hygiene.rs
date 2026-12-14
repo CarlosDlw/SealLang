@@ -127,6 +127,34 @@ impl DefSite {
     }
 }
 
+/// A context's identity across a process boundary.
+///
+/// A context is a set of scopes, and a set built from one definition site and at
+/// most one expansion mark is exactly the pair stored here. The pair is what a
+/// caller writes down when it has to name a context outside the table that
+/// interned it, and [`Hygiene::name_context`] returns `None` for every context a
+/// pair cannot rebuild.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ContextKey {
+    /// The module and file the context's names resolve beside.
+    pub site: DefSite,
+    /// The expansion mark, or `0` for the definition site's own context.
+    pub mark: u32,
+}
+
+impl ContextKey {
+    /// The key of source code: no definition site, no mark.
+    pub const ROOT: Self = Self {
+        site: DefSite::new(0, 0, 0, 0),
+        mark: 0,
+    };
+
+    /// Creates a key from a definition site and a mark.
+    pub const fn new(site: DefSite, mark: u32) -> Self {
+        Self { site, mark }
+    }
+}
+
 /// What one syntax context means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextInfo {
@@ -303,6 +331,59 @@ impl Hygiene {
     /// Returns the meaning of a context.
     pub fn context(&self, ctx: SyntaxContextId) -> Option<ContextInfo> {
         self.info.get(ctx.index()).copied()
+    }
+
+    /// Returns the pair that rebuilds `ctx`, or `None` when no pair can.
+    ///
+    /// A context is a set of scopes, so only a set whose members are one
+    /// definition site and at most one expansion mark can be named by a pair.
+    /// A context that also carries the caller's scopes, or one a `join` or a
+    /// `strip` produced, is reported as `None`: naming it by a pair would
+    /// rebuild a smaller set, which is a different context and a wrong answer.
+    /// A caller that needs one of those leaves its work uncached instead.
+    pub fn name_context(&self, ctx: SyntaxContextId) -> Option<ContextKey> {
+        let set = self.scope_set(ctx)?;
+        let mut site: Option<DefSite> = None;
+        let mut mark = MarkId::ROOT;
+        for scope in set.iter() {
+            match self.sets.scope_kind(scope).ok()? {
+                ScopeKind::Definition(id) => {
+                    if site.is_some() {
+                        return None;
+                    }
+                    site = Some(self.site(DefSiteId::from_u32(id.as_u32()))?);
+                }
+                ScopeKind::Expansion(id) => {
+                    if mark != MarkId::ROOT {
+                        return None;
+                    }
+                    mark = MarkId::from_u32(id.as_u32());
+                }
+                // The caller's scopes and the records of a join or a strip are
+                // members no pair can express.
+                _ => return None,
+            }
+        }
+        Some(match site {
+            Some(site) => ContextKey::new(site, mark.as_u32()),
+            // No member is the root context.
+            None => ContextKey::ROOT,
+        })
+    }
+
+    /// Interns a context named as a pair.
+    ///
+    /// The pair is interned like [`Hygiene::intern`], and the mark is reserved:
+    /// the counter moves past it, so a later [`Hygiene::fresh`] cannot hand the
+    /// same mark to another expansion and make two contexts one. Reserving is
+    /// what lets a context named by another process be rebuilt here without
+    /// weakening the rule that no two expansions share a mark.
+    pub fn intern_named(&mut self, key: ContextKey) -> SyntaxContextId {
+        let site = self.intern_site(key.site);
+        if key.mark > self.next_mark {
+            self.next_mark = key.mark;
+        }
+        self.intern(site, MarkId::from_u32(key.mark))
     }
 
     /// Interns `(def_site, mark)`.
@@ -527,8 +608,85 @@ impl Hygiene {
         self.info.len()
     }
 
+    /// Returns the mark reserved for the next expansion.
+    ///
+    /// A mark that a named context reserved is already spent, so this value
+    /// always exceeds every mark the table holds.
+    pub fn reserved_marks(&self) -> u32 {
+        self.next_mark
+    }
+
     /// Returns `true` when the table holds only the root context.
     pub fn is_empty(&self) -> bool {
         self.info.len() <= 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContextKey, DefSite, Hygiene};
+    use seal_symbol::SyntaxContextId;
+
+    fn site() -> DefSite {
+        DefSite::new(1, 2, 3, 4)
+    }
+
+    #[test]
+    fn source_code_and_every_simple_context_name_themselves() {
+        let mut hygiene = Hygiene::new();
+        assert_eq!(
+            hygiene.name_context(SyntaxContextId::ROOT),
+            Some(ContextKey::ROOT)
+        );
+        let site = hygiene.intern_site(site());
+        let definition = hygiene.definition_context(site);
+        assert_eq!(
+            hygiene.name_context(definition),
+            Some(ContextKey::new(self::site(), 0))
+        );
+        let (fresh, mark) = hygiene.fresh(site);
+        assert_eq!(
+            hygiene.name_context(fresh),
+            Some(ContextKey::new(self::site(), mark.as_u32()))
+        );
+    }
+
+    #[test]
+    fn a_context_with_scopes_no_pair_can_express_has_no_name() {
+        let mut hygiene = Hygiene::new();
+        let site = hygiene.intern_site(site());
+        let definition = hygiene.definition_context(site);
+        let (fresh, _) = hygiene.fresh(site);
+        // A join of a definition context and one of its expansions keeps both
+        // the definition scope and the mark, which is exactly the set a pair
+        // rebuilds, so it has a name.
+        let joined = hygiene
+            .join_contexts(definition, fresh)
+            .expect("one family");
+        assert_eq!(hygiene.name_context(joined), hygiene.name_context(fresh));
+        // A join of two expansions carries two marks, which no pair names.
+        let (second, _) = hygiene.fresh(site);
+        let both = hygiene.join_contexts(fresh, second).expect("one family");
+        assert_eq!(hygiene.name_context(both), None);
+    }
+
+    #[test]
+    fn an_interned_name_comes_back_as_the_same_context() {
+        let mut hygiene = Hygiene::new();
+        let key = ContextKey::new(site(), 9);
+        let ctx = hygiene.intern_named(key);
+        assert_eq!(hygiene.name_context(ctx), Some(key));
+        assert_eq!(hygiene.intern_named(key), ctx, "a pair is interned once");
+    }
+
+    #[test]
+    fn a_reserved_mark_is_never_handed_out_again() {
+        let mut hygiene = Hygiene::new();
+        let def_site = hygiene.intern_site(site());
+        let stored = hygiene.intern_named(ContextKey::new(site(), 5));
+        let (fresh, mark) = hygiene.fresh(def_site);
+        assert_eq!(mark.as_u32(), 6);
+        assert_ne!(fresh, stored);
+        assert_eq!(hygiene.reserved_marks(), 6);
     }
 }

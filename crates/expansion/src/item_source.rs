@@ -10,12 +10,25 @@
 //! The reconstruction is deliberately span-based. It never re-parses the item to
 //! decide what to hand the macro, so inert attributes, modifiers, and trivia keep
 //! the positions the caller wrote.
+//!
+//! # One lex per file
+//!
+//! A rebuild starts from the tokens of the whole file, because the item's prefix —
+//! its modifiers, the position of its documentation, the attributes it kept — is
+//! recovered by walking back from the declaration. Lexing is a pure function of a
+//! file's text, and a build registers that text once, so [`Lexed`] keeps the
+//! tokens of every file this build has already lexed for this purpose. A drain of
+//! two hundred derives over one file therefore lexes it once.
 
-use crate::context::EngineContext;
+use std::sync::{Arc, Mutex};
+
 use seal_ast::{Delimiter, TokenTree};
+use seal_hash::FxHashMap;
 use seal_hir::{AttributeInvocation, DeriveInvocation, HelperMember, HelperMemberKind};
 use seal_lexer::{Token, TokenKind};
-use seal_span::Span;
+use seal_span::{FileId, Span};
+
+use crate::context::EngineContext;
 
 /// The tokens and spans one item invocation passes to its macro.
 pub struct InvocationSource {
@@ -41,6 +54,65 @@ pub struct HelperSource {
     pub span: Span,
 }
 
+/// The tokens of every file this build has already lexed for one item rebuild.
+///
+/// The tokens of a file never change within a build: a source map registers a
+/// file's text once, and an edit registers another file. The table is shared by
+/// every thread that rebuilds an item, so a batch of invocations over one file
+/// lexes it once even when the workers run in parallel.
+#[derive(Debug, Default)]
+pub struct Lexed {
+    /// The tokens of each file, by id.
+    files: Mutex<FxHashMap<FileId, Arc<[Token]>>>,
+}
+
+impl Lexed {
+    /// Creates an empty table.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the tokens of the file `target` belongs to.
+    ///
+    /// `None` means the source map no longer has the file, which is an internal
+    /// invariant: the invocation came from a parsed file in this session.
+    pub fn tokens(&self, engine: &EngineContext<'_>, target: Span) -> Option<Arc<[Token]>> {
+        let id = target.file();
+        if let Some(tokens) = self
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+        {
+            return Some(Arc::clone(tokens));
+        }
+        let file = engine.source_map().file(id)?;
+        let lexed = seal_lexer::lex(&file, engine.diag(), engine.interner());
+        let tokens: Arc<[Token]> = lexed.tokens.into();
+        // Two workers may lex the same file at the same time; whichever arrives
+        // first is kept, and both produce the same tokens, so the second insert
+        // costs a clone and changes nothing.
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, Arc::clone(&tokens));
+        Some(tokens)
+    }
+
+    /// Returns how many files have been lexed, for tests and reports.
+    pub fn len(&self) -> usize {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// Returns `true` when no file has been lexed.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Returns the source tokens of one attribute invocation.
 ///
 /// `None` means the source map no longer has the file, which is an internal
@@ -48,8 +120,9 @@ pub struct HelperSource {
 pub fn attribute(
     engine: &EngineContext<'_>,
     invocation: AttributeInvocation,
+    lexed: &Lexed,
 ) -> Option<InvocationSource> {
-    let lexed = lex(engine, invocation.target)?;
+    let lexed = lexed.tokens(engine, invocation.target)?;
     let mut removed = vec![invocation.attribute];
     removed.extend(invocation.derive_group);
     removed.extend(invocation.helpers.iter().map(|helper| helper.span));
@@ -81,8 +154,9 @@ pub fn attribute(
 pub fn derive(
     engine: &EngineContext<'_>,
     invocation: DeriveInvocation,
+    lexed: &Lexed,
 ) -> Option<InvocationSource> {
-    let lexed = lex(engine, invocation.target)?;
+    let lexed = lexed.tokens(engine, invocation.target)?;
     let removed: Vec<Span> = std::iter::once(invocation.group)
         .chain(invocation.helpers.iter().map(|helper| helper.span))
         .collect();
@@ -119,13 +193,6 @@ fn helper_source(tokens: &[Token], helper: &HelperMember) -> Option<HelperSource
         arguments,
         span: helper.span,
     })
-}
-
-/// Lexes the file the invocation belongs to.
-fn lex(engine: &EngineContext<'_>, target: Span) -> Option<Vec<Token>> {
-    let file = engine.source_map().file(target.file())?;
-    let lexed = seal_lexer::lex(&file, engine.diag(), engine.interner());
-    Some(lexed.tokens)
 }
 
 /// Returns the annotated item's range, extended over its written prefix.
@@ -252,4 +319,72 @@ fn argument_contents(trees: Vec<TokenTree>) -> Option<Vec<TokenTree>> {
         return None;
     };
     Some(tokens.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use seal_diagnostics::SilentEmitter;
+    use seal_session::{Options, Session};
+    use seal_span::FileName;
+
+    use crate::EngineContext;
+    use crate::item_source::Lexed;
+
+    /// Builds a session with one file holding `source`.
+    fn session(source: &str) -> Session {
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("a default session is valid");
+        session
+            .source_map()
+            .add_file(FileName::real("items.sl"), source.to_owned())
+            .expect("a file");
+        session
+    }
+
+    #[test]
+    fn one_file_is_lexed_once_however_many_items_are_rebuilt() {
+        let session = session("struct A; struct B;");
+        let context = EngineContext::from_session(&session);
+        let map = session.source_map();
+        let file = map.files().pop().expect("the registered file").0;
+        let lexed = Lexed::new();
+        let first = lexed
+            .tokens(&context, map.span(file, 0..1).expect("a span"))
+            .expect("tokens");
+        let second = lexed
+            .tokens(&context, map.span(file, 9..10).expect("a span"))
+            .expect("tokens");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "a second rebuild of the same file reuses the first lex"
+        );
+        assert_eq!(lexed.len(), 1);
+        assert!(
+            first
+                .iter()
+                .any(|token| token.kind == seal_lexer::TokenKind::Struct)
+        );
+    }
+
+    #[test]
+    fn two_files_are_lexed_separately() {
+        let session = session("struct A;");
+        session
+            .source_map()
+            .add_file(FileName::real("other.sl"), "struct B;".to_owned())
+            .expect("a second file");
+        let context = EngineContext::from_session(&session);
+        let map = session.source_map();
+        let files = map.files();
+        let lexed = Lexed::new();
+        for (file, _) in &files {
+            lexed
+                .tokens(&context, map.span(*file, 0..1).expect("a span"))
+                .expect("tokens");
+        }
+        assert_eq!(lexed.len(), files.len());
+    }
 }

@@ -3,12 +3,20 @@
 //! These flags describe the machine the compilation runs on, not the program:
 //! they gate physical admission and never change what the language accepts.
 
+use std::path::PathBuf;
+
 use clap::Args;
 
 use super::values::parse_positive;
 
 /// The most invocations a build expands at the same time by default.
 pub(crate) const MAX_MACRO_JOBS: usize = 8;
+
+/// The environment variable that overrides the expansion cache directory.
+///
+/// A build system that invokes the driver without flags needs one way to place
+/// the cache; `off` disables it.
+pub(crate) const MACRO_CACHE_DIR: &str = "SEAL_MACRO_CACHE_DIR";
 
 /// Physical limits of one compiler invocation.
 #[derive(Clone, Debug, Args)]
@@ -49,6 +57,36 @@ pub(crate) struct ResourceArgs {
         help_heading = "Resources"
     )]
     pub(crate) macro_jobs: Option<usize>,
+
+    /// Do not read or write the persistent expansion cache.
+    ///
+    /// The cache only saves work: a build with it and a build without it produce
+    /// the same artifacts and the same diagnostics.
+    #[arg(long = "no-macro-cache", help_heading = "Resources")]
+    pub(crate) no_macro_cache: bool,
+
+    /// MiB the persistent expansion cache may keep, or omitted for 512 MiB.
+    ///
+    /// A directory larger than this is pruned, oldest entry first. Zero is
+    /// rejected.
+    #[arg(
+        long = "macro-cache-size",
+        value_name = "MIB",
+        value_parser = parse_positive,
+        help_heading = "Resources"
+    )]
+    pub(crate) macro_cache_size: Option<usize>,
+
+    /// Directory of the persistent expansion cache.
+    ///
+    /// Defaults to `seal/cache/expand` under the working directory, or to
+    /// `SEAL_MACRO_CACHE_DIR` when it is set.
+    #[arg(
+        long = "macro-cache-dir",
+        value_name = "PATH",
+        help_heading = "Resources"
+    )]
+    pub(crate) macro_cache_dir: Option<PathBuf>,
 }
 
 impl ResourceArgs {
@@ -69,6 +107,39 @@ impl ResourceArgs {
     pub(crate) fn macro_watchdog_secs(&self) -> Option<u64> {
         self.macro_watchdog
             .map(|seconds| u64::try_from(seconds).unwrap_or(u64::MAX))
+    }
+
+    /// Returns the directory of the persistent expansion cache, or `None`.
+    ///
+    /// `--no-macro-cache` wins over everything else, because a build that asked
+    /// not to touch the disk must not touch it. Otherwise the explicit flag, then
+    /// the environment. There is no default directory: the cache belongs to a
+    /// project, and only the build system knows where that project is, so it is
+    /// the caller that names the directory. The environment value `off` disables
+    /// the cache, which is how a build system that does not pass flags turns it
+    /// off.
+    pub(crate) fn macro_cache(&self) -> Option<PathBuf> {
+        if self.no_macro_cache {
+            return None;
+        }
+        if let Some(directory) = &self.macro_cache_dir {
+            return Some(directory.clone());
+        }
+        let value = std::env::var_os(MACRO_CACHE_DIR)?;
+        let text = value.to_string_lossy();
+        if text == "off" || text == "0" {
+            return None;
+        }
+        Some(PathBuf::from(value))
+    }
+
+    /// Returns the bytes of stored expansions the cache may keep.
+    ///
+    /// The conversion saturates: a value beyond a byte count means "as much as
+    /// the disk holds", never a small cap produced by wrapping.
+    pub(crate) fn macro_cache_bytes(&self) -> Option<u64> {
+        self.macro_cache_size
+            .map(|mib| (mib as u64).saturating_mul(1024 * 1024))
     }
 
     /// Returns how many invocations may expand at the same time.

@@ -41,6 +41,11 @@ pub(crate) struct Batch<'a> {
     pub(crate) cancellation: Arc<AtomicBool>,
     /// A test's replacement for the effective chain limits.
     pub(crate) limits_override: Option<BudgetLimits>,
+    /// The tokens of every file this build has already lexed.
+    ///
+    /// Shared by every worker, so the item rebuild of a whole drain lexes each
+    /// source file once.
+    pub(crate) lexed: Arc<seal_expansion::item_source::Lexed>,
 }
 
 impl Batch<'_> {
@@ -100,6 +105,7 @@ impl Batch<'_> {
             derive: job.derive.clone(),
             limits,
             cancellation: Arc::clone(&self.cancellation),
+            lexed: Arc::clone(&self.lexed),
         })
     }
 

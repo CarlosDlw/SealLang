@@ -257,6 +257,21 @@ pub trait TypeQueries {
 
     /// Returns the definition-site handles of a context, in scope order.
     fn context_def_sites(&self, ctx: SyntaxContextId) -> Result<Vec<u32>, ContextError>;
+
+    /// Returns the pair that rebuilds `ctx`, when one pair can.
+    ///
+    /// The pair is what a caller writes down when a context has to be named
+    /// outside the table that interned it. A context built from more than one
+    /// site or more than one mark has no pair, and the answer is `None`: the
+    /// caller leaves its work uncached rather than store a guess.
+    fn context_key(&self, ctx: SyntaxContextId) -> Option<seal_expand::ContextKey>;
+
+    /// Interns a stored pair in this session's table.
+    ///
+    /// The mark is reserved, so a later expansion cannot receive it. `None`
+    /// means the table could not hold the context, and the caller treats the
+    /// entry as a miss.
+    fn intern_context(&mut self, key: seal_expand::ContextKey) -> Option<SyntaxContextId>;
 }
 
 /// One constant value the front end can hand to a macro.

@@ -43,6 +43,17 @@ pub(crate) fn acquire(options: &Options) -> Result<Arc<Mutex<Session>>, String> 
         // was created with, so a request with a different one needs its own.
         options.macro_memory_bytes
     );
+    // The expansion cache directory is read when the host is built, so a reused
+    // session must belong to the same directory as the request that reuses it.
+    let key = format!(
+        "{key}:{}:{}",
+        options
+            .macro_cache
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
+        options.macro_cache_bytes
+    );
     let mut sessions = cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

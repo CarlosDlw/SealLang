@@ -411,7 +411,8 @@ pub fn contexts_fingerprint(tokens: &[Token], caller: SyntaxContextId) -> seal_h
 }
 
 /// Maps the engine's form onto the front end's vocabulary.
-fn form_of(form: Form) -> ExpansionForm {
+/// Maps the engine's form onto the front end's vocabulary.
+pub fn form_of(form: Form) -> ExpansionForm {
     match form {
         Form::Bang => ExpansionForm::Bang,
         Form::Attribute => ExpansionForm::Attribute,
@@ -420,7 +421,7 @@ fn form_of(form: Form) -> ExpansionForm {
 }
 
 /// Maps the engine's mode onto the front end's vocabulary.
-fn mode_of(mode: seal_supermacro::Mode) -> ExpansionMode {
+pub fn mode_of(mode: seal_supermacro::Mode) -> ExpansionMode {
     match mode {
         seal_supermacro::Mode::Expr => ExpansionMode::Expr,
         seal_supermacro::Mode::Ty => ExpansionMode::Ty,
