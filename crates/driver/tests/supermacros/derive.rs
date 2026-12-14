@@ -1051,6 +1051,33 @@ func main() -> i32 {
 }
 
 #[test]
+fn an_unresolved_receiver_in_a_derive_body_is_a_name_error() {
+    // The receiver of a method call that does not resolve is an error node, so
+    // the call has no method to lower. The build reports the name and stops:
+    // a body with an error is never run, and the diagnostic is the report.
+    let source = format!(
+        "{PRELUDE}\n\
+         @supermacro(form = derive, capabilities(emit))\n\
+         func mark_broken(input: DeriveInput) -> Outcome<Items> {{\n\
+           let _ = input;\n\
+           let _ = absent().total();\n\
+           ok(Expansion::of(items().to_tokens()))\n\
+         }}\n\n\
+         @derive(mark_broken)\n\
+         struct Point {{ x: i32 }}\n\n\
+         func main() -> i32 {{ 0 }}\n"
+    );
+    let output = rejects(
+        "derive-absent-receiver",
+        &source,
+        "E2002",
+        "cannot find `absent`",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[test]
 fn the_prelude_names_the_derive_and_its_trait() {
     let source = "\
 @derive(Developer)

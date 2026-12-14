@@ -2417,9 +2417,28 @@ impl<'a> BodyLowering<'a> {
         dest: Option<Place>,
         span: Span,
     ) {
-        let resolved = self.typeck.method(expr).cloned().unwrap_or_else(|| {
+        let Some(resolved) = self.typeck.method(expr).cloned() else {
+            // A receiver that did not resolve is already an error node: there is
+            // no method to call and nothing to lower. The call becomes a unit
+            // placeholder, and the diagnostic that made the receiver an error is
+            // the report. A missing method on a receiver that did resolve is a
+            // compiler bug, because the checker reports every one of those.
+            let receiver_kind = &self.body.exprs()[receiver].kind;
+            let receiver_ty = self
+                .typeck
+                .expr_ty(receiver)
+                .map(|ty| self.hir.ty_ctxt().kind(ty));
+            if matches!(receiver_kind, seal_hir::ExprKind::Error)
+                || matches!(receiver_ty, Some(seal_ty::TyKind::Error))
+                || receiver_ty.is_none()
+            {
+                if let Some(dest) = dest {
+                    self.assign_constant(dest, Constant::Unit, span);
+                }
+                return;
+            }
             panic!("method call at {name_span:?} was not resolved; this is a compiler bug")
-        });
+        };
 
         // A user method and a statically resolved trait method are ordinary
         // functions whose first parameter is the receiver, so both lower to a
