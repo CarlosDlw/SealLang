@@ -254,8 +254,7 @@ fn eight_workers_produce_what_one_worker_produces() {
             arguments_span: record.call_span,
             attribute: None,
             derive: None,
-            attribute_arguments: Vec::new(),
-            attribute_argument_tokens: Vec::new(),
+
             limits,
             cancellation: std::sync::Arc::clone(&cancellation),
         });
@@ -272,6 +271,11 @@ fn eight_workers_produce_what_one_worker_produces() {
     assert_eq!(one.len(), 2, "one outcome per job");
     assert_eq!(eight.len(), 2, "one outcome per job");
     for (single, parallel) in one.iter().zip(&eight) {
+        let single = single.expansion.as_ref().expect("one worker ran the job");
+        let parallel = parallel
+            .expansion
+            .as_ref()
+            .expect("eight workers ran the job");
         assert_eq!(
             single.value.record.failed, parallel.value.record.failed,
             "the same run fails or succeeds with either worker count"

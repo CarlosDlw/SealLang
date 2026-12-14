@@ -14,7 +14,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use seal_hir::{Expansion, Hir, Job};
+use seal_hir::{Hir, Job};
 use seal_supermacro::{BudgetLimits, MacroDefId, MacroTable};
 use seal_vm::Snapshot;
 
@@ -22,7 +22,6 @@ use crate::EngineContext;
 use crate::macro_policy::MacroPolicy;
 use crate::timings::MacroTimings;
 use seal_expansion::pool::{self, Pool};
-use seal_expansion::query_cache::Cached;
 
 /// What a host knows when a drain's batch arrives.
 pub(crate) struct Batch<'a> {
@@ -70,22 +69,11 @@ impl Batch<'_> {
         if policy.denial(&definition.capabilities).is_some() {
             return None;
         }
-        // An attribute or a derive receives its item as tokens the driver built
-        // from the source map. The worker cannot lex, so the rebuilt item is
-        // prepared here; a form that cannot be rebuilt runs inline and reports
-        // there.
-        let rebuilt = match job.attribute.clone() {
-            Some(invocation) => Some(crate::attribute_source::attribute(
-                &self.context,
-                invocation,
-            )?),
-            None => match job.derive.clone() {
-                Some(invocation) => {
-                    Some(crate::attribute_source::derive(&self.context, invocation)?)
-                }
-                None => None,
-            },
-        };
+        // An attribute or a derive receives its item as tokens rebuilt from the
+        // source map, and that rebuild walks every token of the item. The worker
+        // does it, because it is the most expensive part of an invocation and
+        // the source map is shared safely; the item comes back with the result,
+        // so the apply step reuses it instead of walking the source again.
         let limits = self
             .limits_override
             .unwrap_or_else(|| policy.limits_for(&definition.limits));
@@ -106,20 +94,10 @@ impl Batch<'_> {
             ctx: job.ctx,
             arguments: job.arguments.clone(),
             tree: job.tree.to_vec(),
-            target: rebuilt
-                .as_ref()
-                .map_or_else(|| job.target.clone(), |item| flatten(&item.target)),
+            target: job.target.clone(),
             arguments_span: job.arguments_span,
             attribute: job.attribute.clone(),
             derive: job.derive.clone(),
-            attribute_arguments: rebuilt.as_ref().map_or_else(
-                || job.attribute_arguments.clone(),
-                |item| item.arguments.clone(),
-            ),
-            attribute_argument_tokens: rebuilt.as_ref().map_or_else(
-                || job.attribute_argument_tokens.clone(),
-                |item| flatten(&item.arguments),
-            ),
             limits,
             cancellation: Arc::clone(&self.cancellation),
         })
@@ -130,15 +108,10 @@ impl Batch<'_> {
     /// The batch freezes the program once and hands the same frozen program to
     /// every worker: a snapshot answers through a lock, so the copy is made once
     /// per batch instead of once per worker.
-    pub(crate) fn run(&self, jobs: &[pool::Job]) -> Vec<Cached<Expansion>> {
+    pub(crate) fn run(&self, jobs: &[pool::Job]) -> Vec<pool::Outcome> {
         let interner = Arc::clone(self.context.interner());
         let snapshot = Snapshot::new(self.hir, self.mir, interner);
         self.pool
             .run_all(self.context, self.timings, &snapshot, jobs)
     }
-}
-
-/// Flattens a token tree into one list, keeping every token's span and context.
-fn flatten(tree: &[seal_ast::TokenTree]) -> Vec<seal_lexer::Token> {
-    seal_expand::flatten(tree)
 }

@@ -302,6 +302,11 @@ pub(crate) struct DefinitionHost<'a> {
     /// compiled after the table was built shares its bodies with it instead of
     /// dropping the table and lowering everything again.
     bodies: seal_mir::Mir,
+    /// The item the batch already rebuilt, for the next invocation to store.
+    ///
+    /// Only a pooled drain sets it, and only for the job it is about to apply,
+    /// so an inline call always finds it empty and rebuilds from source.
+    pending_rebuilt: Option<Arc<crate::attribute_source::InvocationSource>>,
     /// A test's replacement for the effective chain limits.
     ///
     /// Production builds leave this `None` and every top-level invocation takes
@@ -336,6 +341,7 @@ impl<'a> DefinitionHost<'a> {
             unit_key,
             declarations: None,
             declarations_fingerprint: Fingerprint::default(),
+            pending_rebuilt: None,
             table: Rc::new(MacroTable::new()),
             unit_bodies: Vec::new(),
             unit_owners: FxHashSet::default(),
@@ -661,6 +667,8 @@ impl MacroHost for DefinitionHost<'_> {
         let drain = self.timings.start();
         let mut prepared: Vec<Option<Cached<seal_hir::Expansion>>> =
             (0..jobs.len()).map(|_| None).collect();
+        let mut rebuilt: Vec<Option<Arc<crate::attribute_source::InvocationSource>>> =
+            (0..jobs.len()).map(|_| None).collect();
         if self.pool.workers() > 1 && jobs.len() > 1 {
             // The batch borrows the host's tables, so it is built, used and
             // dropped before `expand` needs the host mutably.
@@ -684,8 +692,13 @@ impl MacroHost for DefinitionHost<'_> {
                     }
                 }
                 if pooled.len() > 1 {
-                    for (index, outcome) in order.into_iter().zip(batch.run(&pooled)) {
-                        prepared[index] = Some(outcome);
+                    let outcomes = batch.run(&pooled);
+                    for (index, outcome) in order.into_iter().zip(outcomes) {
+                        // An outcome with no expansion did not run: the worker
+                        // could not rebuild the item, so this thread runs the
+                        // job itself and reports what the inline path reports.
+                        prepared[index] = outcome.expansion;
+                        rebuilt[index] = outcome.rebuilt;
                     }
                 }
             }
@@ -702,6 +715,7 @@ impl MacroHost for DefinitionHost<'_> {
                     diagnostics: cached.diagnostics.clone(),
                 });
             let request = job.request(Rc::clone(&hir), &mut *queries, done.as_ref());
+            self.pending_rebuilt = rebuilt[index].take();
             results.push(self.expand(request));
         }
         self.timings.drain(drain);
@@ -712,16 +726,30 @@ impl MacroHost for DefinitionHost<'_> {
         // The front end records spans; the driver owns the source map. Rebuild
         // the target and argument trees here, before the cache identity is
         // computed, so two invocations on different items can never share a run.
-        let rebuilt = match request.attribute.clone() {
-            Some(invocation) => Some(crate::attribute_source::attribute(
-                &crate::engine_context(self.session),
-                invocation,
-            )?),
-            None => request.derive.clone().and_then(|invocation| {
-                crate::attribute_source::derive(&crate::engine_context(self.session), invocation)
-            }),
+        // A pooled drain already rebuilt the item to prepare its job, and that
+        // rebuild walks every token of the item, so the batch hands its own over
+        // instead of paying for a second walk.
+        let prepared = self.pending_rebuilt.take();
+        let built: Option<crate::attribute_source::InvocationSource>;
+        let rebuilt = match prepared.as_ref() {
+            Some(source) => Some(source.as_ref()),
+            None => {
+                built = match request.attribute.clone() {
+                    Some(invocation) => Some(crate::attribute_source::attribute(
+                        &crate::engine_context(self.session),
+                        invocation,
+                    )?),
+                    None => request.derive.clone().and_then(|invocation| {
+                        crate::attribute_source::derive(
+                            &crate::engine_context(self.session),
+                            invocation,
+                        )
+                    }),
+                };
+                built.as_ref()
+            }
         };
-        if let Some(rebuilt) = &rebuilt {
+        if let Some(rebuilt) = rebuilt {
             request.target = seal_expand::flatten(&rebuilt.target);
             request.target_tree = rebuilt.target.clone();
             request.attribute_arguments = rebuilt.arguments.clone();
@@ -976,7 +1004,7 @@ impl MacroHost for DefinitionHost<'_> {
                             &seal_vm::Program::new(&hir, mir, context.interner()),
                             crate::expansion::Invocation {
                                 definition,
-                                rebuilt: rebuilt.as_ref(),
+                                rebuilt,
                                 runtime: Some(Rc::clone(&runtime)),
                                 spent,
                                 timings,

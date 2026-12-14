@@ -76,10 +76,7 @@ pub struct Job {
     pub attribute: Option<AttributeInvocation>,
     /// The derive invocation, when the call is one.
     pub derive: Option<DeriveInvocation>,
-    /// The attribute's argument trees.
-    pub attribute_arguments: Vec<TokenTree>,
-    /// The attribute's argument tokens, flattened.
-    pub attribute_argument_tokens: Vec<Token>,
+
     /// The allowance the chain grants this invocation.
     pub limits: BudgetLimits,
     /// The build's cancellation flag.
@@ -132,24 +129,22 @@ impl Pool {
         timings: &MacroTimings,
         snapshot: &Snapshot,
         jobs: &[Job],
-    ) -> Vec<Cached<Expansion>> {
+    ) -> Vec<Outcome> {
         let started = timings.start();
-        let outcomes: Vec<Mutex<Option<Cached<Expansion>>>> =
-            jobs.iter().map(|_| Mutex::new(None)).collect();
+        let slots: Vec<Mutex<Option<Outcome>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
         let threads = self.workers.min(jobs.len()).max(1);
         if threads == 1 {
             for (index, job) in jobs.iter().enumerate() {
                 let outcome = run_job(context, timings, job, snapshot);
-                *outcomes[index]
+                *slots[index]
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
             }
             timings.pool_batch(started);
-            return outcomes
+            return slots
                 .into_iter()
-                .map(|outcome| {
-                    outcome
-                        .into_inner()
+                .map(|slot| {
+                    slot.into_inner()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .expect("every job ran and stored its outcome")
                 })
@@ -157,7 +152,7 @@ impl Pool {
         }
         std::thread::scope(|scope| {
             for worker in 0..threads {
-                let outcomes = &outcomes;
+                let outcomes = &slots;
                 scope.spawn(move || {
                     for (index, job) in jobs.iter().enumerate().skip(worker).step_by(threads) {
                         let outcome = run_job(context, timings, job, snapshot);
@@ -169,16 +164,32 @@ impl Pool {
             }
         });
         timings.pool_batch(started);
-        outcomes
+        slots
             .into_iter()
-            .map(|outcome| {
-                outcome
-                    .into_inner()
+            .map(|slot| {
+                slot.into_inner()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .expect("every job ran and stored its outcome")
             })
             .collect()
     }
+}
+
+/// What one pooled job left behind.
+///
+/// The item is part of the answer, not part of the question: a worker rebuilds
+/// it from the source map, which walks every token of the annotated item and is
+/// the most expensive part of applying an invocation. Rebuilding it on the live
+/// thread instead would put that walk back in the serial drain.
+pub struct Outcome {
+    /// The expansion, or nothing when the item could not be rebuilt.
+    ///
+    /// A `None` means the source map no longer holds the file the invocation
+    /// came from, which is an internal invariant; the live thread runs the job
+    /// itself so the diagnostic it reports is the one the inline path reports.
+    pub expansion: Option<Cached<Expansion>>,
+    /// The item the run read, for the apply step.
+    pub rebuilt: Option<Arc<crate::item_source::InvocationSource>>,
 }
 
 /// Runs one job on the current thread.
@@ -192,7 +203,7 @@ pub fn run_job(
     timings: &MacroTimings,
     job: &Job,
     snapshot: &Snapshot,
-) -> Cached<Expansion> {
+) -> Outcome {
     let mut budget = ChainBudget::new(job.limits);
     budget.observe_cancellation(Arc::clone(&job.cancellation));
     let budget = budget.shared();
@@ -202,15 +213,43 @@ pub fn run_job(
         host_calls: 0,
         expansions: 0,
     };
-    let (expansion, diagnostics) = query_cache::with_diagnostics(context, |dcx| {
-        let attribute = job.attribute.clone();
-        let derive = job.derive.clone();
-        let rebuilt = match attribute.clone() {
+    // The item is rebuilt here, on the worker: the walk is the expensive part of
+    // an invocation, the source map is shared safely, and the result travels
+    // back so the live thread applies the expansion against the same tokens. A
+    // call form has no item to build, and that is not a failure.
+    let rebuilt = if job.attribute.is_some() || job.derive.is_some() {
+        let source = match job.attribute.clone() {
             Some(invocation) => crate::item_source::attribute(&context, invocation),
-            None => derive
+            None => job
+                .derive
                 .clone()
                 .and_then(|invocation| crate::item_source::derive(&context, invocation)),
         };
+        let Some(source) = source else {
+            return Outcome {
+                expansion: None,
+                rebuilt: None,
+            };
+        };
+        Some(Arc::new(source))
+    } else {
+        None
+    };
+    let (expansion, diagnostics) = query_cache::with_diagnostics(context, |dcx| {
+        let attribute = job.attribute.clone();
+        let derive = job.derive.clone();
+        let target = rebuilt.as_ref().map_or_else(
+            || job.target.clone(),
+            |item| seal_expand::flatten(&item.target),
+        );
+        let attribute_arguments = rebuilt
+            .as_ref()
+            .map(|item| item.arguments.clone())
+            .unwrap_or_default();
+        let attribute_argument_tokens = rebuilt
+            .as_ref()
+            .map(|item| seal_expand::flatten(&item.arguments))
+            .unwrap_or_default();
         let plan = Plan {
             policy: &job.policy,
             build: job.build,
@@ -225,12 +264,12 @@ pub fn run_job(
             chain: &[],
             arguments: &job.arguments,
             tree: &job.tree,
-            target: &job.target,
+            target: &target,
             arguments_span: job.arguments_span,
             attribute,
             derive,
-            attribute_arguments: &job.attribute_arguments,
-            attribute_argument_tokens: &job.attribute_argument_tokens,
+            attribute_arguments: &attribute_arguments,
+            attribute_argument_tokens: &attribute_argument_tokens,
         };
         engine::run(
             context,
@@ -238,7 +277,7 @@ pub fn run_job(
             snapshot,
             Invocation {
                 definition: &job.definition,
-                rebuilt: rebuilt.as_ref(),
+                rebuilt: rebuilt.as_deref(),
                 runtime: None,
                 spent,
                 timings,
@@ -248,5 +287,8 @@ pub fn run_job(
             &budget,
         )
     });
-    Cached::new(expansion, diagnostics)
+    Outcome {
+        expansion: Some(Cached::new(expansion, diagnostics)),
+        rebuilt,
+    }
 }
