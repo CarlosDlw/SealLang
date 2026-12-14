@@ -17,7 +17,6 @@ use std::hash::Hash;
 use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
 
-use crate::ctxt::TyCtxt;
 use crate::id::{AdtId, TyId};
 use crate::kind::TyKind;
 
@@ -265,7 +264,13 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
     ///
     /// `root_ty` is the type of the place before any field is applied; it is
     /// needed to know which fields a whole read must cover.
-    pub fn state(&self, root: K, path: &[PathElem], tcx: &TyCtxt, root_ty: TyId) -> InitState {
+    pub fn state(
+        &self,
+        root: K,
+        path: &[PathElem],
+        tcx: &dyn crate::TypeView,
+        root_ty: TyId,
+    ) -> InitState {
         // A union field is readable only when the union holding it carries a
         // value. The field itself has no separate initialization state, so the
         // union prefix decides the presence of storage and the active fact
@@ -444,7 +449,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
         &self,
         root: K,
         path: &[PathElem],
-        tcx: &TyCtxt,
+        tcx: &dyn crate::TypeView,
         ty: TyId,
         visiting: &mut FxHashSet<(AdtId, crate::SubstsId)>,
     ) -> bool {
@@ -509,7 +514,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
 }
 
 /// Returns the type reached by applying `path` to `root_ty`.
-pub fn place_type(tcx: &TyCtxt, root_ty: TyId, path: &[PathElem]) -> Option<TyId> {
+pub fn place_type(tcx: &dyn crate::TypeView, root_ty: TyId, path: &[PathElem]) -> Option<TyId> {
     let mut ty = root_ty;
     for element in path {
         match (tcx.kind(ty), element) {

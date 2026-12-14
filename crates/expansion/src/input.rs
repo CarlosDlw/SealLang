@@ -29,7 +29,7 @@ use seal_hir::{Hir, Namespace};
 use seal_interp::ConstValue;
 use seal_supermacro::Form;
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{Instance, TyCtxt, TyId, TyKind};
+use seal_ty::{Instance, TyId, TyKind, TypeView};
 
 /// The standard library's binding surface.
 ///
@@ -158,7 +158,7 @@ fn child_symbol(interner: &Interner, name: &str) -> Symbol {
 /// A handle type receives the invocation's tokens; every other type is parsed
 /// by the language, because that is the only way a value of it can be built
 /// from tokens.
-pub fn binding(tcx: &TyCtxt, surface: &Surface, parameter: TyId, form: Form) -> Binding {
+pub fn binding(tcx: &dyn TypeView, surface: &Surface, parameter: TyId, form: Form) -> Binding {
     if form == Form::Attribute && is_attribute_input(tcx, surface, parameter) {
         return Binding::Attribute;
     }
@@ -172,12 +172,12 @@ pub fn binding(tcx: &TyCtxt, surface: &Surface, parameter: TyId, form: Form) -> 
 }
 
 /// Returns whether `ty` is the standard library's attribute input.
-fn is_attribute_input(tcx: &TyCtxt, surface: &Surface, ty: TyId) -> bool {
+fn is_attribute_input(tcx: &dyn TypeView, surface: &Surface, ty: TyId) -> bool {
     is_handle_of(tcx, surface.attribute_input, ty)
 }
 
 /// Returns whether `ty` is the declaration `def` names.
-fn is_handle_of(tcx: &TyCtxt, def: DefId, ty: TyId) -> bool {
+fn is_handle_of(tcx: &dyn TypeView, def: DefId, ty: TyId) -> bool {
     let TyKind::Adt { adt, .. } = tcx.kind(ty) else {
         return false;
     };
@@ -185,7 +185,7 @@ fn is_handle_of(tcx: &TyCtxt, def: DefId, ty: TyId) -> bool {
 }
 
 /// Returns whether `ty` is one of the two token handles.
-fn is_handle(tcx: &TyCtxt, surface: &Surface, ty: TyId) -> bool {
+fn is_handle(tcx: &dyn TypeView, surface: &Surface, ty: TyId) -> bool {
     let TyKind::Adt { adt, .. } = tcx.kind(ty) else {
         return false;
     };
@@ -199,7 +199,12 @@ fn is_handle(tcx: &TyCtxt, surface: &Surface, ty: TyId) -> bool {
 /// number, and `Invocation` holds a stream. `None` means the type is not a
 /// handle the compiler recognized, which is an internal invariant: a stream
 /// binding is only chosen for one of the two.
-pub fn stream_value(tcx: &TyCtxt, surface: &Surface, ty: TyId, handle: u64) -> Option<ConstValue> {
+pub fn stream_value(
+    tcx: &dyn TypeView,
+    surface: &Surface,
+    ty: TyId,
+    handle: u64,
+) -> Option<ConstValue> {
     let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
@@ -242,7 +247,7 @@ pub struct AttributeInputs {
 /// order, so the type can grow without silently shifting a handle into the
 /// wrong field.
 pub fn attribute_value(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     interner: &Interner,
     surface: &Surface,
     ty: TyId,
@@ -303,7 +308,7 @@ pub struct DeriveInputs {
 /// name stream, the name's span, and the handle of the helper group the compiler
 /// built from the target's source.
 pub fn derive_value(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     interner: &Interner,
     surface: &Surface,
     ty: TyId,
@@ -349,7 +354,7 @@ pub fn derive_value(
 ///
 /// The standard library hides the word inside the struct; the compiler still
 /// has to build the value with the declaration's own field id and type.
-fn handle_value(tcx: &TyCtxt, ty: TyId, handle: u64) -> Option<ConstValue> {
+fn handle_value(tcx: &dyn TypeView, ty: TyId, handle: u64) -> Option<ConstValue> {
     let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };

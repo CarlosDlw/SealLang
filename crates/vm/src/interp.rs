@@ -266,7 +266,7 @@ impl<'a> Machine<'a> {
 
     /// Returns the type kind of `ty`.
     pub(crate) fn kind(&self, ty: TyId) -> TyKind {
-        self.env.ty().kind(ty)
+        self.env.types().kind(ty)
     }
 
     /// Builds a fault at `span`.
@@ -732,7 +732,7 @@ impl<'a> Machine<'a> {
                     Ok(pointer) => pointer,
                     Err(fault) => return Err(self.fault(FaultKind::Heap(fault), span)),
                 };
-                let ty = ret.map_or_else(|| self.env.ty().unit_ty(), |ty| self.pointed_ty(ty));
+                let ty = ret.map_or_else(|| self.env.types().unit_ty(), |ty| self.pointed_ty(ty));
                 let cell = self.store.push_heap(pointer, ty);
                 self.pointer_value(cell, 0, ret, span)
             }
@@ -754,7 +754,7 @@ impl<'a> Machine<'a> {
                     Ok(pointer) => pointer,
                     Err(fault) => return Err(self.fault(FaultKind::Heap(fault), span)),
                 };
-                let ty = ret.map_or_else(|| self.env.ty().unit_ty(), |ty| self.pointed_ty(ty));
+                let ty = ret.map_or_else(|| self.env.types().unit_ty(), |ty| self.pointed_ty(ty));
                 let cell = self.store.push_heap(moved, ty);
                 self.pointer_value(cell, 0, ret, span)
             }
@@ -851,7 +851,7 @@ impl<'a> Machine<'a> {
                 span,
             ));
         };
-        let trait_arguments = self.env.ty().substs_args(trait_ref.args);
+        let trait_arguments = self.env.types().substs_args(trait_ref.args);
         let instance = self.trait_instance(
             trait_ref.trait_def,
             concrete,
@@ -892,7 +892,7 @@ impl<'a> Machine<'a> {
                 self.unsupported("trait method declaration whose owner is not a trait", span)
             );
         };
-        let arguments = self.env.ty().substs_args(instance.args);
+        let arguments = self.env.types().substs_args(instance.args);
         let Some((self_ty, rest)) = arguments.split_first() else {
             return Err(self.unsupported("trait method instantiated without `Self`", span));
         };
@@ -947,14 +947,18 @@ impl<'a> Machine<'a> {
             return Err(self.fault(FaultKind::VtableMismatch { method }, span));
         }
         let name = self.env.definition(method).name;
-        let selection = TraitRef::new(trait_def, concrete, self.env.ty().substs(trait_arguments));
+        let selection = TraitRef::new(
+            trait_def,
+            concrete,
+            self.env.types().substs(trait_arguments),
+        );
         let Some((implementation, impl_arguments)) = self.env.select_trait_impl(selection) else {
             return Err(self.fault(FaultKind::VtableMismatch { method }, span));
         };
         if let Some(function) = implementation.method(name) {
             let mut arguments = impl_arguments;
             arguments.extend_from_slice(method_arguments);
-            return Ok(Instance::new(function, self.env.ty().substs(&arguments)));
+            return Ok(Instance::new(function, self.env.types().substs(&arguments)));
         }
         // The impl inherits the method, so the trait's own body runs with the
         // flattened arguments it was declared with: `[Self, trait args, method
@@ -970,7 +974,7 @@ impl<'a> Machine<'a> {
         arguments.push(concrete);
         arguments.extend_from_slice(trait_arguments);
         arguments.extend_from_slice(method_arguments);
-        Ok(Instance::new(default, self.env.ty().substs(&arguments)))
+        Ok(Instance::new(default, self.env.types().substs(&arguments)))
     }
 
     /// Calls an instance reached through a code address.
@@ -1019,14 +1023,14 @@ impl<'a> Machine<'a> {
                 span,
             ));
         };
-        if !self.env.ty().adt(adt).fields.is_empty() {
+        if !self.env.types().adt(adt).fields.is_empty() {
             return Err(self.unsupported(
                 "function pointer to a closure that captures its environment",
                 span,
             ));
         }
         let environment = ConstValue::Struct {
-            adt: self.env.ty().adt(adt).def,
+            adt: self.env.types().adt(adt).def,
             args,
             fields: Vec::new(),
         };
@@ -1232,10 +1236,10 @@ impl<'a> Machine<'a> {
             .env
             .body_of(instance.def)
             .ok_or_else(|| self.fault(FaultKind::MissingBody, span))?;
-        if self.env.ty().substs_args(instance.args).is_empty() {
+        if self.env.types().substs_args(instance.args).is_empty() {
             Ok(body.clone())
         } else {
-            Ok(seal_mir::instantiate_body(self.env.ty(), body, instance))
+            Ok(seal_mir::instantiate_body(self.env.types(), body, instance))
         }
     }
 
@@ -1440,7 +1444,7 @@ impl<'a> Machine<'a> {
                         };
                         self.view(value, kind, *to, span)
                     }
-                    other => ops::cast(self.env.ty(), self.pointer_width, *other, value, *to)
+                    other => ops::cast(self.env.types(), self.pointer_width, *other, value, *to)
                         .map_err(|error| self.map_op_error(error, span)),
                 }
             }
@@ -1453,12 +1457,12 @@ impl<'a> Machine<'a> {
                     let equal = self.values_equal(&left, &right, span)?;
                     return Ok(ConstValue::Bool(equal == matches!(op, seal_mir::BinOp::Eq)));
                 }
-                ops::binary(self.env.ty(), self.pointer_width, *op, left, right)
+                ops::binary(self.env.types(), self.pointer_width, *op, left, right)
                     .map_err(|error| self.map_op_error(error, span))
             }
             Rvalue::Unary { op, operand } => {
                 let value = self.read_operand(operand, span)?;
-                ops::unary(self.env.ty(), self.pointer_width, *op, value)
+                ops::unary(self.env.types(), self.pointer_width, *op, value)
                     .map_err(|error| self.map_op_error(error, span))
             }
             Rvalue::Aggregate { kind, fields } => {
@@ -1533,7 +1537,7 @@ impl<'a> Machine<'a> {
                 match value {
                     ConstValue::Variant { variant, .. } => Ok(ConstValue::Int {
                         bits: u128::from(variant.index()),
-                        ty: self.env.ty().uint_ty(UintTy::U32),
+                        ty: self.env.types().uint_ty(UintTy::U32),
                     }),
                     other => Err(self.fault(
                         FaultKind::ValueShape {
@@ -1635,8 +1639,8 @@ impl<'a> Machine<'a> {
                 column,
                 result_ty,
             } => {
-                let file_ty = self.env.ty().raw_ptr_ty(self.env.ty().str_ty());
-                let line_ty = self.env.ty().uint_ty(UintTy::U32);
+                let file_ty = self.env.types().raw_ptr_ty(self.env.types().str_ty());
+                let line_ty = self.env.types().uint_ty(UintTy::U32);
                 let file = self.env.interner().intern(file);
                 let values = vec![
                     ConstValue::Str {
@@ -1657,7 +1661,7 @@ impl<'a> Machine<'a> {
                     TyKind::Adt { adt, args, .. } => {
                         let fields = self
                             .env
-                            .ty()
+                            .types()
                             .adt(adt)
                             .fields
                             .iter()
@@ -1665,7 +1669,7 @@ impl<'a> Machine<'a> {
                             .zip(values)
                             .collect();
                         Ok(ConstValue::Struct {
-                            adt: self.env.ty().adt(adt).def,
+                            adt: self.env.types().adt(adt).def,
                             args,
                             fields,
                         })
@@ -1783,8 +1787,8 @@ impl<'a> Machine<'a> {
     fn constant_value(&mut self, constant: Constant, span: Span) -> Result<ConstValue, VmError> {
         match constant {
             Constant::Int { value, ty } => {
-                let (bits, _) =
-                    ops::int_info(self.env.ty(), self.pointer_width, ty).ok_or_else(|| {
+                let (bits, _) = ops::int_info(self.env.types(), self.pointer_width, ty)
+                    .ok_or_else(|| {
                         self.fault(
                             FaultKind::ValueShape {
                                 operation: "integer literal",
@@ -1799,7 +1803,7 @@ impl<'a> Machine<'a> {
                 })
             }
             Constant::Float { value, ty } => {
-                let width = ops::float_width(self.env.ty(), ty).ok_or_else(|| {
+                let width = ops::float_width(self.env.types(), ty).ok_or_else(|| {
                     self.fault(
                         FaultKind::ValueShape {
                             operation: "float literal",
@@ -1846,13 +1850,13 @@ impl<'a> Machine<'a> {
             (TyKind::Char, ConstValue::Char(_)) => true,
             (TyKind::Unit, ConstValue::Unit) => true,
             (TyKind::Tuple(tuple), ConstValue::Tuple(elements)) => {
-                self.env.ty().tuple_len(tuple) == elements.len()
+                self.env.types().tuple_len(tuple) == elements.len()
             }
             (TyKind::Array { .. } | TyKind::Slice { .. }, ConstValue::Array(_)) => true,
             (TyKind::Adt { adt, .. }, ConstValue::Struct { adt: found, .. })
             | (TyKind::Adt { adt, .. }, ConstValue::Variant { adt: found, .. })
             | (TyKind::Adt { adt, .. }, ConstValue::Union { adt: found, .. }) => {
-                self.env.ty().adt(adt).def == *found
+                self.env.types().adt(adt).def == *found
             }
             (TyKind::Ref { .. }, ConstValue::Ref { .. }) => true,
             // A `*str` or `*[T]` is a reference in the type system and a fat pointer

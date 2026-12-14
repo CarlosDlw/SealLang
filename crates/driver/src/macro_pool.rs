@@ -126,14 +126,15 @@ impl Batch<'_> {
     }
 
     /// Runs every pooled job and returns one outcome per job, in order.
+    ///
+    /// The batch freezes the program once and hands the same frozen program to
+    /// every worker: a snapshot answers through a lock, so the copy is made once
+    /// per batch instead of once per worker.
     pub(crate) fn run(&self, jobs: &[pool::Job]) -> Vec<Cached<Expansion>> {
         let interner = Arc::clone(self.context.interner());
-        self.pool.run_all(
-            self.context,
-            self.timings,
-            || Snapshot::new(self.hir, self.mir, Arc::clone(&interner)),
-            jobs,
-        )
+        let snapshot = Snapshot::new(self.hir, self.mir, interner);
+        self.pool
+            .run_all(self.context, self.timings, &snapshot, jobs)
     }
 }
 

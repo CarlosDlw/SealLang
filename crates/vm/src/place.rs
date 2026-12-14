@@ -180,23 +180,24 @@ impl Machine<'_> {
         let ty = state.ty();
         match projection {
             Projection::Field(field) => {
-                let (index, next) = projection::struct_field(self.env.ty(), ty, *field)
+                let (index, next) = projection::struct_field(self.env.types(), ty, *field)
                     .ok_or_else(|| self.projection_fault("field", span))?;
                 self.field_place(state, ty, index, next, span)
             }
             Projection::VariantField { variant, field } => {
-                let (index, next) = projection::variant_field(self.env.ty(), ty, *variant, *field)
-                    .ok_or_else(|| self.projection_fault("variant field", span))?;
+                let (index, next) =
+                    projection::variant_field(self.env.types(), ty, *variant, *field)
+                        .ok_or_else(|| self.projection_fault("variant field", span))?;
                 self.variant_field_place(state, ty, *variant, index, next, span)
             }
             Projection::TupleField(index) => {
-                let next = projection::tuple_element(self.env.ty(), ty, *index)
+                let next = projection::tuple_element(self.env.types(), ty, *index)
                     .ok_or_else(|| self.projection_fault("tuple field", span))?;
                 self.tuple_field_place(state, ty, *index as usize, next, span)
             }
             Projection::Index { local, constant } => {
                 let index = self.index_value(*local, *constant, span)?;
-                let Some(element) = projection::element_ty(self.env.ty(), ty) else {
+                let Some(element) = projection::element_ty(self.env.types(), ty) else {
                     return Err(self.projection_fault("index", span));
                 };
                 // The element count is stated by the value itself: an array's
@@ -216,7 +217,7 @@ impl Machine<'_> {
                 self.element_place(state, index, element, span)
             }
             Projection::UnionField(field) => {
-                let next = projection::union_field(self.env.ty(), ty, *field)
+                let next = projection::union_field(self.env.types(), ty, *field)
                     .ok_or_else(|| self.projection_fault("union field", span))?;
                 self.union_field_place(state, *field, next, span)
             }
@@ -229,7 +230,7 @@ impl Machine<'_> {
                         target,
                         offset,
                         length,
-                        ty: self.env.ty().slice_ty(element),
+                        ty: self.env.types().slice_ty(element),
                     });
                 }
                 let (target, offset, pointee) = self.pointer_parts(&value, span)?;
@@ -697,7 +698,7 @@ impl Machine<'_> {
             .store
             .ty(*alloc)
             .ok_or_else(|| self.fault(FaultKind::InvalidPlace, span))?;
-        let offset = projection::offset_of_path(self.env.ty(), &self.layouts(), slot_ty, path)
+        let offset = projection::offset_of_path(self.env.types(), &self.layouts(), slot_ty, path)
             .ok_or_else(|| self.projection_fault("field", span))?;
         Ok((*alloc, offset))
     }

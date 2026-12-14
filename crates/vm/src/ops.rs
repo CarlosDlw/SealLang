@@ -9,7 +9,7 @@
 
 use seal_interp::ConstValue;
 use seal_mir::{BinOp, UnOp};
-use seal_ty::{CastKind, FloatTy, IntTy, NumericCastKind, TyCtxt, TyId, TyKind, UintTy};
+use seal_ty::{CastKind, FloatTy, IntTy, NumericCastKind, TyId, TyKind, TypeView, UintTy};
 
 /// Why a scalar operation did not produce a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub(crate) enum OpError {
 }
 
 /// The width and signedness of an integer type.
-pub(crate) fn int_info(tcx: &TyCtxt, pointer_width: u8, ty: TyId) -> Option<(u32, bool)> {
+pub(crate) fn int_info(tcx: &dyn TypeView, pointer_width: u8, ty: TyId) -> Option<(u32, bool)> {
     match tcx.kind(ty) {
         TyKind::Int(int) => Some((int_width(int, pointer_width), true)),
         TyKind::Uint(uint) => Some((uint_width(uint, pointer_width), false)),
@@ -49,7 +49,7 @@ fn uint_width(uint: UintTy, pointer_width: u8) -> u32 {
 }
 
 /// The width of a floating-point type.
-pub(crate) fn float_width(tcx: &TyCtxt, ty: TyId) -> Option<u32> {
+pub(crate) fn float_width(tcx: &dyn TypeView, ty: TyId) -> Option<u32> {
     match tcx.kind(ty) {
         TyKind::Float(FloatTy::F32) => Some(32),
         TyKind::Float(FloatTy::F64) => Some(64),
@@ -107,7 +107,7 @@ pub(crate) fn float_bits(value: f64, width: u32) -> u64 {
 
 /// Applies a binary operator to two values of the same type.
 pub(crate) fn binary(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     pointer_width: u8,
     op: BinOp,
     lhs: ConstValue,
@@ -308,7 +308,7 @@ fn float_binary(
 
 /// Applies a unary operator to a value.
 pub(crate) fn unary(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     pointer_width: u8,
     op: UnOp,
     value: ConstValue,
@@ -348,7 +348,7 @@ pub(crate) fn unary(
 
 /// Converts a value with an explicit `as` cast.
 pub(crate) fn cast(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     pointer_width: u8,
     kind: CastKind,
     value: ConstValue,
@@ -450,7 +450,7 @@ pub(crate) fn cast(
 }
 
 fn numeric_cast(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     pointer_width: u8,
     kind: NumericCastKind,
     value: ConstValue,

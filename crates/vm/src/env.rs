@@ -15,7 +15,7 @@ use seal_hir::{ExternFunction, Hir, HostFunction};
 use seal_mir::{Body, Mir};
 use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{AdtId, TraitDef, TraitImplDef, TraitRef, TyCtxt, TyId, VariantIdx};
+use seal_ty::{AdtId, TraitDef, TraitImplDef, TraitRef, TyCtxt, TyId, TypeView, VariantIdx};
 
 /// What a run can say about a definition without the table that holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,8 +36,22 @@ pub struct DefinitionFacts {
 /// are the two answers a frozen view may refuse, and the machine reports them as
 /// a fault instead of inventing one.
 pub trait Env {
-    /// The type context the program's types came from.
-    fn ty(&self) -> &TyCtxt;
+    /// The type questions the program answers.
+    ///
+    /// The interface is a view, not a context: a frozen program answers from a
+    /// context it owns behind a lock, so one frozen program can serve every
+    /// worker at once, and the live pass answers from its own context without a
+    /// lock at all.
+    fn types(&self) -> &dyn TypeView;
+
+    /// Runs `ask` on the type context itself.
+    ///
+    /// Text formatting asks dozens of type questions about nested kinds and
+    /// names, which the view does not carry. A frozen program holds its context
+    /// behind a lock, so the work happens inside one borrow of it. The callback
+    /// takes no return value because an object-safe method cannot be generic:
+    /// what it produces, it leaves in the caller's own capture.
+    fn with_types(&self, ask: &mut dyn FnMut(&TyCtxt));
 
     /// The table that resolves the strings the program carries.
     ///
@@ -82,13 +96,13 @@ pub trait Env {
     /// A call through a vtable that the implementation inherits runs the trait's
     /// own body, so this is how the machine finds it.
     fn trait_method(&self, trait_def: DefId, name: Symbol) -> Option<DefId> {
-        let definition = self.ty().trait_def(trait_def)?;
+        let definition = self.trait_definition(trait_def)?;
         Some(definition.method(name)?.def)
     }
 
     /// Selects the unique implementation whose header unifies with `trait_ref`.
     fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
-        self.ty().select_trait_impl(trait_ref)
+        self.types().select_trait_impl(trait_ref)
     }
 }
 
@@ -117,8 +131,12 @@ impl<'a> Program<'a> {
 }
 
 impl Env for Program<'_> {
-    fn ty(&self) -> &TyCtxt {
+    fn types(&self) -> &dyn TypeView {
         self.hir.ty_ctxt()
+    }
+
+    fn with_types(&self, ask: &mut dyn FnMut(&TyCtxt)) {
+        ask(self.hir.ty_ctxt());
     }
 
     fn interner(&self) -> &Interner {
@@ -169,8 +187,12 @@ impl Env for Program<'_> {
 /// snapshot; this delegation is what lets a caller pass either by reference
 /// without a wrapper type of its own.
 impl<T: Env + ?Sized> Env for &T {
-    fn ty(&self) -> &TyCtxt {
-        (**self).ty()
+    fn types(&self) -> &dyn TypeView {
+        (**self).types()
+    }
+
+    fn with_types(&self, ask: &mut dyn FnMut(&TyCtxt)) {
+        (**self).with_types(ask);
     }
 
     fn interner(&self) -> &Interner {

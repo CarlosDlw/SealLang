@@ -5,7 +5,7 @@
 //! concrete arguments of one instance. Keeping it here prevents the two phases
 //! from drifting apart.
 
-use seal_ty::{ConstRef, Instance, ParamEnv, SubstsId, TyCtxt, TyId};
+use seal_ty::{ConstRef, Instance, ParamEnv, SubstsId, TyId, TypeView};
 
 use crate::body::Body;
 use crate::operand::{Constant, Operand};
@@ -20,22 +20,17 @@ use crate::terminator::TerminatorKind;
 /// type that implementation chooses. The environment is empty on purpose: there
 /// are no generics left to bound, and a projection that survives here is one no
 /// implementation resolves, which monomorphization reports.
-trait Specialize {
-    fn specialize(&self, ty: TyId, substs: SubstsId) -> TyId;
-}
-
-impl Specialize for TyCtxt {
-    /// Substitutes, normalizes, and erases every region.
-    ///
-    /// This is the monomorphization boundary: a region is a contract about loans
-    /// that no machine value carries, so a specialized body names types whose
-    /// regions are all erased. The borrow checker ran before this point, when the
-    /// contract was still visible.
-    fn specialize(&self, ty: TyId, substs: SubstsId) -> TyId {
-        let substituted = self.substitute(ty, substs);
-        let normalized = self.normalize(substituted, &ParamEnv::new()).ty;
-        self.erase_regions(normalized)
-    }
+/// Substitutes, normalizes, and erases every region.
+///
+/// This is the monomorphization boundary: a region is a contract about loans
+/// that no machine value carries, so a specialized body names types whose
+/// regions are all erased. The borrow checker ran before this point, when the
+/// contract was still visible. The answer comes from the type view, so a run
+/// over a frozen program specializes exactly as a run over the live pass does.
+fn specialize(tcx: &dyn TypeView, ty: TyId, substs: SubstsId) -> TyId {
+    let substituted = tcx.substitute(ty, substs);
+    let normalized = tcx.normalize(substituted, &ParamEnv::new()).ty;
+    tcx.erase_regions(normalized)
 }
 
 /// Returns `body` with every type replaced by the instance's arguments.
@@ -43,11 +38,11 @@ impl Specialize for TyCtxt {
 /// The instantiation is a property of the type context, not of the HIR that
 /// built it, so a run over a frozen copy of the tables specializes exactly as a
 /// run over the live front end does.
-pub fn instantiate_body(tcx: &seal_ty::TyCtxt, body: &Body, instance: Instance) -> Body {
+pub fn instantiate_body(tcx: &dyn TypeView, body: &Body, instance: Instance) -> Body {
     let substs = instance.args;
     let mut specialized = body.clone();
     for declaration in &mut specialized.locals {
-        declaration.ty = tcx.specialize(declaration.ty, substs);
+        declaration.ty = specialize(tcx, declaration.ty, substs);
     }
     for block in &mut specialized.blocks {
         for statement in &mut block.statements {
@@ -79,7 +74,7 @@ pub fn instantiate_body(tcx: &seal_ty::TyCtxt, body: &Body, instance: Instance) 
     specialized
 }
 
-fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
+fn substitute_rvalue(tcx: &dyn TypeView, substs: SubstsId, rvalue: &mut Rvalue) {
     match rvalue {
         Rvalue::Use(operand) => substitute_operand(tcx, substs, operand),
         Rvalue::HostCall { args, .. } => {
@@ -218,7 +213,7 @@ fn substitute_rvalue(tcx: &TyCtxt, substs: SubstsId, rvalue: &mut Rvalue) {
 }
 
 fn substitute_trait_ref(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     substs: SubstsId,
     target: seal_ty::TraitRef,
 ) -> seal_ty::TraitRef {
@@ -229,7 +224,7 @@ fn substitute_trait_ref(
     )
 }
 
-fn substitute_target(tcx: &TyCtxt, substs: SubstsId, target: CallTarget) -> CallTarget {
+fn substitute_target(tcx: &dyn TypeView, substs: SubstsId, target: CallTarget) -> CallTarget {
     match target {
         CallTarget::Direct {
             instance,
@@ -281,7 +276,7 @@ fn substitute_target(tcx: &TyCtxt, substs: SubstsId, target: CallTarget) -> Call
 /// arguments. A projection keeps its declaration and gains the specialized trait
 /// reference: substituting a declaration never selects an implementation, so
 /// the reference pair stays symbolic until monomorphization resolves it.
-fn substitute_const(tcx: &TyCtxt, substs: SubstsId, reference: ConstRef) -> ConstRef {
+fn substitute_const(tcx: &dyn TypeView, substs: SubstsId, reference: ConstRef) -> ConstRef {
     match reference {
         ConstRef::Def { def, substs: own } => ConstRef::Def {
             def,
@@ -302,7 +297,7 @@ fn substitute_const(tcx: &TyCtxt, substs: SubstsId, reference: ConstRef) -> Cons
     }
 }
 
-fn substitute_substs(tcx: &TyCtxt, substs: SubstsId, target: SubstsId) -> SubstsId {
+fn substitute_substs(tcx: &dyn TypeView, substs: SubstsId, target: SubstsId) -> SubstsId {
     let arguments: Vec<TyId> = tcx
         .substs_args(target)
         .iter()
@@ -311,7 +306,7 @@ fn substitute_substs(tcx: &TyCtxt, substs: SubstsId, target: SubstsId) -> Substs
     tcx.substs(&arguments)
 }
 
-fn substitute_operand(tcx: &TyCtxt, substs: SubstsId, operand: &mut Operand) {
+fn substitute_operand(tcx: &dyn TypeView, substs: SubstsId, operand: &mut Operand) {
     if let Operand::Const(reference) = operand {
         *reference = substitute_const(tcx, substs, *reference);
         return;

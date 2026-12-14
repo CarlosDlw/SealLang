@@ -18,24 +18,32 @@
 //! pass.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use seal_def::{DefId, Definitions};
 use seal_hir::{ExternFunction, Hir, HostFunction};
 use seal_mir::{Body, Mir};
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{AdtId, TraitDef, TyCtxt, VariantIdx};
+use seal_ty::{
+    AdtDef, AdtId, SubstsId, TraitDef, TraitImplDef, TraitRef, TupleId, TyCtxt, TyId, TyKind,
+    TypeView, UintTy, VariantIdx,
+};
 
 use crate::env::{DefinitionFacts, Env};
 
 /// The program, frozen for a batch of runs.
 ///
-/// The view is shared by value: a worker owns its copy, and the tables are plain
-/// data, so two copies of one snapshot answer every question identically.
+/// The view is shared by value: a worker holds a handle, and the tables are
+/// plain data, so every handle answers every question identically.
 #[derive(Clone)]
 pub struct Snapshot {
-    /// The type context, copied whole.
-    ty: TyCtxt,
+    /// The type context, owned behind a lock and shared by every handle.
+    ///
+    /// The context's caches are interior-mutable, so a shared snapshot needs a
+    /// lock around it. The lock is what makes one frozen program enough for
+    /// every worker: copying the context per worker costs more than the runs it
+    /// would serve (decision D58).
+    ty: Arc<Mutex<TyCtxt>>,
     /// The declaration table, copied whole.
     definitions: Definitions,
     /// Every body the batch may call, shared with the table it came from.
@@ -76,7 +84,7 @@ impl Snapshot {
     /// asks for a unit body.
     pub fn of_tables(hir: &Hir, interner: Arc<Interner>) -> Self {
         Self {
-            ty: hir.ty_ctxt().clone(),
+            ty: Arc::new(Mutex::new(hir.ty_ctxt().clone())),
             definitions: hir.definitions().clone(),
             bodies: HashMap::new(),
             hosts: hir
@@ -107,11 +115,164 @@ impl Snapshot {
     pub fn body_count(&self) -> usize {
         self.bodies.len()
     }
+
+    /// Borrows the type context for one question.
+    ///
+    /// The lock is held for the duration of one answer, never across a run: a
+    /// worker asks, gets a value, and releases, so eight workers interleave
+    /// instead of queueing behind a whole invocation.
+    fn ty(&self) -> MutexGuard<'_, TyCtxt> {
+        self.ty
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl TypeView for Snapshot {
+    fn kind(&self, ty: TyId) -> TyKind {
+        self.ty().kind(ty)
+    }
+
+    fn adt(&self, adt: AdtId) -> AdtDef {
+        self.ty().adt(adt)
+    }
+
+    fn needs_drop(&self, ty: TyId) -> bool {
+        self.ty().needs_drop(ty)
+    }
+
+    fn drop_method(&self, adt: AdtId) -> Option<DefId> {
+        self.ty().drop_method(adt)
+    }
+
+    fn tuple_len(&self, tuple: TupleId) -> usize {
+        self.ty().tuple_len(tuple)
+    }
+
+    fn tuple_element(&self, tuple: TupleId, index: usize) -> Option<TyId> {
+        self.ty().tuple_element(tuple, index)
+    }
+
+    fn tuple_elements(&self, tuple: TupleId) -> Vec<TyId> {
+        self.ty().tuple_elements(tuple)
+    }
+
+    fn error_ty(&self) -> TyId {
+        self.ty().error_ty()
+    }
+
+    fn field_ty_with_regions(
+        &self,
+        adt: AdtId,
+        args: SubstsId,
+        regions: seal_ty::RegionList,
+        def: DefId,
+    ) -> Option<TyId> {
+        self.ty().field_ty_with_regions(adt, args, regions, def)
+    }
+
+    fn field_ty(&self, adt: AdtId, args: SubstsId, def: DefId) -> Option<TyId> {
+        self.ty().field_ty(adt, args, def)
+    }
+
+    fn variant_field_ty(
+        &self,
+        adt: AdtId,
+        args: SubstsId,
+        variant: VariantIdx,
+        def: DefId,
+    ) -> Option<TyId> {
+        self.ty().variant_field_ty(adt, args, variant, def)
+    }
+
+    fn unsized_tail(&self, adt: AdtId, args: SubstsId) -> Option<seal_ty::UnsizedTail> {
+        self.ty().unsized_tail(adt, args)
+    }
+
+    fn adt_ty_with(&self, adt: AdtId, args: SubstsId) -> TyId {
+        self.ty().adt_ty_with(adt, args)
+    }
+
+    fn pointer_metadata(&self, pointee: TyId) -> seal_ty::PointerMetadata {
+        self.ty().pointer_metadata(pointee)
+    }
+
+    fn is_custom_dst(&self, ty: TyId) -> bool {
+        self.ty().is_custom_dst(ty)
+    }
+
+    fn concrete_definition(&self, ty: TyId) -> Option<TyId> {
+        self.ty().concrete_definition(ty)
+    }
+
+    fn substs(&self, args: &[TyId]) -> SubstsId {
+        self.ty().substs(args)
+    }
+
+    fn substs_args(&self, substs: SubstsId) -> Vec<TyId> {
+        self.ty().substs_args(substs)
+    }
+
+    fn empty_substs(&self) -> SubstsId {
+        self.ty().empty_substs()
+    }
+
+    fn uint_ty(&self, uint: UintTy) -> TyId {
+        self.ty().uint_ty(uint)
+    }
+
+    fn int_ty(&self, int: seal_ty::IntTy) -> TyId {
+        self.ty().int_ty(int)
+    }
+
+    fn unit_ty(&self) -> TyId {
+        self.ty().unit_ty()
+    }
+
+    fn str_ty(&self) -> TyId {
+        self.ty().str_ty()
+    }
+
+    fn slice_ty(&self, element: TyId) -> TyId {
+        self.ty().slice_ty(element)
+    }
+
+    fn raw_ptr_ty(&self, pointee: TyId) -> TyId {
+        self.ty().raw_ptr_ty(pointee)
+    }
+
+    fn is_sized(&self, ty: TyId) -> bool {
+        self.ty().is_sized(ty)
+    }
+
+    fn is_copy_with(&self, ty: TyId, env: &seal_ty::ParamEnv) -> bool {
+        self.ty().is_copy_with(ty, env)
+    }
+
+    fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
+        self.ty().select_trait_impl(trait_ref)
+    }
+
+    fn substitute(&self, ty: TyId, substs: SubstsId) -> TyId {
+        self.ty().substitute(ty, substs)
+    }
+
+    fn normalize(&self, ty: TyId, env: &seal_ty::ParamEnv) -> seal_ty::Normalized {
+        self.ty().normalize(ty, env)
+    }
+
+    fn erase_regions(&self, ty: TyId) -> TyId {
+        self.ty().erase_regions(ty)
+    }
 }
 
 impl Env for Snapshot {
-    fn ty(&self) -> &TyCtxt {
-        &self.ty
+    fn types(&self) -> &dyn TypeView {
+        self
+    }
+
+    fn with_types(&self, ask: &mut dyn FnMut(&TyCtxt)) {
+        ask(&self.ty());
     }
 
     fn interner(&self) -> &Interner {
@@ -144,7 +305,7 @@ impl Env for Snapshot {
     }
 
     fn trait_definition(&self, trait_def: DefId) -> Option<TraitDef> {
-        self.ty.trait_def(trait_def)
+        self.ty().trait_def(trait_def)
     }
 
     fn definitions(&self) -> &Definitions {

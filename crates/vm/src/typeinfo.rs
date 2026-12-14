@@ -35,11 +35,10 @@ impl Machine<'_> {
     ) -> Result<ConstValue, VmError> {
         match query {
             TypeInfoKind::Name => {
-                let name = self
-                    .env
-                    .ty()
-                    .display_with(ty, self.env.interner())
-                    .to_string();
+                let interner = self.env.interner();
+                let mut name = String::new();
+                self.env
+                    .with_types(&mut |tcx| name = tcx.display_with(ty, interner).to_string());
                 let value = self.env.interner().intern(&name);
                 Ok(ConstValue::Str {
                     value,
@@ -86,7 +85,7 @@ impl Machine<'_> {
                     ty: result_ty,
                 })
             }
-            TypeInfoKind::NeedsDrop => Ok(ConstValue::Bool(self.env.ty().needs_drop(ty))),
+            TypeInfoKind::NeedsDrop => Ok(ConstValue::Bool(self.env.types().needs_drop(ty))),
         }
     }
 
@@ -100,7 +99,7 @@ impl Machine<'_> {
         value: &ConstValue,
         span: Span,
     ) -> Result<(u64, u64), VmError> {
-        if self.env.ty().is_sized(ty) {
+        if self.env.types().is_sized(ty) {
             let layout = self
                 .layouts()
                 .layout_of(ty)

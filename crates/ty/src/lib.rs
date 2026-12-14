@@ -38,6 +38,7 @@ mod region;
 mod substs;
 mod template;
 mod unsize;
+mod view;
 
 pub use abi::{Abi, CallConv};
 pub use adt::{AdtDef, AdtKind, AdtRepr, FieldDef, VariantDef};
@@ -65,3 +66,4 @@ pub use region::{RegionKind, RegionList, RegionParamDef, RegionParamId, RegionVi
 pub use seal_target::CAbiProperties;
 pub use template::{TemplateMatch, TemplateUnifier, match_template, unify_templates};
 pub use unsize::{CoerceUnsizeError, MAX_COERCE_UNSIZE_DEPTH, UnsizePlan, UnsizeTerminal};
+pub use view::TypeView;

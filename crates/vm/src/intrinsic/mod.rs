@@ -114,7 +114,7 @@ impl Machine<'_> {
         match value {
             ConstValue::RawPtr { pointee, .. } | ConstValue::Ref { pointee, .. } => Some(*pointee),
             ConstValue::Slice { element, .. } | ConstValue::RawSlice { element, .. } => {
-                Some(self.env.ty().slice_ty(*element))
+                Some(self.env.types().slice_ty(*element))
             }
             _ => None,
         }
@@ -129,7 +129,7 @@ impl Machine<'_> {
             ConstValue::Int { ty, .. }
             | ConstValue::Float { ty, .. }
             | ConstValue::Str { ty, .. } => *ty,
-            _ => self.env.ty().unit_ty(),
+            _ => self.env.types().unit_ty(),
         }
     }
 
@@ -148,11 +148,11 @@ impl Machine<'_> {
                 return Err(self.shape_fault("integer method", crate::store::shape(other), span));
             }
         };
-        let (width, signed) = ops::int_info(self.env.ty(), self.pointer_width, ty)
+        let (width, signed) = ops::int_info(self.env.types(), self.pointer_width, ty)
             .ok_or_else(|| self.shape_fault("integer method", "a non-integer receiver", span))?;
         let signed = signed && matches!(self.kind(ty), TyKind::Int(_));
         let value = ops::truncate(bits, width);
-        let count_ty = self.env.ty().uint_ty(UintTy::U32);
+        let count_ty = self.env.types().uint_ty(UintTy::U32);
         let result = match intrinsic {
             IntrinsicOp::IntAbs => {
                 let value = ops::sign_extend(value, width);
@@ -311,7 +311,7 @@ impl Machine<'_> {
                 ));
             }
         };
-        let width = ops::float_width(self.env.ty(), ty).ok_or_else(|| {
+        let width = ops::float_width(self.env.types(), ty).ok_or_else(|| {
             self.shape_fault("floating-point method", "a non-float receiver", span)
         })?;
         let value = ops::float_value(bits, width);
@@ -323,9 +323,9 @@ impl Machine<'_> {
             IntrinsicOp::FloatToBits => ConstValue::Int {
                 bits: u128::from(bits),
                 ty: if width == 32 {
-                    self.env.ty().uint_ty(UintTy::U32)
+                    self.env.types().uint_ty(UintTy::U32)
                 } else {
-                    self.env.ty().uint_ty(UintTy::U64)
+                    self.env.types().uint_ty(UintTy::U64)
                 },
             },
             IntrinsicOp::FloatFromBits => {
@@ -412,7 +412,7 @@ impl Machine<'_> {
             IntrinsicOp::BoolNot => Ok(ConstValue::Bool(!value)),
             IntrinsicOp::BoolToI32 => Ok(ConstValue::Int {
                 bits: u128::from(*value),
-                ty: self.env.ty().int_ty(IntTy::I32),
+                ty: self.env.types().int_ty(IntTy::I32),
             }),
             other => Err(self.unsupported(format!("`{other:?}` in the bool family"), span)),
         }
@@ -437,11 +437,11 @@ impl Machine<'_> {
             IntrinsicOp::CharToAsciiLowercase => ConstValue::Char(value.to_ascii_lowercase()),
             IntrinsicOp::CharLenUtf8 => ConstValue::Int {
                 bits: u128::from(value.len_utf8() as u64),
-                ty: self.env.ty().uint_ty(UintTy::Usize),
+                ty: self.env.types().uint_ty(UintTy::Usize),
             },
             IntrinsicOp::CharToU32 => ConstValue::Int {
                 bits: u128::from(*value as u32),
-                ty: self.env.ty().uint_ty(UintTy::U32),
+                ty: self.env.types().uint_ty(UintTy::U32),
             },
             other => {
                 return Err(self.unsupported(format!("`{other:?}` in the char family"), span));
@@ -466,7 +466,7 @@ impl Machine<'_> {
         match intrinsic {
             IntrinsicOp::StrLen => Ok(ConstValue::Int {
                 bits: u128::from(length),
-                ty: self.env.ty().uint_ty(UintTy::Usize),
+                ty: self.env.types().uint_ty(UintTy::Usize),
             }),
             IntrinsicOp::StrIsCharBoundary => {
                 let index = self.int_argument(&args[0], span)?;
@@ -636,7 +636,10 @@ impl Machine<'_> {
         if let Err(fault) = self.store.heap_mut().write(pointer, &bytes) {
             return Err(self.heap_fault(fault, span));
         }
-        let ty = self.env.ty().slice_ty(self.env.ty().uint_ty(UintTy::U8));
+        let ty = self
+            .env
+            .types()
+            .slice_ty(self.env.types().uint_ty(UintTy::U8));
         let id = self.store.push_heap(pointer, ty);
         self.store.push_static(value, id);
         Ok(id)
@@ -662,7 +665,7 @@ impl Machine<'_> {
                 let value = self.env.interner().intern(&text);
                 Ok(ConstValue::Str {
                     value,
-                    ty: self.env.ty().str_ty(),
+                    ty: self.env.types().str_ty(),
                 })
             }
             Text::Heap { target, offset, .. } => Ok(ConstValue::Slice {
@@ -670,7 +673,7 @@ impl Machine<'_> {
                 offset: offset + start,
                 length: end - start,
                 // A string view is a byte range, so its element is one byte.
-                element: self.env.ty().uint_ty(UintTy::U8),
+                element: self.env.types().uint_ty(UintTy::U8),
             }),
         }
     }
@@ -683,7 +686,7 @@ impl Machine<'_> {
         end: u64,
         span: Span,
     ) -> Result<ConstValue, VmError> {
-        let element = self.env.ty().uint_ty(UintTy::U8);
+        let element = self.env.types().uint_ty(UintTy::U8);
         Ok(match text {
             Text::Interned { value, offset, .. } => {
                 let target = self.static_bytes(*value, span)?;
@@ -715,7 +718,7 @@ impl Machine<'_> {
     pub(crate) fn float_argument(&mut self, operand: &Operand, span: Span) -> Result<f64, VmError> {
         match self.read_operand(operand, span)? {
             ConstValue::Float { bits, ty } => {
-                let width = ops::float_width(self.env.ty(), ty).ok_or_else(|| {
+                let width = ops::float_width(self.env.types(), ty).ok_or_else(|| {
                     self.shape_fault("floating-point argument", "a non-float argument", span)
                 })?;
                 Ok(ops::float_value(bits, width))

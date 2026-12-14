@@ -37,7 +37,7 @@ impl Machine<'_> {
             }
             (ConstValue::Float { bits: left, ty }, ConstValue::Float { bits: right, .. }) => {
                 let width = if matches!(
-                    self.env.ty().kind(*ty),
+                    self.env.types().kind(*ty),
                     TyKind::Float(seal_ty::FloatTy::F32)
                 ) {
                     32
@@ -184,8 +184,8 @@ impl Machine<'_> {
             ) => {
                 let thin = !matches!(
                     (
-                        self.env.ty().kind(*left_pointee),
-                        self.env.ty().kind(*right_pointee)
+                        self.env.types().kind(*left_pointee),
+                        self.env.types().kind(*right_pointee)
                     ),
                     (TyKind::Str, TyKind::Str) | (TyKind::Slice { .. }, TyKind::Slice { .. })
                 );

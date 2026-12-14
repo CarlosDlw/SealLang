@@ -284,7 +284,7 @@ impl<'a> Vm<'a> {
     }
 
     fn instance(&self, def: DefId) -> Instance {
-        Instance::new(def, self.env.ty().empty_substs())
+        Instance::new(def, self.env.types().empty_substs())
     }
 
     fn entry_span(&self, def: DefId) -> seal_span::Span {

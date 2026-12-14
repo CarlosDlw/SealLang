@@ -37,7 +37,7 @@ impl Machine<'_> {
         };
         Ok(ConstValue::Int {
             bits: u128::from(length),
-            ty: self.env.ty().uint_ty(seal_ty::UintTy::Usize),
+            ty: self.env.types().uint_ty(seal_ty::UintTy::Usize),
         })
     }
 
@@ -212,7 +212,7 @@ impl Machine<'_> {
                     target,
                     offset,
                     length,
-                    element: self.env.ty().uint_ty(seal_ty::UintTy::U8),
+                    element: self.env.types().uint_ty(seal_ty::UintTy::U8),
                 },
                 Text::Interned { value, offset, .. } => {
                     let target = self.static_bytes(value, span)?;
@@ -220,7 +220,7 @@ impl Machine<'_> {
                         target,
                         offset,
                         length: self.env.interner().resolve(value).len() as u64,
-                        element: self.env.ty().uint_ty(seal_ty::UintTy::U8),
+                        element: self.env.types().uint_ty(seal_ty::UintTy::U8),
                     }
                 }
             }),

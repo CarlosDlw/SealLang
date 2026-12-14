@@ -120,26 +120,31 @@ impl Pool {
     /// Runs every job and returns one outcome per job, in job order.
     ///
     /// The result of one job never depends on how many workers the pool has:
-    /// each job reads its own data and its own snapshot, and the outcomes are
-    /// placed by index, not by completion order.
+    /// each job reads its own data and the same frozen program, and the
+    /// outcomes are placed by index, not by completion order.
+    ///
+    /// One snapshot serves every worker. It answers through a lock, so a worker
+    /// holds it for one question, never for a run, and eight workers interleave
+    /// instead of reading eight copies of the same tables (decision D58).
     pub fn run_all(
         &self,
         context: EngineContext<'_>,
         timings: &MacroTimings,
-        snapshot: impl Fn() -> Snapshot,
+        snapshot: &Snapshot,
         jobs: &[Job],
     ) -> Vec<Cached<Expansion>> {
+        let started = timings.start();
         let outcomes: Vec<Mutex<Option<Cached<Expansion>>>> =
             jobs.iter().map(|_| Mutex::new(None)).collect();
         let threads = self.workers.min(jobs.len()).max(1);
         if threads == 1 {
-            let frozen = snapshot();
             for (index, job) in jobs.iter().enumerate() {
-                let outcome = run_job(context, timings, job, &frozen);
+                let outcome = run_job(context, timings, job, snapshot);
                 *outcomes[index]
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
             }
+            timings.pool_batch(started);
             return outcomes
                 .into_iter()
                 .map(|outcome| {
@@ -150,16 +155,12 @@ impl Pool {
                 })
                 .collect();
         }
-        // The snapshots are built on the calling thread, one per worker: a
-        // snapshot copies the program's tables and is not shared between
-        // threads, so each worker owns the copy it reads.
-        let snapshots: Vec<Snapshot> = (0..threads).map(|_| snapshot()).collect();
         std::thread::scope(|scope| {
-            for (worker, snapshot) in snapshots.into_iter().enumerate() {
+            for worker in 0..threads {
                 let outcomes = &outcomes;
                 scope.spawn(move || {
                     for (index, job) in jobs.iter().enumerate().skip(worker).step_by(threads) {
-                        let outcome = run_job(context, timings, job, &snapshot);
+                        let outcome = run_job(context, timings, job, snapshot);
                         *outcomes[index]
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
@@ -167,6 +168,7 @@ impl Pool {
                 });
             }
         });
+        timings.pool_batch(started);
         outcomes
             .into_iter()
             .map(|outcome| {

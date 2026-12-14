@@ -72,7 +72,7 @@ impl Machine<'_> {
                 for (index, field) in layouts.iter().enumerate() {
                     let element = self
                         .env
-                        .ty()
+                        .types()
                         .tuple_element(tuple, index)
                         .ok_or_else(|| self.projection_fault("tuple field", span))?;
                     elements.push(self.load_bytes(base, offset + field.offset, element, span)?);
@@ -161,7 +161,7 @@ impl Machine<'_> {
             }
             (TyKind::Unit | TyKind::Never, ConstValue::Unit) => Ok(()),
             (TyKind::Tuple(tuple), ConstValue::Tuple(elements)) => {
-                if self.env.ty().tuple_len(tuple) != elements.len() {
+                if self.env.types().tuple_len(tuple) != elements.len() {
                     return Err(self.shape_fault("tuple", shape(value), span));
                 }
                 let layouts = self
@@ -171,7 +171,7 @@ impl Machine<'_> {
                 for (index, element) in elements.iter().enumerate() {
                     let element_ty = self
                         .env
-                        .ty()
+                        .types()
                         .tuple_element(tuple, index)
                         .ok_or_else(|| self.projection_fault("tuple field", span))?;
                     self.store_bytes(
@@ -221,14 +221,15 @@ impl Machine<'_> {
         args: seal_ty::SubstsId,
         span: Span,
     ) -> Result<ConstValue, VmError> {
-        let declaration = self.env.ty().adt(adt);
+        let declaration = self.env.types().adt(adt);
         if declaration.is_union() {
             let field = declaration
                 .fields
                 .first()
                 .ok_or_else(|| self.projection_fault("union field", span))?;
-            let field_ty = crate::projection::union_field_of(self.env.ty(), adt, args, field.def)
-                .ok_or_else(|| self.projection_fault("union field", span))?;
+            let field_ty =
+                crate::projection::union_field_of(self.env.types(), adt, args, field.def)
+                    .ok_or_else(|| self.projection_fault("union field", span))?;
             let value = self.load_bytes(base, offset, field_ty, span)?;
             return Ok(ConstValue::Union {
                 adt: declaration.def,
@@ -260,7 +261,7 @@ impl Machine<'_> {
             for (field_index, field) in variant.fields.iter().enumerate() {
                 let field_ty = self
                     .env
-                    .ty()
+                    .types()
                     .variant_field_ty(adt, args, index, field.def)
                     .ok_or_else(|| self.projection_fault("variant field", span))?;
                 let field_offset = variant_layout.fields[field_index].offset;
@@ -284,7 +285,7 @@ impl Machine<'_> {
         for (index, field) in declaration.fields.iter().enumerate() {
             let field_ty = self
                 .env
-                .ty()
+                .types()
                 .field_ty(adt, args, field.def)
                 .ok_or_else(|| self.projection_fault("field", span))?;
             fields.push((
@@ -308,15 +309,16 @@ impl Machine<'_> {
         value: &ConstValue,
         span: Span,
     ) -> Result<(), VmError> {
-        let declaration = self.env.ty().adt(adt);
+        let declaration = self.env.types().adt(adt);
         match value {
             ConstValue::Union {
                 field,
                 value: active,
                 ..
             } => {
-                let field_ty = crate::projection::union_field_of(self.env.ty(), adt, args, *field)
-                    .ok_or_else(|| self.projection_fault("union field", span))?;
+                let field_ty =
+                    crate::projection::union_field_of(self.env.types(), adt, args, *field)
+                        .ok_or_else(|| self.projection_fault("union field", span))?;
                 self.store_bytes(base, offset, field_ty, active, span)
             }
             ConstValue::Variant {
@@ -336,7 +338,7 @@ impl Machine<'_> {
                 for (index, (def, field_value)) in fields.iter().enumerate() {
                     let field_ty = self
                         .env
-                        .ty()
+                        .types()
                         .variant_field_ty(adt, args, *variant, *def)
                         .ok_or_else(|| self.projection_fault("variant field", span))?;
                     let field_offset = variant_layout
@@ -359,7 +361,7 @@ impl Machine<'_> {
                 for (index, (def, field_value)) in fields.iter().enumerate() {
                     let field_ty = self
                         .env
-                        .ty()
+                        .types()
                         .field_ty(adt, args, *def)
                         .ok_or_else(|| self.projection_fault("field", span))?;
                     self.store_bytes(
@@ -472,7 +474,7 @@ impl Machine<'_> {
     }
 
     pub(crate) fn layouts(&self) -> LayoutCtxt<'_> {
-        LayoutCtxt::new(self.env.ty(), self.pointer_width)
+        LayoutCtxt::new(self.env.types(), self.pointer_width)
     }
 
     pub(crate) fn heap_fault(&self, fault: HeapFault, span: Span) -> VmError {

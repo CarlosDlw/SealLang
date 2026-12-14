@@ -69,7 +69,7 @@ impl Machine<'_> {
         match definition.intrinsic {
             IntrinsicOp::Len => Ok(ConstValue::Int {
                 bits: u128::from(sequence.length()),
-                ty: self.env.ty().uint_ty(seal_ty::UintTy::Usize),
+                ty: self.env.types().uint_ty(seal_ty::UintTy::Usize),
             }),
             IntrinsicOp::IsEmpty => Ok(ConstValue::Bool(sequence.length() == 0)),
             IntrinsicOp::Swap => {

@@ -7,12 +7,12 @@
 
 use seal_def::DefId;
 use seal_layout::LayoutCtxt;
-use seal_ty::{SubstsId, TyCtxt, TyId, TyKind, VariantIdx};
+use seal_ty::{SubstsId, TyId, TyKind, TypeView, VariantIdx};
 
 use crate::store::Step;
 
 /// Returns a struct field's declaration index and type.
-pub(crate) fn struct_field(tcx: &TyCtxt, ty: TyId, field: DefId) -> Option<(usize, TyId)> {
+pub(crate) fn struct_field(tcx: &dyn TypeView, ty: TyId, field: DefId) -> Option<(usize, TyId)> {
     let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
@@ -27,7 +27,7 @@ pub(crate) fn struct_field(tcx: &TyCtxt, ty: TyId, field: DefId) -> Option<(usiz
 
 /// Returns a variant field's declaration index and type.
 pub(crate) fn variant_field(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     ty: TyId,
     variant: VariantIdx,
     field: DefId,
@@ -46,7 +46,7 @@ pub(crate) fn variant_field(
 }
 
 /// Returns a tuple element's type.
-pub(crate) fn tuple_element(tcx: &TyCtxt, ty: TyId, index: u32) -> Option<TyId> {
+pub(crate) fn tuple_element(tcx: &dyn TypeView, ty: TyId, index: u32) -> Option<TyId> {
     let TyKind::Tuple(tuple) = tcx.kind(ty) else {
         return None;
     };
@@ -59,7 +59,7 @@ pub(crate) fn tuple_element(tcx: &TyCtxt, ty: TyId, index: u32) -> Option<TyId> 
 /// answers for structs; the declaration's own field list is the authority, and
 /// code generation reads it the same way.
 pub(crate) fn union_field_of(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     adt: seal_ty::AdtId,
     args: SubstsId,
     field: DefId,
@@ -76,7 +76,7 @@ pub(crate) fn union_field_of(
 }
 
 /// Returns a union field's type, given the union's own type.
-pub(crate) fn union_field(tcx: &TyCtxt, ty: TyId, field: DefId) -> Option<TyId> {
+pub(crate) fn union_field(tcx: &dyn TypeView, ty: TyId, field: DefId) -> Option<TyId> {
     let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
@@ -84,7 +84,7 @@ pub(crate) fn union_field(tcx: &TyCtxt, ty: TyId, field: DefId) -> Option<TyId> 
 }
 
 /// Returns the element type of an array or slice.
-pub(crate) fn element_ty(tcx: &TyCtxt, ty: TyId) -> Option<TyId> {
+pub(crate) fn element_ty(tcx: &dyn TypeView, ty: TyId) -> Option<TyId> {
     match tcx.kind(ty) {
         TyKind::Array { element, .. } | TyKind::Slice { element } => Some(element),
         _ => None,
@@ -98,7 +98,7 @@ pub(crate) fn element_ty(tcx: &TyCtxt, ty: TyId) -> Option<TyId> {
 /// into a byte address, and using [`seal_layout`] means the address is the one
 /// code generation would compute.
 pub(crate) fn offset_of_path(
-    tcx: &TyCtxt,
+    tcx: &dyn TypeView,
     layouts: &LayoutCtxt<'_>,
     ty: TyId,
     path: &[Step],

@@ -726,6 +726,15 @@ struct Parameter<'a, 'b> {
 }
 
 impl Parameter<'_, '_> {
+    /// Returns the source spelling of a type, for a diagnostic.
+    fn parameter_name(&self, ty: seal_ty::TyId) -> String {
+        let interner = self.report.context.interner();
+        let mut name = String::new();
+        self.env
+            .with_types(&mut |tcx| name = tcx.display_with(ty, interner).to_string());
+        name
+    }
+
     /// Builds the value the definition's parameter receives.
     ///
     /// A handle parameter receives the invocation's tokens themselves; every
@@ -755,7 +764,7 @@ impl Parameter<'_, '_> {
             );
             return None;
         };
-        match crate::input::binding(self.env.ty(), &surface, parameter, self.definition.form) {
+        match crate::input::binding(self.env.types(), &surface, parameter, self.definition.form) {
             crate::input::Binding::Attribute => self.attribute(parameter, &surface),
             crate::input::Binding::Derive => self.derive(parameter, &surface),
             crate::input::Binding::Stream => {
@@ -766,7 +775,7 @@ impl Parameter<'_, '_> {
                         .bug("a stream the compiler pushed has no handle")
                 };
                 let Some(value) =
-                    crate::input::stream_value(self.env.ty(), &surface, parameter, word)
+                    crate::input::stream_value(self.env.types(), &surface, parameter, word)
                 else {
                     self.report.dcx.bug(format!(
                         "`{}` binds a handle the macro surface does not describe",
@@ -830,7 +839,7 @@ impl Parameter<'_, '_> {
             .push_helpers(&helper_group(&rebuilt.helpers))?
             .as_usize()?;
         let Some(value) = crate::input::attribute_value(
-            self.env.ty(),
+            self.env.types(),
             self.report.context.interner(),
             surface,
             parameter,
@@ -894,7 +903,7 @@ impl Parameter<'_, '_> {
             .push_helpers(&helper_group(&rebuilt.helpers))?
             .as_usize()?;
         let Some(value) = crate::input::derive_value(
-            self.env.ty(),
+            self.env.types(),
             self.report.context.interner(),
             surface,
             parameter,
@@ -981,9 +990,7 @@ impl Parameter<'_, '_> {
                             "`{}` cannot build its parameter: `{}` does not implement \
                              `MacroInput`",
                             self.definition.name,
-                            self.env
-                                .ty()
-                                .display_with(parameter, self.report.context.interner())
+                            self.parameter_name(parameter)
                         ),
                     )
                     .help(

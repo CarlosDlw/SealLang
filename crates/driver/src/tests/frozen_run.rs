@@ -260,17 +260,15 @@ fn eight_workers_produce_what_one_worker_produces() {
             cancellation: std::sync::Arc::clone(&cancellation),
         });
     }
-    let frozen = || {
-        let mut bodies = seal_mir::lower(
-            &hir,
-            &seal_typeck::check(&hir, session.diag(), session.interner(), 64),
-        );
-        seal_mir::elaborate_drops(&hir, &mut bodies)
-            .expect("drop elaboration preserves its invariants");
-        Snapshot::new(&hir, &bodies, std::sync::Arc::clone(session.interner()))
-    };
-    let one = Pool::serial().run_all(context, &timings, frozen, &jobs);
-    let eight = Pool::new(8).run_all(context, &timings, frozen, &jobs);
+    let mut bodies = seal_mir::lower(
+        &hir,
+        &seal_typeck::check(&hir, session.diag(), session.interner(), 64),
+    );
+    seal_mir::elaborate_drops(&hir, &mut bodies)
+        .expect("drop elaboration preserves its invariants");
+    let frozen = Snapshot::new(&hir, &bodies, std::sync::Arc::clone(session.interner()));
+    let one = Pool::serial().run_all(context, &timings, &frozen, &jobs);
+    let eight = Pool::new(8).run_all(context, &timings, &frozen, &jobs);
     assert_eq!(one.len(), 2, "one outcome per job");
     assert_eq!(eight.len(), 2, "one outcome per job");
     for (single, parallel) in one.iter().zip(&eight) {

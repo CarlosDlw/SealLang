@@ -59,6 +59,24 @@ pub struct TimingSnapshot {
     pub output_bytes: u64,
     /// Bytes the widest single output retains.
     pub peak_output_bytes: u64,
+    /// How many drains the build ran.
+    pub drains: u64,
+    /// How many batches the pool ran.
+    pub pool_batches: u64,
+    /// The wall time those batches took.
+    ///
+    /// A batch is the pooled part of a drain: the runs themselves, spread over
+    /// the workers. The drain above is everything the round cost on the live
+    /// thread, preparation and application included, so the two lines answer
+    /// different questions and a reader wants both.
+    pub pool_nanos: u64,
+    /// The wall time the drains took, together.
+    ///
+    /// A drain is the phase that runs a round's invocations, whichever thread
+    /// runs them. The runs above add up their own durations, so on one worker
+    /// the two numbers agree; on several the drain is what a user waits for and
+    /// the sum is the work they share.
+    pub drain_nanos: u64,
 }
 
 impl TimingSnapshot {
@@ -86,6 +104,14 @@ impl TimingSnapshot {
             "output": {
                 "retained_bytes": self.output_bytes,
                 "peak_bytes": self.peak_output_bytes,
+            },
+            "drains": {
+                "count": self.drains,
+                "nanos": self.drain_nanos,
+            },
+            "pool": {
+                "batches": self.pool_batches,
+                "nanos": self.pool_nanos,
             },
         })
     }
@@ -127,6 +153,20 @@ impl TimingSnapshot {
             "{:<22} {:>12}  {} B retained, peak {} B",
             "output", blank, self.output_bytes, self.peak_output_bytes
         );
+        let _ = writeln!(
+            output,
+            "{:<22} {:>9.3} ms  drains {}",
+            "drain",
+            millis(self.drain_nanos),
+            self.drains
+        );
+        let _ = writeln!(
+            output,
+            "{:<22} {:>9.3} ms  batches {}",
+            "pool",
+            millis(self.pool_nanos),
+            self.pool_batches
+        );
         output
     }
 }
@@ -155,6 +195,10 @@ pub struct MacroTimings {
     host_calls: AtomicU64,
     output_bytes: AtomicU64,
     peak_output_bytes: AtomicU64,
+    drains: AtomicU64,
+    drain_nanos: AtomicU64,
+    pool_batches: AtomicU64,
+    pool_nanos: AtomicU64,
 }
 
 impl MacroTimings {
@@ -173,6 +217,10 @@ impl MacroTimings {
             host_calls: AtomicU64::new(0),
             output_bytes: AtomicU64::new(0),
             peak_output_bytes: AtomicU64::new(0),
+            drains: AtomicU64::new(0),
+            drain_nanos: AtomicU64::new(0),
+            pool_batches: AtomicU64::new(0),
+            pool_nanos: AtomicU64::new(0),
         }
     }
 
@@ -237,6 +285,34 @@ impl MacroTimings {
             .fetch_max(output_bytes, Ordering::Relaxed);
     }
 
+    /// Records one drain of a round's invocations.
+    ///
+    /// The drain is the wall time a build spends running the round, so it is
+    /// the number that shows what more workers buy: the run durations above add
+    /// up work, and this one is the wait.
+    pub fn drain(&self, start: Option<Instant>) {
+        let Some(start) = start else {
+            return;
+        };
+        self.drains.fetch_add(1, Ordering::Relaxed);
+        self.drain_nanos
+            .fetch_add(duration_nanos(start), Ordering::Relaxed);
+    }
+
+    /// Records one batch the pool ran.
+    ///
+    /// The time is the wall time of the batch, so it falls when the workers
+    /// share the runs and rises when they contend: it is the number a reader
+    /// compares across worker counts.
+    pub fn pool_batch(&self, start: Option<Instant>) {
+        let Some(start) = start else {
+            return;
+        };
+        self.pool_batches.fetch_add(1, Ordering::Relaxed);
+        self.pool_nanos
+            .fetch_add(duration_nanos(start), Ordering::Relaxed);
+    }
+
     /// Records one invocation the memo table answered without running it.
     pub fn hit(&self) {
         if !self.enabled {
@@ -260,6 +336,10 @@ impl MacroTimings {
             host_calls: load(&self.host_calls),
             output_bytes: load(&self.output_bytes),
             peak_output_bytes: load(&self.peak_output_bytes),
+            drains: load(&self.drains),
+            drain_nanos: load(&self.drain_nanos),
+            pool_batches: load(&self.pool_batches),
+            pool_nanos: load(&self.pool_nanos),
         }
     }
 }
@@ -348,6 +428,10 @@ mod tests {
             host_calls: 88,
             output_bytes: 4_096,
             peak_output_bytes: 512,
+            drains: 3,
+            drain_nanos: 900_000,
+            pool_batches: 2,
+            pool_nanos: 700_000,
         };
         assert_eq!(
             snapshot.json(),
@@ -356,6 +440,8 @@ mod tests {
                 "invocations": { "runs": 9, "hits": 2, "nanos": 2_250_000 },
                 "cost": { "steps": 1_200, "tokens": 40, "host_calls": 88 },
                 "output": { "retained_bytes": 4_096, "peak_bytes": 512 },
+                "drains": { "count": 3, "nanos": 900_000 },
+                "pool": { "batches": 2, "nanos": 700_000 },
             })
         );
         snapshot.runs = 0;
@@ -376,6 +462,10 @@ mod tests {
             host_calls: 88,
             output_bytes: 4_096,
             peak_output_bytes: 512,
+            drains: 3,
+            drain_nanos: 900_000,
+            pool_batches: 2,
+            pool_nanos: 700_000,
         };
         let report = snapshot.report();
         assert!(report.contains("attempts 4, compiled 3"), "{report}");

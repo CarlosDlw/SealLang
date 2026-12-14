@@ -658,6 +658,7 @@ impl MacroHost for DefinitionHost<'_> {
         hir: Rc<Hir>,
         jobs: Vec<seal_hir::Job<'_>>,
     ) -> Vec<Option<seal_hir::Expansion>> {
+        let drain = self.timings.start();
         let mut prepared: Vec<Option<Cached<seal_hir::Expansion>>> =
             (0..jobs.len()).map(|_| None).collect();
         if self.pool.workers() > 1 && jobs.len() > 1 {
@@ -703,6 +704,7 @@ impl MacroHost for DefinitionHost<'_> {
             let request = job.request(Rc::clone(&hir), &mut *queries, done.as_ref());
             results.push(self.expand(request));
         }
+        self.timings.drain(drain);
         results
     }
 

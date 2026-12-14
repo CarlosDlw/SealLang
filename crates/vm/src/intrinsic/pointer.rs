@@ -46,7 +46,7 @@ impl Machine<'_> {
                 let address = self.expose_address(cell, offset);
                 Ok(ConstValue::Int {
                     bits: u128::from(address),
-                    ty: self.env.ty().uint_ty(seal_ty::UintTy::Usize),
+                    ty: self.env.types().uint_ty(seal_ty::UintTy::Usize),
                 })
             }
             IntrinsicOp::PtrWithAddr => {
@@ -182,7 +182,7 @@ impl Machine<'_> {
         };
         Ok(ConstValue::Int {
             bits: u128::from(length),
-            ty: self.env.ty().uint_ty(seal_ty::UintTy::Usize),
+            ty: self.env.types().uint_ty(seal_ty::UintTy::Usize),
         })
     }
 
@@ -284,7 +284,7 @@ impl Machine<'_> {
         match value {
             ConstValue::RawPtr { pointee, .. } | ConstValue::Ref { pointee, .. } => Ok(*pointee),
             ConstValue::RawSlice { element, .. } | ConstValue::Slice { element, .. } => {
-                Ok(self.env.ty().slice_ty(*element))
+                Ok(self.env.types().slice_ty(*element))
             }
             ConstValue::RawDyn { concrete, .. } | ConstValue::Dyn { concrete, .. } => Ok(*concrete),
             other => Err(self.shape_fault("pointer pointee", crate::store::shape(other), span)),
@@ -511,7 +511,7 @@ impl Machine<'_> {
         };
         Ok(ConstValue::Int {
             bits: distance as u128,
-            ty: self.env.ty().int_ty(seal_ty::IntTy::Isize),
+            ty: self.env.types().int_ty(seal_ty::IntTy::Isize),
         })
     }
 
@@ -568,7 +568,7 @@ impl Machine<'_> {
         let ConstValue::Int { bits, ty } = value else {
             return Err(self.shape_fault("pointer count", crate::store::shape(&value), span));
         };
-        let (width, signed) = crate::ops::int_info(self.env.ty(), self.pointer_width, ty)
+        let (width, signed) = crate::ops::int_info(self.env.types(), self.pointer_width, ty)
             .ok_or_else(|| self.shape_fault("pointer count", "a non-integer count", span))?;
         Ok(if signed {
             crate::ops::sign_extend(bits, width)

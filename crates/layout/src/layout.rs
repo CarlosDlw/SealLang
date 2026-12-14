@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use seal_ty::{AdtId, AdtKind, ParamTyId, PointerMetadata, SubstsId, TyCtxt, TyId, TyKind};
+use seal_ty::{AdtId, AdtKind, ParamTyId, PointerMetadata, SubstsId, TyId, TyKind, TypeView};
 
 /// The size and alignment of a type, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,17 +181,20 @@ impl fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
-/// Computes layouts for one type context and target.
-#[derive(Clone, Copy, Debug)]
+/// Computes layouts for one type view and target.
+#[derive(Clone, Copy)]
 pub struct LayoutCtxt<'a> {
-    tcx: &'a TyCtxt,
+    tcx: &'a dyn TypeView,
     pointer_width: u8,
 }
 
 impl<'a> LayoutCtxt<'a> {
     /// Creates a context for a target whose pointers are `pointer_width` bits
     /// wide.
-    pub fn new(tcx: &'a TyCtxt, pointer_width: u8) -> Self {
+    ///
+    /// The layout reads types through the view, not through a context, so a
+    /// frozen program computes the same layouts as the live front end does.
+    pub fn new(tcx: &'a dyn TypeView, pointer_width: u8) -> Self {
         Self { tcx, pointer_width }
     }
 

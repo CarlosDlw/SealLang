@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 
 use seal_hir::Hir;
-use seal_ty::{InitPaths, InitState, ParamEnv, PathElem, TyCtxt, TyId, place_type};
+use seal_ty::{InitPaths, InitState, ParamEnv, PathElem, TyId, TypeView, place_type};
 
 use crate::body::{Body, LocalKind};
 use crate::id::LocalId;
@@ -113,7 +113,7 @@ pub fn analyze(hir: &Hir, body: &Body) -> InitInfo {
 
 /// The type information the initialization analysis needs.
 struct Context<'a> {
-    tcx: &'a TyCtxt,
+    tcx: &'a dyn TypeView,
     body: &'a Body,
     /// Resolves type parameters, which decides whether a drop consumes a value.
     param_env: ParamEnv,
@@ -262,7 +262,12 @@ pub fn path_of(place: &Place) -> Option<(LocalId, Vec<PathElem>)> {
 }
 
 /// Returns the state of a place for message selection.
-pub fn state_of(init: &InitPaths<LocalId>, place: &Place, tcx: &TyCtxt, root_ty: TyId) -> Init {
+pub fn state_of(
+    init: &InitPaths<LocalId>,
+    place: &Place,
+    tcx: &dyn TypeView,
+    root_ty: TyId,
+) -> Init {
     // A static lives for the whole program and a const is materialized before
     // use, so neither can be uninitialized or moved from.
     if place.is_deref() || !matches!(place.root, PlaceRoot::Local(_)) {
