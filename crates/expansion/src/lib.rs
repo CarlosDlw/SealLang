@@ -15,6 +15,7 @@
 //! mutable state that a caller did not hand them.
 
 pub mod admission;
+pub mod cache;
 pub mod context;
 pub mod doc_text;
 pub mod engine;
