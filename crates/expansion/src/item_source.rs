@@ -14,48 +14,48 @@
 use seal_ast::{Delimiter, TokenTree};
 use seal_hir::{AttributeInvocation, DeriveInvocation, HelperMember, HelperMemberKind};
 use seal_lexer::{Token, TokenKind};
-use seal_session::Session;
+use crate::context::EngineContext;
 use seal_span::Span;
 
 /// The tokens and spans one item invocation passes to its macro.
-pub(crate) struct InvocationSource {
+pub struct InvocationSource {
     /// The item, with the consumed attributes removed.
-    pub(crate) target: Vec<TokenTree>,
+    pub target: Vec<TokenTree>,
     /// The derive's name, or nothing for an attribute.
-    pub(crate) name: Vec<TokenTree>,
+    pub name: Vec<TokenTree>,
     /// The argument group's contents, without the parentheses.
-    pub(crate) arguments: Vec<TokenTree>,
+    pub arguments: Vec<TokenTree>,
     /// The helper attributes the derive group claimed, by position.
-    pub(crate) helpers: Vec<(HelperMemberKind, HelperSource)>,
+    pub helpers: Vec<(HelperMemberKind, HelperSource)>,
     /// The span the macro reads as the invocation's own.
-    pub(crate) span: Span,
+    pub span: Span,
 }
 
 /// One helper attribute, as source tokens.
-pub(crate) struct HelperSource {
+pub struct HelperSource {
     /// The attribute's path tokens.
-    pub(crate) path: Vec<TokenTree>,
+    pub path: Vec<TokenTree>,
     /// The argument group's contents, without the parentheses.
-    pub(crate) arguments: Vec<TokenTree>,
+    pub arguments: Vec<TokenTree>,
     /// The span from `@` through the end of the attribute.
-    pub(crate) span: Span,
+    pub span: Span,
 }
 
 /// Returns the source tokens of one attribute invocation.
 ///
 /// `None` means the source map no longer has the file, which is an internal
 /// invariant: the invocation came from a parsed file in this session.
-pub(crate) fn attribute(
-    session: &Session,
+pub fn attribute(
+    engine: &EngineContext<'_>,
     invocation: AttributeInvocation,
 ) -> Option<InvocationSource> {
-    let lexed = lex(session, invocation.target)?;
+    let lexed = lex(engine, invocation.target)?;
     let mut removed = vec![invocation.attribute];
     removed.extend(invocation.derive_group);
     removed.extend(invocation.helpers.iter().map(|helper| helper.span));
     let target = trees_in(
         &lexed,
-        prefix_range(session, invocation.target, invocation.item, &lexed),
+        prefix_range(engine, invocation.target, invocation.item, &lexed),
         &removed,
     )?;
     let arguments = invocation
@@ -78,14 +78,14 @@ pub(crate) fn attribute(
 }
 
 /// Returns the source tokens of one derive invocation.
-pub(crate) fn derive(session: &Session, invocation: DeriveInvocation) -> Option<InvocationSource> {
-    let lexed = lex(session, invocation.target)?;
+pub fn derive(engine: &EngineContext<'_>, invocation: DeriveInvocation) -> Option<InvocationSource> {
+    let lexed = lex(engine, invocation.target)?;
     let removed: Vec<Span> = std::iter::once(invocation.group)
         .chain(invocation.helpers.iter().map(|helper| helper.span))
         .collect();
     let target = trees_in(
         &lexed,
-        prefix_range(session, invocation.target, invocation.item, &lexed),
+        prefix_range(engine, invocation.target, invocation.item, &lexed),
         &removed,
     )?;
     let name = trees_in(&lexed, invocation.name, &[])?;
@@ -119,9 +119,9 @@ fn helper_source(tokens: &[Token], helper: &HelperMember) -> Option<HelperSource
 }
 
 /// Lexes the file the invocation belongs to.
-fn lex(session: &Session, target: Span) -> Option<Vec<Token>> {
-    let file = session.source_map().file(target.file())?;
-    let lexed = seal_lexer::lex(&file, session.diag(), session.interner());
+fn lex(engine: &EngineContext<'_>, target: Span) -> Option<Vec<Token>> {
+    let file = engine.source_map().file(target.file())?;
+    let lexed = seal_lexer::lex(&file, engine.diag(), engine.interner());
     Some(lexed.tokens)
 }
 
@@ -131,7 +131,7 @@ fn lex(session: &Session, target: Span) -> Option<Vec<Token>> {
 /// not part of the token stream. The prefix tokens are recovered by walking back
 /// from the declaration keyword until the previous declaration ends, which at
 /// file scope is its closing brace or semicolon.
-fn prefix_range(session: &Session, target: Span, item: Span, tokens: &[Token]) -> Span {
+fn prefix_range(engine: &EngineContext<'_>, target: Span, item: Span, tokens: &[Token]) -> Span {
     let item_start = item.lo().to_u32();
     let at = tokens.partition_point(|token| token.span.lo().to_u32() < item_start);
     let prefix = prefix_start(tokens, at);
@@ -139,7 +139,7 @@ fn prefix_range(session: &Session, target: Span, item: Span, tokens: &[Token]) -
         .get(prefix)
         .map_or(target.lo().to_u32(), |token| token.span.lo().to_u32())
         .min(target.lo().to_u32());
-    session
+    engine
         .source_map()
         .span(target.file(), lo..target.hi().to_u32())
         .unwrap_or(target)

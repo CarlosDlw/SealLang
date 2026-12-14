@@ -8,7 +8,7 @@ use seal_span::Span;
 use seal_symbol::Interner;
 
 /// Returns the documentation text attached to `docs`, when the span is valid.
-pub(crate) fn render(
+pub fn render(
     source_map: &seal_span::SourceMap,
     docs: Option<Span>,
     _interner: &Interner,

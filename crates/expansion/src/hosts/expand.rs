@@ -21,7 +21,7 @@ use seal_hir::{
     AttributeInvocation, DeriveInvocation, ExpansionRequest, Hir, InvocationPosition, TypeQueries,
 };
 use seal_lexer::Token;
-use seal_session::Session;
+use crate::context::EngineContext;
 use seal_span::Span;
 use seal_supermacro::{
     ChainEnterError, DiagnosticState, Engine, ExpandFailure, ExpansionRun, Expansions, Form,
@@ -29,18 +29,18 @@ use seal_supermacro::{
 };
 use seal_symbol::SyntaxContextId;
 
-use crate::attribute_source::InvocationSource;
-use crate::expansion;
-use crate::expansion_runtime::Runtime;
-use crate::macro_policy::MacroPolicy;
+use crate::item_source::InvocationSource;
+use crate::engine;
+use crate::policy::MacroPolicy;
+use crate::runtime::Runtime;
 use crate::query_cache;
 
 /// The compiler behind one invocation's programmatic expansions.
-pub(crate) struct ExpansionHost<'a> {
+pub struct ExpansionHost<'a> {
     /// The live pass, shared with the enclosing invocation's type host.
     pass: Rc<RefCell<&'a mut dyn TypeQueries>>,
     hir: Rc<Hir>,
-    session: &'a Session,
+    context: &'a EngineContext<'a>,
     mir: &'a seal_mir::Mir,
     runtime: Rc<Runtime>,
     /// The invoking package's policy, the same one the enclosing run uses.
@@ -62,11 +62,16 @@ pub(crate) struct ExpansionHost<'a> {
 }
 
 impl<'a> ExpansionHost<'a> {
+    /// Builds the provider for one invocation.
+    ///
+    /// Every argument belongs to that invocation: the pass, the unit's program,
+    /// the session, the body table, the chain and the site the nested call is
+    /// attributed to. Nothing is shared between two invocations but the memo.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
+    pub fn new(
         pass: Rc<RefCell<&'a mut dyn TypeQueries>>,
         hir: Rc<Hir>,
-        session: &'a Session,
+        context: &'a EngineContext<'a>,
         mir: &'a seal_mir::Mir,
         runtime: Rc<Runtime>,
         policy: &'a MacroPolicy,
@@ -81,7 +86,7 @@ impl<'a> ExpansionHost<'a> {
         Self {
             pass,
             hir,
-            session,
+            context,
             mir,
             runtime,
             policy,
@@ -98,7 +103,7 @@ impl<'a> ExpansionHost<'a> {
     /// Returns the facts of one definition.
     fn facts(&self, definition: DefId, reference: u64) -> Option<MacroFacts> {
         let name = self
-            .session
+            .context
             .interner()
             .resolve(self.hir.definitions().name(definition))
             .to_owned();
@@ -143,7 +148,7 @@ impl<'a> ExpansionHost<'a> {
             .helpers
             .declarations
             .iter()
-            .map(|helper| self.session.interner().resolve(helper.name).to_owned())
+            .map(|helper| self.context.interner().resolve(helper.name).to_owned())
             .collect();
         Some(MacroFacts {
             engine: Engine::Supermacro,
@@ -166,20 +171,20 @@ impl<'a> ExpansionHost<'a> {
         arguments: &[Token],
     ) -> Result<ExpansionRun, ExpandFailure> {
         let name = self
-            .session
+            .context
             .interner()
             .resolve(self.hir.definitions().name(definition))
             .to_owned();
-        let arguments_fingerprint = expansion::tokens_fingerprint(arguments);
+        let arguments_fingerprint = engine::tokens_fingerprint(arguments);
         let _frame = match self
             .runtime
             .enter_frame(definition, arguments_fingerprint, &name)
         {
             Ok(frame) => frame,
             Err(ChainEnterError::Cycle(path)) => {
-                let message = crate::expansion_runtime::cycle_message(&path);
-                crate::expansion::error(
-                    self.session.diag(),
+                let message = crate::runtime::cycle_message(&path);
+                crate::engine::error(
+                    self.context.diag(),
                     self.call_span,
                     seal_error_codes::E2315,
                     message.clone(),
@@ -189,8 +194,8 @@ impl<'a> ExpansionHost<'a> {
                 return Err(ExpandFailure::Cycle(message));
             }
             Err(ChainEnterError::Budget(exhausted)) => {
-                crate::expansion::report_budget(
-                    self.session.diag(),
+                crate::engine::report_budget(
+                    self.context.diag(),
                     self.call_span,
                     &name,
                     &exhausted,
@@ -260,12 +265,12 @@ impl Expansions for ExpansionHost<'_> {
         match (attachment.is_some(), macro_def.form.is_item()) {
             (true, false) => {
                 let form = Form::Bang;
-                report_wrong_form(self.session.diag(), self.call_span, &macro_def.name, form);
+                report_wrong_form(self.context.diag(), self.call_span, &macro_def.name, form);
                 return Err(ExpandFailure::WrongForm(form));
             }
             (false, true) => {
                 report_wrong_form(
-                    self.session.diag(),
+                    self.context.diag(),
                     self.call_span,
                     &macro_def.name,
                     macro_def.form,
@@ -279,8 +284,8 @@ impl Expansions for ExpansionHost<'_> {
                 "the invoking package denies the `{capability}` capability that `{}` needs",
                 macro_def.name
             );
-            crate::expansion::error(
-                self.session.diag(),
+            crate::engine::error(
+                self.context.diag(),
                 self.call_span,
                 seal_error_codes::E2350,
                 message.clone(),
@@ -288,9 +293,9 @@ impl Expansions for ExpansionHost<'_> {
             .emit();
             return Err(ExpandFailure::Denied(message));
         }
-        let arguments_fingerprint = expansion::tokens_fingerprint(arguments);
+        let arguments_fingerprint = engine::tokens_fingerprint(arguments);
         let budget = self.runtime.budget();
-        let spent = expansion::cost(budget, self.runtime.chain());
+        let spent = engine::cost(budget, self.runtime.chain());
         let _frame = match self.runtime.enter_frame(
             definition,
             arguments_fingerprint,
@@ -298,9 +303,9 @@ impl Expansions for ExpansionHost<'_> {
         ) {
             Ok(frame) => frame,
             Err(ChainEnterError::Cycle(path)) => {
-                let message = crate::expansion_runtime::cycle_message(&path);
-                crate::expansion::error(
-                    self.session.diag(),
+                let message = crate::runtime::cycle_message(&path);
+                crate::engine::error(
+                    self.context.diag(),
                     self.call_span,
                     seal_error_codes::E2315,
                     message.clone(),
@@ -310,8 +315,8 @@ impl Expansions for ExpansionHost<'_> {
                 return Err(ExpandFailure::Cycle(message));
             }
             Err(ChainEnterError::Budget(exhausted)) => {
-                crate::expansion::report_budget(
-                    self.session.diag(),
+                crate::engine::report_budget(
+                    self.context.diag(),
                     self.call_span,
                     &macro_def.name,
                     &exhausted,
@@ -393,7 +398,7 @@ impl ExpansionHost<'_> {
             Mode::Item | Mode::Items => InvocationPosition::Item,
             Mode::Tokens => self.position,
         };
-        let session = self.session;
+        let context = self.context;
         let hir = Rc::clone(&self.hir);
         let runtime = Rc::clone(&self.runtime);
         let mir = self.mir;
@@ -403,7 +408,7 @@ impl ExpansionHost<'_> {
         let call_span = self.call_span;
         let chain = self.chain.clone();
         let pass = Rc::clone(&self.pass);
-        let (expansion, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
+        let (expansion, diagnostics) = query_cache::with_diagnostics(context, |dcx| {
             let mut pass = pass.borrow_mut();
             let request = ExpansionRequest {
                 attribute,
@@ -429,12 +434,12 @@ impl ExpansionHost<'_> {
                 chain: &chain,
             };
             let request_hir = Rc::clone(&request.hir);
-            expansion::run(
-                session,
+            engine::run(
+                context,
                 dcx,
                 request_hir.as_ref(),
                 mir,
-                expansion::Invocation {
+                engine::Invocation {
                     definition: macro_def,
                     rebuilt: Some(&rebuilt),
                     runtime: Some(runtime),
@@ -474,7 +479,7 @@ fn report_wrong_form(dcx: &seal_diagnostics::DiagCtxt, span: Span, name: &str, f
     } else {
         "this macro takes no attachment"
     };
-    crate::expansion::error(
+    crate::engine::error(
         dcx,
         span,
         seal_error_codes::E2316,

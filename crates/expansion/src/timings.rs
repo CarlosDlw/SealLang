@@ -3,8 +3,8 @@
 //! `--timings=macros` answers what a profile cannot: how much of a build went to
 //! compiling definitions, how much to running invocations, and how many of those
 //! runs the memo answered instead of the interpreter. The numbers are recorded at
-//! the two places that own the work — [`crate::macro_host::DefinitionHost`] and
-//! [`crate::expansion::run`] — and read once, when the build prints its report or
+//! the two places that own the work — the driver's `DefinitionHost` and
+//! [`crate::engine::run`] — and read once, when the build prints its report or
 //! writes the `expand.v1` document.
 //!
 //! The collector is off unless the flag is on. Every entry point checks that
@@ -35,30 +35,30 @@ use serde_json::{Value, json};
 /// A snapshot is a plain value: the collector is behind a shared reference while
 /// a build runs, and the report is rendered from the numbers read at one moment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TimingSnapshot {
+pub struct TimingSnapshot {
     /// Calls to compile a definition, including the ones that asked for more
     /// bodies and ran again.
-    pub(crate) definition_attempts: u64,
+    pub definition_attempts: u64,
     /// Definitions that finished compiling.
-    pub(crate) definitions_compiled: u64,
+    pub definitions_compiled: u64,
     /// Nanoseconds spent compiling definitions, every attempt included.
-    pub(crate) definition_nanos: u64,
+    pub definition_nanos: u64,
     /// Invocations that ran in the interpreter, nested runs included.
-    pub(crate) runs: u64,
+    pub runs: u64,
     /// Nanoseconds spent running invocations.
-    pub(crate) invocation_nanos: u64,
+    pub invocation_nanos: u64,
     /// Invocations the memo table answered without running.
-    pub(crate) hits: u64,
+    pub hits: u64,
     /// Steps the runs spent, as the records charge them.
-    pub(crate) steps: u64,
+    pub steps: u64,
     /// Tokens the runs emitted.
-    pub(crate) tokens: u64,
+    pub tokens: u64,
     /// Host calls the runs made.
-    pub(crate) host_calls: u64,
+    pub host_calls: u64,
     /// Bytes the outputs of the runs retain.
-    pub(crate) output_bytes: u64,
+    pub output_bytes: u64,
     /// Bytes the widest single output retains.
-    pub(crate) peak_output_bytes: u64,
+    pub peak_output_bytes: u64,
 }
 
 impl TimingSnapshot {
@@ -66,7 +66,7 @@ impl TimingSnapshot {
     ///
     /// The shape mirrors the report: what compilation cost, what running cost,
     /// what the runs spent, and how much output they left behind.
-    pub(crate) fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         json!({
             "definitions": {
                 "attempts": self.definition_attempts,
@@ -95,7 +95,7 @@ impl TimingSnapshot {
     /// One line per question, in the order a reader asks them: what compiling
     /// definitions cost, what running them cost, what the runs spent, and how
     /// much of it survives as output.
-    pub(crate) fn report(&self) -> String {
+    pub fn report(&self) -> String {
         let mut output = String::new();
         // The cost and output lines have no time of their own; their time cell
         // stays empty so the numbers line up with the work column above.
@@ -142,7 +142,7 @@ fn millis(nanos: u64) -> f64 {
 /// and every invocation of one build, and because the expansion phase is meant to
 /// run invocations on more than one worker: an atomic accumulator is the shape
 /// that survives that change without touching a call site.
-pub(crate) struct MacroTimings {
+pub struct MacroTimings {
     enabled: bool,
     definition_attempts: AtomicU64,
     definitions_compiled: AtomicU64,
@@ -159,7 +159,7 @@ pub(crate) struct MacroTimings {
 
 impl MacroTimings {
     /// Creates a collector; a disabled one records nothing.
-    pub(crate) fn new(enabled: bool) -> Self {
+    pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
             definition_attempts: AtomicU64::new(0),
@@ -180,14 +180,13 @@ impl MacroTimings {
     ///
     /// Test code lowers packages without a build behind them, and a test that
     /// measures nothing must not have to invent a flag to say so.
-    #[cfg(test)]
-    pub(crate) fn disabled() -> Self {
+    pub fn disabled() -> Self {
         Self::new(false)
     }
 
     /// Returns whether this build asked for timings.
     #[inline]
-    pub(crate) fn is_enabled(&self) -> bool {
+    pub fn is_enabled(&self) -> bool {
         self.enabled
     }
 
@@ -196,7 +195,7 @@ impl MacroTimings {
     /// Reading the clock is the only cost of a measured build that a disabled one
     /// does not pay, so it happens here and never inside the recorded body.
     #[inline]
-    pub(crate) fn start(&self) -> Option<Instant> {
+    pub fn start(&self) -> Option<Instant> {
         self.enabled.then(Instant::now)
     }
 
@@ -205,7 +204,7 @@ impl MacroTimings {
     /// Every attempt counts, including one that stopped to ask for more bodies
     /// and ran again: the time is what the build spent, not what a definition
     /// averaged. `compiled` says how many of those attempts produced a macro.
-    pub(crate) fn definition(&self, start: Option<Instant>, compiled: bool) {
+    pub fn definition(&self, start: Option<Instant>, compiled: bool) {
         let Some(start) = start else {
             return;
         };
@@ -222,7 +221,7 @@ impl MacroTimings {
     /// `cost` is the record's own accounting, so a run and the report it leaves
     /// behind say the same thing; `output_bytes` is what the expansion retains
     /// after it.
-    pub(crate) fn invocation(
+    pub fn invocation(
         &self,
         start: Option<Instant>,
         cost: ExpansionCost,
@@ -244,7 +243,7 @@ impl MacroTimings {
     }
 
     /// Records one invocation the memo table answered without running it.
-    pub(crate) fn hit(&self) {
+    pub fn hit(&self) {
         if !self.enabled {
             return;
         }
@@ -252,7 +251,7 @@ impl MacroTimings {
     }
 
     /// Reads the counters as one value.
-    pub(crate) fn snapshot(&self) -> TimingSnapshot {
+    pub fn snapshot(&self) -> TimingSnapshot {
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         TimingSnapshot {
             definition_attempts: load(&self.definition_attempts),

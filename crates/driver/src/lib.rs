@@ -6,35 +6,46 @@
 #![warn(missing_docs)]
 
 mod actions;
-mod admission;
 mod api;
-mod attribute_source;
 mod body_cache;
 mod cli;
-mod doc_text;
-mod expand_host;
 mod expand_json;
-mod expansion;
-mod expansion_runtime;
 mod frontend;
 mod macro_host;
-mod macro_input;
-mod macro_policy;
 mod macro_unit;
 mod mono_cache;
 mod options;
 mod output;
+mod phase_cache;
 mod pipeline;
-mod query_cache;
-mod query_host;
 mod report;
-mod scope_host;
 mod session_cache;
-mod signature;
 mod stdlib;
 mod temp;
-mod timings;
 mod watchdog;
+
+// The engine lives in its own crate so that the language server can drive it
+// without depending on this one. These aliases keep the driver's call sites on
+// the shape they already had.
+use seal_expansion::doc_text;
+use seal_expansion::engine as expansion;
+use seal_expansion::input as macro_input;
+use seal_expansion::item_source as attribute_source;
+use seal_expansion::policy as macro_policy;
+use crate::phase_cache as query_cache;
+use seal_expansion::runtime as expansion_runtime;
+use seal_expansion::timings;
+use seal_expansion::EngineContext;
+
+/// Returns the engine context a driver phase reads through.
+///
+/// The session owns the five facts the engine needs — the string table, the
+/// source map, the diagnostic context, the target and the options — and this
+/// view hands exactly those over. A phase builds it at the call site, so the
+/// engine still cannot reach the rest of the build.
+pub(crate) fn engine_context(session: &seal_session::Session) -> EngineContext<'_> {
+    EngineContext::from_session(session)
+}
 
 #[cfg(test)]
 mod tests;

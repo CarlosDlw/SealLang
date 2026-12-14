@@ -36,7 +36,7 @@ use seal_ty::{Instance, TyId, TyKind};
 /// package fact and by path, never by a name a package could shadow: a
 /// declaration called `Invocation` in a user's package is that package's.
 #[derive(Clone, Copy)]
-pub(crate) struct Surface {
+pub struct Surface {
     /// `supermacro::invocation::Invocation`.
     invocation: DefId,
     /// `supermacro::stream::TokenStream`.
@@ -50,7 +50,7 @@ pub(crate) struct Surface {
 }
 
 /// What the compiler does with a definition's parameter.
-pub(crate) enum Binding {
+pub enum Binding {
     /// The parameter receives the invocation's tokens themselves.
     Stream,
     /// The parameter receives the annotated target and the attribute arguments.
@@ -66,7 +66,7 @@ pub(crate) enum Binding {
 ///
 /// `None` means no standard library is part of the compilation, so no
 /// definition has a contract the compiler can keep.
-pub(crate) fn surface(hir: &Hir, interner: &Interner) -> Option<Surface> {
+pub fn surface(hir: &Hir, interner: &Interner) -> Option<Surface> {
     // The standard library is more than one package (`core` and `std`), and the
     // surface is in exactly one of them: the one that declares the module.
     for package in hir.packages().iter().filter(|package| package.stdlib) {
@@ -157,7 +157,7 @@ fn child_symbol(interner: &Interner, name: &str) -> Symbol {
 /// A handle type receives the invocation's tokens; every other type is parsed
 /// by the language, because that is the only way a value of it can be built
 /// from tokens.
-pub(crate) fn binding(hir: &Hir, surface: &Surface, parameter: TyId, form: Form) -> Binding {
+pub fn binding(hir: &Hir, surface: &Surface, parameter: TyId, form: Form) -> Binding {
     if form == Form::Attribute && is_attribute_input(hir, surface, parameter) {
         return Binding::Attribute;
     }
@@ -202,7 +202,7 @@ fn is_handle(hir: &Hir, surface: &Surface, ty: TyId) -> bool {
 /// number, and `Invocation` holds a stream. `None` means the type is not a
 /// handle the compiler recognized, which is an internal invariant: a stream
 /// binding is only chosen for one of the two.
-pub(crate) fn stream_value(
+pub fn stream_value(
     hir: &Hir,
     surface: &Surface,
     ty: TyId,
@@ -232,11 +232,15 @@ pub(crate) fn stream_value(
 }
 
 /// The four handles an `AttributeInput` binds, in declaration order.
-pub(crate) struct AttributeInputs {
-    pub(crate) arguments: u64,
-    pub(crate) target: u64,
-    pub(crate) span: u64,
-    pub(crate) helpers: u64,
+pub struct AttributeInputs {
+    /// The handle of the caller's argument stream.
+    pub arguments: u64,
+    /// The handle of the annotated item's declaration.
+    pub target: u64,
+    /// The handle of the attribute's span.
+    pub span: u64,
+    /// The handle of the item's helper declarations.
+    pub helpers: u64,
 }
 
 /// Builds the `AttributeInput` an attribute macro's parameter receives.
@@ -246,7 +250,7 @@ pub(crate) struct AttributeInputs {
 /// claimed. The compiler reads the field declarations instead of assuming an
 /// order, so the type can grow without silently shifting a handle into the
 /// wrong field.
-pub(crate) fn attribute_value(
+pub fn attribute_value(
     hir: &Hir,
     interner: &Interner,
     surface: &Surface,
@@ -292,11 +296,15 @@ pub(crate) fn attribute_value(
 }
 
 /// The four handles a `DeriveInput` binds, in declaration order.
-pub(crate) struct DeriveInputs {
-    pub(crate) target: u64,
-    pub(crate) name: u64,
-    pub(crate) span: u64,
-    pub(crate) helpers: u64,
+pub struct DeriveInputs {
+    /// The handle of the derived item's declaration.
+    pub target: u64,
+    /// The handle of the item's name.
+    pub name: u64,
+    /// The handle of the derive's span.
+    pub span: u64,
+    /// The handle of the item's helper declarations.
+    pub helpers: u64,
 }
 
 /// Builds the `DeriveInput` a derive macro's parameter receives.
@@ -304,7 +312,7 @@ pub(crate) struct DeriveInputs {
 /// The fields are the standard library's, read by name: the target node, the
 /// name stream, the name's span, and the handle of the helper group the compiler
 /// built from the target's source.
-pub(crate) fn derive_value(
+pub fn derive_value(
     hir: &Hir,
     interner: &Interner,
     surface: &Surface,

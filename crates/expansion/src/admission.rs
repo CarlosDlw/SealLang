@@ -19,7 +19,7 @@
 /// The requested value is returned on refusal so the diagnostic can name the
 /// exact number and the flag value that would admit it. Equality is admitted: a
 /// chain that needs exactly the cap fits.
-pub(crate) fn admit(live: u64, cap: u64) -> Result<(), u64> {
+pub fn admit(live: u64, cap: u64) -> Result<(), u64> {
     if live > cap { Err(live) } else { Ok(()) }
 }
 

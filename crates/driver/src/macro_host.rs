@@ -567,13 +567,12 @@ impl MacroHost for DefinitionHost<'_> {
         // computed, so two invocations on different items can never share a run.
         let rebuilt = match request.attribute.clone() {
             Some(invocation) => Some(crate::attribute_source::attribute(
-                self.session,
+                &crate::engine_context(self.session),
                 invocation,
             )?),
-            None => request
-                .derive
-                .clone()
-                .and_then(|invocation| crate::attribute_source::derive(self.session, invocation)),
+            None => request.derive.clone().and_then(|invocation| {
+                crate::attribute_source::derive(&crate::engine_context(self.session), invocation)
+            }),
         };
         if let Some(rebuilt) = &rebuilt {
             request.target = seal_expand::flatten(&rebuilt.target);
@@ -593,8 +592,9 @@ impl MacroHost for DefinitionHost<'_> {
         let timings = self.timings;
         let limits_override = *limits_override;
         let definition = table.get(id)?;
+        let context = crate::engine_context(session);
         let policy = crate::macro_policy::MacroPolicy::for_call(
-            session,
+            &context,
             request.hir.as_ref(),
             session.interner(),
             request.call_span,
@@ -756,10 +756,11 @@ impl MacroHost for DefinitionHost<'_> {
                     crate::expansion::retained_bytes(cached.value.tokens.len())
                 },
                 || {
+                    let context = crate::engine_context(session);
                     let (expansion, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
                         let hir = Rc::clone(&request.hir);
                         let expansion = crate::expansion::run(
-                            session,
+                            &context,
                             dcx,
                             hir.as_ref(),
                             mir,

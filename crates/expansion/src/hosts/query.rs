@@ -29,7 +29,7 @@ use seal_ty::{AdtKind, FloatTy, IntTy, ParamEnv, TyId, TyKind};
 use seal_typeck::TraitProof;
 
 /// The front end behind one invocation's semantic questions.
-pub(crate) struct TypeHost<'a> {
+pub struct TypeHost<'a> {
     /// The live pass, driving the invocation's expansion.
     ///
     /// The pass is shared rather than borrowed because a programmatic expansion
@@ -50,19 +50,19 @@ pub(crate) struct TypeHost<'a> {
     interner: &'a Interner,
     pointer_width: u8,
     /// The invoking package's authority and declared build-machine inputs.
-    policy: &'a crate::macro_policy::MacroPolicy,
+    policy: &'a crate::policy::MacroPolicy,
 }
 
 impl<'a> TypeHost<'a> {
     /// Builds the provider for one invocation.
-    pub(crate) fn new(
+    pub fn new(
         pass: Rc<RefCell<&'a mut dyn TypeQueries>>,
         hir: Rc<Hir>,
         source_map: &'a SourceMap,
         owner: Option<DefId>,
         interner: &'a Interner,
         pointer_width: u8,
-        policy: &'a crate::macro_policy::MacroPolicy,
+        policy: &'a crate::policy::MacroPolicy,
     ) -> Self {
         Self {
             pass,

@@ -14,14 +14,14 @@ use std::rc::Rc;
 use seal_def::DefId;
 use seal_hir::Hir;
 use seal_manifest::{Manifest, PackageManifest};
-use seal_session::Session;
+use crate::context::EngineContext;
 use seal_span::{FileName, Span};
 use seal_supermacro::{BudgetLimits, Capability, ConfigValue, Grants};
 use seal_symbol::Interner;
 
 /// One invoking package's effective macro policy.
 #[derive(Clone, Debug)]
-pub(crate) struct MacroPolicy {
+pub struct MacroPolicy {
     /// Directory that contains the invoking package.
     root: PathBuf,
     /// Configuration tables declared under `[package.metadata]`.
@@ -54,8 +54,8 @@ impl MacroPolicy {
     /// The manifest is the nearest `seal.toml` above the calling file, which is
     /// the package that owns the call. A source file with no manifest is treated
     /// as a workspace package with no declared configuration or environment.
-    pub(crate) fn for_call(
-        session: &Session,
+    pub fn for_call(
+        engine: &EngineContext<'_>,
         hir: &Hir,
         interner: &Interner,
         span: Span,
@@ -63,7 +63,7 @@ impl MacroPolicy {
     ) -> Self {
         let definition_package = package_name(hir, interner, definition);
         let Some(path) =
-            session
+            engine
                 .source_map()
                 .file(span.file())
                 .and_then(|file| match file.name() {
@@ -83,7 +83,7 @@ impl MacroPolicy {
         let root = manifest_path
             .parent()
             .map_or_else(|| path.clone(), Path::to_path_buf);
-        let definition_manifest = session
+        let definition_manifest = engine
             .source_map()
             .file(hir.definitions().get(definition).span.file())
             .and_then(|file| file.name().as_real_path().map(Path::to_path_buf))
@@ -173,7 +173,7 @@ impl MacroPolicy {
     }
 
     /// Returns the effective grant for `declared`.
-    pub(crate) fn grants(&self, declared: &[Capability]) -> Grants {
+    pub fn grants(&self, declared: &[Capability]) -> Grants {
         let mut grants = Grants::from_capabilities(Capability::ALWAYS);
         for capability in declared {
             grants.insert(*capability);
@@ -185,7 +185,7 @@ impl MacroPolicy {
     }
 
     /// Returns the capability and policy line that deny it, if any.
-    pub(crate) fn denial(&self, declared: &[Capability]) -> Option<(Capability, &str)> {
+    pub fn denial(&self, declared: &[Capability]) -> Option<(Capability, &str)> {
         for capability in Capability::ALL {
             if (Capability::ALWAYS.contains(&capability) || declared.contains(&capability))
                 && self.denied.contains(&capability)
@@ -202,7 +202,7 @@ impl MacroPolicy {
     }
 
     /// Returns a configuration value declared for this macro.
-    pub(crate) fn config(&self, key: &str) -> Option<ConfigValue> {
+    pub fn config(&self, key: &str) -> Option<ConfigValue> {
         let table = self
             .metadata
             .as_ref()
@@ -216,7 +216,7 @@ impl MacroPolicy {
     }
 
     /// Returns the sorted configuration keys declared for this macro.
-    pub(crate) fn config_keys(&self) -> Vec<String> {
+    pub fn config_keys(&self) -> Vec<String> {
         let table = self
             .metadata
             .as_ref()
@@ -231,7 +231,7 @@ impl MacroPolicy {
     }
 
     /// Reads a declared environment value, or its default.
-    pub(crate) fn env(&self, name: &str) -> Option<String> {
+    pub fn env(&self, name: &str) -> Option<String> {
         let declared = self.env.get(name)?;
         Some(
             std::env::var(name)
@@ -242,17 +242,17 @@ impl MacroPolicy {
     }
 
     /// Returns the shared read set, so the kernel records into the same one.
-    pub(crate) fn reads_handle(&self) -> Rc<RefCell<BTreeSet<String>>> {
+    pub fn reads_handle(&self) -> Rc<RefCell<BTreeSet<String>>> {
         Rc::clone(&self.reads)
     }
 
     /// Records one declared input the invocation read.
-    pub(crate) fn record_read(&self, descriptor: String) {
+    pub fn record_read(&self, descriptor: String) {
         self.reads.borrow_mut().insert(descriptor);
     }
 
     /// Returns the read descriptors, sorted, without values.
-    pub(crate) fn reads(&self) -> Vec<String> {
+    pub fn reads(&self) -> Vec<String> {
         self.reads.borrow().iter().cloned().collect()
     }
 
@@ -260,7 +260,7 @@ impl MacroPolicy {
     ///
     /// The declaration is already clamped to the language ceiling. The invoking
     /// package may lower the step allowance further, and nothing can raise it.
-    pub(crate) fn limits_for(&self, declaration: &BudgetLimits) -> BudgetLimits {
+    pub fn limits_for(&self, declaration: &BudgetLimits) -> BudgetLimits {
         let mut limits = *declaration;
         limits.steps = limits
             .steps
@@ -275,7 +275,7 @@ impl MacroPolicy {
     /// The expansion cache is keyed by this value as well as the call, so a
     /// policy change, a configuration edit, or a changed environment value cannot
     /// reuse an expansion produced under different inputs.
-    pub(crate) fn fingerprint(&self) -> seal_hash::Fingerprint {
+    pub fn fingerprint(&self) -> seal_hash::Fingerprint {
         let mut hasher = seal_hash::StableHasher::new();
         hasher.write_str(&self.definition_package);
         hasher.write_str(&self.macro_name);
@@ -301,12 +301,12 @@ impl MacroPolicy {
     }
 
     /// Returns the package root the call belongs to.
-    pub(crate) fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         &self.root
     }
 
     /// Returns the package whose macro is being invoked.
-    pub(crate) fn definition_package(&self) -> &str {
+    pub fn definition_package(&self) -> &str {
         &self.definition_package
     }
 }

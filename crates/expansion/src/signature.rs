@@ -26,7 +26,7 @@ use seal_span::Span;
 use seal_supermacro::MacroDef;
 use seal_symbol::Interner;
 
-use crate::expansion::error;
+use crate::engine::error;
 
 /// The largest number of characters one rendered argument may contribute.
 const MAX_FOUND_CHARS: usize = 48;
@@ -35,7 +35,7 @@ const MAX_FOUND_CHARS: usize = 48;
 ///
 /// `call_span` is the whole call, which anchors the diagnostic for a parameter
 /// the call does not write at all.
-pub(crate) fn check(
+pub fn check(
     dcx: &DiagCtxt,
     interner: &Interner,
     definition: &MacroDef,

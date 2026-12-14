@@ -42,7 +42,7 @@ use seal_hir::{
 };
 use seal_interp::ConstValue;
 use seal_lexer::Token;
-use seal_session::Session;
+use crate::context::EngineContext;
 use seal_span::Span;
 use seal_supermacro::Origin as HostOrigin;
 use seal_supermacro::{
@@ -52,30 +52,31 @@ use seal_supermacro::{
 use seal_symbol::SyntaxContextId;
 use seal_vm::{Limits, Vm};
 
-use crate::macro_input;
-
 /// The macro one invocation runs, with the rebuilt source the driver produced
 /// for it.
 ///
 /// The rebuilt tokens belong to the invocation, not to the request: the HIR
 /// describes the call, and the driver owns its source reconstruction.
-pub(crate) struct Invocation<'a> {
-    pub(crate) definition: &'a MacroDef,
-    pub(crate) rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
+pub struct Invocation<'a> {
+    /// The definition the run executes.
+    pub definition: &'a MacroDef,
+    /// The annotated item the driver rebuilt, for the attribute and derive
+    /// forms that receive one.
+    pub rebuilt: Option<&'a crate::item_source::InvocationSource>,
     /// The chain the invocation belongs to, when a body may expand another
     /// macro. `None` is a run without programmatic expansion: the kernel's
     /// expansion operations refuse instead of resolving nothing.
-    pub(crate) runtime: Option<Rc<crate::expansion_runtime::Runtime>>,
+    pub runtime: Option<Rc<crate::runtime::Runtime>>,
     /// What the chain had spent before this invocation's frame was entered.
     ///
     /// The difference between this snapshot and the chain afterwards is the
     /// record's cost, the invocation itself included.
-    pub(crate) spent: ExpansionCost,
+    pub spent: ExpansionCost,
     /// The build's macro measurement sink.
     ///
     /// The run records its own duration and the cost its record charges, so the
     /// report cannot disagree with the document: both read the same numbers.
-    pub(crate) timings: &'a crate::timings::MacroTimings,
+    pub timings: &'a crate::timings::MacroTimings,
 }
 
 /// The local index the invocation's tokens are bound to.
@@ -92,8 +93,8 @@ const INVOCATION_PARAMETER: u32 = 1;
 /// it cost. `tokens` is empty when the invocation failed, and the front end
 /// turns the call into an error expression, so a failed expansion never leaves
 /// half of its output in the tree.
-pub(crate) fn run(
-    session: &Session,
+pub fn run(
+    context: &EngineContext<'_>,
     dcx: &DiagCtxt,
     hir: &Hir,
     mir: &seal_mir::Mir,
@@ -111,17 +112,17 @@ pub(crate) fn run(
     let started = timings.start();
     let chain = runtime.as_ref().map(|runtime| runtime.chain());
     let errors_before = dcx.error_count();
-    let policy = crate::macro_policy::MacroPolicy::for_call(
-        session,
+    let policy = crate::policy::MacroPolicy::for_call(
+        context,
         hir,
-        session.interner(),
+        context.interner(),
         request.call_span,
         request.owner,
     );
     // The allowance was fixed when the chain was created; this is the same value
     // every nested run of the chain observes.
     let limits = policy.limits_for(&definition.limits);
-    let physical_cap = session.options().macro_memory_bytes;
+    let physical_cap = context.options().macro_memory_bytes;
     let invoked = if request.derive.is_some() {
         Form::Derive
     } else if request.attribute.is_some() {
@@ -131,7 +132,7 @@ pub(crate) fn run(
     };
     let produced = if !check_form(dcx, definition, request.call_span, invoked)
         || !check_position(dcx, definition, &request)
-        || !check_signature(dcx, session, hir, definition, invoked, &request)
+        || !check_signature(dcx, context, hir, definition, invoked, &request)
     {
         None
     } else if let Some((capability, policy_line)) = policy.denial(&definition.capabilities) {
@@ -159,7 +160,7 @@ pub(crate) fn run(
         None
     } else {
         let produced = execute(
-            session,
+            context,
             dcx,
             hir,
             mir,
@@ -277,7 +278,7 @@ fn provenance_of(produced: &[(Token, HostOrigin)]) -> Arc<[Provenance]> {
 ///
 /// The caller reads this before entering the frame, so the record of a run
 /// includes the invocation itself: entering is what counts it.
-pub(crate) fn cost(budget: &BudgetHandle, chain: &ChainHandle) -> ExpansionCost {
+pub fn cost(budget: &BudgetHandle, chain: &ChainHandle) -> ExpansionCost {
     cost_with(budget, Some(chain))
 }
 
@@ -313,7 +314,7 @@ fn cost_since(
 /// sizes both allocations. A memo entry weighs what its run retained: the
 /// streams are shared with the front end instead of copied into it, and the
 /// printout a report would build is not part of the entry at all.
-pub(crate) fn retained_bytes(tokens: usize) -> u64 {
+pub fn retained_bytes(tokens: usize) -> u64 {
     let per_token = size_of::<Token>().saturating_add(size_of::<Provenance>());
     (tokens as u64).saturating_mul(per_token as u64)
 }
@@ -322,7 +323,7 @@ pub(crate) fn retained_bytes(tokens: usize) -> u64 {
 ///
 /// Two calls that pass the same tokens are the same step of a chain; where they
 /// were written does not change what the macro sees.
-pub(crate) fn tokens_fingerprint(tokens: &[Token]) -> seal_hash::Fingerprint {
+pub fn tokens_fingerprint(tokens: &[Token]) -> seal_hash::Fingerprint {
     seal_expand::argument_fingerprint(&seal_expand::Input::new(tokens.to_vec()))
 }
 
@@ -339,7 +340,7 @@ pub(crate) fn tokens_fingerprint(tokens: &[Token]) -> seal_hash::Fingerprint {
 /// first call's names, and a name only the first invocation may see (`E2002`)
 /// would be reported for the second. The caller's own context is part of the
 /// input for the same reason: it is what `context_call_site` hands the body.
-pub(crate) fn contexts_fingerprint(
+pub fn contexts_fingerprint(
     tokens: &[Token],
     caller: SyntaxContextId,
 ) -> seal_hash::Fingerprint {
@@ -469,17 +470,17 @@ struct Produced {
 
 /// Runs the macro body and reads its outcome.
 /// The macro one invocation runs and the authority its package grants it.
-struct Authority<'a> {
+pub struct Authority<'a> {
     definition: &'a MacroDef,
-    policy: &'a crate::macro_policy::MacroPolicy,
-    rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
-    runtime: Option<&'a Rc<crate::expansion_runtime::Runtime>>,
+    policy: &'a crate::policy::MacroPolicy,
+    rebuilt: Option<&'a crate::item_source::InvocationSource>,
+    runtime: Option<&'a Rc<crate::runtime::Runtime>>,
     /// The measurement sink a nested run records through.
     timings: &'a crate::timings::MacroTimings,
 }
 
 fn execute(
-    session: &Session,
+    context: &EngineContext<'_>,
     dcx: &DiagCtxt,
     hir: &Hir,
     mir: &seal_mir::Mir,
@@ -497,13 +498,13 @@ fn execute(
     // invocation; a quoted literal takes it, so its names resolve at the macro
     // and never capture the caller's.
     let mut kernel = Kernel::new(
-        Arc::clone(session.source_map()),
-        session.interner(),
+        Arc::clone(context.source_map()),
+        context.interner(),
         policy.grants(&definition.capabilities),
     )
     .with_quote_context(request.ctx)
     .with_call_span(request.call_span)
-    .with_target(target_facts(session, build_facts(hir, request.module)))
+    .with_target(target_facts(context, build_facts(hir, request.module)))
     .with_budget(remaining_budget(budget))
     .with_reads(policy.reads_handle());
     let call_span = request.call_span;
@@ -515,27 +516,27 @@ fn execute(
     // run, and the kernel's providers do not outlive it.
     let borrowed: &mut dyn seal_hir::TypeQueries = &mut *request.queries;
     let pass = Rc::new(std::cell::RefCell::new(borrowed));
-    let mut type_host = crate::query_host::TypeHost::new(
+    let mut type_host = crate::hosts::query::TypeHost::new(
         Rc::clone(&pass),
         Rc::clone(&request.hir),
-        session.source_map(),
+        context.source_map(),
         request.caller_owner,
-        session.interner(),
-        session.target().pointer_width(),
+        context.interner(),
+        context.target().pointer_width(),
         policy,
     );
     kernel = kernel.with_queries(&mut type_host);
     let mut scope_host =
-        crate::scope_host::ScopeHost::new(Rc::clone(&pass), request.caller_ctx, request.ctx);
+        crate::hosts::scope::ScopeHost::new(Rc::clone(&pass), request.caller_ctx, request.ctx);
     kernel = kernel.with_scopes(&mut scope_host);
     // The host borrows `pass` like the other two providers do, so it is built
     // before the kernel takes it and lives for the whole invocation: the kernel
     // holds a reference, not a box, so nothing it installs allocates.
     let mut expansion_host = match runtime {
-        Some(runtime) => Some(crate::expand_host::ExpansionHost::new(
+        Some(runtime) => Some(crate::hosts::expand::ExpansionHost::new(
             Rc::clone(&pass),
             Rc::clone(&request.hir),
-            session,
+            context,
             mir,
             Rc::clone(runtime),
             policy,
@@ -554,7 +555,7 @@ fn execute(
     }
     let argument = {
         let mut parameter = Parameter {
-            report: Report { session, dcx },
+            report: Report { context, dcx },
             hir,
             mir,
             definition,
@@ -574,10 +575,10 @@ fn execute(
     let vm = Vm::new(
         hir,
         mir,
-        session.interner(),
-        session.target().pointer_width(),
+        context.interner(),
+        context.target().pointer_width(),
     );
-    let report = Report { session, dcx };
+    let report = Report { context, dcx };
     let mut seen = Vec::new();
     // The arena enforces the chain's heap allowance, not a private default: a
     // macro granted 1 GiB reaches the allocator with 1 GiB.
@@ -646,7 +647,7 @@ struct Parameter<'a, 'b> {
     /// The invocation's derive spans, when the run is a derive form.
     derive: Option<seal_hir::DeriveInvocation>,
     /// The tokens the driver rebuilt from the source for an item invocation.
-    rebuilt: Option<&'a crate::attribute_source::InvocationSource>,
+    rebuilt: Option<&'a crate::item_source::InvocationSource>,
     budget: &'a BudgetHandle,
     /// The chain the invocation belongs to, for a path note on a runtime error.
     chain: Option<&'a ChainHandle>,
@@ -674,7 +675,7 @@ impl Parameter<'_, '_> {
             );
             return None;
         };
-        let Some(surface) = macro_input::surface(self.hir, self.report.session.interner()) else {
+        let Some(surface) = crate::input::surface(self.hir, self.report.context.interner()) else {
             report_contract(
                 self.report.dcx,
                 self.call_span,
@@ -683,17 +684,17 @@ impl Parameter<'_, '_> {
             );
             return None;
         };
-        match macro_input::binding(self.hir, &surface, parameter, self.definition.form) {
-            macro_input::Binding::Attribute => self.attribute(parameter, &surface),
-            macro_input::Binding::Derive => self.derive(parameter, &surface),
-            macro_input::Binding::Stream => {
+        match crate::input::binding(self.hir, &surface, parameter, self.definition.form) {
+            crate::input::Binding::Attribute => self.attribute(parameter, &surface),
+            crate::input::Binding::Derive => self.derive(parameter, &surface),
+            crate::input::Binding::Stream => {
                 let stream = self.kernel.push_tree_at(self.tree, self.arguments_span);
                 let Some(word) = stream.as_usize() else {
                     self.report
                         .dcx
                         .bug("a stream the compiler pushed has no handle")
                 };
-                let Some(value) = macro_input::stream_value(self.hir, &surface, parameter, word)
+                let Some(value) = crate::input::stream_value(self.hir, &surface, parameter, word)
                 else {
                     self.report.dcx.bug(format!(
                         "`{}` binds a handle the macro surface does not describe",
@@ -702,7 +703,7 @@ impl Parameter<'_, '_> {
                 };
                 Some(value)
             }
-            macro_input::Binding::Parsed(instance) => self.parse(parameter, instance),
+            crate::input::Binding::Parsed(instance) => self.parse(parameter, instance),
         }
     }
 
@@ -714,7 +715,7 @@ impl Parameter<'_, '_> {
     fn attribute(
         &mut self,
         parameter: seal_ty::TyId,
-        surface: &macro_input::Surface,
+        surface: &crate::input::Surface,
     ) -> Option<ConstValue> {
         let Some(invocation) = self.attribute.as_ref() else {
             report_contract(
@@ -756,12 +757,12 @@ impl Parameter<'_, '_> {
             .kernel
             .push_helpers(&helper_group(&rebuilt.helpers))?
             .as_usize()?;
-        let Some(value) = macro_input::attribute_value(
+        let Some(value) = crate::input::attribute_value(
             self.hir,
-            self.report.session.interner(),
+            self.report.context.interner(),
             surface,
             parameter,
-            macro_input::AttributeInputs {
+            crate::input::AttributeInputs {
                 arguments,
                 target,
                 span,
@@ -784,7 +785,7 @@ impl Parameter<'_, '_> {
     fn derive(
         &mut self,
         parameter: seal_ty::TyId,
-        surface: &macro_input::Surface,
+        surface: &crate::input::Surface,
     ) -> Option<ConstValue> {
         let Some(invocation) = self.derive.clone() else {
             report_contract(
@@ -820,12 +821,12 @@ impl Parameter<'_, '_> {
             .kernel
             .push_helpers(&helper_group(&rebuilt.helpers))?
             .as_usize()?;
-        let Some(value) = macro_input::derive_value(
+        let Some(value) = crate::input::derive_value(
             self.hir,
-            self.report.session.interner(),
+            self.report.context.interner(),
             surface,
             parameter,
-            macro_input::DeriveInputs {
+            crate::input::DeriveInputs {
                 target,
                 name,
                 span,
@@ -887,8 +888,8 @@ impl Parameter<'_, '_> {
         let vm = Vm::new(
             self.hir,
             self.mir,
-            self.report.session.interner(),
-            self.report.session.target().pointer_width(),
+            self.report.context.interner(),
+            self.report.context.target().pointer_width(),
         );
         let limits = Limits::default().with_heap(self.budget.limits().heap_bytes);
         let value = match vm.run_instance_with_host(
@@ -915,7 +916,7 @@ impl Parameter<'_, '_> {
                             self.definition.name,
                             self.hir
                                 .ty_ctxt()
-                                .display_with(parameter, self.report.session.interner())
+                                .display_with(parameter, self.report.context.interner())
                         ),
                     )
                     .help(
@@ -976,7 +977,7 @@ fn read_parameter(
         );
         return None;
     };
-    let interner = report.session.interner();
+    let interner = report.context.interner();
     if Some(*variant) == hir.variant(*adt, interner.intern("Ok")) && fields.len() == 1 {
         if kernel.cursor_at_end(cursor.clone()) != Some(true) {
             let span = kernel.cursor_token_span(cursor).unwrap_or(call_span);
@@ -997,7 +998,7 @@ fn read_parameter(
         return Some(fields[0].1.clone());
     }
     if Some(*variant) == hir.variant(*adt, interner.intern("Err")) && fields.len() == 1 {
-        let Some((span, message)) = parse_failure(report.session, kernel, &fields[0].1) else {
+        let Some((span, message)) = parse_failure(report.context, kernel, &fields[0].1) else {
             report_contract(
                 report.dcx,
                 call_span,
@@ -1038,7 +1039,7 @@ fn read_parameter(
 /// means the value is not the surface's error type, which the contract check
 /// reports instead of inventing a location.
 fn parse_failure(
-    session: &Session,
+    context: &EngineContext<'_>,
     kernel: &Kernel<'_>,
     field: &ConstValue,
 ) -> Option<(Span, String)> {
@@ -1050,7 +1051,7 @@ fn parse_failure(
     for (_, value) in fields {
         match value {
             ConstValue::Str { value, .. } => {
-                message = Some(session.interner().resolve(*value).to_owned());
+                message = Some(context.interner().resolve(*value).to_owned());
             }
             ConstValue::Int { bits, .. } => {
                 span = u64::try_from(*bits)
@@ -1066,7 +1067,7 @@ fn parse_failure(
 /// The session and the sink one expansion reports through.
 #[derive(Clone, Copy)]
 struct Report<'a> {
-    session: &'a Session,
+    context: &'a EngineContext<'a>,
     dcx: &'a DiagCtxt,
 }
 
@@ -1109,7 +1110,7 @@ fn read_outcome(
         );
         return None;
     };
-    let variant_of = |name: &str| hir.variant(*adt, report.session.interner().intern(name));
+    let variant_of = |name: &str| hir.variant(*adt, report.context.interner().intern(name));
     let ok = variant_of("Ok");
     let failed = variant_of("Failed");
     let partial = variant_of("Partial");
@@ -1283,7 +1284,7 @@ fn stream_field(
 /// spans. Every field and variant gets a list, empty when nothing was claimed,
 /// so the macro's lookup never depends on which member happened to be first.
 fn helper_group(
-    sources: &[(HelperMemberKind, crate::attribute_source::HelperSource)],
+    sources: &[(HelperMemberKind, crate::item_source::HelperSource)],
 ) -> seal_supermacro::HelperGroup {
     let mut group = seal_supermacro::HelperGroup {
         item: Vec::new(),
@@ -1350,7 +1351,7 @@ fn charge(
 }
 
 /// Reports an exhausted chain budget at the invocation.
-pub(crate) fn report_budget(
+pub fn report_budget(
     dcx: &DiagCtxt,
     call_span: Span,
     name: &str,
@@ -1388,7 +1389,7 @@ pub(crate) fn report_budget(
 /// cancellation is not a counter: the flag alone decides it. The path is the
 /// chain's, so the author sees which invocation was running when the build was
 /// stopped.
-pub(crate) fn report_cancelled(
+pub fn report_cancelled(
     dcx: &DiagCtxt,
     call_span: Span,
     name: &str,
@@ -1412,7 +1413,7 @@ pub(crate) fn report_cancelled(
 /// The codes are the language's, not the reporter's convenience: a chain that
 /// ran out of steps is `E2321` even when a cache hit, not the interpreter, is
 /// what charged the last step.
-pub(crate) fn budget_code(kind: BudgetKind) -> seal_error_codes::ErrorCode {
+pub fn budget_code(kind: BudgetKind) -> seal_error_codes::ErrorCode {
     match kind {
         BudgetKind::Steps => seal_error_codes::E2321,
         BudgetKind::HeapBytes => seal_error_codes::E2322,
@@ -1516,10 +1517,10 @@ fn report_contract(dcx: &DiagCtxt, call_span: Span, definition: &MacroDef, detai
 
 /// Returns the target facts a macro may read.
 fn target_facts(
-    session: &Session,
+    context: &EngineContext<'_>,
     build: seal_supermacro::BuildFacts,
 ) -> seal_supermacro::TargetFacts {
-    let target = session.target();
+    let target = context.target();
     seal_supermacro::TargetFacts {
         os: target.triple().os().as_str().to_owned(),
         arch: target.triple().arch().as_str().to_owned(),
@@ -1576,7 +1577,7 @@ fn position_of(position: InvocationPosition) -> Position {
 /// evaluated on its behalf.
 fn check_signature(
     dcx: &DiagCtxt,
-    session: &Session,
+    context: &EngineContext<'_>,
     hir: &Hir,
     definition: &MacroDef,
     invoked: Form,
@@ -1597,7 +1598,7 @@ fn check_signature(
     };
     crate::signature::check(
         dcx,
-        session.interner(),
+        context.interner(),
         definition,
         signature,
         trees,
@@ -1606,7 +1607,7 @@ fn check_signature(
 }
 
 /// Starts an error at `span` with the given code.
-pub(crate) fn error<'a>(
+pub fn error<'a>(
     dcx: &'a DiagCtxt,
     span: Span,
     code: seal_error_codes::ErrorCode,

@@ -20,7 +20,7 @@ use seal_supermacro::ScopeOps;
 use seal_symbol::SyntaxContextId;
 
 /// The context operations of one invocation.
-pub(crate) struct ScopeHost<'a> {
+pub struct ScopeHost<'a> {
     /// The live pass, shared with the enclosing invocation.
     pass: Rc<RefCell<&'a mut dyn TypeQueries>>,
     /// The context captured tokens carry: where the call was written.
@@ -31,7 +31,7 @@ pub(crate) struct ScopeHost<'a> {
 
 impl<'a> ScopeHost<'a> {
     /// Builds the provider for one invocation.
-    pub(crate) fn new(
+    pub fn new(
         pass: Rc<RefCell<&'a mut dyn TypeQueries>>,
         caller_ctx: SyntaxContextId,
         invocation_ctx: SyntaxContextId,

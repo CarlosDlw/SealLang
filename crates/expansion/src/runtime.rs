@@ -20,7 +20,7 @@ use seal_supermacro::{
 };
 
 /// The definitions and the chain one top-level invocation shares.
-pub(crate) struct Runtime {
+pub struct Runtime {
     table: Rc<MacroTable>,
     budget: BudgetHandle,
     chain: ChainHandle,
@@ -34,7 +34,7 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     /// Creates the runtime for one chain.
-    pub(crate) fn new(table: Rc<MacroTable>, budget: BudgetHandle, chain: ChainHandle) -> Rc<Self> {
+    pub fn new(table: Rc<MacroTable>, budget: BudgetHandle, chain: ChainHandle) -> Rc<Self> {
         Rc::new(Self {
             table,
             budget,
@@ -44,12 +44,12 @@ impl Runtime {
     }
 
     /// Returns the chain's budget.
-    pub(crate) fn budget(&self) -> &BudgetHandle {
+    pub fn budget(&self) -> &BudgetHandle {
         &self.budget
     }
 
     /// Returns the chain the runs share.
-    pub(crate) fn chain(&self) -> &ChainHandle {
+    pub fn chain(&self) -> &ChainHandle {
         &self.chain
     }
 
@@ -57,7 +57,7 @@ impl Runtime {
     ///
     /// The same definition keeps its reference, so a body that resolves a name
     /// twice compares equal handles.
-    pub(crate) fn register(&self, definition: DefId) -> u64 {
+    pub fn register(&self, definition: DefId) -> u64 {
         let mut references = self.references.borrow_mut();
         if let Some(index) = references.iter().position(|entry| *entry == definition) {
             return index as u64;
@@ -67,14 +67,14 @@ impl Runtime {
     }
 
     /// Returns the definition a reference names.
-    pub(crate) fn definition(&self, reference: u64) -> Option<DefId> {
+    pub fn definition(&self, reference: u64) -> Option<DefId> {
         usize::try_from(reference)
             .ok()
             .and_then(|index| self.references.borrow().get(index).copied())
     }
 
     /// Returns the compiled definition `id` names.
-    pub(crate) fn compiled(&self, id: MacroDefId) -> Option<&MacroDef> {
+    pub fn compiled(&self, id: MacroDefId) -> Option<&MacroDef> {
         self.table.get(id)
     }
 
@@ -85,7 +85,7 @@ impl Runtime {
     /// definition with the same tokens would never terminate, so it is refused
     /// before it runs. The chain refuses a cycle or a limit before pushing the
     /// frame, and the guard is the only writer that pops it.
-    pub(crate) fn enter_frame(
+    pub fn enter_frame(
         &self,
         definition: DefId,
         arguments: Fingerprint,
@@ -96,7 +96,7 @@ impl Runtime {
 }
 
 /// Renders the cycle message both expansion paths report as `E2315`.
-pub(crate) fn cycle_message(path: &ChainPath) -> String {
+pub fn cycle_message(path: &ChainPath) -> String {
     let name = path
         .frames()
         .last()
