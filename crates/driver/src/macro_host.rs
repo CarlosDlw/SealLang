@@ -936,23 +936,6 @@ impl MacroHost for DefinitionHost<'_> {
                 prepared,
             );
         }
-        // A run that already happened away from the pass arrives here. The
-        // identity, the chain frame and the cancellation checks above are the
-        // same ones the inline path uses, so the value is stored and charged
-        // exactly as if this thread had produced it.
-        if let Some(prepared) = request.prepared {
-            return store_prepared(
-                session,
-                &chain,
-                &budget,
-                key,
-                dependency,
-                identity,
-                call_span,
-                &definition.name,
-                prepared,
-            );
-        }
         // The memo entry is the expansion itself: its tokens and provenance are
         // what survives the run, so they are the bytes the table bounds. A hit
         // keeps the weight its own run declared.
