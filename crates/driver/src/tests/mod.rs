@@ -9,6 +9,7 @@ mod definitions;
 mod determinism;
 mod eligibility;
 mod errors;
+mod frozen_run;
 mod order;
 mod retention;
 mod reuse;

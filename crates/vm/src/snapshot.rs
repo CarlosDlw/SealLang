@@ -60,10 +60,21 @@ impl Snapshot {
             .iter()
             .map(|body| (body.owner, Arc::clone(body)))
             .collect();
+        let mut snapshot = Self::of_tables(hir, interner);
+        snapshot.bodies = bodies;
+        snapshot
+    }
+
+    /// Returns a frozen view of the tables, with no unit body.
+    ///
+    /// A macro definition's body belongs to the definition, not to the unit, so a
+    /// run that only executes definitions reads the tables and the hosts and never
+    /// asks for a unit body.
+    pub fn of_tables(hir: &Hir, interner: Arc<Interner>) -> Self {
         Self {
             ty: hir.ty_ctxt().clone(),
             definitions: hir.definitions().clone(),
-            bodies,
+            bodies: HashMap::new(),
             hosts: hir
                 .host_function_table()
                 .iter()
