@@ -18,9 +18,7 @@ use crate::context::EngineContext;
 use seal_ast::TokenTree;
 use seal_def::DefId;
 use seal_diagnostics::{Diagnostic, LabelStyle, Level};
-use seal_hir::{
-    AttributeInvocation, DeriveInvocation, ExpansionRequest, Hir, InvocationPosition, TypeQueries,
-};
+use seal_hir::{AttributeInvocation, DeriveInvocation, Hir, InvocationPosition, TypeQueries};
 use seal_lexer::Token;
 use seal_span::Span;
 use seal_supermacro::{
@@ -40,7 +38,7 @@ pub struct ExpansionHost<'a> {
     /// The live pass, shared with the enclosing invocation's type host.
     pass: Rc<RefCell<&'a mut dyn TypeQueries>>,
     hir: Rc<Hir>,
-    context: &'a EngineContext<'a>,
+    context: EngineContext<'a>,
     mir: &'a seal_mir::Mir,
     runtime: Rc<Runtime>,
     /// The invoking package's policy, the same one the enclosing run uses.
@@ -71,7 +69,7 @@ impl<'a> ExpansionHost<'a> {
     pub fn new(
         pass: Rc<RefCell<&'a mut dyn TypeQueries>>,
         hir: Rc<Hir>,
-        context: &'a EngineContext<'a>,
+        context: EngineContext<'a>,
         mir: &'a seal_mir::Mir,
         runtime: Rc<Runtime>,
         policy: &'a MacroPolicy,
@@ -408,37 +406,43 @@ impl ExpansionHost<'_> {
         let call_span = self.call_span;
         let chain = self.chain.clone();
         let pass = Rc::clone(&self.pass);
+        let attribute_arguments = &argument_trees;
+        let plan = engine::Plan {
+            policy: self.policy,
+            build: engine::build_facts(&hir, module),
+            surface: crate::input::surface(&hir, context.interner()),
+            signature: hir
+                .supermacro_spec(definition)
+                .and_then(|spec| spec.signature.clone()),
+            owner: definition,
+            position,
+            call_span,
+            call_path: call_span,
+            module,
+            ctx,
+            chain: &chain,
+            arguments,
+            tree: attribute_arguments,
+            target: &flat_target,
+            arguments_span: call_span,
+            attribute,
+            derive,
+            attribute_arguments,
+            attribute_argument_tokens: arguments,
+        };
         let (expansion, diagnostics) = query_cache::with_diagnostics(context, |dcx| {
             let mut pass = pass.borrow_mut();
-            let request = ExpansionRequest {
-                attribute,
-                target: flat_target,
-                target_tree: target_trees.to_vec(),
-                attribute_arguments: argument_trees.clone(),
-                attribute_argument_tokens: arguments.to_vec(),
-                derive,
-                id: macro_def_id(&hir, definition),
-                owner: definition,
-                hir,
+            let live = engine::Live {
+                hir: Rc::clone(&hir),
+                mir,
                 queries: &mut **pass,
-                position,
-                arguments,
-                tree: &argument_trees,
-                arguments_span: call_span,
-                call_span,
-                call_path: call_span,
-                module,
                 caller_owner: Some(owner),
                 caller_ctx: ctx_outer,
-                ctx,
-                chain: &chain,
             };
-            let request_hir = Rc::clone(&request.hir);
             engine::run(
                 context,
                 dcx,
-                request_hir.as_ref(),
-                mir,
+                &seal_vm::Program::new(&hir, mir, context.interner()),
                 engine::Invocation {
                     definition: macro_def,
                     rebuilt: Some(&rebuilt),
@@ -446,7 +450,8 @@ impl ExpansionHost<'_> {
                     spent,
                     timings: self.timings,
                 },
-                request,
+                &plan,
+                Some(live),
                 budget,
             )
         });
@@ -459,17 +464,6 @@ impl ExpansionHost<'_> {
             diagnostics,
         })
     }
-}
-
-/// Returns the handle the front end assigned to one definition.
-///
-/// The call path only reaches a compiled definition, which is the one the front
-/// end registered; a definition with no handle is not runnable and no request is
-/// built for it. The fallback is the definition's own index, which is the
-/// identity the front end uses for the same declaration.
-fn macro_def_id(hir: &Hir, definition: DefId) -> seal_hir::MacroDefId {
-    hir.supermacro_def(definition)
-        .unwrap_or_else(|| seal_hir::MacroDefId::new(definition.index()))
 }
 
 /// Reports an attachment that does not match the callee's form.

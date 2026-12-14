@@ -16,10 +16,10 @@ pub(crate) fn with_diagnostics<T>(
     session: &Session,
     compute: impl FnOnce(&DiagCtxt) -> T,
 ) -> (T, Vec<Diagnostic>) {
-    seal_expansion::query_cache::with_diagnostics(&crate::engine_context(session), compute)
+    seal_expansion::query_cache::with_diagnostics(crate::engine_context(session), compute)
 }
 
 /// Replays a cached phase's diagnostics into the session.
 pub(crate) fn replay<T>(session: &Session, cached: &Cached<T>) {
-    seal_expansion::query_cache::replay(&crate::engine_context(session), cached);
+    seal_expansion::query_cache::replay(crate::engine_context(session), cached);
 }

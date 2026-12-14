@@ -15,7 +15,7 @@ use seal_hir::{ExternFunction, Hir, HostFunction};
 use seal_mir::{Body, Mir};
 use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{AdtId, TraitDef, TraitImplDef, TraitRef, TyCtxt, TyId};
+use seal_ty::{AdtId, TraitDef, TraitImplDef, TraitRef, TyCtxt, TyId, VariantIdx};
 
 /// What a run can say about a definition without the table that holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +69,13 @@ pub trait Env {
 
     /// Returns the trait declaration `trait_def` names.
     fn trait_definition(&self, trait_def: DefId) -> Option<TraitDef>;
+
+    /// Returns the table of declared items.
+    fn definitions(&self) -> &Definitions;
+
+    /// Returns the index of the variant `name` in the aggregate `def`, when the
+    /// aggregate declares one under that name.
+    fn variant(&self, def: DefId, name: Symbol) -> Option<VariantIdx>;
 
     /// Returns the definition of the trait `trait_def`'s method `name`.
     ///
@@ -146,6 +153,14 @@ impl Env for Program<'_> {
     fn trait_definition(&self, trait_def: DefId) -> Option<TraitDef> {
         self.hir.trait_definition(trait_def)
     }
+
+    fn definitions(&self) -> &Definitions {
+        self.hir.definitions()
+    }
+
+    fn variant(&self, def: DefId, name: Symbol) -> Option<VariantIdx> {
+        self.hir.variant(def, name)
+    }
 }
 
 /// A reference to a view is a view.
@@ -184,5 +199,13 @@ impl<T: Env + ?Sized> Env for &T {
 
     fn trait_definition(&self, trait_def: DefId) -> Option<TraitDef> {
         (**self).trait_definition(trait_def)
+    }
+
+    fn definitions(&self) -> &Definitions {
+        (**self).definitions()
+    }
+
+    fn variant(&self, def: DefId, name: Symbol) -> Option<VariantIdx> {
+        (**self).variant(def, name)
     }
 }

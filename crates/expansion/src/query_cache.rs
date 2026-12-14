@@ -61,7 +61,7 @@ impl Emitter for RecordingEmitter {
 /// identically, but it cannot alter the session's counts until the caller
 /// replays the returned diagnostics.
 pub fn with_diagnostics<T>(
-    engine: &EngineContext<'_>,
+    engine: EngineContext<'_>,
     compute: impl FnOnce(&DiagCtxt) -> T,
 ) -> (T, Vec<Diagnostic>) {
     let emitter = RecordingEmitter::default();
@@ -71,6 +71,6 @@ pub fn with_diagnostics<T>(
 }
 
 /// Replays a cached phase's diagnostics into the session.
-pub fn replay<T>(engine: &EngineContext<'_>, cached: &Cached<T>) {
+pub fn replay<T>(engine: EngineContext<'_>, cached: &Cached<T>) {
     engine.diag().replay(&cached.diagnostics);
 }

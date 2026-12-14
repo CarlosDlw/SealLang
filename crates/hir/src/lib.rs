@@ -750,6 +750,15 @@ impl Hir {
         self.variants.get(&(type_def, name)).copied()
     }
 
+    /// Returns the table that maps an aggregate and a name to its variant.
+    ///
+    /// A frozen view copies it: a run that reads an outcome asks which variant
+    /// `Ok` and `Failed` name, and it must ask the same table the front end
+    /// used, not a name lookup it rebuilt.
+    pub fn variant_table(&self) -> &FxHashMap<(DefId, Symbol), VariantIdx> {
+        &self.variants
+    }
+
     /// Returns the impl function named `name` attached to `type_def`.
     ///
     /// The lookup covers methods and associated functions. Use

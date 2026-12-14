@@ -340,7 +340,8 @@ impl<'a> DefinitionHost<'a> {
         };
         if let Some(parameter) = parameter
             && let Some(surface) = macro_input::surface(hir, session.interner())
-            && let Binding::Parsed(instance) = macro_input::binding(hir, &surface, parameter, form)
+            && let Binding::Parsed(instance) =
+                macro_input::binding(hir.ty_ctxt(), &surface, parameter, form)
             && seen.insert(instance.def)
         {
             match hir.body_id_of(instance.def) {
@@ -759,11 +760,40 @@ impl MacroHost for DefinitionHost<'_> {
                     let context = crate::engine_context(session);
                     let (expansion, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
                         let hir = Rc::clone(&request.hir);
-                        let expansion = crate::expansion::run(
-                            &context,
-                            dcx,
-                            hir.as_ref(),
+                        let plan = crate::expansion::Plan {
+                            policy: &policy,
+                            build: crate::expansion::build_facts(&hir, request.module),
+                            surface: crate::macro_input::surface(&hir, context.interner()),
+                            signature: hir
+                                .supermacro_spec(request.owner)
+                                .and_then(|spec| spec.signature.clone()),
+                            owner: request.owner,
+                            position: request.position,
+                            call_span: request.call_span,
+                            call_path: request.call_path,
+                            module: request.module,
+                            ctx: request.ctx,
+                            chain: request.chain,
+                            arguments: request.arguments,
+                            tree: request.tree,
+                            target: &request.target,
+                            arguments_span: request.arguments_span,
+                            attribute: request.attribute.clone(),
+                            derive: request.derive.clone(),
+                            attribute_arguments: &request.attribute_arguments,
+                            attribute_argument_tokens: &request.attribute_argument_tokens,
+                        };
+                        let live = crate::expansion::Live {
+                            hir: Rc::clone(&hir),
                             mir,
+                            queries: request.queries,
+                            caller_owner: request.caller_owner,
+                            caller_ctx: request.caller_ctx,
+                        };
+                        let expansion = crate::expansion::run(
+                            context,
+                            dcx,
+                            &seal_vm::Program::new(&hir, mir, context.interner()),
                             crate::expansion::Invocation {
                                 definition,
                                 rebuilt: rebuilt.as_ref(),
@@ -771,7 +801,8 @@ impl MacroHost for DefinitionHost<'_> {
                                 spent,
                                 timings,
                             },
-                            request,
+                            &plan,
+                            Some(live),
                             &budget,
                         );
                         // A cancellation that lands after the body returned but

@@ -38,8 +38,8 @@ use seal_diagnostics::{
     Level, Suggestion as RenderedSuggestion,
 };
 use seal_hir::{
-    Expansion, ExpansionCost, ExpansionForm, ExpansionMode, ExpansionOrigin, ExpansionRequest,
-    HelperMemberKind, Hir, InvocationPosition, Provenance, SupermacroExpansion,
+    Expansion, ExpansionCost, ExpansionForm, ExpansionMode, ExpansionOrigin, HelperMemberKind, Hir,
+    InvocationPosition, Provenance, SupermacroExpansion,
 };
 use seal_interp::ConstValue;
 use seal_lexer::Token;
@@ -79,6 +79,74 @@ pub struct Invocation<'a> {
     pub timings: &'a crate::timings::MacroTimings,
 }
 
+/// One invocation's facts, without the live pass.
+///
+/// Everything here is a value or a borrow of data that does not change while
+/// the run executes: the call site, the tokens it was written with, the package
+/// policy, the build facts, the macro surface and the signature the call
+/// declares. A run on another thread builds the same plan from the queue it was
+/// given, so the body executes with exactly what the live node would have handed
+/// it.
+pub struct Plan<'a> {
+    /// The invoking package's policy.
+    pub policy: &'a crate::policy::MacroPolicy,
+    /// The invoking package's build facts.
+    pub build: seal_supermacro::BuildFacts,
+    /// The standard library's binding surface.
+    pub surface: Option<crate::input::Surface>,
+    /// The signature the definition's declaration makes the call keep.
+    pub signature: Option<seal_attributes::Signature>,
+    /// The definition being invoked.
+    pub owner: DefId,
+    /// Where the call was written.
+    pub position: InvocationPosition,
+    /// The call's span.
+    pub call_span: Span,
+    /// The span a chain path note points at.
+    pub call_path: Span,
+    /// The module the call was written in.
+    pub module: seal_def::ModuleId,
+    /// The context the invocation's own tokens carry.
+    pub ctx: SyntaxContextId,
+    /// The definitions already expanding, outermost first.
+    pub chain: &'a [DefId],
+    /// The tokens written between the delimiters.
+    pub arguments: &'a [Token],
+    /// Those tokens as one tree.
+    pub tree: &'a [seal_ast::TokenTree],
+    /// The annotated item's tokens, for the attribute and derive forms.
+    pub target: &'a [Token],
+    /// The span the arguments were written at.
+    pub arguments_span: Span,
+    /// The attribute invocation, when the call is one.
+    pub attribute: Option<seal_hir::AttributeInvocation>,
+    /// The derive invocation, when the call is one.
+    pub derive: Option<seal_hir::DeriveInvocation>,
+    /// The attribute's argument trees.
+    pub attribute_arguments: &'a [seal_ast::TokenTree],
+    /// The attribute's argument tokens.
+    pub attribute_argument_tokens: &'a [Token],
+}
+
+/// The live pass a run borrows, when there is one.
+///
+/// A definition whose unit needs no live pass runs with `None`: its body cannot
+/// ask the front end a question, so a worker hands it none. The providers are
+/// installed only when this is `Some`, and a kernel with no provider refuses the
+/// operation instead of answering it from a table nobody froze.
+pub struct Live<'a> {
+    /// The unit's program, which the providers read.
+    pub hir: Rc<Hir>,
+    /// The unit's bodies, which a nested run reads.
+    pub mir: &'a seal_mir::Mir,
+    /// The lowering pass, which answers the front end's questions.
+    pub queries: &'a mut dyn seal_hir::TypeQueries,
+    /// The definition the call was written inside, when there is one.
+    pub caller_owner: Option<DefId>,
+    /// The context the calling tokens carry.
+    pub caller_ctx: SyntaxContextId,
+}
+
 /// The local index the invocation's tokens are bound to.
 ///
 /// Local zero is the return place, so the first parameter is local one. The
@@ -93,14 +161,14 @@ const INVOCATION_PARAMETER: u32 = 1;
 /// it cost. `tokens` is empty when the invocation failed, and the front end
 /// turns the call into an error expression, so a failed expansion never leaves
 /// half of its output in the tree.
-pub fn run(
-    context: &EngineContext<'_>,
-    dcx: &DiagCtxt,
-    hir: &Hir,
-    mir: &seal_mir::Mir,
-    invocation: Invocation<'_>,
-    mut request: ExpansionRequest<'_>,
-    budget: &BudgetHandle,
+pub fn run<'a>(
+    context: EngineContext<'a>,
+    dcx: &'a DiagCtxt,
+    env: &'a dyn seal_vm::Env,
+    invocation: Invocation<'a>,
+    plan: &'a Plan<'a>,
+    live: Option<Live<'a>>,
+    budget: &'a BudgetHandle,
 ) -> Expansion {
     let Invocation {
         definition,
@@ -112,33 +180,27 @@ pub fn run(
     let started = timings.start();
     let chain = runtime.as_ref().map(|runtime| runtime.chain());
     let errors_before = dcx.error_count();
-    let policy = crate::policy::MacroPolicy::for_call(
-        context,
-        hir,
-        context.interner(),
-        request.call_span,
-        request.owner,
-    );
+    let policy = plan.policy;
     // The allowance was fixed when the chain was created; this is the same value
     // every nested run of the chain observes.
     let limits = policy.limits_for(&definition.limits);
     let physical_cap = context.options().macro_memory_bytes;
-    let invoked = if request.derive.is_some() {
+    let invoked = if plan.derive.is_some() {
         Form::Derive
-    } else if request.attribute.is_some() {
+    } else if plan.attribute.is_some() {
         Form::Attribute
     } else {
         Form::Bang
     };
-    let produced = if !check_form(dcx, definition, request.call_span, invoked)
-        || !check_position(dcx, definition, &request)
-        || !check_signature(dcx, context, hir, definition, invoked, &request)
+    let produced = if !check_form(dcx, definition, plan.call_span, invoked)
+        || !check_position(dcx, definition, plan)
+        || !check_signature(dcx, context, definition, invoked, plan)
     {
         None
     } else if let Some((capability, policy_line)) = policy.denial(&definition.capabilities) {
         error(
             dcx,
-            request.call_span,
+            plan.call_span,
             seal_error_codes::E2350,
             format!(
                 "the invoking package denies the `{capability}` capability that `{}` needs",
@@ -156,22 +218,21 @@ pub fn run(
         // A chain whose declared heap can never fit is refused before it runs:
         // running it would spend a budget and then fail on the machine instead of
         // telling the author that the tool cannot provide the memory.
-        report_physical(dcx, request.call_span, definition, live, physical_cap);
+        report_physical(dcx, plan.call_span, definition, live, physical_cap);
         None
     } else {
         let produced = execute(
             context,
             dcx,
-            hir,
-            mir,
+            env,
+            live,
             Authority {
                 definition,
-                policy: &policy,
                 rebuilt,
-                runtime: runtime.as_ref(),
+                runtime: runtime.clone(),
                 timings,
             },
-            &mut request,
+            plan,
             budget,
         );
         match produced {
@@ -187,14 +248,14 @@ pub fn run(
                 if let Err(exhausted) = budget.observe_heap(live) {
                     report_budget(
                         dcx,
-                        request.call_span,
+                        plan.call_span,
                         &definition.name,
                         &exhausted,
                         chain.map(ChainHandle::path).as_ref(),
                     );
                     None
                 } else if let Err(live) = crate::admission::admit(live, physical_cap) {
-                    report_physical(dcx, request.call_span, definition, live, physical_cap);
+                    report_physical(dcx, plan.call_span, definition, live, physical_cap);
                     None
                 } else {
                     Some((produced.tokens, produced.query_fingerprint))
@@ -207,20 +268,20 @@ pub fn run(
         produced.unwrap_or_else(|| (Vec::new(), seal_hash::Fingerprint::ZERO));
     let tokens: Arc<[Token]> = produced.iter().map(|(token, _)| *token).collect();
     let record = SupermacroExpansion {
-        definition: request.owner,
+        definition: plan.owner,
         form: form_of(definition.form),
         mode: mode_of(definition.mode),
-        position: request.position,
-        call_span: request.call_span,
-        call_path: request.call_path,
-        module: request.module,
-        context: request.ctx,
-        arguments: tokens_fingerprint(if request.attribute.is_some() {
-            &request.attribute_argument_tokens
+        position: plan.position,
+        call_span: plan.call_span,
+        call_path: plan.call_path,
+        module: plan.module,
+        context: plan.ctx,
+        arguments: tokens_fingerprint(if plan.attribute.is_some() {
+            plan.attribute_argument_tokens
         } else {
-            request.arguments
+            plan.arguments
         }),
-        target: tokens_fingerprint(&request.target),
+        target: tokens_fingerprint(plan.target),
         output: tokens_fingerprint(&tokens),
         query_fingerprint,
         grants: policy.grants(&definition.capabilities).names(),
@@ -228,7 +289,7 @@ pub fn run(
         step_limit: limits.steps,
         heap_limit: limits.heap_bytes,
         reads: policy.reads(),
-        depth: u32::try_from(request.chain.len()).unwrap_or(u32::MAX),
+        depth: u32::try_from(plan.chain.len()).unwrap_or(u32::MAX),
         // The record names the chain that produced it, which is the only way a
         // report can tell two top-level calls apart from one another. A run
         // without a chain (a driver that expands no macros programmatically)
@@ -429,14 +490,14 @@ fn check_form(dcx: &DiagCtxt, definition: &MacroDef, call_span: Span, invoked: F
 ///
 /// This is `E2311`: the invocation never runs, so a macro declared to produce
 /// items cannot run as an expression and then be refused after its effects.
-fn check_position(dcx: &DiagCtxt, definition: &MacroDef, request: &ExpansionRequest<'_>) -> bool {
-    let position = position_of(request.position);
+fn check_position(dcx: &DiagCtxt, definition: &MacroDef, plan: &Plan<'_>) -> bool {
+    let position = position_of(plan.position);
     if definition.mode.accepts(position) {
         return true;
     }
     error(
         dcx,
-        request.call_span,
+        plan.call_span,
         seal_error_codes::E2311,
         format!(
             "`{}` produces `{}`, but a call here needs {}",
@@ -469,26 +530,29 @@ struct Produced {
 /// The macro one invocation runs and the authority its package grants it.
 pub struct Authority<'a> {
     definition: &'a MacroDef,
-    policy: &'a crate::policy::MacroPolicy,
     rebuilt: Option<&'a crate::item_source::InvocationSource>,
-    runtime: Option<&'a Rc<crate::runtime::Runtime>>,
+    /// The chain the run belongs to, when a body may expand another macro.
+    runtime: Option<Rc<crate::runtime::Runtime>>,
     /// The measurement sink a nested run records through.
     timings: &'a crate::timings::MacroTimings,
 }
 
-fn execute(
-    context: &EngineContext<'_>,
-    dcx: &DiagCtxt,
-    hir: &Hir,
-    mir: &seal_mir::Mir,
-    authority: Authority<'_>,
-    request: &mut ExpansionRequest<'_>,
-    budget: &BudgetHandle,
-) -> Option<Produced> {
+fn execute<'a, 'b>(
+    context: EngineContext<'b>,
+    dcx: &'b DiagCtxt,
+    env: &'a dyn seal_vm::Env,
+    live: Option<Live<'b>>,
+    authority: Authority<'b>,
+    plan: &'b Plan<'b>,
+    budget: &'b BudgetHandle,
+) -> Option<Produced>
+where
+    'a: 'b,
+{
     let definition = authority.definition;
-    let policy = authority.policy;
+    let policy = plan.policy;
     let rebuilt = authority.rebuilt;
-    let runtime = authority.runtime;
+    let runtime = authority.runtime.as_ref();
     let timings = authority.timings;
     let chain = runtime.map(|runtime| runtime.chain());
     // The front end allocated one context over the definition's site for this
@@ -499,69 +563,82 @@ fn execute(
         context.interner(),
         policy.grants(&definition.capabilities),
     )
-    .with_quote_context(request.ctx)
-    .with_call_span(request.call_span)
-    .with_target(target_facts(context, build_facts(hir, request.module)))
+    .with_quote_context(plan.ctx)
+    .with_call_span(plan.call_span)
+    .with_target(target_facts(context, plan.build))
     .with_budget(remaining_budget(budget))
     .with_reads(policy.reads_handle());
-    let call_span = request.call_span;
-    let owner = request.owner;
-    let tree = request.tree;
-    let arguments_span = request.arguments_span;
+    let call_span = plan.call_span;
+    let owner = plan.owner;
+    let tree = plan.tree;
+    let arguments_span = plan.arguments_span;
     // The borrow is named so it can be the short lifetime of everything the
     // invocation lends: the pass, the sources, and the policy all live for this
-    // run, and the kernel's providers do not outlive it.
-    let borrowed: &mut dyn seal_hir::TypeQueries = &mut *request.queries;
-    let pass = Rc::new(std::cell::RefCell::new(borrowed));
-    let mut type_host = crate::hosts::query::TypeHost::new(
-        Rc::clone(&pass),
-        Rc::clone(&request.hir),
-        context.source_map(),
-        request.caller_owner,
-        context.interner(),
-        context.target().pointer_width(),
-        policy,
-    );
-    kernel = kernel.with_queries(&mut type_host);
-    let mut scope_host =
-        crate::hosts::scope::ScopeHost::new(Rc::clone(&pass), request.caller_ctx, request.ctx);
-    kernel = kernel.with_scopes(&mut scope_host);
-    // The host borrows `pass` like the other two providers do, so it is built
-    // before the kernel takes it and lives for the whole invocation: the kernel
-    // holds a reference, not a box, so nothing it installs allocates.
-    let mut expansion_host = match runtime {
-        Some(runtime) => Some(crate::hosts::expand::ExpansionHost::new(
+    // run, and the kernel's providers do not outlive it. A run with no live pass
+    // installs none: its definition's unit cannot ask one, and a kernel that is
+    // asked anyway refuses the operation instead of answering from a table.
+    let mut type_host = None;
+    let mut scope_host = None;
+    let mut expansion_host = None;
+    if let Some(live) = live {
+        let pass = Rc::new(std::cell::RefCell::new(live.queries));
+        type_host = Some(crate::hosts::query::TypeHost::new(
             Rc::clone(&pass),
-            Rc::clone(&request.hir),
-            context,
-            mir,
-            Rc::clone(runtime),
+            Rc::clone(&live.hir),
+            context.source_map(),
+            live.caller_owner,
+            context.interner(),
+            context.target().pointer_width(),
             policy,
-            request.module,
-            request.owner,
-            request.ctx,
-            request.call_span,
-            request.position,
-            request.chain.to_vec(),
-            timings,
-        )),
-        None => None,
-    };
+        ));
+        scope_host = Some(crate::hosts::scope::ScopeHost::new(
+            Rc::clone(&pass),
+            live.caller_ctx,
+            plan.ctx,
+        ));
+        // The host borrows `pass` like the other two providers do, so it is
+        // built before the kernel takes it and lives for the whole invocation:
+        // the kernel holds a reference, not a box, so nothing it installs
+        // allocates.
+        if let Some(runtime) = runtime {
+            expansion_host = Some(crate::hosts::expand::ExpansionHost::new(
+                Rc::clone(&pass),
+                Rc::clone(&live.hir),
+                context,
+                live.mir,
+                Rc::clone(runtime),
+                policy,
+                plan.module,
+                plan.owner,
+                plan.ctx,
+                plan.call_span,
+                plan.position,
+                plan.chain.to_vec(),
+                timings,
+            ));
+        }
+    }
+    if let Some(host) = type_host.as_mut() {
+        kernel = kernel.with_queries(host);
+    }
+    if let Some(host) = scope_host.as_mut() {
+        kernel = kernel.with_scopes(host);
+    }
     if let Some(host) = expansion_host.as_mut() {
         kernel = kernel.with_expansions(host);
     }
     let argument = {
         let mut parameter = Parameter {
             report: Report { context, dcx },
-            hir,
-            mir,
+            env,
+            surface: plan.surface,
             definition,
             owner,
             call_span,
             tree,
             arguments_span,
-            attribute: request.attribute.clone(),
-            derive: request.derive.clone(),
+            attribute: plan.attribute.clone(),
+            derive: plan.derive.clone(),
             rebuilt,
             budget,
             chain,
@@ -569,12 +646,7 @@ fn execute(
         };
         parameter.bind()?
     };
-    let vm = Vm::new(
-        hir,
-        mir,
-        context.interner(),
-        context.target().pointer_width(),
-    );
+    let vm = Vm::over(env, context.target().pointer_width());
     let report = Report { context, dcx };
     let mut seen = Vec::new();
     // The arena enforces the chain's heap allowance, not a private default: a
@@ -606,7 +678,7 @@ fn execute(
     let produced = read_outcome(
         report,
         Call {
-            hir,
+            env,
             definition,
             call_span,
         },
@@ -632,8 +704,10 @@ fn execute(
 /// the call.
 struct Parameter<'a, 'b> {
     report: Report<'a>,
-    hir: &'a Hir,
-    mir: &'a seal_mir::Mir,
+    /// The program the run reads.
+    env: &'a dyn seal_vm::Env,
+    /// The standard library's binding surface.
+    surface: Option<crate::input::Surface>,
     definition: &'a MacroDef,
     owner: DefId,
     call_span: Span,
@@ -672,7 +746,7 @@ impl Parameter<'_, '_> {
             );
             return None;
         };
-        let Some(surface) = crate::input::surface(self.hir, self.report.context.interner()) else {
+        let Some(surface) = self.surface else {
             report_contract(
                 self.report.dcx,
                 self.call_span,
@@ -681,7 +755,7 @@ impl Parameter<'_, '_> {
             );
             return None;
         };
-        match crate::input::binding(self.hir, &surface, parameter, self.definition.form) {
+        match crate::input::binding(self.env.ty(), &surface, parameter, self.definition.form) {
             crate::input::Binding::Attribute => self.attribute(parameter, &surface),
             crate::input::Binding::Derive => self.derive(parameter, &surface),
             crate::input::Binding::Stream => {
@@ -691,7 +765,8 @@ impl Parameter<'_, '_> {
                         .dcx
                         .bug("a stream the compiler pushed has no handle")
                 };
-                let Some(value) = crate::input::stream_value(self.hir, &surface, parameter, word)
+                let Some(value) =
+                    crate::input::stream_value(self.env.ty(), &surface, parameter, word)
                 else {
                     self.report.dcx.bug(format!(
                         "`{}` binds a handle the macro surface does not describe",
@@ -755,7 +830,7 @@ impl Parameter<'_, '_> {
             .push_helpers(&helper_group(&rebuilt.helpers))?
             .as_usize()?;
         let Some(value) = crate::input::attribute_value(
-            self.hir,
+            self.env.ty(),
             self.report.context.interner(),
             surface,
             parameter,
@@ -819,7 +894,7 @@ impl Parameter<'_, '_> {
             .push_helpers(&helper_group(&rebuilt.helpers))?
             .as_usize()?;
         let Some(value) = crate::input::derive_value(
-            self.hir,
+            self.env.ty(),
             self.report.context.interner(),
             surface,
             parameter,
@@ -868,9 +943,9 @@ impl Parameter<'_, '_> {
         // The entry takes the cursor's handle, and its declared parameter type
         // is the type of the value the compiler passes it.
         let Some(argument_ty) = self
-            .hir
+            .env
             .body_of(instance.def)
-            .and_then(|body| body.params.first())
+            .and_then(|body| body.locals.get(seal_mir::LocalId::from_u32(1)?))
             .map(|parameter| parameter.ty)
         else {
             self.report.dcx.bug(format!(
@@ -882,12 +957,7 @@ impl Parameter<'_, '_> {
             bits: u128::from(word),
             ty: argument_ty,
         };
-        let vm = Vm::new(
-            self.hir,
-            self.mir,
-            self.report.context.interner(),
-            self.report.context.target().pointer_width(),
-        );
+        let vm = Vm::over(self.env, self.report.context.target().pointer_width());
         let limits = Limits::default().with_heap(self.budget.limits().heap_bytes);
         let value = match vm.run_instance_with_host(
             instance,
@@ -902,7 +972,7 @@ impl Parameter<'_, '_> {
                     // The entry's only dispatch is the input protocol, so a type
                     // that names no implementation is a contract the definition
                     // cannot keep, not a fault of the parser's code.
-                    let name_span = self.hir.definitions().get(self.owner).name_span;
+                    let name_span = self.env.definitions().get(self.owner).name_span;
                     error(
                         self.report.dcx,
                         name_span,
@@ -911,8 +981,8 @@ impl Parameter<'_, '_> {
                             "`{}` cannot build its parameter: `{}` does not implement \
                              `MacroInput`",
                             self.definition.name,
-                            self.hir
-                                .ty_ctxt()
+                            self.env
+                                .ty()
                                 .display_with(parameter, self.report.context.interner())
                         ),
                     )
@@ -935,7 +1005,7 @@ impl Parameter<'_, '_> {
         };
         read_parameter(
             self.report,
-            self.hir,
+            self.env,
             self.definition,
             self.call_span,
             self.kernel,
@@ -952,7 +1022,7 @@ impl Parameter<'_, '_> {
 /// token. `Err(error)` is the macro's own refusal, reported where it says.
 fn read_parameter(
     report: Report<'_>,
-    hir: &Hir,
+    env: &dyn seal_vm::Env,
     definition: &MacroDef,
     call_span: Span,
     kernel: &Kernel<'_>,
@@ -975,7 +1045,7 @@ fn read_parameter(
         return None;
     };
     let interner = report.context.interner();
-    if Some(*variant) == hir.variant(*adt, interner.intern("Ok")) && fields.len() == 1 {
+    if Some(*variant) == env.variant(*adt, interner.intern("Ok")) && fields.len() == 1 {
         if kernel.cursor_at_end(cursor.clone()) != Some(true) {
             let span = kernel.cursor_token_span(cursor).unwrap_or(call_span);
             error(
@@ -994,7 +1064,7 @@ fn read_parameter(
         }
         return Some(fields[0].1.clone());
     }
-    if Some(*variant) == hir.variant(*adt, interner.intern("Err")) && fields.len() == 1 {
+    if Some(*variant) == env.variant(*adt, interner.intern("Err")) && fields.len() == 1 {
         let Some((span, message)) = parse_failure(report.context, kernel, &fields[0].1) else {
             report_contract(
                 report.dcx,
@@ -1036,7 +1106,7 @@ fn read_parameter(
 /// means the value is not the surface's error type, which the contract check
 /// reports instead of inventing a location.
 fn parse_failure(
-    context: &EngineContext<'_>,
+    context: EngineContext<'_>,
     kernel: &Kernel<'_>,
     field: &ConstValue,
 ) -> Option<(Span, String)> {
@@ -1064,7 +1134,7 @@ fn parse_failure(
 /// The session and the sink one expansion reports through.
 #[derive(Clone, Copy)]
 struct Report<'a> {
-    context: &'a EngineContext<'a>,
+    context: EngineContext<'a>,
     dcx: &'a DiagCtxt,
 }
 
@@ -1075,7 +1145,7 @@ struct Report<'a> {
 /// and the macro's name from its definition.
 #[derive(Clone, Copy)]
 struct Call<'a> {
-    hir: &'a Hir,
+    env: &'a dyn seal_vm::Env,
     definition: &'a MacroDef,
     call_span: Span,
 }
@@ -1091,7 +1161,7 @@ fn read_outcome(
 ) -> Option<Vec<(Token, HostOrigin)>> {
     let definition = call.definition;
     let call_span = call.call_span;
-    let hir = call.hir;
+    let env = call.env;
     let ConstValue::Variant {
         adt,
         variant,
@@ -1107,7 +1177,7 @@ fn read_outcome(
         );
         return None;
     };
-    let variant_of = |name: &str| hir.variant(*adt, report.context.interner().intern(name));
+    let variant_of = |name: &str| env.variant(*adt, report.context.interner().intern(name));
     let ok = variant_of("Ok");
     let failed = variant_of("Failed");
     let partial = variant_of("Partial");
@@ -1507,9 +1577,19 @@ fn report_contract(dcx: &DiagCtxt, call_span: Span, definition: &MacroDef, detai
     .emit();
 }
 
+/// Returns the build facts of the package `module` belongs to.
+pub fn build_facts(hir: &Hir, module: seal_def::ModuleId) -> seal_supermacro::BuildFacts {
+    let cfg = &hir.package(hir.module(module).package).cfg;
+    seal_supermacro::BuildFacts {
+        debug_assertions: cfg.debug_assertions,
+        test: cfg.test,
+        bench: cfg.bench,
+    }
+}
+
 /// Returns the target facts a macro may read.
 fn target_facts(
-    context: &EngineContext<'_>,
+    context: EngineContext<'_>,
     build: seal_supermacro::BuildFacts,
 ) -> seal_supermacro::TargetFacts {
     let target = context.target();
@@ -1531,15 +1611,6 @@ fn target_facts(
 /// The configuration is a fact of the invocation, like the target: the front end
 /// already selected the files to read with it, so a macro that branches on one
 /// of the flags produces the expansion that build needs.
-fn build_facts(hir: &Hir, module: seal_def::ModuleId) -> seal_supermacro::BuildFacts {
-    let cfg = &hir.package(hir.module(module).package).cfg;
-    seal_supermacro::BuildFacts {
-        debug_assertions: cfg.debug_assertions,
-        test: cfg.test,
-        bench: cfg.bench,
-    }
-}
-
 /// Returns how much of the chain's budget remains.
 fn remaining_budget(budget: &BudgetHandle) -> seal_supermacro::BudgetRemaining {
     let limits = budget.limits();
@@ -1569,23 +1640,19 @@ fn position_of(position: InvocationPosition) -> Position {
 /// evaluated on its behalf.
 fn check_signature(
     dcx: &DiagCtxt,
-    context: &EngineContext<'_>,
-    hir: &Hir,
+    context: EngineContext<'_>,
     definition: &MacroDef,
     invoked: Form,
-    request: &ExpansionRequest<'_>,
+    plan: &Plan<'_>,
 ) -> bool {
-    let Some(signature) = hir
-        .supermacro_spec(request.owner)
-        .and_then(|spec| spec.signature.as_ref())
-    else {
+    let Some(signature) = plan.signature.as_ref() else {
         return true;
     };
     // A derive has no argument group: its declaration is refused when the list
     // is read, so a derive that reaches this point has nothing to match.
     let trees = match invoked {
-        Form::Attribute => &request.attribute_arguments[..],
-        Form::Bang => request.tree,
+        Form::Attribute => plan.attribute_arguments,
+        Form::Bang => plan.tree,
         Form::Derive => return true,
     };
     crate::signature::check(
@@ -1594,7 +1661,7 @@ fn check_signature(
         definition,
         signature,
         trees,
-        request.call_span,
+        plan.call_span,
     )
 }
 

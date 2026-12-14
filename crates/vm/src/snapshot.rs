@@ -23,8 +23,8 @@ use std::sync::Arc;
 use seal_def::{DefId, Definitions};
 use seal_hir::{ExternFunction, Hir, HostFunction};
 use seal_mir::{Body, Mir};
-use seal_symbol::Interner;
-use seal_ty::{AdtId, TraitDef, TyCtxt};
+use seal_symbol::{Interner, Symbol};
+use seal_ty::{AdtId, TraitDef, TyCtxt, VariantIdx};
 
 use crate::env::{DefinitionFacts, Env};
 
@@ -40,6 +40,8 @@ pub struct Snapshot {
     hosts: HashMap<DefId, HostFunction>,
     /// The external declarations the program names.
     externs: HashMap<DefId, ExternFunction>,
+    /// The aggregate each variant name belongs to.
+    variants: HashMap<(DefId, Symbol), VariantIdx>,
     /// The closure that owns each aggregate, when one does.
     closures: HashMap<AdtId, DefId>,
     /// The interner every run in the batch and the front end share.
@@ -71,6 +73,11 @@ impl Snapshot {
                 .extern_function_table()
                 .iter()
                 .map(|(def, declaration)| (*def, declaration.clone()))
+                .collect(),
+            variants: hir
+                .variant_table()
+                .iter()
+                .map(|(key, variant)| (*key, *variant))
                 .collect(),
             closures: hir
                 .closure_adt_table()
@@ -123,5 +130,13 @@ impl Env for Snapshot {
 
     fn trait_definition(&self, trait_def: DefId) -> Option<TraitDef> {
         self.ty.trait_def(trait_def)
+    }
+
+    fn definitions(&self) -> &Definitions {
+        &self.definitions
+    }
+
+    fn variant(&self, def: DefId, name: Symbol) -> Option<VariantIdx> {
+        self.variants.get(&(def, name)).copied()
     }
 }

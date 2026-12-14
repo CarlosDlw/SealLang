@@ -25,10 +25,11 @@
 
 use seal_def::{DefId, ModuleId};
 use seal_hir::{Hir, Namespace};
+
 use seal_interp::ConstValue;
 use seal_supermacro::Form;
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{Instance, TyId, TyKind};
+use seal_ty::{Instance, TyCtxt, TyId, TyKind};
 
 /// The standard library's binding surface.
 ///
@@ -157,38 +158,34 @@ fn child_symbol(interner: &Interner, name: &str) -> Symbol {
 /// A handle type receives the invocation's tokens; every other type is parsed
 /// by the language, because that is the only way a value of it can be built
 /// from tokens.
-pub fn binding(hir: &Hir, surface: &Surface, parameter: TyId, form: Form) -> Binding {
-    if form == Form::Attribute && is_attribute_input(hir, surface, parameter) {
+pub fn binding(tcx: &TyCtxt, surface: &Surface, parameter: TyId, form: Form) -> Binding {
+    if form == Form::Attribute && is_attribute_input(tcx, surface, parameter) {
         return Binding::Attribute;
     }
-    if form == Form::Derive && is_handle_of(hir, surface.derive_input, parameter) {
+    if form == Form::Derive && is_handle_of(tcx, surface.derive_input, parameter) {
         return Binding::Derive;
     }
-    if is_handle(hir, surface, parameter) {
+    if is_handle(tcx, surface, parameter) {
         return Binding::Stream;
     }
-    Binding::Parsed(Instance::new(
-        surface.parser,
-        hir.ty_ctxt().substs(&[parameter]),
-    ))
+    Binding::Parsed(Instance::new(surface.parser, tcx.substs(&[parameter])))
 }
 
 /// Returns whether `ty` is the standard library's attribute input.
-fn is_attribute_input(hir: &Hir, surface: &Surface, ty: TyId) -> bool {
-    is_handle_of(hir, surface.attribute_input, ty)
+fn is_attribute_input(tcx: &TyCtxt, surface: &Surface, ty: TyId) -> bool {
+    is_handle_of(tcx, surface.attribute_input, ty)
 }
 
 /// Returns whether `ty` is the declaration `def` names.
-fn is_handle_of(hir: &Hir, def: DefId, ty: TyId) -> bool {
-    let TyKind::Adt { adt, .. } = hir.ty_ctxt().kind(ty) else {
+fn is_handle_of(tcx: &TyCtxt, def: DefId, ty: TyId) -> bool {
+    let TyKind::Adt { adt, .. } = tcx.kind(ty) else {
         return false;
     };
-    hir.ty_ctxt().adt(adt).def == def
+    tcx.adt(adt).def == def
 }
 
 /// Returns whether `ty` is one of the two token handles.
-fn is_handle(hir: &Hir, surface: &Surface, ty: TyId) -> bool {
-    let tcx = hir.ty_ctxt();
+fn is_handle(tcx: &TyCtxt, surface: &Surface, ty: TyId) -> bool {
     let TyKind::Adt { adt, .. } = tcx.kind(ty) else {
         return false;
     };
@@ -202,8 +199,7 @@ fn is_handle(hir: &Hir, surface: &Surface, ty: TyId) -> bool {
 /// number, and `Invocation` holds a stream. `None` means the type is not a
 /// handle the compiler recognized, which is an internal invariant: a stream
 /// binding is only chosen for one of the two.
-pub fn stream_value(hir: &Hir, surface: &Surface, ty: TyId, handle: u64) -> Option<ConstValue> {
-    let tcx = hir.ty_ctxt();
+pub fn stream_value(tcx: &TyCtxt, surface: &Surface, ty: TyId, handle: u64) -> Option<ConstValue> {
     let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
@@ -215,7 +211,7 @@ pub fn stream_value(hir: &Hir, surface: &Surface, ty: TyId, handle: u64) -> Opti
             ty: tcx.substitute(field.ty, args),
         }
     } else if declaration.def == surface.invocation {
-        stream_value(hir, surface, tcx.substitute(field.ty, args), handle)?
+        stream_value(tcx, surface, tcx.substitute(field.ty, args), handle)?
     } else {
         return None;
     };
@@ -246,13 +242,12 @@ pub struct AttributeInputs {
 /// order, so the type can grow without silently shifting a handle into the
 /// wrong field.
 pub fn attribute_value(
-    hir: &Hir,
+    tcx: &TyCtxt,
     interner: &Interner,
     surface: &Surface,
     ty: TyId,
     inputs: AttributeInputs,
 ) -> Option<ConstValue> {
-    let tcx = hir.ty_ctxt();
     let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
@@ -266,8 +261,8 @@ pub fn attribute_value(
         let spelling = interner.resolve(name);
         let field_ty = tcx.substitute(field.ty, args);
         let value = match spelling {
-            "arguments" => stream_value(hir, surface, field_ty, inputs.arguments)?,
-            "target" => handle_value(hir, field_ty, inputs.target)?,
+            "arguments" => stream_value(tcx, surface, field_ty, inputs.arguments)?,
+            "target" => handle_value(tcx, field_ty, inputs.target)?,
             "span" => ConstValue::Int {
                 bits: u128::from(inputs.span),
                 ty: field_ty,
@@ -308,13 +303,12 @@ pub struct DeriveInputs {
 /// name stream, the name's span, and the handle of the helper group the compiler
 /// built from the target's source.
 pub fn derive_value(
-    hir: &Hir,
+    tcx: &TyCtxt,
     interner: &Interner,
     surface: &Surface,
     ty: TyId,
     inputs: DeriveInputs,
 ) -> Option<ConstValue> {
-    let tcx = hir.ty_ctxt();
     let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
@@ -327,8 +321,8 @@ pub fn derive_value(
         let spelling = interner.resolve(field.name?);
         let field_ty = tcx.substitute(field.ty, args);
         let value = match spelling {
-            "target" => handle_value(hir, field_ty, inputs.target)?,
-            "name" => stream_value(hir, surface, field_ty, inputs.name)?,
+            "target" => handle_value(tcx, field_ty, inputs.target)?,
+            "name" => stream_value(tcx, surface, field_ty, inputs.name)?,
             "span" => ConstValue::Int {
                 bits: u128::from(inputs.span),
                 ty: field_ty,
@@ -355,8 +349,7 @@ pub fn derive_value(
 ///
 /// The standard library hides the word inside the struct; the compiler still
 /// has to build the value with the declaration's own field id and type.
-fn handle_value(hir: &Hir, ty: TyId, handle: u64) -> Option<ConstValue> {
-    let tcx = hir.ty_ctxt();
+fn handle_value(tcx: &TyCtxt, ty: TyId, handle: u64) -> Option<ConstValue> {
     let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;
     };
