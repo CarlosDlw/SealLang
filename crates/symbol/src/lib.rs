@@ -19,11 +19,13 @@
 
 #![warn(missing_docs)]
 
+use std::cell::RefCell;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use seal_hash::FxHashMap;
+use seal_hash::{FxHashMap, FxHasher};
 
 /// A compact, interned string handle.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -283,18 +285,67 @@ impl PredefinedSymbol {
     }
 }
 
-struct Inner {
+/// How many cache shards the interner keeps.
+///
+/// A shard is a copy of the text-to-symbol answers of one hash bucket. Sixteen
+/// buckets are enough that workers interning different names rarely meet on the
+/// same lock, and few enough that the whole cache still fits in a page.
+const SHARDS: usize = 16;
+
+/// The authoritative table: text to symbol, and symbol to text.
+struct Table {
     map: FxHashMap<&'static str, Symbol>,
     strings: Vec<&'static str>,
 }
 
+/// The answers one thread already saw, so a repeat costs no lock at all.
+///
+/// Every answer the interner gives is final: a text keeps its symbol and a
+/// symbol keeps its text for as long as the interner lives. That makes the cache
+/// impossible to stale, and a thread that interns the same names again — a macro
+/// run over a five-hundred-field item does exactly that — answers from its own
+/// memory instead of a lock every other worker is also taking.
+///
+/// The key carries the interner's identity, because two interners in one process
+/// (a test suite has hundreds) number their symbols independently.
+#[derive(Default)]
+struct LocalCache {
+    /// Text to the interner and symbol it belongs to.
+    ///
+    /// The text is the map key, so a lookup with the caller's borrow probes
+    /// without a copy; the interner is the value's first half, so a text two
+    /// interners both hold is answered correctly for each.
+    interned: FxHashMap<&'static str, (u64, Symbol)>,
+    resolved: FxHashMap<(u64, u32), &'static str>,
+}
+
+thread_local! {
+    /// This thread's answers, one cache for the whole process.
+    static LOCAL: RefCell<LocalCache> = RefCell::new(LocalCache::default());
+}
+
+/// The identity counter, so no two interners ever share a cache key.
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// A thread-safe string interner.
 ///
-/// Interning takes a lock; resolving copies the leaked `&'static str` out of the
-/// table and releases the lock immediately, so resolved strings can be held
-/// across arbitrary work.
+/// Interning a text the table already holds is the common case by far: a lexer
+/// interns every identifier once, and every later reader only asks for the same
+/// answer. A repeat is answered from the calling thread's own cache; a text the
+/// thread has not seen yet is answered from one of [`SHARDS`] cache buckets, so a
+/// worker takes the lock of its bucket instead of one lock for the whole table.
+///
+/// A text the table does not hold yet takes the table exclusively, because a
+/// symbol's index is the position of its text and every worker must see the same
+/// mapping. That path runs once per distinct text, not once per lookup.
+///
+/// Resolving copies the leaked `&'static str` out of the table under a shared
+/// lock and releases it immediately, so resolved strings can be held across
+/// arbitrary work.
 pub struct Interner {
-    inner: Mutex<Inner>,
+    id: u64,
+    shards: [Mutex<FxHashMap<&'static str, Symbol>>; SHARDS],
+    table: RwLock<Table>,
 }
 
 impl fmt::Debug for Interner {
@@ -314,7 +365,7 @@ impl Default for Interner {
 impl Interner {
     /// Creates an interner containing every [`PredefinedSymbol`].
     pub fn new() -> Self {
-        let mut inner = Inner {
+        let mut table = Table {
             map: FxHashMap::default(),
             strings: Vec::with_capacity(PredefinedSymbol::ALL.len()),
         };
@@ -322,14 +373,20 @@ impl Interner {
             let text = predefined.as_str();
             // The table is empty apart from the symbols added in this loop, so
             // the index is exactly the predefined index.
-            debug_assert_eq!(inner.strings.len(), predefined.index());
-            let symbol = Symbol::from_index(inner.strings.len());
-            inner.strings.push(text);
-            inner.map.insert(text, symbol);
+            debug_assert_eq!(table.strings.len(), predefined.index());
+            let symbol = Symbol::from_index(table.strings.len());
+            table.strings.push(text);
+            table.map.insert(text, symbol);
         }
-        Self {
-            inner: Mutex::new(inner),
+        let interner = Self {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            shards: std::array::from_fn(|_| Mutex::new(FxHashMap::default())),
+            table: RwLock::new(table),
+        };
+        for predefined in PredefinedSymbol::ALL {
+            interner.publish(predefined.as_str(), predefined.symbol());
         }
+        interner
     }
 
     /// Interns `text` and returns its symbol, creating it if necessary.
@@ -339,14 +396,25 @@ impl Interner {
     /// Panics if the table would need more than `u32::MAX - 1` symbols. That is
     /// an internal capacity invariant, not user input validation.
     pub fn intern(&self, text: &str) -> Symbol {
-        let mut inner = self.lock();
-        if let Some(&symbol) = inner.map.get(text) {
+        if let Some(symbol) = self.cached(text) {
             return symbol;
         }
-        let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
-        let symbol = Symbol::from_index(inner.strings.len());
-        inner.strings.push(leaked);
-        inner.map.insert(leaked, symbol);
+        let (symbol, published) = {
+            let mut table = self.write();
+            match table.map.get(text) {
+                Some(&symbol) => (symbol, table.strings[symbol.index()]),
+                None => {
+                    let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+                    let symbol = Symbol::from_index(table.strings.len());
+                    table.strings.push(leaked);
+                    table.map.insert(leaked, symbol);
+                    (symbol, leaked)
+                }
+            }
+        };
+        // The table holds the text now, so the answer belongs in the bucket
+        // every later lookup of the same text reads.
+        self.publish(published, symbol);
         symbol
     }
 
@@ -358,25 +426,78 @@ impl Interner {
     /// from another [`Interner`] are a programming error; the check is exact
     /// because table indices are dense.
     pub fn resolve(&self, symbol: Symbol) -> &'static str {
-        let inner = self.lock();
-        match inner.strings.get(symbol.index()) {
-            Some(text) => text,
+        let key = (self.id, symbol.index() as u32);
+        if let Some(text) = LOCAL.with(|cache| cache.borrow().resolved.get(&key).copied()) {
+            return text;
+        }
+        let inner = self.read();
+        let text = match inner.strings.get(symbol.index()) {
+            Some(text) => *text,
             None => panic!(
                 "symbol {:?} is not present in this interner (len {})",
                 symbol,
                 inner.strings.len()
             ),
-        }
+        };
+        drop(inner);
+        LOCAL.with(|cache| cache.borrow_mut().resolved.insert(key, text));
+        text
     }
 
     /// Returns `Some(symbol)` if `text` is already interned.
     pub fn lookup(&self, text: &str) -> Option<Symbol> {
-        self.lock().map.get(text).copied()
+        self.read().map.get(text).copied()
     }
 
     /// Returns the number of interned strings, including predefined symbols.
     pub fn len(&self) -> usize {
-        self.lock().strings.len()
+        self.read().strings.len()
+    }
+
+    /// Returns the bucket a text belongs to.
+    fn shard(&self, text: &str) -> &Mutex<FxHashMap<&'static str, Symbol>> {
+        let mut hasher = FxHasher::default();
+        text.hash(&mut hasher);
+        &self.shards[(hasher.finish() as usize) % SHARDS]
+    }
+
+    /// Returns the symbol of a text this thread already interned.
+    fn cached(&self, text: &str) -> Option<Symbol> {
+        if let Some((id, symbol)) = LOCAL.with(|cache| cache.borrow().interned.get(text).copied())
+            && id == self.id
+        {
+            return Some(symbol);
+        }
+        let hit = {
+            let bucket = self
+                .shard(text)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            bucket
+                .get_key_value(text)
+                .map(|(text, symbol)| (*text, *symbol))
+        };
+        if let Some((text, symbol)) = hit {
+            // The text's symbol is final, so the thread may keep it.
+            self.remember(text, symbol);
+        }
+        hit.map(|(_, symbol)| symbol)
+    }
+
+    /// Records one text-to-symbol answer in its bucket and this thread's cache.
+    fn publish(&self, text: &'static str, symbol: Symbol) {
+        self.shard(text)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(text, symbol);
+        self.remember(text, symbol);
+    }
+
+    /// Records one text-to-symbol answer for the calling thread alone.
+    fn remember(&self, text: &'static str, symbol: Symbol) {
+        LOCAL.with(|cache| {
+            cache.borrow_mut().interned.insert(text, (self.id, symbol));
+        });
     }
 
     /// Returns `true` if the interner holds no strings. A fresh interner always
@@ -391,10 +512,14 @@ impl Interner {
         predefined.symbol()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
+    fn read(&self) -> RwLockReadGuard<'_, Table> {
         // A panic while holding the lock cannot leave the table in an invalid
         // state: every mutation is completed before any panicking operation.
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        self.table.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Table> {
+        self.table.write().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
