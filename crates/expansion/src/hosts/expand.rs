@@ -106,7 +106,14 @@ impl<'a> ExpansionHost<'a> {
             .resolve(self.hir.definitions().name(definition))
             .to_owned();
         let span = self.hir.definitions().get(definition).name_span;
-        let Some(id) = self.hir.supermacro_def(definition) else {
+        // A definition compiles when something reaches it, so the question is
+        // answered by the pass: it compiles the unit if this is the first look
+        // and answers with the handle, or says the name is not a supermacro.
+        let handle = match self.hir.supermacro_def(definition) {
+            Some(id) => Some(id),
+            None => self.pass.borrow_mut().supermacro_handle(definition),
+        };
+        let Some(id) = handle else {
             let mode = self
                 .hir
                 .macro_def(definition)
@@ -248,7 +255,13 @@ impl Expansions for ExpansionHost<'_> {
         let Some(definition) = self.runtime.definition(reference) else {
             return Err(ExpandFailure::NotFound);
         };
-        let Some(id) = self.hir.supermacro_def(definition) else {
+        // The pass compiles the definition when this is the first thing to
+        // reach it: a programmatic run may name a macro no written call uses.
+        let handle = match self.hir.supermacro_def(definition) {
+            Some(id) => Some(id),
+            None => self.pass.borrow_mut().supermacro_handle(definition),
+        };
+        let Some(id) = handle else {
             if attachment.is_some() {
                 return Err(ExpandFailure::WrongForm(Form::Bang));
             }

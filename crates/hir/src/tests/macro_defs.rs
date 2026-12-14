@@ -62,6 +62,14 @@ impl MacroHost for Recording {
     }
 }
 
+/// A definition and a call to it, so `host` is asked for the unit.
+///
+/// A definition compiles when an invocation reaches it, so a fixture without a
+/// call exercises the declaration path and never the seam.
+const INVOKED: &str = "@supermacro\n\
+                      func count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n\
+                      func main() { let _ = count!(1); }\n";
+
 /// Lowers `source`, asking `host` to compile its definitions.
 fn lower_hosted(source: &str, host: &mut dyn MacroHost) -> Hir {
     let source = format!("{TYPES}{source}");
@@ -112,11 +120,8 @@ fn definition(fixture: &Fixture, hir: &Hir, name: &str) -> DefId {
 #[test]
 fn a_definition_produces_a_macro_def() {
     let mut host = Recording::new(true);
-    let hir = lower_hosted(
-        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n",
-        &mut host,
-    );
-    assert_eq!(host.requests.len(), 1, "one definition, one request");
+    let hir = lower_hosted(INVOKED, &mut host);
+    assert_eq!(host.requests.len(), 1, "one call, one request");
     let request = &host.requests[0];
     assert_eq!(
         hir.supermacro_def(request.owner),
@@ -131,12 +136,39 @@ fn a_definition_produces_a_macro_def() {
 }
 
 #[test]
+fn a_definition_nobody_invokes_is_not_compiled() {
+    // The hosted library declares the macro API in twenty definitions. A file
+    // that calls none of them compiles none of them, and still gets every body
+    // lowered so the ordinary checker reports what it holds.
+    let mut host = Recording::new(true);
+    let source = "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n";
+    let hir = lower_hosted(source, &mut host);
+    assert!(
+        host.requests.is_empty(),
+        "a definition without a caller costs no compilation: {:?}",
+        host.requests
+    );
+    let owner = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| data.kind == seal_def::DefKind::Function)
+        .map(|(definition, _)| definition)
+        .expect("the fixture declares the definition");
+    assert!(
+        hir.body_id_of(owner).is_some(),
+        "the body is lowered even though the unit was not compiled"
+    );
+    assert_eq!(
+        hir.supermacro_def(owner),
+        None,
+        "nothing published a handle"
+    );
+}
+
+#[test]
 fn a_definition_that_fails_to_compile_has_no_handle() {
     let mut host = Recording::new(false);
-    let hir = lower_hosted(
-        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n",
-        &mut host,
-    );
+    let hir = lower_hosted(INVOKED, &mut host);
     let owner = host.requests[0].owner;
     assert!(hir.is_supermacro(owner), "the declaration is still a macro");
     assert_eq!(
@@ -170,10 +202,7 @@ fn the_empty_host_keeps_finish_working() {
 #[test]
 fn the_macro_def_carries_mode_and_form() {
     let mut host = Recording::new(true);
-    let hir = lower_hosted(
-        "@supermacro\nfunc count(input: Invocation) -> Outcome<Expr> { let _ = input; }\n",
-        &mut host,
-    );
+    let hir = lower_hosted(INVOKED, &mut host);
     let owner = host.requests[0].owner;
     let mode = hir.supermacro_mode(owner).expect("the mode is recorded");
     assert!(mode.index() != 0, "the mode names a grammar");
@@ -324,7 +353,8 @@ fn a_host_that_names_a_body_gets_it_before_the_second_attempt() {
     // it names the missing callee and the pass lowers it before asking again.
     let source = format!(
         "{TYPES}public func helper() -> u64 {{ 1 }}\n\
-         @supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{ let _ = input; helper() }}\n"
+         @supermacro\nfunc count(input: Invocation) -> Outcome<Expr> {{ let _ = input; helper() }}\n\
+         func main() {{ let _ = count!(1); }}\n"
     );
     let fixture = Fixture::package(&[("main.sl", &source)]);
     // The first pass has no runtime, so it only publishes the declarations; it

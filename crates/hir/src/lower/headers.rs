@@ -115,7 +115,7 @@ impl<'a> PackageHeaders<'a> {
         // Without a runtime no definition compiles, but each body is still
         // lowered once here, under the module a macro body sees.
         self.lowering.lower_deferred_item_calls();
-        self.lowering.compile_macro_definitions();
+        self.lowering.prepare_macro_definitions();
         self.refresh_requests();
         self.finish_impl()
     }
@@ -139,7 +139,7 @@ impl<'a> PackageHeaders<'a> {
         // definition a unit invokes may be compiled on demand (design D40).
         self.lowering.install_host(host);
         self.lowering.lower_deferred_item_calls();
-        self.lowering.compile_macro_definitions();
+        self.lowering.prepare_macro_definitions();
         self.refresh_requests();
         self.finish_impl()
     }

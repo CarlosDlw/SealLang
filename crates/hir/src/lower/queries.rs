@@ -264,6 +264,10 @@ impl TypeQueries for Lowering<'_> {
         Some(self.expander.hygiene_mut().fresh(site).0)
     }
 
+    fn supermacro_handle(&mut self, definition: DefId) -> Option<crate::MacroDefId> {
+        self.supermacro_id(definition)
+    }
+
     fn context_session(&self) -> u32 {
         self.expander.hygiene().session()
     }

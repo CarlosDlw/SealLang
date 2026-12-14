@@ -549,8 +549,14 @@ impl<'a> Lowering<'a> {
     /// A macro body may use another macro declared anywhere in the package, so
     /// the first invocation of a definition compiles it before the body that
     /// calls it runs (design D40).
-    fn supermacro_id(&mut self, definition: DefId) -> Option<crate::MacroDefId> {
+    pub(super) fn supermacro_id(&mut self, definition: DefId) -> Option<crate::MacroDefId> {
         if self.hir.supermacro_def(definition).is_none() {
+            // The first thing to reach a definition compiles the plan, not just
+            // the one definition it names: a macro body may resolve a name at
+            // run time (`resolve_macro`) and expand it, so every definition the
+            // package declares must be runnable before the first run starts. A
+            // package that reaches no definition never pays for any of them.
+            self.compile_macro_plan();
             let plan = self
                 .macro_definitions
                 .iter()
@@ -850,7 +856,11 @@ impl<'a> Lowering<'a> {
         // names no macro when it reaches here, and outside a body it has no
         // expansion to build into.
         if self.is_quote_builtin(call) {
-            if self.compiling_definitions.is_empty() {
+            // A body is being lowered exactly while the chain is non-empty. The
+            // guard asks that, not whether a unit is compiling: a definition's
+            // body is lowered before anything compiles it, and a template
+            // written in it is as valid then as it is during the run.
+            if self.macro_chain.is_empty() {
                 self.report_quote_outside_body(call);
                 return self.push_expr(crate::Expr {
                     kind: crate::ExprKind::Error,

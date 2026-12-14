@@ -647,6 +647,17 @@ pub(crate) struct Lowering<'a> {
     /// definition inside its own chain that calls itself can never terminate, and
     /// the diagnostic names it before any expansion runs.
     macro_chain: Vec<DefId>,
+    /// Whether the plan's definitions have been compiled.
+    ///
+    /// A definition compiles when the package first reaches one, and that step
+    /// compiles the whole plan: a running body can resolve a macro name and run
+    /// it, so the table must be complete before the first run.
+    plan_compiled: bool,
+    /// Whether the plan still waits for a definition body to finish lowering.
+    ///
+    /// A plan is retried here, not compiled from inside a body it is lowering:
+    /// compiling a definition whose body is in flight would lower it twice.
+    plan_pending: bool,
     /// The closures whose bodies are currently being lowered, outermost first.
     ///
     /// One frame is pushed per closure. The top frame receives every capture the
@@ -910,6 +921,8 @@ impl<'a> Lowering<'a> {
             host_items: Vec::new(),
             invalid_supermacro_items: FxHashSet::default(),
             invalid_supermacros: FxHashSet::default(),
+            plan_compiled: false,
+            plan_pending: false,
             macro_prelude: None,
             macro_chain: Vec::new(),
             closure_env: Vec::new(),

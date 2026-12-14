@@ -23,14 +23,21 @@ use super::headers::{BodyRequest, BodyRequestKind};
 use super::{ItemRef, Lowering};
 
 impl Lowering<'_> {
-    /// Compiles every `@supermacro` definition of the package, in declaration
-    /// order.
+    /// Names every `@supermacro` definition of the package, in declaration
+    /// order, and lowers its body.
     ///
     /// The handle of each definition is assigned before the body is lowered, so
     /// the driver's compiled-definition table and the tree agree on the number
     /// even when a definition fails: the failure is a missing entry, not a
     /// missing definition.
-    pub(super) fn compile_macro_definitions(&mut self) {
+    ///
+    /// The unit is **not** compiled here. A definition compiles when an
+    /// invocation reaches it, which is `supermacro_id`'s fixed point (D40): a
+    /// package that invokes nothing compiles no definition, and the twenty that
+    /// make up the hosted library's macro API cost nothing until one is used.
+    /// The body is still lowered, under the macro prelude, so the ordinary
+    /// checker reports its errors even when nothing calls it.
+    pub(super) fn prepare_macro_definitions(&mut self) {
         // A macro body is type-checked before the rest of the package's bodies
         // exist, so every declaration's signature is lowered first: a body that
         // calls a function declared anywhere in the plan sees its declared types
@@ -42,18 +49,60 @@ impl Lowering<'_> {
             .copied()
             .filter(|(_, owner)| self.is_macro_definition(*owner))
             .collect();
-        // The plan is recorded before the first definition compiles: a body
-        // lowered for a unit may invoke a definition that has not run yet, and
-        // the fixed point compiles it first (design D40).
+        // The plan stays for the whole pass: a body lowered for a unit may
+        // invoke a definition that has not compiled yet, and the fixed point
+        // reads the handle this table assigned (design D40).
         self.macro_definitions = owners
             .iter()
             .enumerate()
             .map(|(index, (item, owner))| (MacroDefId::new(index as u32), *item, *owner))
             .collect();
+        for (_, item, owner) in self.macro_definitions.clone() {
+            self.lower_definition_body(item, owner);
+        }
+    }
+
+    /// Compiles every definition of the plan that has not compiled yet.
+    ///
+    /// A macro body can resolve a name while it runs (`resolve_macro`) and run
+    /// what it found, so a definition is only reachable at run time through the
+    /// table this pass fills. The first definition a package reaches therefore
+    /// compiles the plan; a package that reaches none compiles nothing.
+    pub(super) fn compile_macro_plan(&mut self) {
+        // An item call can be expanded before the phase names the definitions;
+        // an empty plan is not a compiled one.
+        if self.plan_compiled {
+            return;
+        }
+        // A definition whose own body is being lowered cannot compile yet: the
+        // body is not in the tree, so compiling it would lower it a second time
+        // and expand the calls in it twice. The plan is retried as soon as that
+        // body is finished (`plan_pending`).
+        let mut skipped = false;
+        // An item call can be expanded before the phase names the definitions,
+        // so the plan is read from the items when this is the first reach. Items
+        // are only appended (a generated unit goes after the units it came
+        // from), so a plan built early is a prefix of the final one and the
+        // handle of a definition never changes.
+        if self.macro_definitions.is_empty() {
+            self.macro_definitions = self
+                .function_items
+                .iter()
+                .copied()
+                .filter(|(_, owner)| self.is_macro_definition(*owner))
+                .enumerate()
+                .map(|(index, (item, owner))| (MacroDefId::new(index as u32), item, owner))
+                .collect();
+        }
         for (id, item, owner) in self.macro_definitions.clone() {
+            if self.macro_chain.contains(&owner) {
+                skipped = true;
+                continue;
+            }
             self.compile_definition(id, item, owner);
         }
-        self.macro_definitions.clear();
+        self.plan_compiled = !skipped;
+        self.plan_pending = skipped;
     }
 
     /// Compiles one definition with the code its unit reaches.
@@ -109,19 +158,19 @@ impl Lowering<'_> {
         compiled
     }
 
-    /// Lowers the definition's own body and asks the host until the unit is done.
-    fn compile_definition_body(
-        &mut self,
-        id: MacroDefId,
-        item: ItemRef,
-        owner: seal_def::DefId,
-    ) -> bool {
-        // A macro body sees the supermacro prelude, and an ordinary body does
-        // not. The module is installed around this one body's lowering — the
-        // only lowering it has, since a second request finds the first result
-        // — so a name that is only in the prelude stays invisible everywhere
-        // else (finding F10). A helper lowered for the unit is ordinary code
-        // and sees no prelude.
+    /// Lowers the definition's own body under the macro prelude.
+    ///
+    /// A macro body sees the supermacro prelude, and an ordinary body does not.
+    /// The module is installed around this one body's lowering — the only
+    /// lowering it has, since a second request finds the first result — so a
+    /// name that is only in the prelude stays invisible everywhere else
+    /// (finding F10). A helper lowered for the unit is ordinary code and sees
+    /// no prelude.
+    fn lower_definition_body(&mut self, item: ItemRef, owner: seal_def::DefId) {
+        // The body is lowered in the definition's own unit, and the pass returns
+        // to the unit its caller was reading: a definition lowered before the
+        // rest of the package must not leave the current unit behind it.
+        let saved = self.saved_unit();
         // The body's template tokens resolve at the definition, so the site is
         // interned once here; every invocation allocates a fresh context over
         // it, and a `quote!` literal carries that context.
@@ -147,6 +196,22 @@ impl Lowering<'_> {
             });
             this.macro_chain.pop();
         });
+        self.restore_unit(saved);
+        // The plan waits for this body: compiling one of its own definitions
+        // while its body was being lowered would lower it twice.
+        if std::mem::take(&mut self.plan_pending) {
+            self.compile_macro_plan();
+        }
+    }
+
+    /// Lowers the definition's own body and asks the host until the unit is done.
+    fn compile_definition_body(
+        &mut self,
+        id: MacroDefId,
+        item: ItemRef,
+        owner: seal_def::DefId,
+    ) -> bool {
+        self.lower_definition_body(item, owner);
         let body = self.hir.body_id_of(owner);
         // A declaration without a body is not a macro: the contract pass
         // reported it, and there is nothing to compile.
@@ -156,6 +221,9 @@ impl Lowering<'_> {
         let Some(body) = body else {
             return false;
         };
+        // Attempts in a row that lowered nothing, so a host that keeps asking
+        // cannot make this loop spin.
+        let mut stalled: u32 = 0;
         loop {
             // Without a runtime the body is still lowered, under the module a
             // macro body sees, but no definition is compiled.
@@ -180,14 +248,24 @@ impl Lowering<'_> {
                             progressed = true;
                         }
                     }
-                    if !progressed {
-                        // The host asked for a body the pass cannot lower, and
-                        // asking again would loop forever. This is a compiler
-                        // bug, not a program error.
-                        self.dcx.bug(format!(
-                            "the unit of `{}` asked for bodies that cannot be lowered",
-                            self.interner.resolve(self.hir.definitions().name(owner))
-                        ));
+                    // The host answers from what it knows, and it may name a
+                    // body the pass had already lowered: an invocation can be
+                    // reached while the rest of the package's bodies are being
+                    // read, so the body the unit needs may already be there.
+                    // Asking again is the fixed point's next step, and it
+                    // converges because the host sees the body by then. Two
+                    // attempts in a row that lower nothing cannot converge,
+                    // and that is a compiler bug, not a program error.
+                    if progressed {
+                        stalled = 0;
+                    } else {
+                        stalled += 1;
+                        if stalled > 1 {
+                            self.dcx.bug(format!(
+                                "the unit of `{}` keeps asking for bodies that cannot be lowered",
+                                self.interner.resolve(self.hir.definitions().name(owner))
+                            ));
+                        }
                     }
                 }
             }

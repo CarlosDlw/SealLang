@@ -170,6 +170,17 @@ pub trait TypeQueries {
     /// recorded site has none, and the caller refuses the run.
     fn fresh_expansion_context(&mut self, definition: DefId) -> Option<SyntaxContextId>;
 
+    /// Returns the compiled handle of `definition`, compiling it when it has
+    /// not compiled yet.
+    ///
+    /// A definition compiles when something invokes it, so a programmatic run
+    /// that resolves a name and then expands it finds no handle otherwise. The
+    /// pass compiles the definition here, which is the same fixed point a
+    /// written call reaches (D40). `None` means the definition is not a
+    /// supermacro at all, or that its unit did not compile; the caller decides
+    /// whether it is callable.
+    fn supermacro_handle(&mut self, definition: DefId) -> Option<MacroDefId>;
+
     /// Runs one declarative macro over `tokens` and returns its output.
     ///
     /// The call is matched against the definition's rules exactly as a written

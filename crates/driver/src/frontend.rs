@@ -947,11 +947,14 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
     /// A definition whose body type-checks, so the tests observe a compiled
     /// macro: a body that does not check is not compiled, and then the package
     /// has no expansion for a caller to see.
+    /// The definition and a call to it: a definition compiles when something
+    /// invokes it, so a fixture without a caller proves nothing about it.
     const MACRO_DEFINITION: &str = "@supermacro\n\
                                     func count(input: Invocation) -> Outcome<Expr> {\n  \
                                     let _ = input;\n  \
                                     Outcome { value: Expr { a: 1 } }\n\
-                                    }\n";
+                                    }\n\
+                                    func main() -> i32 { count!(1) as i32 }\n";
 
     #[test]
     fn a_macro_body_edit_changes_the_package_fingerprint() {
@@ -983,7 +986,8 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
                                     func count(input: Invocation) -> Outcome<Expr> {\n  \
                                     let _ = input;\n  \
                                     Outcome { value: Expr { a: value() } }\n\
-                                    }\n";
+                                    }\n\
+                                    func main() -> i32 { count!(1) as i32 }\n";
 
     #[test]
     fn a_helper_body_changes_the_package_fingerprint() {
