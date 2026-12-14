@@ -28,10 +28,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use seal_ast::Ast;
-use seal_diagnostics::DiagCtxt;
 use seal_hir::PackagePlan;
-use seal_span::SourceMap;
-use seal_ty::CAbiProperties;
+use seal_span::FileName;
+use seal_ty::{CAbiProperties, TyCtxt};
 use seal_vfs::FileId;
 
 use crate::compiler::Recording;
@@ -111,6 +110,12 @@ pub(crate) struct Prepared {
 ///
 /// Returns `None` when the database lacks the input of a planned file: lowering
 /// a subset would describe a program the project never named.
+///
+/// Every named file is also registered in the session's source map, at the id
+/// its spans carry. The macro host lexes an item from the text the map holds,
+/// so an unregistered file would be an expansion the analysis cannot read. A
+/// VFS id the project does not name still owns an index, so it is filled with an
+/// empty entry: every real file then keeps exactly its own id.
 pub(crate) fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
     let plan = model.to_plan(db.symbols());
     let mut asts: Vec<(seal_span::FileId, Ast)> = Vec::new();
@@ -167,6 +172,43 @@ pub(crate) fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
     })
 }
 
+/// Registers every named file in the session's source map at the id its spans
+/// carry.
+///
+/// The macro host reads an item's tokens out of this map, so an unregistered
+/// file is an expansion that cannot run. Ids are dense in the VFS, so an id the
+/// project does not name still owns an index; it is filled with an empty entry
+/// and every real file then keeps its own.
+fn register_files(db: &dyn Db, model: &Project, session: &seal_session::Session) {
+    let mut named: Vec<(FileId, Arc<str>)> = Vec::new();
+    for package in &model.packages {
+        for file in &package.files {
+            if named.iter().any(|(id, _)| *id == file.file) {
+                continue;
+            }
+            let Some(input) = db.file(file.file) else {
+                continue;
+            };
+            named.push((file.file, Arc::clone(input.text(db))));
+        }
+    }
+    named.sort_by_key(|(id, _)| *id);
+    let map = session.source_map();
+    let mut next = 0;
+    for (id, text) in named {
+        while next < id.as_usize() {
+            let _ = map.add_file_distinct(FileName::virtual_name("<removed>"), String::new());
+            next += 1;
+        }
+        let registered = map.add_file_distinct(
+            FileName::virtual_name(format!("file{}", id.as_usize())),
+            text.to_string(),
+        );
+        debug_assert_eq!(registered.ok().map(|id| id.as_usize()), Some(id.as_usize()));
+        next += 1;
+    }
+}
+
 /// The header phase of one project, memoized per revision.
 ///
 /// This is the only tracked query over the compiler. It reads the project model
@@ -218,13 +260,33 @@ fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
     } = prepared;
 
     let recorder = Recording::default();
-    let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));
-    let headers = seal_hir::lower_package_headers(
+    // The host needs a session, and the engine needs one too: it holds the
+    // string table, the source map, the diagnostics and the target. The analysis
+    // builds one per revision instead of borrowing the server's, so a revision
+    // is one unit of work with one diagnostic trail.
+    let Ok(session) = seal_session::Session::with_emitter(
+        seal_session::Options::default(),
+        Some(Box::new(recorder.clone())),
+    )
+    .map(|session| session.share_interner(Arc::clone(db.symbols()))) else {
+        return ProjectFacts {
+            packages: model
+                .packages
+                .iter()
+                .map(|_| PackageFacts::empty(false))
+                .collect(),
+        };
+    };
+    register_files(db, model, &session);
+    let timings = seal_macro_host::timings::MacroTimings::disabled();
+    let mut host = seal_macro_host::DefinitionHost::new(&session, "ide", &timings);
+    let headers = seal_hir::lower_package_headers_in_arena_with_host(
         &plan,
         &asts,
-        &dcx,
+        session.diag(),
         db.symbols().as_ref(),
-        CAbiProperties::default(),
+        TyCtxt::with_c_abi(CAbiProperties::default()),
+        &mut host,
     );
     let entries = diagnostics::locate(recorder.take(), &files, &lengths);
     let diagnostics = diagnostics::group(entries, &owners, model.packages.len(), true);

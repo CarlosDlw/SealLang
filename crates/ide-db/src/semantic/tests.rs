@@ -1210,3 +1210,22 @@ fn exports_exclude_names_a_child_module_declares() {
     assert_eq!(children, vec![detail.clone()]);
     assert_eq!(names(&db, &facts.exports(&detail)), vec!["Detail"]);
 }
+
+#[test]
+fn a_supermacro_contract_error_reaches_the_snapshot() {
+    // The header phase runs the engine, so a definition the compiler refuses is
+    // reported by the analysis like any other error. Without a host the header
+    // would be silent about it.
+    let text = "@supermacro(form = derive)\nfunc marker(input: i32) -> i32 { 1 }\n\n@derive(marker)\nstruct Counter {\n  value: i32,\n}\n";
+    let (db, files) = setup(&[text]);
+    let diagnostics = db.header_diagnostics(0).expect("the package lowers");
+    assert!(
+        !diagnostics.is_empty(),
+        "a derive with the wrong shape is reported: {:?}",
+        diagnostics.entries()
+    );
+    let reported = diagnostics
+        .for_file(files[0])
+        .any(|diagnostic| diagnostic.code.as_deref() == Some("E2301"));
+    assert!(reported, "{:?}", diagnostics.entries());
+}

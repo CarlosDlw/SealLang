@@ -222,6 +222,19 @@ impl Session {
         &self.interner
     }
 
+    /// Adopts a process-wide symbol table instead of creating one.
+    ///
+    /// A session that lowers trees another front end parsed must resolve the
+    /// symbols those trees interned, and a symbol is an index into the table
+    /// that produced it. The language server parses on its own table and shares
+    /// it here, so a name written by the editor and a name the lowering reads
+    /// are the same index. A build keeps the table a session creates, because
+    /// nothing else in that process parses source.
+    pub fn share_interner(mut self, interner: Arc<Interner>) -> Self {
+        self.interner = interner;
+        self
+    }
+
     /// Returns the diagnostic context.
     #[inline]
     pub fn diag(&self) -> &DiagCtxt {
