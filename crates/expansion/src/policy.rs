@@ -11,10 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::context::EngineContext;
 use seal_def::DefId;
 use seal_hir::Hir;
 use seal_manifest::{Manifest, PackageManifest};
-use crate::context::EngineContext;
 use seal_span::{FileName, Span};
 use seal_supermacro::{BudgetLimits, Capability, ConfigValue, Grants};
 use seal_symbol::Interner;
@@ -62,14 +62,13 @@ impl MacroPolicy {
         definition: DefId,
     ) -> Self {
         let definition_package = package_name(hir, interner, definition);
-        let Some(path) =
-            engine
-                .source_map()
-                .file(span.file())
-                .and_then(|file| match file.name() {
-                    FileName::Real(path) => Some(path.clone()),
-                    FileName::Virtual(_) => None,
-                })
+        let Some(path) = engine
+            .source_map()
+            .file(span.file())
+            .and_then(|file| match file.name() {
+                FileName::Real(path) => Some(path.clone()),
+                FileName::Virtual(_) => None,
+            })
         else {
             return Self::without_manifest(definition_package);
         };

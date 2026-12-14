@@ -27,15 +27,15 @@ mod watchdog;
 // The engine lives in its own crate so that the language server can drive it
 // without depending on this one. These aliases keep the driver's call sites on
 // the shape they already had.
+use crate::phase_cache as query_cache;
+use seal_expansion::EngineContext;
 use seal_expansion::doc_text;
 use seal_expansion::engine as expansion;
 use seal_expansion::input as macro_input;
 use seal_expansion::item_source as attribute_source;
 use seal_expansion::policy as macro_policy;
-use crate::phase_cache as query_cache;
 use seal_expansion::runtime as expansion_runtime;
 use seal_expansion::timings;
-use seal_expansion::EngineContext;
 
 /// Returns the engine context a driver phase reads through.
 ///

@@ -221,12 +221,7 @@ impl MacroTimings {
     /// `cost` is the record's own accounting, so a run and the report it leaves
     /// behind say the same thing; `output_bytes` is what the expansion retains
     /// after it.
-    pub fn invocation(
-        &self,
-        start: Option<Instant>,
-        cost: ExpansionCost,
-        output_bytes: u64,
-    ) {
+    pub fn invocation(&self, start: Option<Instant>, cost: ExpansionCost, output_bytes: u64) {
         let Some(start) = start else {
             return;
         };

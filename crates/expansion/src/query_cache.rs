@@ -9,8 +9,8 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use crate::context::EngineContext;
+use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_span::SourceMap;
 
 /// A cached value together with the diagnostics its computation emitted.

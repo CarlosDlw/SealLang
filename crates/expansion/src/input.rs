@@ -202,12 +202,7 @@ fn is_handle(hir: &Hir, surface: &Surface, ty: TyId) -> bool {
 /// number, and `Invocation` holds a stream. `None` means the type is not a
 /// handle the compiler recognized, which is an internal invariant: a stream
 /// binding is only chosen for one of the two.
-pub fn stream_value(
-    hir: &Hir,
-    surface: &Surface,
-    ty: TyId,
-    handle: u64,
-) -> Option<ConstValue> {
+pub fn stream_value(hir: &Hir, surface: &Surface, ty: TyId, handle: u64) -> Option<ConstValue> {
     let tcx = hir.ty_ctxt();
     let TyKind::Adt { adt, args, .. } = tcx.kind(ty) else {
         return None;

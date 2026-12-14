@@ -1971,6 +1971,7 @@ dependencies = [
  "seal-diagnostics",
  "seal-error-codes",
  "seal-expand",
+ "seal-expansion",
  "seal-fs",
  "seal-hash",
  "seal-hir",
@@ -2023,6 +2024,37 @@ dependencies = [
  "seal-span",
  "seal-symbol",
  "seal-unicode",
+]
+
+[[package]]
+name = "seal-expansion"
+version = "0.1.0"
+dependencies = [
+ "seal-ast",
+ "seal-attributes",
+ "seal-const-eval",
+ "seal-def",
+ "seal-diagnostics",
+ "seal-error-codes",
+ "seal-expand",
+ "seal-hash",
+ "seal-hir",
+ "seal-index",
+ "seal-interp",
+ "seal-layout",
+ "seal-lexer",
+ "seal-manifest",
+ "seal-mir",
+ "seal-session",
+ "seal-span",
+ "seal-supermacro",
+ "seal-symbol",
+ "seal-target",
+ "seal-ty",
+ "seal-typeck",
+ "seal-vm",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

@@ -11,10 +11,10 @@
 //! decide what to hand the macro, so inert attributes, modifiers, and trivia keep
 //! the positions the caller wrote.
 
+use crate::context::EngineContext;
 use seal_ast::{Delimiter, TokenTree};
 use seal_hir::{AttributeInvocation, DeriveInvocation, HelperMember, HelperMemberKind};
 use seal_lexer::{Token, TokenKind};
-use crate::context::EngineContext;
 use seal_span::Span;
 
 /// The tokens and spans one item invocation passes to its macro.
@@ -78,7 +78,10 @@ pub fn attribute(
 }
 
 /// Returns the source tokens of one derive invocation.
-pub fn derive(engine: &EngineContext<'_>, invocation: DeriveInvocation) -> Option<InvocationSource> {
+pub fn derive(
+    engine: &EngineContext<'_>,
+    invocation: DeriveInvocation,
+) -> Option<InvocationSource> {
     let lexed = lex(engine, invocation.target)?;
     let removed: Vec<Span> = std::iter::once(invocation.group)
         .chain(invocation.helpers.iter().map(|helper| helper.span))

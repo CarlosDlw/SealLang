@@ -27,10 +27,10 @@ pub mod runtime;
 pub mod signature;
 pub mod timings;
 
+pub use context::EngineContext;
 pub use engine::{
     Authority, Invocation, contexts_fingerprint, cost, error, report_budget, report_cancelled,
     retained_bytes, run, tokens_fingerprint,
 };
-pub use context::EngineContext;
 pub use policy::MacroPolicy;
 pub use timings::{MacroTimings, TimingSnapshot};

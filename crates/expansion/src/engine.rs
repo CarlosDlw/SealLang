@@ -31,6 +31,7 @@ use std::mem::size_of;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::context::EngineContext;
 use seal_def::DefId;
 use seal_diagnostics::{
     Applicability as RenderedApplicability, DiagCtxt, Diagnostic as RenderedDiagnostic, LabelStyle,
@@ -42,7 +43,6 @@ use seal_hir::{
 };
 use seal_interp::ConstValue;
 use seal_lexer::Token;
-use crate::context::EngineContext;
 use seal_span::Span;
 use seal_supermacro::Origin as HostOrigin;
 use seal_supermacro::{
@@ -340,10 +340,7 @@ pub fn tokens_fingerprint(tokens: &[Token]) -> seal_hash::Fingerprint {
 /// first call's names, and a name only the first invocation may see (`E2002`)
 /// would be reported for the second. The caller's own context is part of the
 /// input for the same reason: it is what `context_call_site` hands the body.
-pub fn contexts_fingerprint(
-    tokens: &[Token],
-    caller: SyntaxContextId,
-) -> seal_hash::Fingerprint {
+pub fn contexts_fingerprint(tokens: &[Token], caller: SyntaxContextId) -> seal_hash::Fingerprint {
     let mut hasher = seal_hash::StableHasher::new();
     hasher.write_u32(caller.index() as u32);
     for token in tokens {
@@ -1389,12 +1386,7 @@ pub fn report_budget(
 /// cancellation is not a counter: the flag alone decides it. The path is the
 /// chain's, so the author sees which invocation was running when the build was
 /// stopped.
-pub fn report_cancelled(
-    dcx: &DiagCtxt,
-    call_span: Span,
-    name: &str,
-    path: Option<&ChainPath>,
-) {
+pub fn report_cancelled(dcx: &DiagCtxt, call_span: Span, name: &str, path: Option<&ChainPath>) {
     report_budget(
         dcx,
         call_span,

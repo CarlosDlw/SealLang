@@ -14,6 +14,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::context::EngineContext;
 use seal_ast::TokenTree;
 use seal_def::DefId;
 use seal_diagnostics::{Diagnostic, LabelStyle, Level};
@@ -21,7 +22,6 @@ use seal_hir::{
     AttributeInvocation, DeriveInvocation, ExpansionRequest, Hir, InvocationPosition, TypeQueries,
 };
 use seal_lexer::Token;
-use crate::context::EngineContext;
 use seal_span::Span;
 use seal_supermacro::{
     ChainEnterError, DiagnosticState, Engine, ExpandFailure, ExpansionRun, Expansions, Form,
@@ -29,11 +29,11 @@ use seal_supermacro::{
 };
 use seal_symbol::SyntaxContextId;
 
-use crate::item_source::InvocationSource;
 use crate::engine;
+use crate::item_source::InvocationSource;
 use crate::policy::MacroPolicy;
-use crate::runtime::Runtime;
 use crate::query_cache;
+use crate::runtime::Runtime;
 
 /// The compiler behind one invocation's programmatic expansions.
 pub struct ExpansionHost<'a> {
