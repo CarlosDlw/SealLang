@@ -22,6 +22,7 @@ pub mod hosts;
 pub mod input;
 pub mod item_source;
 pub mod policy;
+pub mod pool;
 pub mod query_cache;
 pub mod runtime;
 pub mod signature;

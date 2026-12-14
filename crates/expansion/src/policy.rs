@@ -6,10 +6,9 @@
 //! manifest declares. The values are read once per invocation and are part of
 //! the expansion's inputs.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::context::EngineContext;
 use seal_def::DefId;
@@ -39,7 +38,11 @@ pub struct MacroPolicy {
     /// A lower step cap the invoking package applies to this dependency.
     max_steps: Option<u64>,
     /// The declared inputs the invocation has read, without their values.
-    reads: Rc<RefCell<BTreeSet<String>>>,
+    ///
+    /// Shared rather than copied: a run that leaves the lowering pass records
+    /// what it read in the same set the invoking package reports, so an
+    /// invocation's reads survive the policy travelling to a worker.
+    reads: Arc<Mutex<BTreeSet<String>>>,
 }
 
 /// One declared environment name.
@@ -110,7 +113,7 @@ impl MacroPolicy {
             policy_lines: BTreeMap::new(),
             macro_name: String::new(),
             max_steps: None,
-            reads: Rc::new(RefCell::new(BTreeSet::new())),
+            reads: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
 
@@ -167,7 +170,7 @@ impl MacroPolicy {
             policy_lines,
             macro_name,
             max_steps,
-            reads: Rc::new(RefCell::new(BTreeSet::new())),
+            reads: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
 
@@ -241,18 +244,26 @@ impl MacroPolicy {
     }
 
     /// Returns the shared read set, so the kernel records into the same one.
-    pub fn reads_handle(&self) -> Rc<RefCell<BTreeSet<String>>> {
-        Rc::clone(&self.reads)
+    pub fn reads_handle(&self) -> Arc<Mutex<BTreeSet<String>>> {
+        Arc::clone(&self.reads)
     }
 
     /// Records one declared input the invocation read.
     pub fn record_read(&self, descriptor: String) {
-        self.reads.borrow_mut().insert(descriptor);
+        self.reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(descriptor);
     }
 
     /// Returns the read descriptors, sorted, without values.
     pub fn reads(&self) -> Vec<String> {
-        self.reads.borrow().iter().cloned().collect()
+        self.reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// Returns the limits this invocation actually gets.

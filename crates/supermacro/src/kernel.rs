@@ -10,10 +10,8 @@
 //! packs of `(kind, index, generation)`, and no operation reads a clock, an
 //! address, or a hash order.
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use seal_diagnostics::{DiagCtxt, SilentEmitter};
 use seal_expand::print_tokens;
@@ -307,7 +305,7 @@ pub struct Kernel<'a> {
     /// The chain budget left when the module was built.
     remaining: BudgetRemaining,
     /// The declared inputs this run read, shared with the invocation's policy.
-    reads: Option<Rc<RefCell<BTreeSet<String>>>>,
+    reads: Option<Arc<Mutex<BTreeSet<String>>>>,
     /// The context every token a `quote!` literal produces carries.
     ///
     /// The front end allocates one fresh context over the definition's site per
@@ -415,7 +413,7 @@ impl<'a> Kernel<'a> {
     }
 
     /// Sets the shared read set the invocation records into.
-    pub fn with_reads(mut self, reads: Rc<RefCell<BTreeSet<String>>>) -> Self {
+    pub fn with_reads(mut self, reads: Arc<Mutex<BTreeSet<String>>>) -> Self {
         self.reads = Some(reads);
         self
     }
@@ -423,7 +421,10 @@ impl<'a> Kernel<'a> {
     /// Records one declared input the macro read.
     fn record_read(&self, descriptor: &str) {
         if let Some(reads) = &self.reads {
-            reads.borrow_mut().insert(descriptor.to_owned());
+            reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(descriptor.to_owned());
         }
     }
 

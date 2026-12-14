@@ -29,6 +29,10 @@ use seal_ty::{AdtId, TraitDef, TyCtxt, VariantIdx};
 use crate::env::{DefinitionFacts, Env};
 
 /// The program, frozen for a batch of runs.
+///
+/// The view is shared by value: a worker owns its copy, and the tables are plain
+/// data, so two copies of one snapshot answer every question identically.
+#[derive(Clone)]
 pub struct Snapshot {
     /// The type context, copied whole.
     ty: TyCtxt,
