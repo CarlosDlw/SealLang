@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use seal_hash::{Fingerprint, StableHasher, stable_hash_of};
+use seal_hash::{Fingerprint, stable_hash_of};
 use seal_hir::{BodyId, Hir};
 use seal_mir::Body;
 use seal_query::{Dependency, InputKind, QueryError, QueryKey, QueryKind, QueryOutput};
@@ -100,7 +100,7 @@ pub(crate) fn typeck_body(
     body: BodyId,
 ) -> Option<(TypeckResults, Dependency)> {
     let session = unit.session;
-    let structure = body_hir_fingerprint(unit.hir, body);
+    let structure = body_structure(unit.hir, body);
     let body_input = match session.queries().set_input(
         InputKind::Source,
         format!("body:{}:{}", unit.unit_key, body.index()),
@@ -174,7 +174,7 @@ pub(crate) fn mir_body(
     typeck_dependency: Dependency,
 ) -> Option<(Body, Dependency)> {
     let session = unit.session;
-    let structure = body_hir_fingerprint(unit.hir, body);
+    let structure = body_structure(unit.hir, body);
     let fingerprint = stable_hash_of(&(structure, typeck_dependency.fingerprint()));
     let key = QueryKey::new(
         QueryKind::MirBody,
@@ -225,39 +225,7 @@ pub(crate) fn mir_body(
 /// linear in them. The spans it hashes make an edit that moves the body miss
 /// too, which keeps replayed diagnostics on the current source generation.
 pub(crate) fn body_structure(hir: &Hir, body: BodyId) -> Fingerprint {
-    body_hir_fingerprint(hir, body)
-}
-
-fn body_hir_fingerprint(hir: &Hir, body: BodyId) -> Fingerprint {
-    let body_data = &hir.bodies()[body];
-    // Spans are file-local, so an unchanged body in a new source generation
-    // renders identically when it did not move: `Span`'s debug form leaves the
-    // file id out. A changed node, or a body the edit moved, still misses.
-    let mut hasher = StableHasher::new();
-    hasher.write_u32(body.index());
-    hasher.write_u32(body_data.owner.index());
-    hasher.write_str(&format!("{:?}", body_data.kind));
-    hasher.write_u32(body_data.root.index());
-    // Every node a body owns lives in its own arenas, so no span filter is
-    // needed: an index or a node that changes in another body cannot reach
-    // this body's fingerprint.
-    for (index, expression) in body_data.exprs().iter_enumerated() {
-        hasher.write_u32(index.index());
-        hasher.write_str(&format!("{expression:?}"));
-    }
-    for (index, block) in body_data.blocks().iter_enumerated() {
-        hasher.write_u32(index.index());
-        hasher.write_str(&format!("{block:?}"));
-    }
-    for (index, pattern) in body_data.patterns().iter_enumerated() {
-        hasher.write_u32(index.index());
-        hasher.write_str(&format!("{pattern:?}"));
-    }
-    for (index, statement) in body_data.stmts().iter_enumerated() {
-        hasher.write_u32(index.index());
-        hasher.write_str(&format!("{statement:?}"));
-    }
-    hasher.finish()
+    seal_macro_host::structure::body_structure(hir, body)
 }
 
 fn report(session: &Session, error: &QueryError, phase: &str) {

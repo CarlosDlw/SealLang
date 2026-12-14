@@ -1979,6 +1979,7 @@ dependencies = [
  "seal-interp",
  "seal-layout",
  "seal-lexer",
+ "seal-macro-host",
  "seal-manifest",
  "seal-metadata",
  "seal-mir",
@@ -2205,6 +2206,32 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "seal-macro-host"
+version = "0.1.0"
+dependencies = [
+ "seal-attributes",
+ "seal-def",
+ "seal-diagnostics",
+ "seal-error-codes",
+ "seal-expand",
+ "seal-expansion",
+ "seal-fs",
+ "seal-hash",
+ "seal-hir",
+ "seal-lexer",
+ "seal-mir",
+ "seal-query",
+ "seal-session",
+ "seal-span",
+ "seal-supermacro",
+ "seal-symbol",
+ "seal-ty",
+ "seal-typeck",
+ "seal-version",
+ "seal-vm",
 ]
 
 [[package]]

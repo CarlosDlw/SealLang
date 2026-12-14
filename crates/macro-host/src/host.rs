@@ -38,11 +38,11 @@ use seal_supermacro::{
 use seal_symbol::Interner;
 use seal_typeck::TypeckResults;
 
-use crate::body_cache;
 use crate::expansion::error;
 use crate::macro_input::{self, Binding};
-use crate::macro_unit;
 use crate::query_cache::{self, Cached};
+use crate::structure::body_structure;
+use crate::unit as macro_unit;
 
 /// The unit a definition compiled.
 ///
@@ -166,7 +166,7 @@ fn check_definition(
     Check { ok, parallel_safe }
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-seams")]
 thread_local! {
     static BUDGET_LIMITS: std::cell::Cell<Option<BudgetLimits>> =
         const { std::cell::Cell::new(None) };
@@ -176,8 +176,8 @@ thread_local! {
 ///
 /// The override is thread-local and restored afterwards, so a test cannot leak a
 /// budget into another one that shares the process.
-#[cfg(test)]
-pub(crate) fn with_budget_limits<T>(limits: BudgetLimits, body: impl FnOnce() -> T) -> T {
+#[cfg(feature = "test-seams")]
+pub fn with_budget_limits<T>(limits: BudgetLimits, body: impl FnOnce() -> T) -> T {
     let previous = BUDGET_LIMITS.with(|cell| cell.replace(Some(limits)));
     let value = body();
     BUDGET_LIMITS.with(|cell| cell.set(previous));
@@ -389,7 +389,7 @@ fn store_in_cache(
 }
 
 /// The host that compiles one package's macro definitions.
-pub(crate) struct DefinitionHost<'a> {
+pub struct DefinitionHost<'a> {
     session: &'a Session,
     unit_key: &'a str,
     /// The package's checked declarations, built on the first definition.
@@ -476,7 +476,7 @@ struct CheckedBody {
 
 impl<'a> DefinitionHost<'a> {
     /// Creates the host for one package lowering.
-    pub(crate) fn new(
+    pub fn new(
         session: &'a Session,
         unit_key: &'a str,
         timings: &'a crate::timings::MacroTimings,
@@ -505,19 +505,19 @@ impl<'a> DefinitionHost<'a> {
     /// The seam moves with the chain creation: a test lowers the budget a
     /// top-level invocation creates, because production never touches the
     /// per-call allowance after it is built.
-    #[cfg(test)]
+    #[cfg(feature = "test-seams")]
     fn test_limits() -> Option<BudgetLimits> {
         BUDGET_LIMITS.with(|cell| cell.get())
     }
 
     /// Production has no override; the policy decides the limits.
-    #[cfg(not(test))]
+    #[cfg(not(feature = "test-seams"))]
     fn test_limits() -> Option<BudgetLimits> {
         None
     }
 
     /// Returns the definitions that compiled.
-    pub(crate) fn into_table(self) -> MacroTable {
+    pub fn into_table(self) -> MacroTable {
         Rc::try_unwrap(self.table).unwrap_or_else(|table| (*table).clone())
     }
 
@@ -637,7 +637,7 @@ impl<'a> DefinitionHost<'a> {
                         declarations,
                         node,
                     ));
-                    let structure = body_cache::body_structure(hir, body);
+                    let structure = body_structure(hir, body);
                     self.checked_bodies.borrow_mut().insert(
                         body,
                         CheckedBody {

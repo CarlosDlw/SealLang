@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A unique temporary directory that removes itself on drop.
 #[derive(Debug)]
-pub(crate) struct TemporaryDirectory {
+pub struct TemporaryDirectory {
     path: PathBuf,
 }
 
 impl TemporaryDirectory {
     /// Creates a unique directory below the system temporary directory.
-    pub(crate) fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         let parent = std::env::temp_dir();
         for _ in 0..64 {
             let sequence = NEXT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -40,12 +40,12 @@ impl TemporaryDirectory {
     }
 
     /// Returns the directory this guard owns.
-    pub(crate) fn path(&self) -> &PathBuf {
+    pub fn path(&self) -> &PathBuf {
         &self.path
     }
 
     /// Returns the path of the executable built inside this directory.
-    pub(crate) fn executable(&self) -> PathBuf {
+    pub fn executable(&self) -> PathBuf {
         self.path.join(if cfg!(windows) {
             "program.exe"
         } else {

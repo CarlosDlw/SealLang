@@ -11,9 +11,9 @@ use seal_span::SourceMap;
 use seal_supermacro::ChainBudget;
 use seal_vm::Snapshot;
 
-use crate::EngineContext;
 use crate::expansion::{Invocation, Plan, build_facts, run};
 use crate::tests::support::lower_source;
+use seal_expansion::EngineContext;
 use seal_expansion::pool::{Job as PoolJob, Pool};
 
 /// A definition that reads its input and emits it back.

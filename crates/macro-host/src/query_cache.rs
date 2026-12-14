@@ -9,10 +9,10 @@
 use seal_diagnostics::{DiagCtxt, Diagnostic};
 use seal_session::Session;
 
-pub(crate) use seal_expansion::query_cache::Cached;
+pub use seal_expansion::query_cache::Cached;
 
 /// Runs `compute` against a private diagnostic context.
-pub(crate) fn with_diagnostics<T>(
+pub fn with_diagnostics<T>(
     session: &Session,
     compute: impl FnOnce(&DiagCtxt) -> T,
 ) -> (T, Vec<Diagnostic>) {
@@ -20,6 +20,6 @@ pub(crate) fn with_diagnostics<T>(
 }
 
 /// Replays a cached phase's diagnostics into the session.
-pub(crate) fn replay<T>(session: &Session, cached: &Cached<T>) {
+pub fn replay<T>(session: &Session, cached: &Cached<T>) {
     seal_expansion::query_cache::replay(crate::engine_context(session), cached);
 }
