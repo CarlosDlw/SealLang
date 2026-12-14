@@ -20,6 +20,26 @@ use seal_target::TargetSpec;
 /// when the run returns, so it can never outlive the build that owns the tables.
 /// It is `Copy` — five shared borrows — so a provider keeps one of its own
 /// instead of borrowing the caller's.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use seal_diagnostics::SilentEmitter;
+/// use seal_expansion::EngineContext;
+/// use seal_session::{Options, Session};
+///
+/// let session =
+///     Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+///         .expect("a default session is valid");
+/// let context = EngineContext::from_session(&session);
+///
+/// // The view borrows the build's tables; it never copies one.
+/// assert!(Arc::ptr_eq(context.interner(), session.interner()));
+/// assert!(Arc::ptr_eq(context.source_map(), session.source_map()));
+/// assert!(std::ptr::eq(context.diag(), session.diag()));
+/// assert!(std::ptr::eq(context.target(), session.target()));
+/// assert!(std::ptr::eq(context.options(), session.options()));
+/// ```
 #[derive(Clone, Copy)]
 pub struct EngineContext<'a> {
     interner: &'a Arc<Interner>,
