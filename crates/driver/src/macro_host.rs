@@ -25,7 +25,7 @@ use std::sync::Arc;
 use seal_attributes::{MacroForm, Signature};
 use seal_def::DefId;
 use seal_diagnostics::DiagCtxt;
-use seal_hash::{Fingerprint, FxHashSet, StableHash, StableHasher, stable_hash_of};
+use seal_hash::{Fingerprint, FxHashMap, FxHashSet, StableHash, StableHasher, stable_hash_of};
 use seal_hir::{
     BodyId, BodyKind, DefinitionOutcome, ExpansionRequest, Hir, MacroDefinition, MacroHost,
 };
@@ -454,6 +454,24 @@ pub(crate) struct DefinitionHost<'a> {
     /// Shared with the workers, so a drain that expands two hundred items of one
     /// file lexes that file once instead of once per invocation.
     lexed: Arc<seal_expansion::item_source::Lexed>,
+    /// Every body a unit has already checked and lowered.
+    ///
+    /// A unit is analyzed again each time the host names a body the pass has
+    /// not lowered yet, and the same helpers belong to several units. Checking
+    /// a body twice is pure cost: the declarations it reads are the package's
+    /// and do not change between attempts.
+    checked_bodies: std::cell::RefCell<FxHashMap<BodyId, CheckedBody>>,
+}
+
+/// One body a unit reached, checked and lowered once.
+struct CheckedBody {
+    /// The body's own type-check results, absent for a closure, which is checked
+    /// from the expression that creates it.
+    results: Option<TypeckResults>,
+    /// The body's MIR.
+    mir: Arc<seal_mir::Body>,
+    /// The body's structural fingerprint, for the unit's identity.
+    structure: Fingerprint,
 }
 
 impl<'a> DefinitionHost<'a> {
@@ -478,6 +496,7 @@ impl<'a> DefinitionHost<'a> {
             pool: seal_expansion::pool::Pool::new(session.options().macro_jobs),
             cache: crate::macro_cache::Cache::from_options(session.options()),
             lexed: Arc::new(seal_expansion::item_source::Lexed::new()),
+            checked_bodies: std::cell::RefCell::new(FxHashMap::default()),
         }
     }
 
@@ -569,28 +588,68 @@ impl<'a> DefinitionHost<'a> {
         }
         while let Some(body) = queue.pop_front() {
             let node = &hir.bodies()[body];
-            // A closure body is checked from the expression that creates it, so
-            // its results are already in the table: the body that creates the
-            // closure was checked before its callees were queued.
-            if node.kind != BodyKind::Closure {
-                let checked = seal_typeck::check_body(
-                    hir,
-                    dcx,
-                    session.interner(),
-                    session.target().pointer_width(),
-                    declarations,
-                    body,
-                );
-                // A body that did not check has no complete instantiation record,
-                // and its MIR is only ever executed: there is nothing to compile,
-                // and the emitted diagnostic is the report.
-                if dcx.error_count() > errors_before {
-                    return Ok(unit);
+            // A body this host already checked and lowered is reused: a unit is
+            // analyzed again for every body the pass had not lowered yet, and
+            // the same helper belongs to several units.
+            let cached = self.checked_bodies.borrow().get(&body).map(|checked| {
+                (
+                    checked.results.clone(),
+                    Arc::clone(&checked.mir),
+                    checked.structure,
+                )
+            });
+            let (mir, structure) = match cached {
+                Some((checked, mir, structure)) => {
+                    if let Some(checked) = checked {
+                        typeck.merge(checked);
+                    }
+                    (mir, structure)
                 }
-                typeck.merge(checked);
-            }
-            let mir = seal_mir::lower_body_with_declarations(hir, &typeck, declarations, node);
-            unit.structures.push(body_cache::body_structure(hir, body));
+                None => {
+                    // A closure body is checked from the expression that creates
+                    // it, so its results are already in the table: the body that
+                    // creates the closure was checked before its callees were
+                    // queued.
+                    let checked = if node.kind != BodyKind::Closure {
+                        let checked = seal_typeck::check_body(
+                            hir,
+                            dcx,
+                            session.interner(),
+                            session.target().pointer_width(),
+                            declarations,
+                            body,
+                        );
+                        // A body that did not check has no complete instantiation
+                        // record, and its MIR is only ever executed: there is
+                        // nothing to compile, and the emitted diagnostic is the
+                        // report.
+                        if dcx.error_count() > errors_before {
+                            return Ok(unit);
+                        }
+                        typeck.merge(checked.clone());
+                        Some(checked)
+                    } else {
+                        None
+                    };
+                    let mir = Arc::new(seal_mir::lower_body_with_declarations(
+                        hir,
+                        &typeck,
+                        declarations,
+                        node,
+                    ));
+                    let structure = body_cache::body_structure(hir, body);
+                    self.checked_bodies.borrow_mut().insert(
+                        body,
+                        CheckedBody {
+                            results: checked,
+                            mir: Arc::clone(&mir),
+                            structure,
+                        },
+                    );
+                    (mir, structure)
+                }
+            };
+            unit.structures.push(structure);
             for callee in macro_unit::callees(hir, &mir) {
                 if !seen.insert(callee) {
                     continue;
@@ -602,7 +661,7 @@ impl<'a> DefinitionHost<'a> {
                     None => missing.push(callee),
                 }
             }
-            unit.bodies.push(Arc::new(mir));
+            unit.bodies.push(mir);
         }
         if !missing.is_empty() {
             missing.sort_unstable_by_key(|definition| definition.index());
