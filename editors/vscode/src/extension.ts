@@ -35,7 +35,28 @@ interface HoverLocation {
   character: number;
 }
 
+/// The argument of the expansion lens: the call that produced a document.
+interface ExpansionTarget {
+  uri: string;
+  line: number;
+  character: number;
+  index: number;
+}
+
+/// One expansion document, as the server prints it.
+interface ExpansionDocument {
+  name: string;
+  text: string;
+}
+
+/// The scheme of the read-only documents the server's expansions are shown in.
+const EXPANSION_SCHEME = 'seal-expansion';
+
 let client: LanguageClient | undefined;
+/// The text of every expansion document this session opened.
+const expansionTexts = new Map<string, string>();
+/// Tells the editor that a shown expansion's text changed.
+const expansionChanges = new vscode.EventEmitter<vscode.Uri>();
 let fileWatchers: vscode.FileSystemWatcher[] = [];
 let output: vscode.OutputChannel | undefined;
 let traceOutput: vscode.OutputChannel | undefined;
@@ -68,6 +89,20 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('seal.showLocation', async (target: unknown) => {
       await showLocation(target);
+    }),
+    vscode.commands.registerCommand('seal.showExpansion', async (target: unknown) => {
+      await showExpansion(target);
+    }),
+    vscode.workspace.registerTextDocumentContentProvider(EXPANSION_SCHEME, {
+      onDidChange: expansionChanges.event,
+      provideTextDocumentContent: (uri: vscode.Uri) =>
+        expansionTexts.get(uri.toString()) ?? '',
+    }),
+    expansionChanges,
+    vscode.workspace.onDidCloseTextDocument((document) => {
+      if (document.uri.scheme === EXPANSION_SCHEME) {
+        expansionTexts.delete(document.uri.toString());
+      }
     }),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (event.affectsConfiguration('seal.server.path')) {
@@ -196,6 +231,59 @@ async function showLocation(target: unknown): Promise<void> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     void vscode.window.showErrorMessage(`Seal location failed: ${message}`);
+  }
+}
+
+/// Opens the document a macro call produced.
+///
+/// The lens carries the call-site position, never the generated text: the
+/// server answers the current revision's document for that call, so an editor
+/// that was idle for a while cannot show text the file no longer has.
+async function showExpansion(target: unknown): Promise<void> {
+  if (target === null || typeof target !== 'object') {
+    return;
+  }
+  const call = target as Partial<ExpansionTarget>;
+  if (
+    typeof call.uri !== 'string' ||
+    typeof call.line !== 'number' ||
+    typeof call.character !== 'number'
+  ) {
+    return;
+  }
+  if (client === undefined) {
+    void vscode.window.showWarningMessage('The Seal language server is not running.');
+    return;
+  }
+  try {
+    const document = await client.sendRequest<ExpansionDocument | null>(
+      'seal/expansionDocument',
+      {
+        uri: call.uri,
+        line: Math.max(0, Math.trunc(call.line)),
+        character: Math.max(0, Math.trunc(call.character)),
+        index: Math.max(0, Math.trunc(call.index ?? 0)),
+      },
+    );
+    if (document === null) {
+      void vscode.window.showInformationMessage(
+        'The macro expansion is no longer at that position. Save the file and try again.',
+      );
+      return;
+    }
+    const uri = vscode.Uri.from({ scheme: EXPANSION_SCHEME, path: `/${document.name}` });
+    const key = uri.toString();
+    const previous = expansionTexts.get(key);
+    expansionTexts.set(key, document.text);
+    if (previous !== undefined && previous !== document.text) {
+      expansionChanges.fire(uri);
+    }
+    const opened = await vscode.workspace.openTextDocument(uri);
+    await vscode.languages.setTextDocumentLanguage(opened, 'seal');
+    await vscode.window.showTextDocument(opened, { preview: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`Seal expansion failed: ${message}`);
   }
 }
 

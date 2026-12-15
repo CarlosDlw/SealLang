@@ -6,6 +6,7 @@ use seal_vfs::{FileId, TextRange, Vfs, VfsPath};
 use seal_workspace::Workspace;
 
 use crate::completion::{self, CompletionOptions, CompletionResult, CompletionTarget};
+use crate::expansions::{self, ExpansionTarget};
 use crate::folding::{self, FoldingRange};
 use crate::hover::{self, GeneratedIn, Hover};
 use crate::inlay_hints::{self, InlayHints};
@@ -298,19 +299,23 @@ impl Analysis {
             let mut inside = self.header_diagnostics(expansion.file, cancel)?;
             inside.extend(self.body_diagnostics(expansion.file, cancel)?);
             let index = seal_vfs::LineIndex::new(Arc::clone(&expansion.text)).ok();
+            // The note names the call the reader can open, not the compiler's
+            // name for the document: the call is what produced the code and
+            // what the author edits.
+            let document = expansions::site_text(&self.vfs, call_file, call_range)
+                .unwrap_or_else(|| expansions::name(&self.vfs, expansion));
             for mut diagnostic in inside {
                 let note = match &index {
                     Some(index) => {
                         let (line, column) = index
                             .position(diagnostic.range.start, seal_vfs::PositionEncoding::Utf8);
                         format!(
-                            "in the expansion `{}` at line {}, column {}",
-                            expansion.name,
+                            "in the expansion of `{document}` at line {}, column {}",
                             line + 1,
                             column + 1
                         )
                     }
-                    None => format!("in the expansion `{}`", expansion.name),
+                    None => format!("in the expansion of `{document}`"),
                 };
                 diagnostic.notes.push(note);
                 diagnostic.range = call_range;
@@ -539,6 +544,50 @@ impl Analysis {
         self.run(cancel, || {
             Ok(hover::generated_in(&self.db, &self.vfs, file))
         })
+    }
+
+    /// Returns the expansions the calls in `file` produced, in production
+    /// order.
+    ///
+    /// Every target names the generated document, its text, and the range of
+    /// the call that produced it, so a surface can offer the document at the
+    /// place the author can act on. A call written inside a generated document
+    /// is not offered here: only the calls of `file` itself answer.
+    pub fn expansion_targets(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Vec<ExpansionTarget>> {
+        cancel.check()?;
+        let Some(expansions) = self.run(cancel, || Ok(self.db.expansions()))? else {
+            return Ok(Vec::new());
+        };
+        Ok(expansions::targets(expansions.files(), &self.vfs, file))
+    }
+
+    /// Returns the expansion at `offset` in `file`, when it is the `index`th
+    /// expansion of that call.
+    ///
+    /// The offset may sit anywhere in the call, both ends included, so a caret
+    /// at the end of the invocation still names the document it opened.
+    pub fn expansion_target(
+        &self,
+        file: FileId,
+        offset: u32,
+        index: usize,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<ExpansionTarget>> {
+        cancel.check()?;
+        let Some(expansions) = self.run(cancel, || Ok(self.db.expansions()))? else {
+            return Ok(None);
+        };
+        Ok(expansions::at(
+            expansions.files(),
+            &self.vfs,
+            file,
+            offset,
+            index,
+        ))
     }
 
     /// Returns the hover information of the name at `offset`.

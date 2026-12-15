@@ -19,6 +19,7 @@ mod checker;
 mod completion;
 mod config;
 mod convert;
+mod expansion;
 mod inlay_hints;
 mod logging;
 mod project;

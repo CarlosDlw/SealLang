@@ -20,23 +20,23 @@ use std::time::{Duration, Instant};
 
 use lsp_types::Diagnostic as LspDiagnostic;
 use lsp_types::{
-    CancelParams, CodeAction, CodeActionParams, CompletionItem as LspCompletionItem,
-    CompletionList, CompletionParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
-    DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
-    DocumentDiagnosticReport, DocumentDiagnosticReportResult, DocumentSymbolParams,
-    DocumentSymbolResponse, FileChangeType, FoldingRangeParams, FullDocumentDiagnosticReport,
-    GotoDefinitionParams, Hover as LspHover, HoverContents, HoverParams, InitializeParams,
-    InitializeResult, InlayHint as LspInlayHint, InlayHintParams, Location, MarkupContent,
-    MarkupKind, NumberOrString, PublishDiagnosticsParams, Range as LspRange,
-    RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport,
-    SelectionRangeParams, SemanticTokens, SemanticTokensDelta, SemanticTokensDeltaParams,
-    SemanticTokensEdit, SemanticTokensParams, ServerInfo, SignatureHelpParams,
-    UnchangedDocumentDiagnosticReport, Uri,
+    CancelParams, CodeAction, CodeActionParams, CodeLens, CodeLensParams,
+    CompletionItem as LspCompletionItem, CompletionList, CompletionParams,
+    DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DidSaveTextDocumentParams, DocumentDiagnosticParams, DocumentDiagnosticReport,
+    DocumentDiagnosticReportResult, DocumentSymbolParams, DocumentSymbolResponse, FileChangeType,
+    FoldingRangeParams, FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover,
+    HoverContents, HoverParams, InitializeParams, InitializeResult, InlayHint as LspInlayHint,
+    InlayHintParams, Location, MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams,
+    Range as LspRange, RelatedFullDocumentDiagnosticReport,
+    RelatedUnchangedDocumentDiagnosticReport, SelectionRangeParams, SemanticTokens,
+    SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensParams,
+    ServerInfo, SignatureHelpParams, UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, CompletionOptions, CompletionResult,
-    CompletionTarget, Diagnostic, DocumentSymbol, FoldingRange, Hover, InlayHints,
+    CompletionTarget, Diagnostic, DocumentSymbol, ExpansionTarget, FoldingRange, Hover, InlayHints,
     NavigationTarget, ProjectError, SignatureHelp,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
@@ -58,6 +58,7 @@ use crate::checker;
 use crate::completion::{self as completion_protocol, CompletionClient};
 use crate::config::{CheckMode, Config};
 use crate::convert;
+use crate::expansion as expansion_protocol;
 use crate::logging::Logger;
 use crate::project;
 use crate::semantic;
@@ -117,6 +118,13 @@ const INLAY_REFRESH_DELAY: Duration = Duration::from_millis(150);
 const TOKEN_DEADLINE: Duration = Duration::from_millis(100);
 /// The budget of one semantic-token delta request.
 const TOKEN_DELTA_DEADLINE: Duration = Duration::from_millis(20);
+/// The budget of one expansion-lens request.
+///
+/// A cold database runs the macro host before it can name the call sites of the
+/// revision, which is the same work the first hover pays for.
+const EXPANSION_LENS_DEADLINE: Duration = Duration::from_millis(300);
+/// The budget of one expansion-document request.
+const EXPANSION_DOCUMENT_DEADLINE: Duration = Duration::from_millis(300);
 /// The budget of one folding-range request.
 const FOLDING_DEADLINE: Duration = Duration::from_millis(20);
 /// The budget of one selection-range request.
@@ -257,6 +265,28 @@ pub(crate) enum TaskOutcome {
         attempts: u32,
         /// When the request arrived, for the status duration.
         started: Instant,
+    },
+    /// The expansion call sites of a file, for its code lenses.
+    ExpansionTargets {
+        /// The request being answered.
+        id: RequestId,
+        /// The file whose calls are described.
+        file: FileId,
+        /// The VFS snapshot used for conversion.
+        vfs: Arc<Vfs>,
+        /// The feature result.
+        result: Cancellable<Vec<ExpansionTarget>>,
+        /// The revision the task started from.
+        revision: u64,
+        /// How many attempts the request has had.
+        attempts: u32,
+    },
+    /// The document one call produced.
+    ExpansionDocument {
+        /// The request being answered.
+        id: RequestId,
+        /// The feature result.
+        result: Cancellable<Option<ExpansionTarget>>,
     },
     /// Selection chains for a set of offsets.
     Selection {
@@ -1014,7 +1044,9 @@ impl Server {
             "textDocument/inlayHint" => self.inlay_hint_request(id, params),
             "textDocument/signatureHelp" => self.signature_help_request(id, params),
             "textDocument/codeAction" => self.code_action_request(id, params),
+            "textDocument/codeLens" => self.code_lens_request(id, params),
             "textDocument/diagnostic" => self.document_diagnostic(id, params),
+            "seal/expansionDocument" => self.expansion_document_request(id, params),
             "seal/status" => self.status(id),
             "seal/reloadProject" => self.reload_project(id),
             other => self.respond_error(
@@ -1197,6 +1229,132 @@ impl Server {
                     revision,
                     attempts,
                     started,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
+    fn code_lens_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: CodeLensParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
+            Ok(path) => path,
+            Err(error) => {
+                return self.respond_error(
+                    id,
+                    error_codes::REQUEST_FAILED,
+                    format!("unsupported document URI: {error}"),
+                );
+            }
+        };
+        let Some(file) = self.host.vfs().file_id(&path) else {
+            return self.respond_empty_code_lens(id);
+        };
+        if self.host.vfs().text(file).is_none() {
+            return self.respond_empty_code_lens(id);
+        }
+        let token = CancellationToken::new().with_deadline(EXPANSION_LENS_DEADLINE);
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
+        self.spawn_expansion_targets(id.clone(), file, token, 0);
+    }
+
+    fn spawn_expansion_targets(
+        &mut self,
+        id: RequestId,
+        file: FileId,
+        token: CancellationToken,
+        attempts: u32,
+    ) {
+        let snapshot = self.host.snapshot_for(file);
+        let vfs = Arc::clone(snapshot.vfs());
+        let revision = snapshot.revision();
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                snapshot.expansion_targets(file, &token)
+            })) {
+                Ok(result) => TaskOutcome::ExpansionTargets {
+                    id: task_id,
+                    file,
+                    vfs,
+                    result,
+                    revision,
+                    attempts,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send(Event::TaskFinished(outcome));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_error(
+                &response_id,
+                error_codes::REQUEST_FAILED,
+                "the server is busy; retry the request",
+            );
+        }
+    }
+
+    /// Answers with the document one call produced.
+    ///
+    /// The client names the call by the position the lens carried, so the
+    /// answer describes the current revision: a call that moved answers
+    /// `null` instead of the text of a document the revision no longer has.
+    fn expansion_document_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
+        let params: expansion_protocol::TargetArgument = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+        };
+        let path = match VfsPath::from_uri(&params.uri) {
+            Ok(path) => path,
+            Err(error) => {
+                return self.respond_error(
+                    id,
+                    error_codes::REQUEST_FAILED,
+                    format!("unsupported document URI: {error}"),
+                );
+            }
+        };
+        let Some(file) = self.host.vfs().file_id(&path) else {
+            return self.respond(id.clone(), serde_json::Value::Null);
+        };
+        let Some(index) = self.host.vfs().line_index(file) else {
+            return self.respond(id.clone(), serde_json::Value::Null);
+        };
+        if self.host.vfs().text(file).is_none() {
+            return self.respond(id.clone(), serde_json::Value::Null);
+        }
+        let offset = index.offset(params.line, params.character, self.encoding);
+        let order = params.index as usize;
+        let token = CancellationToken::new().with_deadline(EXPANSION_DOCUMENT_DEADLINE);
+        self.in_flight
+            .insert(id.clone(), InFlight::new(file, token.clone()));
+        let snapshot = self.host.snapshot_for(file);
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                snapshot.expansion_target(file, offset, order, &token)
+            })) {
+                Ok(result) => TaskOutcome::ExpansionDocument {
+                    id: task_id,
+                    result,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
@@ -1421,6 +1579,42 @@ impl Server {
                             self.respond_cancelled(&id, reason);
                         }
                     }
+                }
+            }
+            TaskOutcome::ExpansionTargets {
+                id,
+                file,
+                vfs,
+                result,
+                revision,
+                attempts,
+            } => {
+                let entry = self.in_flight.remove(&id);
+                match result {
+                    Ok(targets) => self.respond_expansion_lenses(id, file, &vfs, &targets),
+                    Err(reason) => {
+                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                            let token =
+                                CancellationToken::new().with_deadline(EXPANSION_LENS_DEADLINE);
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
+                            self.spawn_expansion_targets(id, file, token, attempts + 1);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
+                    }
+                }
+            }
+            TaskOutcome::ExpansionDocument { id, result } => {
+                self.in_flight.remove(&id);
+                match result {
+                    Ok(target) => match target {
+                        Some(target) => {
+                            self.respond(id, expansion_protocol::Document::new(&target))
+                        }
+                        None => self.respond(id, serde_json::Value::Null),
+                    },
+                    Err(reason) => self.respond_cancelled(&id, reason),
                 }
             }
             TaskOutcome::Selection {
@@ -2014,6 +2208,31 @@ impl Server {
 
     fn respond_empty_folding(&self, id: &RequestId) {
         self.respond(id.clone(), Vec::<lsp_types::FoldingRange>::new());
+    }
+
+    fn respond_empty_code_lens(&self, id: &RequestId) {
+        self.respond(id.clone(), Vec::<CodeLens>::new());
+    }
+
+    /// Renders one lens per expansion whose call lies in `file`.
+    ///
+    /// The lens is a client command: the client opens the document itself, so
+    /// the server never has to describe a file the client cannot name.
+    fn respond_expansion_lenses(
+        &self,
+        id: RequestId,
+        file: FileId,
+        vfs: &Vfs,
+        targets: &[ExpansionTarget],
+    ) {
+        let (Some(path), Some(index)) = (vfs.path(file), vfs.line_index(file)) else {
+            return self.respond_empty_code_lens(&id);
+        };
+        let Some(uri) = uri_of(path) else {
+            return self.respond_empty_code_lens(&id);
+        };
+        let lenses = expansion_protocol::lenses(&index, self.encoding, uri.as_str(), targets);
+        self.respond(id, lenses);
     }
 
     fn respond_folding(

@@ -4091,6 +4091,67 @@ fn a_format_hole_offers_the_calls_fields_through_the_protocol() {
 }
 
 #[test]
+fn a_macro_call_offers_the_document_it_produced() {
+    const SOURCE: &str = "use std::supermacro::DeriveInput;\nuse std::supermacro::Expansion;\nuse std::supermacro::ImplBuilder;\nuse std::supermacro::Items;\nuse std::supermacro::Outcome;\nuse std::supermacro::failed;\nuse std::supermacro::items;\nuse std::supermacro::ok;\n\n@supermacro(form = derive, capabilities(emit))\nfunc mark_USER(input: DeriveInput) -> Outcome<Items> {\n  let _ = input;\n  let builder = ImplBuilder::new(quote_text(\"User\"));\n  let _ = builder.self_type(quote_text(\"User\"));\n  let _ = builder.item(quote_text(\"func probe_USER(self: *User) -> i32 { 7 }\"));\n  let decl = match builder.build() {\n    Result::Ok(decl) => decl,\n    Result::Err(_) => { return failed(\"the impl builder refused the output\"); }\n  };\n  let list = items();\n  let _ = list.push(decl);\n  ok(Expansion::of(list.to_tokens()))\n}\n\n@derive(mark_USER)\npublic struct User { id: i32 }\n";
+    let (_scratch, mut client, main_uri) = macro_client("expansion-lens", SOURCE);
+
+    // The first request pays for the macro host of the standard library; the
+    // lens deadline may cancel it while it warms the database.
+    let params = json!({"textDocument": {"uri": main_uri}});
+    let _ = client.request(2, "textDocument/codeLens", params.clone());
+    let lens = client.request(3, "textDocument/codeLens", params);
+    let lenses = lens["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the lens request answers a list: {lens}"));
+    assert_eq!(lenses.len(), 1, "the file has one macro call: {lens}");
+    let lens = &lenses[0];
+    let command = &lens["command"];
+    assert_eq!(command["title"], json!("Show expansion"), "{lens}");
+    assert_eq!(command["command"], json!("seal.showExpansion"), "{lens}");
+    let (line, character) = position_of(SOURCE, "@derive(mark_USER)", 0);
+    assert_eq!(
+        lens["range"]["start"],
+        at((line, character)),
+        "the lens starts at the attribute that ran: {lens}"
+    );
+
+    // The client returns the argument unchanged, and the answer names the
+    // document and the text the macro printed.
+    let argument = command["arguments"][0].clone();
+    let document = client.request(4, "seal/expansionDocument", argument);
+    let result = &document["result"];
+    let name = result["name"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the answer names the document: {document}"));
+    assert!(
+        name.contains("expansion of") && name.contains("src/main.sl:"),
+        "the name points at the call that produced the document: {name}"
+    );
+    let text = result["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the answer carries the text: {document}"));
+    assert!(
+        text.contains("func probe_USER"),
+        "the text is the printed expansion: {text:?}"
+    );
+
+    // A position that no call covers answers `null` instead of a document the
+    // revision does not have.
+    let moved = client.request(
+        5,
+        "seal/expansionDocument",
+        json!({
+            "uri": main_uri,
+            "line": 0,
+            "character": 0,
+            "index": 0,
+        }),
+    );
+    assert!(moved["result"].is_null(), "{moved}");
+    finish(&mut client, 6);
+}
+
+#[test]
 fn a_supermacro_declaration_answers_every_editor_feature() {
     const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().len();\n  let expansion = Expansion::of(quote_text(\"42\"));\n  let _ = expansion.tokens();\n  Outcome::Ok(expansion)\n}\nfunc main() -> i32 {\n  answer!() as i32\n}\n@supermacro\nfunc pending(input: Invocation) -> ";
     let scratch = Scratch::new("supermacro-editor");

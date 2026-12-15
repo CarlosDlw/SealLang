@@ -500,22 +500,14 @@ pub(crate) fn generated_in(db: &RootDatabase, vfs: &Vfs, file: FileId) -> Option
     let expansions = db.expansions()?;
     let expansion = expansions.for_file(file)?;
     Some(GeneratedIn {
-        document: expansion.name.clone(),
+        document: crate::expansions::name(vfs, expansion),
         call: expansion
             .call_site
-            .and_then(|site| site_text(vfs, site.file, site.range)),
+            .and_then(|site| crate::expansions::site_text(vfs, site.file, site.range)),
         template: expansion
             .template
-            .and_then(|site| site_text(vfs, site.file, site.range)),
+            .and_then(|site| crate::expansions::site_text(vfs, site.file, site.range)),
     })
-}
-
-/// Formats a real-file position as `path:line:column`.
-fn site_text(vfs: &Vfs, file: FileId, range: TextRange) -> Option<String> {
-    let path = vfs.path(file)?;
-    let index = vfs.line_index(file)?;
-    let (line, column) = index.position(range.start, seal_vfs::PositionEncoding::Utf8);
-    Some(format!("{}:{}:{}", path.as_str(), line + 1, column + 1))
 }
 
 /// Renders the hover of the subject itself, without the generated-code note.

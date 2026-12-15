@@ -560,6 +560,17 @@ fn render_plaintext(
 }
 
 fn markdown_fact(fact: &HoverFact) -> Option<String> {
+    // The document name is written between angle brackets, which a Markdown
+    // client would read as the start of an HTML tag and hide. It is code-like
+    // anyway, so the Markdown rendering puts it in an inline code span; the
+    // plaintext rendering keeps the name as it is.
+    if let HoverFact::GeneratedIn(value) = fact {
+        let document = inline_code(&value.document);
+        return Some(format!(
+            "- **Generated in:** {}",
+            generated_in(value, &document)
+        ));
+    }
     let (label, value) = plain_fact(fact)?;
     Some(format!("- **{label}:** {value}"))
 }
@@ -588,7 +599,7 @@ fn plain_fact(fact: &HoverFact) -> Option<(String, String)> {
             format!("{} bytes, align {}", value.size, value.align),
         ),
         HoverFact::ExpandedFrom(value) => ("Expanded from", expansion(value)),
-        HoverFact::GeneratedIn(value) => ("Generated in", generated_in(value)),
+        HoverFact::GeneratedIn(value) => ("Generated in", generated_in(value, &value.document)),
         HoverFact::SelfType(value) => ("Self type", value.clone()),
         HoverFact::Trait(value) => ("Trait", value.clone()),
         HoverFact::Supertraits(values) => ("Supertraits", values.join(", ")),
@@ -612,8 +623,8 @@ fn plain_fact(fact: &HoverFact) -> Option<(String, String)> {
     (!value.is_empty()).then(|| (label.to_owned(), value))
 }
 
-fn generated_in(value: &seal_ide::GeneratedIn) -> String {
-    let mut parts = vec![value.document.clone()];
+fn generated_in(value: &seal_ide::GeneratedIn, document: &str) -> String {
+    let mut parts = vec![document.to_owned()];
     if let Some(call) = &value.call {
         parts.push(format!("call {call}"));
     }
@@ -1103,6 +1114,45 @@ mod tests {
         assert!(!plaintext.value.contains("**Kind:**"));
         assert!(plaintext.value.contains("Kind: keyword"));
         assert!(plaintext.value.contains("A function."));
+    }
+
+    #[test]
+    fn the_generated_in_note_names_the_document_and_both_positions() {
+        let mut hover = hover_with_docs(String::new());
+        hover.facts = vec![
+            HoverFact::Kind(HoverKind::Keyword),
+            HoverFact::GeneratedIn(seal_ide::GeneratedIn {
+                document: "<expansion of src/lib.sl:9:1>".to_owned(),
+                call: Some("src/lib.sl:12:1".to_owned()),
+                template: Some("src/lib.sl:4:3".to_owned()),
+            }),
+        ];
+        let markdown = render(&hover, &MarkupKind::Markdown);
+        assert_eq!(
+            markdown.value,
+            "`func`\n\n- **Kind:** keyword\n- **Generated in:** `<expansion of src/lib.sl:9:1>`; \
+             call src/lib.sl:12:1; template src/lib.sl:4:3"
+        );
+        let plaintext = render(&hover, &MarkupKind::PlainText);
+        assert_eq!(
+            plaintext.value,
+            "func\nKind: keyword\nGenerated in: <expansion of src/lib.sl:9:1>; \
+             call src/lib.sl:12:1; template src/lib.sl:4:3"
+        );
+
+        // A generated name and a generated template still render: a document
+        // the macro wrote from inside another document carries the template
+        // position the reader can open.
+        hover.facts = vec![HoverFact::GeneratedIn(seal_ide::GeneratedIn {
+            document: "<expansion of src/lib.sl:20:5>".to_owned(),
+            call: None,
+            template: Some("src/lib.sl:4:3".to_owned()),
+        })];
+        let markdown = render(&hover, &MarkupKind::Markdown);
+        assert_eq!(
+            markdown.value,
+            "`func`\n\n- **Generated in:** `<expansion of src/lib.sl:20:5>`; template src/lib.sl:4:3"
+        );
     }
 
     #[test]

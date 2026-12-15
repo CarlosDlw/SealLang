@@ -512,8 +512,8 @@ fn hover_on_generated_code_names_the_expansion_and_its_call() {
         })
         .unwrap_or_else(|| panic!("the hover names the expansion: {:?}", hover.facts));
     assert!(
-        note.document.contains("expansion of"),
-        "the note names the document: {}",
+        note.document.contains("expansion of") && note.document.contains("src/lib.sl:"),
+        "the note names the call that produced the document: {}",
         note.document
     );
     let call = note
@@ -554,9 +554,62 @@ fn hover_on_generated_code_names_the_expansion_and_its_call() {
 }
 
 #[test]
+fn the_call_of_an_expansion_offers_the_document_it_produced() {
+    let (host, main) = fixture("targets", SOURCE);
+    let analysis = host.snapshot();
+    let targets = analysis
+        .expansion_targets(main, &CancellationToken::new())
+        .expect("analysis succeeds");
+    assert_eq!(targets.len(), 1, "the derive is the only call: {targets:?}");
+    let target = &targets[0];
+    let source = analysis.file_text(main).expect("the source has text");
+    let call = &source[target.call_site.start as usize..target.call_site.end as usize];
+    assert!(
+        call.starts_with("@derive(mark_USER)"),
+        "the target covers the call that produced the document: {call:?}"
+    );
+    let text = analysis
+        .file_text(target.file)
+        .expect("the document is installed");
+    assert_eq!(
+        target.text.as_ref(),
+        text.as_ref(),
+        "the target carries the text of the document"
+    );
+    assert!(
+        target.text.contains("func probe_USER"),
+        "the text is the printed expansion: {:?}",
+        target.text
+    );
+
+    // A position in the call resolves to the same target, and a position
+    // outside every call resolves to none.
+    let inside = target.call_site.start + 1;
+    let resolved = analysis
+        .expansion_target(main, inside, 0, &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the call is at that position");
+    assert_eq!(resolved, *target);
+    assert!(
+        analysis
+            .expansion_target(main, 0, 0, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .is_none(),
+        "the start of the file is outside every call"
+    );
+    assert!(
+        analysis
+            .expansion_target(main, inside, 1, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .is_none(),
+        "the call produced one document"
+    );
+}
+
+#[test]
 fn a_diagnostic_in_generated_code_moves_to_the_call_with_a_note() {
     let (host, main) = fixture("generated-diagnostic", BROKEN);
-    let (expansion, _text) = generated(&host, "func broken_USER");
+    let (_expansion, _text) = generated(&host, "func broken_USER");
     let analysis = host.snapshot();
     let diagnostics = analysis
         .file_diagnostics(main, &CancellationToken::new())
@@ -583,7 +636,11 @@ fn a_diagnostic_in_generated_code_moves_to_the_call_with_a_note() {
         .find(|note| note.contains("in the expansion"))
         .expect("the note names the document");
     assert!(
-        note.contains(&expansion.name),
-        "the note names the document: {note}"
+        note.contains("in the expansion of `") && note.contains("src/lib.sl:"),
+        "the note names the call the reader can open: {note}"
+    );
+    assert!(
+        note.contains("at line ") && note.contains(", column "),
+        "the note names the position inside the document: {note}"
     );
 }

@@ -54,9 +54,14 @@ Hover actions appear only when the client supports command links. The bundled
 client registers `seal.showLocation` and enables hover actions in its
 initialization options, so declarations offer **Go to definition** and types
 also offer **Go to type definition**. Clients without that support receive no
-action section and no dead links. References, implementations, macro-expansion
-windows, and documentation actions are not rendered because those features do
-not exist yet.
+action section and no dead links. References, implementations, and
+documentation actions are not rendered because those features do not exist yet.
+
+Hovering a name inside code a macro generated names the expansion document and
+the call and template positions it came from, so the reader can change the
+macro or the call instead of editing text no file contains. A diagnostic
+reported inside a generated document moves to the call that produced it and
+keeps a note with its line and column in the document.
 
 The server negotiates `textDocument.hover.contentFormat`, falls back to
 plaintext when Markdown is not offered, removes inline HTML, drops unsafe
@@ -228,6 +233,22 @@ expression, statement, block, and declaration. Inside a comment or a multi-line
 literal the first step is the comment or literal token; whitespace starts at the
 enclosing block, and a chain always ends at a top-level item. A broken file still
 returns the ranges the parser recovered.
+
+### Macro expansions
+
+Every call a macro expands gets a **Show expansion** code lens at the call
+site. The lens sends `seal/expansionDocument` with the call's position, and the
+server answers the document the current revision printed for that call: its
+displayed name and its text. The extension shows that text in a read-only
+`seal-expansion:` document with Seal highlighting, so generated code can be
+read without being written to disk. A call that moved or disappeared answers
+`null`, and the extension says the expansion is no longer there instead of
+showing text the file no longer has.
+
+The lens carries the call, never the generated text, so the response stays
+small and always describes what the server currently holds. The generated
+document is not a file the client opened: features that need a position inside
+it still answer at the call site.
 
 ### On-save checks
 

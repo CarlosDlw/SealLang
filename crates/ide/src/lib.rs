@@ -52,6 +52,7 @@ mod cache;
 mod cancel;
 mod completion;
 mod diagnostics;
+mod expansions;
 mod facts;
 mod folding;
 mod host;
@@ -81,6 +82,7 @@ pub use diagnostics::{
     Applicability, Diagnostic, DiagnosticTag, Expansion, RelatedDiagnostic, Severity, Suggestion,
     SuggestionEdit,
 };
+pub use expansions::ExpansionTarget;
 pub use folding::{FoldingKind, FoldingRange};
 pub use host::AnalysisHost;
 pub use hover::{
