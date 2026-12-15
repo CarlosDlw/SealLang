@@ -36,8 +36,8 @@ use lsp_types::{
 };
 use seal_ide::{
     AnalysisHost, Cancellable, CancellationToken, Cancelled, CompletionOptions, CompletionResult,
-    CompletionTarget, Diagnostic, DocumentSymbol, ExpansionTarget, FoldingRange, Hover, InlayHints,
-    NavigationTarget, ProjectError, SignatureHelp,
+    CompletionTarget, Diagnostic, DocumentSymbol, ExpansionPath, ExpansionTarget, FoldingRange,
+    Hover, InlayHints, NavigationTarget, ProjectError, SignatureHelp,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -123,8 +123,6 @@ const TOKEN_DELTA_DEADLINE: Duration = Duration::from_millis(20);
 /// A cold database runs the macro host before it can name the call sites of the
 /// revision, which is the same work the first hover pays for.
 const EXPANSION_LENS_DEADLINE: Duration = Duration::from_millis(300);
-/// The budget of one expansion-document request.
-const EXPANSION_DOCUMENT_DEADLINE: Duration = Duration::from_millis(300);
 /// The budget of one folding-range request.
 const FOLDING_DEADLINE: Duration = Duration::from_millis(20);
 /// The budget of one selection-range request.
@@ -274,19 +272,13 @@ pub(crate) enum TaskOutcome {
         file: FileId,
         /// The VFS snapshot used for conversion.
         vfs: Arc<Vfs>,
-        /// The feature result.
-        result: Cancellable<Vec<ExpansionTarget>>,
+        /// The feature result: the calls, and the calls that produced `file`
+        /// when it is itself a generated document.
+        result: Cancellable<(Vec<ExpansionTarget>, Option<ExpansionPath>)>,
         /// The revision the task started from.
         revision: u64,
         /// How many attempts the request has had.
         attempts: u32,
-    },
-    /// The document one call produced.
-    ExpansionDocument {
-        /// The request being answered.
-        id: RequestId,
-        /// The feature result.
-        result: Cancellable<Option<ExpansionTarget>>,
     },
     /// Selection chains for a set of offsets.
     Selection {
@@ -681,7 +673,43 @@ struct Server {
     last_diagnostic_error: Option<String>,
     shutdown_received: bool,
     exit_requested: bool,
+    /// The generated documents this revision handed out, by address.
+    ///
+    /// A request on a generated document is answered from here, so the main
+    /// loop never runs a query to resolve an address. The table belongs to one
+    /// revision: an edit can move a call, so the next request clears it.
+    generated: HashMap<String, GeneratedDocument>,
+    /// The same documents by file, for the response side.
+    generated_files: HashMap<FileId, GeneratedDocument>,
+    /// The revision the table describes.
+    generated_revision: u64,
     started: Instant,
+}
+
+/// One generated document a client can address.
+///
+/// The text and the line index are the ones of the revision that produced the
+/// address, so a request on the document needs no query and no snapshot.
+#[derive(Clone)]
+struct GeneratedDocument {
+    /// The generated file the analysis knows.
+    file: FileId,
+    /// The displayed name of the document.
+    name: String,
+    /// The text of the document.
+    text: Arc<str>,
+    /// The line index of that text.
+    index: Arc<LineIndex>,
+}
+
+/// The document a request names, resolved.
+struct DocumentRef {
+    /// The file the analysis knows: a real file or a generated one.
+    file: FileId,
+    /// The text of the document.
+    text: Arc<str>,
+    /// The line index of that text.
+    index: Arc<LineIndex>,
 }
 
 /// Runs the server until `exit` or end of input.
@@ -852,6 +880,9 @@ impl Server {
             last_diagnostic_error: None,
             shutdown_received: false,
             exit_requested: false,
+            generated: HashMap::new(),
+            generated_files: HashMap::new(),
+            generated_revision: 0,
             started: Instant::now(),
         }
     }
@@ -1013,6 +1044,7 @@ impl Server {
             }
             Lifecycle::Running => {}
         }
+        self.sync_generated();
         match method {
             "shutdown" => {
                 self.lifecycle = Lifecycle::ShuttingDown;
@@ -1180,22 +1212,12 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
         };
-        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
-            Ok(path) => path,
-            Err(error) => {
-                return self.respond_error(
-                    id,
-                    error_codes::REQUEST_FAILED,
-                    format!("unsupported document URI: {error}"),
-                );
-            }
+        let document = match self.document(params.text_document.uri.as_str()) {
+            Ok(Some(document)) => document,
+            Ok(None) => return self.respond_empty_folding(id),
+            Err(error) => return self.respond_error(id, error_codes::REQUEST_FAILED, error),
         };
-        let Some(file) = self.host.vfs().file_id(&path) else {
-            return self.respond_empty_folding(id);
-        };
-        if self.host.vfs().text(file).is_none() {
-            return self.respond_empty_folding(id);
-        }
+        let file = document.file;
         let token = CancellationToken::new().with_deadline(FOLDING_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
@@ -1249,22 +1271,12 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
         };
-        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
-            Ok(path) => path,
-            Err(error) => {
-                return self.respond_error(
-                    id,
-                    error_codes::REQUEST_FAILED,
-                    format!("unsupported document URI: {error}"),
-                );
-            }
+        let document = match self.document(params.text_document.uri.as_str()) {
+            Ok(Some(document)) => document,
+            Ok(None) => return self.respond_empty_code_lens(id),
+            Err(error) => return self.respond_error(id, error_codes::REQUEST_FAILED, error),
         };
-        let Some(file) = self.host.vfs().file_id(&path) else {
-            return self.respond_empty_code_lens(id);
-        };
-        if self.host.vfs().text(file).is_none() {
-            return self.respond_empty_code_lens(id);
-        }
+        let file = document.file;
         let token = CancellationToken::new().with_deadline(EXPANSION_LENS_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
@@ -1286,7 +1298,15 @@ impl Server {
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.expansion_targets(file, &token)
+                let targets = snapshot.expansion_targets(file, &token)?;
+                // A call inside a generated document is addressed by the calls
+                // that reach it as well as by its own position.
+                let path = if file.is_synthetic() {
+                    snapshot.expansion_path(file, &token)?
+                } else {
+                    None
+                };
+                Ok((targets, path))
             })) {
                 Ok(result) => TaskOutcome::ExpansionTargets {
                     id: task_id,
@@ -1310,64 +1330,29 @@ impl Server {
         }
     }
 
-    /// Answers with the document one call produced.
+    /// Answers with the text of a generated document.
     ///
-    /// The client names the call by the position the lens carried, so the
-    /// answer describes the current revision: a call that moved answers
-    /// `null` instead of the text of a document the revision no longer has.
+    /// The client names the document by the address the server handed out, so
+    /// the answer is the text of the revision that address belongs to. An
+    /// address this revision never handed out, or one an edit invalidated,
+    /// answers `null` instead of another document's text.
     fn expansion_document_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: expansion_protocol::TargetArgument = match parse_params(params) {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
         };
-        let path = match VfsPath::from_uri(&params.uri) {
-            Ok(path) => path,
-            Err(error) => {
-                return self.respond_error(
-                    id,
-                    error_codes::REQUEST_FAILED,
-                    format!("unsupported document URI: {error}"),
-                );
-            }
-        };
-        let Some(file) = self.host.vfs().file_id(&path) else {
+        let Some(document) =
+            crate::document::canonical(&params.uri).and_then(|key| self.generated.get(&key))
+        else {
             return self.respond(id.clone(), serde_json::Value::Null);
         };
-        let Some(index) = self.host.vfs().line_index(file) else {
-            return self.respond(id.clone(), serde_json::Value::Null);
-        };
-        if self.host.vfs().text(file).is_none() {
-            return self.respond(id.clone(), serde_json::Value::Null);
-        }
-        let offset = index.offset(params.line, params.character, self.encoding);
-        let order = params.index as usize;
-        let token = CancellationToken::new().with_deadline(EXPANSION_DOCUMENT_DEADLINE);
-        self.in_flight
-            .insert(id.clone(), InFlight::new(file, token.clone()));
-        let snapshot = self.host.snapshot_for(file);
-        let events = self.events.clone();
-        let task_id = id.clone();
-        let response_id = id.clone();
-        let task = Task::new(move || {
-            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.expansion_target(file, offset, order, &token)
-            })) {
-                Ok(result) => TaskOutcome::ExpansionDocument {
-                    id: task_id,
-                    result,
-                },
-                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
-            };
-            let _ = events.send(Event::TaskFinished(outcome));
-        });
-        if !self.pool.spawn(Lane::Latency, task) {
-            self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
-        }
+        self.respond(
+            id.clone(),
+            expansion_protocol::Document {
+                name: document.name.clone(),
+                text: document.text.to_string(),
+            },
+        );
     }
 
     fn selection_ranges(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
@@ -1375,22 +1360,13 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
         };
-        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
-            Ok(path) => path,
-            Err(error) => {
-                return self.respond_error(
-                    id,
-                    error_codes::REQUEST_FAILED,
-                    format!("unsupported document URI: {error}"),
-                );
-            }
+        let document = match self.document(params.text_document.uri.as_str()) {
+            Ok(Some(document)) => document,
+            Ok(None) => return self.respond_empty_selection(id),
+            Err(error) => return self.respond_error(id, error_codes::REQUEST_FAILED, error),
         };
-        let Some(file) = self.host.vfs().file_id(&path) else {
-            return self.respond_empty_selection(id);
-        };
-        let Some(index) = self.host.vfs().line_index(file) else {
-            return self.respond_empty_selection(id);
-        };
+        let file = document.file;
+        let index = document.index;
         let offsets = params
             .positions
             .iter()
@@ -1466,22 +1442,12 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
         };
-        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
-            Ok(path) => path,
-            Err(error) => {
-                return self.respond_error(
-                    id,
-                    error_codes::REQUEST_FAILED,
-                    format!("unsupported document URI: {error}"),
-                );
-            }
+        let document = match self.document(params.text_document.uri.as_str()) {
+            Ok(Some(document)) => document,
+            Ok(None) => return self.respond_empty_symbols(id),
+            Err(error) => return self.respond_error(id, error_codes::REQUEST_FAILED, error),
         };
-        let Some(file) = self.host.vfs().file_id(&path) else {
-            return self.respond_empty_symbols(id);
-        };
-        if self.host.vfs().text(file).is_none() {
-            return self.respond_empty_symbols(id);
-        }
+        let file = document.file;
         let token = CancellationToken::new().with_deadline(SYMBOL_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
@@ -1591,7 +1557,9 @@ impl Server {
             } => {
                 let entry = self.in_flight.remove(&id);
                 match result {
-                    Ok(targets) => self.respond_expansion_lenses(id, file, &vfs, &targets),
+                    Ok((targets, path)) => {
+                        self.respond_expansion_lenses(id, file, &vfs, path, &targets)
+                    }
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
                             let token =
@@ -1603,18 +1571,6 @@ impl Server {
                             self.respond_cancelled(&id, reason);
                         }
                     }
-                }
-            }
-            TaskOutcome::ExpansionDocument { id, result } => {
-                self.in_flight.remove(&id);
-                match result {
-                    Ok(target) => match target {
-                        Some(target) => {
-                            self.respond(id, expansion_protocol::Document::new(&target))
-                        }
-                        None => self.respond(id, serde_json::Value::Null),
-                    },
-                    Err(reason) => self.respond_cancelled(&id, reason),
                 }
             }
             TaskOutcome::Selection {
@@ -2188,7 +2144,7 @@ impl Server {
         vfs: &Vfs,
         symbols: Vec<DocumentSymbol>,
     ) {
-        let Some(index) = vfs.line_index(file) else {
+        let Some(index) = vfs.line_index(file).or_else(|| self.line_index(file)) else {
             return self.respond(id, DocumentSymbolResponse::Nested(Vec::new()));
         };
         let converted = symbols
@@ -2217,21 +2173,46 @@ impl Server {
     /// Renders one lens per expansion whose call lies in `file`.
     ///
     /// The lens is a client command: the client opens the document itself, so
-    /// the server never has to describe a file the client cannot name.
+    /// the server never has to describe a file the client cannot name. Every
+    /// address the response carries is recorded here, because that is what
+    /// makes the document answerable by the next request.
     fn respond_expansion_lenses(
-        &self,
+        &mut self,
         id: RequestId,
         file: FileId,
         vfs: &Vfs,
+        path: Option<ExpansionPath>,
         targets: &[ExpansionTarget],
     ) {
-        let (Some(path), Some(index)) = (vfs.path(file), vfs.line_index(file)) else {
+        // The address starts at the real file that holds the outermost call,
+        // and walks the calls that reach this file.
+        let (caller, base) = match path {
+            Some(path) => (path.caller, path.steps),
+            None => (file, Vec::new()),
+        };
+        let (Some(caller_path), Some(index)) = (
+            vfs.path(caller),
+            vfs.line_index(file).or_else(|| self.line_index(file)),
+        ) else {
             return self.respond_empty_code_lens(&id);
         };
-        let Some(uri) = uri_of(path) else {
-            return self.respond_empty_code_lens(&id);
-        };
-        let lenses = expansion_protocol::lenses(&index, self.encoding, uri.as_str(), targets);
+        let rendered =
+            expansion_protocol::lenses(&index, self.encoding, caller_path, &base, targets);
+        for (lens, target) in rendered.iter().zip(targets) {
+            let Ok(index) = LineIndex::new(Arc::clone(&target.text)) else {
+                continue;
+            };
+            self.record_generated(
+                &lens.uri,
+                GeneratedDocument {
+                    file: target.file,
+                    name: target.name.clone(),
+                    text: Arc::clone(&target.text),
+                    index: Arc::new(index),
+                },
+            );
+        }
+        let lenses: Vec<CodeLens> = rendered.into_iter().map(|lens| lens.lens).collect();
         self.respond(id, lenses);
     }
 
@@ -2244,12 +2225,14 @@ impl Server {
     ) {
         let response = ranges
             .and_then(|ranges| {
-                vfs.line_index(file).map(|index| {
-                    ranges
-                        .iter()
-                        .map(|range| convert::folding_range(&index, self.encoding, range))
-                        .collect::<Vec<_>>()
-                })
+                vfs.line_index(file)
+                    .or_else(|| self.line_index(file))
+                    .map(|index| {
+                        ranges
+                            .iter()
+                            .map(|range| convert::folding_range(&index, self.encoding, range))
+                            .collect::<Vec<_>>()
+                    })
             })
             .unwrap_or_default();
         self.respond(id, response);
@@ -2268,21 +2251,23 @@ impl Server {
     ) {
         let response = chains
             .and_then(|chains| {
-                vfs.line_index(file).map(|index| {
-                    chains
-                        .iter()
-                        .map(|chain| {
-                            let fallback = [TextRange::new(0, 0)];
-                            let chain = if chain.is_empty() {
-                                &fallback[..]
-                            } else {
-                                chain.as_slice()
-                            };
-                            convert::selection_range(&index, self.encoding, chain)
-                                .expect("a chain converts to a selection range")
-                        })
-                        .collect::<Vec<_>>()
-                })
+                vfs.line_index(file)
+                    .or_else(|| self.line_index(file))
+                    .map(|index| {
+                        chains
+                            .iter()
+                            .map(|chain| {
+                                let fallback = [TextRange::new(0, 0)];
+                                let chain = if chain.is_empty() {
+                                    &fallback[..]
+                                } else {
+                                    chain.as_slice()
+                                };
+                                convert::selection_range(&index, self.encoding, chain)
+                                    .expect("a chain converts to a selection range")
+                            })
+                            .collect::<Vec<_>>()
+                    })
             })
             .unwrap_or_default();
         self.respond(id, response);
@@ -2337,26 +2322,17 @@ impl Server {
     /// both answers here is what makes the full and delta handlers share the
     /// URI and text checks.
     fn token_file(&mut self, id: &RequestId, uri: &Uri) -> Result<Option<FileId>, ()> {
-        let path = match VfsPath::from_uri(uri.as_str()) {
-            Ok(path) => path,
-            Err(error) => {
-                self.respond_error(
-                    id,
-                    error_codes::REQUEST_FAILED,
-                    format!("unsupported document URI: {error}"),
-                );
-                return Err(());
+        match self.document(uri.as_str()) {
+            Ok(Some(document)) => Ok(Some(document.file)),
+            Ok(None) => {
+                self.respond_empty_tokens(id);
+                Ok(None)
             }
-        };
-        let Some(file) = self.host.vfs().file_id(&path) else {
-            self.respond_empty_tokens(id);
-            return Ok(None);
-        };
-        if self.host.vfs().text(file).is_none() || self.host.vfs().line_index(file).is_none() {
-            self.respond_empty_tokens(id);
-            return Ok(None);
+            Err(error) => {
+                self.respond_error(id, error_codes::REQUEST_FAILED, error);
+                Err(())
+            }
         }
-        Ok(Some(file))
     }
 
     fn start_token_request(
@@ -2387,9 +2363,18 @@ impl Server {
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
+        // A generated document has no VFS file, so its line index comes from
+        // the table the server recorded when it handed the address out.
+        let generated = self
+            .generated_files
+            .get(&file)
+            .map(|document| Arc::clone(&document.index));
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                let index = snapshot.vfs().line_index(file);
+                let index = snapshot
+                    .vfs()
+                    .line_index(file)
+                    .or_else(|| generated.clone());
                 snapshot.semantic_tokens(file, &token).map(|tokens| {
                     tokens.map(|tokens| {
                         index.as_ref().map_or_else(Vec::new, |index| {
@@ -2541,7 +2526,7 @@ impl Server {
         let Some((file, offset)) = self.position(&params.text_document_position) else {
             return self.respond_empty_completion(id);
         };
-        let Some(text_len) = self.host.vfs().text(file).map(|text| text.len() as u64) else {
+        let Some(text_len) = self.file_text(file).map(|text| text.len() as u64) else {
             return self.respond_empty_completion(id);
         };
         let options = self.completion_options();
@@ -2708,25 +2693,14 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
         };
-        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
-            Ok(path) => path,
-            Err(error) => {
-                return self.respond_error(
-                    id,
-                    error_codes::REQUEST_FAILED,
-                    format!("unsupported document URI: {error}"),
-                );
-            }
+        let document = match self.document(params.text_document.uri.as_str()) {
+            Ok(Some(document)) => document,
+            Ok(None) => return self.respond_empty_inlay_hints(id),
+            Err(error) => return self.respond_error(id, error_codes::REQUEST_FAILED, error),
         };
-        let Some(file) = self.host.vfs().file_id(&path) else {
-            return self.respond_empty_inlay_hints(id);
-        };
-        let Some(index) = self.host.vfs().line_index(file) else {
-            return self.respond_empty_inlay_hints(id);
-        };
-        let Some(text) = self.host.vfs().text(file) else {
-            return self.respond_empty_inlay_hints(id);
-        };
+        let file = document.file;
+        let index = document.index;
+        let text = document.text;
         if text.is_empty() {
             return self.respond_empty_inlay_hints(id);
         }
@@ -2934,21 +2908,16 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.send(Outgoing::error(id.clone(), error)),
         };
-        let path = match VfsPath::from_uri(params.text_document.uri.as_str()) {
-            Ok(path) => path,
-            Err(error) => {
-                return self.respond_error(
-                    id,
-                    error_codes::REQUEST_FAILED,
-                    format!("unsupported document URI: {error}"),
-                );
+        let document = match self.document(params.text_document.uri.as_str()) {
+            Ok(Some(document)) => document,
+            Ok(None) => {
+                return self.respond_empty_pull(id, None, params.previous_result_id.as_deref());
             }
+            Err(error) => return self.respond_error(id, error_codes::REQUEST_FAILED, error),
         };
-        let Some(file) = self.host.vfs().file_id(&path) else {
-            return self.respond_empty_pull(id, None, params.previous_result_id.as_deref());
-        };
+        let file = document.file;
         let version = self.host.vfs().overlay_version(file);
-        if !self.config.diagnostics.enable || self.host.vfs().line_index(file).is_none() {
+        if !self.config.diagnostics.enable {
             return self.respond_empty_pull(id, version, params.previous_result_id.as_deref());
         }
         let token = CancellationToken::new().with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
@@ -2970,27 +2939,104 @@ impl Server {
         document: &lsp_types::TextDocumentIdentifier,
         request: lsp_types::Range,
     ) -> Option<(FileId, seal_vfs::TextRange)> {
-        let path = VfsPath::from_uri(document.uri.as_str()).ok()?;
-        let file = self.host.vfs().file_id(&path)?;
-        let index = self.host.vfs().line_index(file)?;
-        let start = index.offset(request.start.line, request.start.character, self.encoding);
-        let end = index.offset(request.end.line, request.end.character, self.encoding);
-        Some((file, seal_vfs::TextRange::new(start, end)))
+        let document = self.document(document.uri.as_str()).ok()??;
+        let start =
+            document
+                .index
+                .offset(request.start.line, request.start.character, self.encoding);
+        let end = document
+            .index
+            .offset(request.end.line, request.end.character, self.encoding);
+        Some((document.file, seal_vfs::TextRange::new(start, end)))
     }
 
     /// Maps a protocol position to a file and a byte offset.
     fn position(&self, params: &lsp_types::TextDocumentPositionParams) -> Option<(FileId, u32)> {
-        let path = VfsPath::from_uri(params.text_document.uri.as_str()).ok()?;
-        let file = self.host.vfs().file_id(&path)?;
-        let index = self.host.vfs().line_index(file)?;
+        let document = self.document(params.text_document.uri.as_str()).ok()??;
         Some((
-            file,
-            index.offset(
+            document.file,
+            document.index.offset(
                 params.position.line,
                 params.position.character,
                 self.encoding,
             ),
         ))
+    }
+
+    /// Resolves the document a request names.
+    ///
+    /// A real file answers from the VFS. A generated document answers from the
+    /// table the server filled when it handed the address out, so the main loop
+    /// never runs a query to resolve one; an address this revision never handed
+    /// out, or one an edit invalidated, answers `None`. A URI of another scheme
+    /// is an error the client can fix.
+    fn document(&self, uri: &str) -> Result<Option<DocumentRef>, String> {
+        match crate::document::parse(uri) {
+            Some(crate::document::Address::Real(path)) => {
+                let Some(file) = self.host.vfs().file_id(&path) else {
+                    return Ok(None);
+                };
+                let (Some(text), Some(index)) =
+                    (self.host.vfs().text(file), self.host.vfs().line_index(file))
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(DocumentRef {
+                    file,
+                    text: Arc::clone(text),
+                    index,
+                }))
+            }
+            Some(crate::document::Address::Expansion(_)) => Ok(crate::document::canonical(uri)
+                .and_then(|key| self.generated.get(&key))
+                .map(|document| DocumentRef {
+                    file: document.file,
+                    text: Arc::clone(&document.text),
+                    index: Arc::clone(&document.index),
+                })),
+            None => Err(format!("unsupported document URI: {uri}")),
+        }
+    }
+
+    /// Returns the line index of a file, generated documents included.
+    fn line_index(&self, file: FileId) -> Option<Arc<LineIndex>> {
+        self.host.vfs().line_index(file).or_else(|| {
+            self.generated_files
+                .get(&file)
+                .map(|document| Arc::clone(&document.index))
+        })
+    }
+
+    /// Returns the text of a file, generated documents included.
+    fn file_text(&self, file: FileId) -> Option<Arc<str>> {
+        self.host.vfs().text(file).map(Arc::clone).or_else(|| {
+            self.generated_files
+                .get(&file)
+                .map(|document| Arc::clone(&document.text))
+        })
+    }
+
+    /// Records a generated document the client can now address.
+    fn record_generated(&mut self, uri: &str, document: GeneratedDocument) {
+        let Some(key) = crate::document::canonical(uri) else {
+            return;
+        };
+        self.generated_files.insert(document.file, document.clone());
+        self.generated.insert(key, document);
+    }
+
+    /// Drops the generated documents of a revision the host left behind.
+    ///
+    /// An address names a call, and an edit can move that call, so the table
+    /// belongs to one revision. Clearing it here is what keeps a request from
+    /// answering with the text of a document the revision no longer has.
+    fn sync_generated(&mut self) {
+        let revision = self.host.revision();
+        if self.generated_revision != revision {
+            self.generated.clear();
+            self.generated_files.clear();
+            self.generated_revision = revision;
+        }
     }
 
     fn spawn_navigation(
@@ -3312,6 +3358,11 @@ impl Server {
         );
     }
 
+    /// Renders a navigation target.
+    ///
+    /// The IDE follows a target in generated code back to the template call or
+    /// the caller token it came from, so every navigation feature answers a
+    /// location in a real file.
     fn respond_navigation(&self, id: RequestId, target: Option<NavigationTarget>) {
         let location = target.and_then(|target| {
             let path = self.host.vfs().path(target.file)?;
@@ -3339,7 +3390,7 @@ impl Server {
     }
 
     fn respond_completion(&mut self, id: RequestId, file: FileId, result: &CompletionResult) {
-        let Some(index) = self.host.vfs().line_index(file) else {
+        let Some(index) = self.line_index(file) else {
             return self.respond_empty_completion(&id);
         };
         self.completion_items = result.items.len() as u64;
@@ -3372,7 +3423,7 @@ impl Server {
 
     fn respond_hover(&mut self, id: RequestId, file: FileId, hover: Option<Hover>) {
         let response = hover.and_then(|hover| {
-            let index = self.host.vfs().line_index(file)?;
+            let index = self.line_index(file)?;
             let format = if self.hover_markdown {
                 MarkupKind::Markdown
             } else {
@@ -3597,6 +3648,18 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.logger.warn(format!("invalid didOpen: {error}")),
         };
+        if matches!(
+            crate::document::parse(params.text_document.uri.as_str()),
+            Some(crate::document::Address::Expansion(_))
+        ) {
+            // A generated document is read-only and its text is the revision's,
+            // so opening it adds nothing to the VFS.
+            self.logger.debug(format!(
+                "ignoring didOpen for generated {}",
+                params.text_document.uri.as_str()
+            ));
+            return;
+        }
         let (path, batch) = match sync::open_batch(&params) {
             Ok(batch) => batch,
             Err(error) => return self.logger.warn(format!("ignoring didOpen: {error}")),
@@ -3632,6 +3695,18 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.logger.warn(format!("invalid didChange: {error}")),
         };
+        if matches!(
+            crate::document::parse(params.text_document.uri.as_str()),
+            Some(crate::document::Address::Expansion(_))
+        ) {
+            // The text of a generated document belongs to the revision: an edit
+            // to it could not be stored, so it is refused instead of applied.
+            self.logger.warn(format!(
+                "ignoring didChange for read-only generated {}",
+                params.text_document.uri.as_str()
+            ));
+            return;
+        }
         let batch = match sync::change_batch(self.host.vfs(), &params, self.encoding) {
             Ok(batch) => batch,
             Err(error) => return self.logger.warn(format!("ignoring didChange: {error}")),
@@ -3661,6 +3736,16 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.logger.warn(format!("invalid didClose: {error}")),
         };
+        if matches!(
+            crate::document::parse(params.text_document.uri.as_str()),
+            Some(crate::document::Address::Expansion(_))
+        ) {
+            self.logger.debug(format!(
+                "ignoring didClose for generated {}",
+                params.text_document.uri.as_str()
+            ));
+            return;
+        }
         let (path, batch) = match sync::close_batch(&params) {
             Ok(batch) => batch,
             Err(error) => return self.logger.warn(format!("ignoring didClose: {error}")),
@@ -3687,14 +3772,19 @@ impl Server {
             self.logger
                 .debug(format!("saved {}", params.text_document.uri.as_str()));
         }
-        match VfsPath::from_uri(params.text_document.uri.as_str()) {
-            Ok(path) => {
+        match crate::document::parse(params.text_document.uri.as_str()) {
+            Some(crate::document::Address::Real(path)) => {
                 self.refresh_project(&path);
                 self.check_saved(&path);
             }
-            Err(error) => self
-                .logger
-                .warn(format!("ignoring saved document URI: {error}")),
+            Some(crate::document::Address::Expansion(_)) => self.logger.debug(format!(
+                "ignoring didSave for generated {}",
+                params.text_document.uri.as_str()
+            )),
+            None => self.logger.warn(format!(
+                "ignoring saved document URI: {}",
+                params.text_document.uri.as_str()
+            )),
         }
     }
 

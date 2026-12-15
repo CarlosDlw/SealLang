@@ -237,18 +237,24 @@ returns the ranges the parser recovered.
 ### Macro expansions
 
 Every call a macro expands gets a **Show expansion** code lens at the call
-site. The lens sends `seal/expansionDocument` with the call's position, and the
-server answers the document the current revision printed for that call: its
-displayed name and its text. The extension shows that text in a read-only
-`seal-expansion:` document with Seal highlighting, so generated code can be
-read without being written to disk. A call that moved or disappeared answers
-`null`, and the extension says the expansion is no longer there instead of
-showing text the file no longer has.
+site. The lens carries the address of the document the call produced, and the
+command opens that address as a read-only `seal-expansion:` document with Seal
+highlighting, so generated code can be read without being written to disk. The
+address names the call, never the generated text:
+`seal-expansion:/<path>?at=<offset>:<index>`, with one step per nested call.
 
-The lens carries the call, never the generated text, so the response stays
-small and always describes what the server currently holds. The generated
-document is not a file the client opened: features that need a position inside
-it still answer at the call site.
+When the editor opens the document, the extension's content provider asks
+`seal/expansionDocument` for its text, and the server answers the text of the
+revision it currently holds together with the displayed name. An address that
+this revision never handed out, or one an edit invalidated, answers `null`: the
+expansion is said to be no longer there instead of showing text the file no
+longer has.
+
+Hover, completion, signature help and diagnostics answer inside the generated
+document as they do in a real file, because the server resolves the address
+the same way for every request. Navigation stays in real files: **Go to
+definition** on a name a macro generated lands on the template line or the
+caller token that produced it, which is the line to edit.
 
 ### On-save checks
 

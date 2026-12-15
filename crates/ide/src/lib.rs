@@ -82,7 +82,7 @@ pub use diagnostics::{
     Applicability, Diagnostic, DiagnosticTag, Expansion, RelatedDiagnostic, Severity, Suggestion,
     SuggestionEdit,
 };
-pub use expansions::ExpansionTarget;
+pub use expansions::{ExpansionPath, ExpansionStep, ExpansionTarget};
 pub use folding::{FoldingKind, FoldingRange};
 pub use host::AnalysisHost;
 pub use hover::{

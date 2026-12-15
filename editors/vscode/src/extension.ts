@@ -35,12 +35,9 @@ interface HoverLocation {
   character: number;
 }
 
-/// The argument of the expansion lens: the call that produced a document.
+/// The argument of the expansion lens: the address of a generated document.
 interface ExpansionTarget {
   uri: string;
-  line: number;
-  character: number;
-  index: number;
 }
 
 /// One expansion document, as the server prints it.
@@ -53,10 +50,6 @@ interface ExpansionDocument {
 const EXPANSION_SCHEME = 'seal-expansion';
 
 let client: LanguageClient | undefined;
-/// The text of every expansion document this session opened.
-const expansionTexts = new Map<string, string>();
-/// Tells the editor that a shown expansion's text changed.
-const expansionChanges = new vscode.EventEmitter<vscode.Uri>();
 let fileWatchers: vscode.FileSystemWatcher[] = [];
 let output: vscode.OutputChannel | undefined;
 let traceOutput: vscode.OutputChannel | undefined;
@@ -94,15 +87,9 @@ export function activate(context: vscode.ExtensionContext): void {
       await showExpansion(target);
     }),
     vscode.workspace.registerTextDocumentContentProvider(EXPANSION_SCHEME, {
-      onDidChange: expansionChanges.event,
-      provideTextDocumentContent: (uri: vscode.Uri) =>
-        expansionTexts.get(uri.toString()) ?? '',
-    }),
-    expansionChanges,
-    vscode.workspace.onDidCloseTextDocument((document) => {
-      if (document.uri.scheme === EXPANSION_SCHEME) {
-        expansionTexts.delete(document.uri.toString());
-      }
+      provideTextDocumentContent: async (uri: vscode.Uri) => {
+        return await expansionText(uri);
+      },
     }),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (event.affectsConfiguration('seal.server.path')) {
@@ -146,7 +133,12 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   };
   fileWatchers = watchedFiles();
   const clientOptions: LanguageClientOptions = {
-    documentSelector: [{ scheme: 'file', language: 'seal' }],
+    documentSelector: [
+      { scheme: 'file', language: 'seal' },
+      // A generated document is read-only, and the server answers its features
+      // from the revision that produced its address.
+      { scheme: EXPANSION_SCHEME, language: 'seal' },
+    ],
     outputChannel: output,
     traceOutputChannel: traceOutput,
     initializationOptions: configurationOptions(),
@@ -236,19 +228,15 @@ async function showLocation(target: unknown): Promise<void> {
 
 /// Opens the document a macro call produced.
 ///
-/// The lens carries the call-site position, never the generated text: the
-/// server answers the current revision's document for that call, so an editor
-/// that was idle for a while cannot show text the file no longer has.
+/// The lens carries the address of the document, never its text. The server
+/// answers the current revision's text for that address, so an editor that was
+/// idle for a while cannot show text the file no longer has.
 async function showExpansion(target: unknown): Promise<void> {
   if (target === null || typeof target !== 'object') {
     return;
   }
   const call = target as Partial<ExpansionTarget>;
-  if (
-    typeof call.uri !== 'string' ||
-    typeof call.line !== 'number' ||
-    typeof call.character !== 'number'
-  ) {
+  if (typeof call.uri !== 'string') {
     return;
   }
   if (client === undefined) {
@@ -256,14 +244,13 @@ async function showExpansion(target: unknown): Promise<void> {
     return;
   }
   try {
+    const uri = vscode.Uri.parse(call.uri, true);
+    if (uri.scheme !== EXPANSION_SCHEME) {
+      return;
+    }
     const document = await client.sendRequest<ExpansionDocument | null>(
       'seal/expansionDocument',
-      {
-        uri: call.uri,
-        line: Math.max(0, Math.trunc(call.line)),
-        character: Math.max(0, Math.trunc(call.character)),
-        index: Math.max(0, Math.trunc(call.index ?? 0)),
-      },
+      { uri: call.uri },
     );
     if (document === null) {
       void vscode.window.showInformationMessage(
@@ -271,19 +258,34 @@ async function showExpansion(target: unknown): Promise<void> {
       );
       return;
     }
-    const uri = vscode.Uri.from({ scheme: EXPANSION_SCHEME, path: `/${document.name}` });
-    const key = uri.toString();
-    const previous = expansionTexts.get(key);
-    expansionTexts.set(key, document.text);
-    if (previous !== undefined && previous !== document.text) {
-      expansionChanges.fire(uri);
-    }
     const opened = await vscode.workspace.openTextDocument(uri);
     await vscode.languages.setTextDocumentLanguage(opened, 'seal');
     await vscode.window.showTextDocument(opened, { preview: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     void vscode.window.showErrorMessage(`Seal expansion failed: ${message}`);
+  }
+}
+
+/// Returns the text of one generated document.
+///
+/// The address names a call, not a file: the server answers the text of the
+/// revision it holds, so the provider is the only source of the text and an
+/// open document never shows text from an older revision.
+async function expansionText(uri: vscode.Uri): Promise<string> {
+  if (client === undefined) {
+    return '';
+  }
+  try {
+    const document = await client.sendRequest<ExpansionDocument | null>(
+      'seal/expansionDocument',
+      { uri: uri.toString(true) },
+    );
+    return document?.text ?? '';
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    output?.appendLine(`expansion ${uri.toString()} failed: ${message}`);
+    return '';
   }
 }
 

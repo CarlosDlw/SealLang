@@ -710,26 +710,13 @@ fn markdown_actions(model: &Hover, vfs: &Vfs, encoding: PositionEncoding) -> Vec
             "line": position.line,
             "character": position.character,
         }]);
-        let encoded = percent_encode(&arguments.to_string());
+        let encoded = crate::document::percent_encode(&arguments.to_string());
         lines.push(format!(
             "- [{}](command:seal.showLocation?{encoded})",
             action.label
         ));
     }
     lines
-}
-
-fn percent_encode(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            output.push(byte as char);
-        } else {
-            output.push('%');
-            output.push_str(&format!("{byte:02X}"));
-        }
-    }
-    output
 }
 
 pub(crate) fn sanitize_markdown(text: &str) -> String {

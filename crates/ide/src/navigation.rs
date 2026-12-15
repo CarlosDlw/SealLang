@@ -106,13 +106,16 @@ pub(crate) fn type_definition(
             seal_ide_db::DeclKind::Item(kind) => SymbolKind::from(kind),
             seal_ide_db::DeclKind::Member(_) => SymbolKind::Other,
         };
-        return Some(NavigationTarget {
-            file: target_file,
-            name: db.symbol_name(key.name).to_owned(),
-            range,
-            selection_range: range,
-            kind,
-        });
+        return Some(follow_generated(
+            db,
+            NavigationTarget {
+                file: target_file,
+                name: db.symbol_name(key.name).to_owned(),
+                range,
+                selection_range: range,
+                kind,
+            },
+        ));
     }
     let resolved = resolve::resolve(db, file, offset)?;
     let ResolvedDetail::Item { def, .. } = resolved.detail else {
@@ -126,5 +129,5 @@ pub(crate) fn type_definition(
             | seal_ide_db::DefKind::TypeAlias
             | seal_ide_db::DefKind::OpaqueType
     )
-    .then_some(resolved.target)
+    .then_some(follow_generated(db, resolved.target))
 }

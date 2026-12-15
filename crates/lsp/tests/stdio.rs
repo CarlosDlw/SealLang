@@ -4090,10 +4090,39 @@ fn a_format_hole_offers_the_calls_fields_through_the_protocol() {
     finish(&mut client, 4);
 }
 
+/// A derive that adds two methods to `User`, and a real function that calls
+/// one of them.
+///
+/// `probe_USER` gives hover and completion a position inside generated code;
+/// `use_it` gives goto definition a target inside a generated document.
+const GENERATED_SOURCE: &str = "use std::supermacro::DeriveInput;\nuse std::supermacro::Expansion;\nuse std::supermacro::ImplBuilder;\nuse std::supermacro::Items;\nuse std::supermacro::Outcome;\nuse std::supermacro::failed;\nuse std::supermacro::items;\nuse std::supermacro::ok;\n\n@supermacro(form = derive, capabilities(emit))\nfunc mark_USER(input: DeriveInput) -> Outcome<Items> {\n  let _ = input;\n  let builder = ImplBuilder::new(quote_text(\"User\"));\n  let _ = builder.self_type(quote_text(\"User\"));\n  let _ = builder.item(quote_text(\"func probe_USER(self: *User) -> i32 { 7 }\"));\n  let _ = builder.item(quote_text(\"func call_USER(self: *User) -> i32 { self.probe_USER() }\"));\n  let decl = match builder.build() {\n    Result::Ok(decl) => decl,\n    Result::Err(_) => { return failed(\"the impl builder refused the output\"); }\n  };\n  let list = items();\n  let _ = list.push(decl);\n  ok(Expansion::of(list.to_tokens()))\n}\n\n@derive(mark_USER)\npublic struct User { id: i32 }\n\npublic func use_it(user: *User) -> i32 { user.probe_USER() }\n";
+
+/// Requests the code lenses of `uri`, retrying once for a cold database.
+fn request_lenses(client: &mut Client, uri: &str) -> Value {
+    let params = json!({"textDocument": {"uri": uri}});
+    let _ = client.request(2, "textDocument/codeLens", params.clone());
+    client.request(3, "textDocument/codeLens", params)
+}
+
+/// Returns the address of the only generated document of `uri`.
+fn generated_uri(client: &mut Client, uri: &str) -> String {
+    let lens = request_lenses(client, uri);
+    let lenses = lens["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the lens request answers a list: {lens}"));
+    assert_eq!(lenses.len(), 1, "the file has one macro call: {lens}");
+    let command = &lenses[0]["command"];
+    assert_eq!(command["title"], json!("Show expansion"));
+    assert_eq!(command["command"], json!("seal.showExpansion"));
+    command["arguments"][0]["uri"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the lens carries an address: {lens}"))
+        .to_owned()
+}
+
 #[test]
 fn a_macro_call_offers_the_document_it_produced() {
-    const SOURCE: &str = "use std::supermacro::DeriveInput;\nuse std::supermacro::Expansion;\nuse std::supermacro::ImplBuilder;\nuse std::supermacro::Items;\nuse std::supermacro::Outcome;\nuse std::supermacro::failed;\nuse std::supermacro::items;\nuse std::supermacro::ok;\n\n@supermacro(form = derive, capabilities(emit))\nfunc mark_USER(input: DeriveInput) -> Outcome<Items> {\n  let _ = input;\n  let builder = ImplBuilder::new(quote_text(\"User\"));\n  let _ = builder.self_type(quote_text(\"User\"));\n  let _ = builder.item(quote_text(\"func probe_USER(self: *User) -> i32 { 7 }\"));\n  let decl = match builder.build() {\n    Result::Ok(decl) => decl,\n    Result::Err(_) => { return failed(\"the impl builder refused the output\"); }\n  };\n  let list = items();\n  let _ = list.push(decl);\n  ok(Expansion::of(list.to_tokens()))\n}\n\n@derive(mark_USER)\npublic struct User { id: i32 }\n";
-    let (_scratch, mut client, main_uri) = macro_client("expansion-lens", SOURCE);
+    let (_scratch, mut client, main_uri) = macro_client("expansion-lens", GENERATED_SOURCE);
 
     // The first request pays for the macro host of the standard library; the
     // lens deadline may cancel it while it warms the database.
@@ -4108,7 +4137,7 @@ fn a_macro_call_offers_the_document_it_produced() {
     let command = &lens["command"];
     assert_eq!(command["title"], json!("Show expansion"), "{lens}");
     assert_eq!(command["command"], json!("seal.showExpansion"), "{lens}");
-    let (line, character) = position_of(SOURCE, "@derive(mark_USER)", 0);
+    let (line, character) = position_of(GENERATED_SOURCE, "@derive(mark_USER)", 0);
     assert_eq!(
         lens["range"]["start"],
         at((line, character)),
@@ -4135,19 +4164,107 @@ fn a_macro_call_offers_the_document_it_produced() {
         "the text is the printed expansion: {text:?}"
     );
 
-    // A position that no call covers answers `null` instead of a document the
-    // revision does not have.
-    let moved = client.request(
+    // An address this revision never handed out answers `null` instead of a
+    // document the revision does not have.
+    let stale = client.request(
         5,
         "seal/expansionDocument",
+        json!({"uri": format!("seal-expansion:/{}/?at=0:0", "src/main.sl")}),
+    );
+    assert!(stale["result"].is_null(), "{stale}");
+    finish(&mut client, 6);
+}
+
+#[test]
+fn editor_features_answer_inside_a_generated_document() {
+    let (_scratch, mut client, main_uri) = macro_client("generated-document", GENERATED_SOURCE);
+    let uri = generated_uri(&mut client, &main_uri);
+    assert!(uri.starts_with("seal-expansion:"), "{uri}");
+    let document = client.request(4, "seal/expansionDocument", json!({"uri": uri}));
+    let text = document["result"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the answer carries the text: {document}"))
+        .to_owned();
+
+    // Hover inside the generated method names the method and the expansion.
+    let (line, character) = position_of(&text, "probe_USER", 0);
+    let hover = client.request(
+        5,
+        "textDocument/hover",
         json!({
-            "uri": main_uri,
-            "line": 0,
-            "character": 0,
-            "index": 0,
+            "textDocument": {"uri": uri},
+            "position": at((line, character + 1)),
         }),
     );
-    assert!(moved["result"].is_null(), "{moved}");
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("probe_USER"), "{value}");
+    assert!(
+        value.contains("**Generated in:**"),
+        "the hover names the expansion: {value}"
+    );
+
+    // Completion after `self . ` inside a generated body offers the generated
+    // method.
+    let (line, character) = position_of(&text, "self . probe_USER", 0);
+    let completion = client.request(
+        6,
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": at((line, character + "self . ".len() as u32)),
+        }),
+    );
+    let labels = completion_labels(&completion);
+    assert!(
+        labels.contains(&"probe_USER"),
+        "completion inside generated code offers the generated method: {labels:?}"
+    );
+
+    // Definition from a real function follows the generated method back to
+    // the template line that wrote it, which is the line the author can edit.
+    let (line, character) = position_of(GENERATED_SOURCE, "user.probe_USER", 0);
+    let definition = client.request(
+        7,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at((line, character + "user.".len() as u32)),
+        }),
+    );
+    let location = &definition["result"];
+    assert_eq!(
+        location["uri"],
+        json!(main_uri),
+        "the target is the real file: {definition}"
+    );
+    let (template_line, _) = position_of(GENERATED_SOURCE, "quote_text(\"func probe_USER", 0);
+    assert_eq!(
+        location["range"]["start"]["line"],
+        json!(template_line),
+        "the target is the template line that wrote the method: {definition}"
+    );
+    finish(&mut client, 8);
+}
+
+#[test]
+fn a_stale_nested_address_answers_null() {
+    let (_scratch, mut client, main_uri) = macro_client("nested-address", GENERATED_SOURCE);
+    let outer = generated_uri(&mut client, &main_uri);
+    assert!(outer.starts_with("seal-expansion:"), "{outer}");
+
+    // A nested address names a call in a generated document. No revision
+    // handed this one out, so it answers `null` instead of the outer text,
+    // and the outer address still answers its own text.
+    let nested = format!("{outer};40:0");
+    let document = client.request(4, "seal/expansionDocument", json!({"uri": nested}));
+    assert!(document["result"].is_null(), "{document}");
+    let outer_document = client.request(5, "seal/expansionDocument", json!({"uri": outer}));
+    assert!(
+        outer_document["result"]["text"].is_string(),
+        "the outer address still answers: {outer_document}"
+    );
     finish(&mut client, 6);
 }
 

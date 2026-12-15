@@ -6,7 +6,7 @@ use seal_vfs::{FileId, TextRange, Vfs, VfsPath};
 use seal_workspace::Workspace;
 
 use crate::completion::{self, CompletionOptions, CompletionResult, CompletionTarget};
-use crate::expansions::{self, ExpansionTarget};
+use crate::expansions::{self, ExpansionPath, ExpansionTarget};
 use crate::folding::{self, FoldingRange};
 use crate::hover::{self, GeneratedIn, Hover};
 use crate::inlay_hints::{self, InlayHints};
@@ -588,6 +588,24 @@ impl Analysis {
             offset,
             index,
         ))
+    }
+
+    /// Returns the calls that produced the generated document `file`,
+    /// outermost first.
+    ///
+    /// A real file has no path and answers `None`. The path is the address a
+    /// client can resolve: the real file and the offsets of the calls, which
+    /// stay meaningful across a revision that moves the document.
+    pub fn expansion_path(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<ExpansionPath>> {
+        cancel.check()?;
+        let Some(expansions) = self.run(cancel, || Ok(self.db.expansions()))? else {
+            return Ok(None);
+        };
+        Ok(expansions::path_of(expansions.files(), file))
     }
 
     /// Returns the hover information of the name at `offset`.

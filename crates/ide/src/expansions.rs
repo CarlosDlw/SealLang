@@ -54,6 +54,67 @@ pub(crate) fn name(vfs: &Vfs, expansion: &ExpansionFile) -> String {
     }
 }
 
+/// One call on the way from a real file to a generated document.
+///
+/// A document produced by a macro that a macro produced is reached through two
+/// calls, so an address is a list of steps and not one position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExpansionStep {
+    /// The byte offset of the call in the document that holds it.
+    pub offset: u32,
+    /// Which expansion of that call to follow.
+    pub index: u32,
+}
+
+/// The calls that produced one generated document, outermost first.
+///
+/// The first step is a call in `caller`, which is a real file; every later step
+/// is a call in the document the previous step produced. A surface that has to
+/// name the document to a client uses this as its address, because the caller
+/// and the offsets are the only parts of the document a client can resolve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpansionPath {
+    /// The real file that holds the outermost call.
+    pub caller: FileId,
+    /// The calls to follow, outermost first. Never empty.
+    pub steps: Vec<ExpansionStep>,
+}
+
+/// Returns the calls that produced `file`, outermost first.
+///
+/// A real file has no path and answers `None`. The walk is bounded by the
+/// nesting depth, so a cyclic provenance table cannot loop forever.
+pub(crate) fn path_of(expansions: &[ExpansionFile], file: FileId) -> Option<ExpansionPath> {
+    const MAX_DEPTH: usize = 64;
+    let mut steps = Vec::new();
+    let mut current = file;
+    for _ in 0..MAX_DEPTH {
+        let expansion = expansions.iter().find(|entry| entry.file == current)?;
+        let call = expansion.call_site?;
+        let index = expansions
+            .iter()
+            .filter(|entry| {
+                entry
+                    .call_site
+                    .is_some_and(|site| site.file == call.file && site.range == call.range)
+            })
+            .position(|entry| entry.file == current)?;
+        steps.push(ExpansionStep {
+            offset: call.range.start,
+            index: u32::try_from(index).ok()?,
+        });
+        if !call.file.is_synthetic() {
+            steps.reverse();
+            return Some(ExpansionPath {
+                caller: call.file,
+                steps,
+            });
+        }
+        current = call.file;
+    }
+    None
+}
+
 /// Returns the expansions whose call lies directly in `file`, in the order the
 /// lowering produced them.
 ///
@@ -111,7 +172,7 @@ mod tests {
     use seal_span::{FileName, SourceMap};
     use seal_vfs::{Change, ChangeBatch, FileId, TextRange, VfsPath};
 
-    use super::{at, targets};
+    use super::{ExpansionStep, at, path_of, targets};
 
     /// The caller file: line 1 holds the first call, line 2 the second.
     const SOURCE: &str = "@first\n@second\n";
@@ -137,9 +198,17 @@ mod tests {
             .expect("the file is registered")
     }
 
-    fn expansion(caller: FileId, call: TextRange, name: &str, text: &str) -> ExpansionFile {
+    /// Builds one expansion: the document it printed, the call that produced
+    /// it, and its text.
+    fn expansion(
+        document: FileId,
+        caller: FileId,
+        call: TextRange,
+        name: &str,
+        text: &str,
+    ) -> ExpansionFile {
         ExpansionFile {
-            file: FileId::synthetic(call.start),
+            file: document,
             span_file: span_file(),
             package: 0,
             module: ModulePath::root(),
@@ -158,8 +227,20 @@ mod tests {
     fn only_the_calls_of_the_named_file_are_offered() {
         let (vfs, caller) = caller(SOURCE);
         let expansions = [
-            expansion(caller, TextRange::new(0, 6), "first", "one"),
-            expansion(FileId::synthetic(9), TextRange::new(30, 40), "other", "two"),
+            expansion(
+                FileId::synthetic(0),
+                caller,
+                TextRange::new(0, 6),
+                "first",
+                "one",
+            ),
+            expansion(
+                FileId::synthetic(1),
+                FileId::synthetic(9),
+                TextRange::new(30, 40),
+                "other",
+                "two",
+            ),
         ];
         let found = targets(&expansions, &vfs, caller);
         assert_eq!(found.len(), 1);
@@ -174,7 +255,13 @@ mod tests {
     #[test]
     fn a_position_outside_every_call_answers_none() {
         let (vfs, caller) = caller(SOURCE);
-        let expansions = [expansion(caller, TextRange::new(8, 15), "only", "text")];
+        let expansions = [expansion(
+            FileId::synthetic(0),
+            caller,
+            TextRange::new(8, 15),
+            "only",
+            "text",
+        )];
         assert!(at(&expansions, &vfs, caller, 0, 0).is_none());
         assert!(at(&expansions, &vfs, caller, 100, 0).is_none());
     }
@@ -182,7 +269,13 @@ mod tests {
     #[test]
     fn a_caret_on_either_end_names_the_call() {
         let (vfs, caller) = caller(SOURCE);
-        let expansions = [expansion(caller, TextRange::new(8, 15), "only", "text")];
+        let expansions = [expansion(
+            FileId::synthetic(0),
+            caller,
+            TextRange::new(8, 15),
+            "only",
+            "text",
+        )];
         for offset in [8, 11, 15] {
             assert!(
                 at(&expansions, &vfs, caller, offset, 0).is_some(),
@@ -195,8 +288,20 @@ mod tests {
     fn the_index_selects_between_the_expansions_of_one_call() {
         let (vfs, caller) = caller(SOURCE);
         let expansions = [
-            expansion(caller, TextRange::new(0, 6), "first", "one"),
-            expansion(caller, TextRange::new(0, 6), "second", "two"),
+            expansion(
+                FileId::synthetic(0),
+                caller,
+                TextRange::new(0, 6),
+                "first",
+                "one",
+            ),
+            expansion(
+                FileId::synthetic(1),
+                caller,
+                TextRange::new(0, 6),
+                "second",
+                "two",
+            ),
         ];
         assert_eq!(
             at(&expansions, &vfs, caller, 2, 0)
@@ -216,15 +321,117 @@ mod tests {
     }
 
     #[test]
+    fn the_path_of_a_document_is_the_call_that_produced_it() {
+        let (_vfs, caller) = caller(SOURCE);
+        let expansions = [expansion(
+            FileId::synthetic(0),
+            caller,
+            TextRange::new(8, 15),
+            "only",
+            "text",
+        )];
+        let path = path_of(&expansions, FileId::synthetic(0)).expect("the document has a path");
+        assert_eq!(path.caller, caller);
+        assert_eq!(
+            path.steps,
+            vec![ExpansionStep {
+                offset: 8,
+                index: 0
+            }]
+        );
+        assert!(
+            path_of(&expansions, caller).is_none(),
+            "a real file has no path"
+        );
+        assert!(
+            path_of(&expansions, FileId::synthetic(99)).is_none(),
+            "a document this revision does not have has no path"
+        );
+    }
+
+    #[test]
+    fn a_nested_document_names_every_call_outermost_first() {
+        let (_vfs, caller) = caller(SOURCE);
+        // The outer call is at 0..6 in the real file and produced the document
+        // whose id is synthetic(0); the inner call is at 4..9 inside that
+        // document and produced synthetic(1).
+        let outer = expansion(
+            FileId::synthetic(0),
+            caller,
+            TextRange::new(0, 6),
+            "outer",
+            "text",
+        );
+        let inner = expansion(
+            FileId::synthetic(1),
+            outer.file,
+            TextRange::new(4, 9),
+            "inner",
+            "nested",
+        );
+        let expansions = [outer, inner];
+        let path = path_of(&expansions, FileId::synthetic(1)).expect("the document has a path");
+        assert_eq!(path.caller, caller);
+        assert_eq!(
+            path.steps,
+            vec![
+                ExpansionStep {
+                    offset: 0,
+                    index: 0
+                },
+                ExpansionStep {
+                    offset: 4,
+                    index: 0
+                },
+            ],
+            "the outermost call comes first"
+        );
+    }
+
+    #[test]
+    fn the_step_index_counts_the_expansions_of_one_call() {
+        let (_vfs, caller) = caller(SOURCE);
+        // Two documents of one call share the call range, so the step names
+        // which of them by position.
+        let expansions = [
+            expansion(
+                FileId::synthetic(0),
+                caller,
+                TextRange::new(0, 6),
+                "first",
+                "one",
+            ),
+            expansion(
+                FileId::synthetic(1),
+                caller,
+                TextRange::new(0, 6),
+                "second",
+                "two",
+            ),
+        ];
+        let first = path_of(&expansions, FileId::synthetic(0)).expect("the first document");
+        assert_eq!(first.steps[0].index, 0);
+        let second = path_of(&expansions, FileId::synthetic(1)).expect("the second document");
+        assert_eq!(second.steps[0].index, 1);
+    }
+
+    #[test]
     fn a_document_whose_call_is_generated_keeps_the_compiler_name() {
         let (vfs, caller) = caller(SOURCE);
         let nested = expansion(
+            FileId::synthetic(1),
             FileId::synthetic(0),
             TextRange::new(0, 4),
             "<expansion of file3:4:5>",
             "nested",
         );
-        let outer = expansion(caller, TextRange::new(0, 6), "outer", "text");
+        let outer = expansion(
+            FileId::synthetic(0),
+            caller,
+            TextRange::new(0, 6),
+            "outer",
+            "text",
+        );
         let expansions = [nested, outer];
         let found = targets(&expansions, &vfs, caller);
         assert_eq!(found.len(), 1, "a generated call names no real file");
