@@ -836,76 +836,76 @@ impl Checker<'_> {
         name: Symbol,
         qualified: Option<seal_ty::TraitRef>,
     ) -> Vec<TraitCandidate> {
-        let mut implementations = self.hir.ty_ctxt().trait_impls_matching(receiver_ty);
-        if receiver_ty != base {
-            let mut seen: FxHashSet<DefId> = implementations
-                .iter()
-                .map(|implementation| implementation.def)
-                .collect();
-            for implementation in self.hir.ty_ctxt().trait_impls_matching(base) {
-                if seen.insert(implementation.def) {
-                    implementations.push(implementation);
-                }
+        let mut candidates = Vec::new();
+        for implementation in self.hir.ty_ctxt().trait_impls_matching(receiver_ty) {
+            if let Some(candidate) =
+                self.match_trait_candidate(implementation, receiver_ty, name, qualified)
+            {
+                candidates.push(candidate);
             }
         }
-        let mut candidates = Vec::new();
-        for implementation in implementations {
-            if let Some(qualified) = qualified
-                && implementation.trait_ref.trait_def != qualified.trait_def
-            {
+        if !candidates.is_empty() || receiver_ty == base {
+            return candidates;
+        }
+        let mut seen: FxHashSet<DefId> = FxHashSet::default();
+        for implementation in self.hir.ty_ctxt().trait_impls_matching(base) {
+            if !seen.insert(implementation.def) {
                 continue;
             }
-            let pattern = implementation.trait_ref.self_ty;
-            let mut seed = FxHashMap::default();
-            let self_ty = if match_type(self.hir, pattern, receiver_ty, &mut seed) {
-                receiver_ty
-            } else if receiver_ty != base {
-                let mut peeled = FxHashMap::default();
-                if match_type(self.hir, pattern, base, &mut peeled) {
-                    seed = peeled;
-                    base
-                } else {
-                    continue;
-                }
-            } else {
-                continue;
-            };
-
-            let kind = if let Some(function) = implementation.method(name) {
-                let Some(receiver) = self.hir.receiver(function) else {
-                    continue;
-                };
-                TraitCandidateKind::Provided { function, receiver }
-            } else {
-                let default = self
-                    .hir
-                    .trait_definition(implementation.trait_ref.trait_def)
-                    .and_then(|definition| definition.method(name).cloned())
-                    .filter(|method| self.hir.body_of(method.def).is_some());
-                let Some(method) = default else {
-                    continue;
-                };
-                if method.receiver.is_none() {
-                    continue;
-                }
-                TraitCandidateKind::Default {
-                    trait_ref: self.instantiate_trait_ref(&implementation, self_ty, &seed),
-                    method,
-                }
-            };
-            if let Some(qualified) = qualified
-                && self_ty != qualified.self_ty
+            if let Some(candidate) =
+                self.match_trait_candidate(implementation, base, name, qualified)
             {
-                continue;
+                candidates.push(candidate);
             }
-            candidates.push(TraitCandidate {
-                trait_def: implementation.trait_ref.trait_def,
-                kind,
-                seed,
-                self_ty,
-            });
         }
         candidates
+    }
+
+    /// Matches one trait impl against `self_ty` and checks that it provides
+    /// `name` for the requested trait, if any.
+    fn match_trait_candidate(
+        &self,
+        implementation: seal_ty::TraitImplDef,
+        self_ty: TyId,
+        name: Symbol,
+        qualified: Option<seal_ty::TraitRef>,
+    ) -> Option<TraitCandidate> {
+        if let Some(qualified) = qualified
+            && implementation.trait_ref.trait_def != qualified.trait_def
+        {
+            return None;
+        }
+        let pattern = implementation.trait_ref.self_ty;
+        let mut seed = FxHashMap::default();
+        if !match_type(self.hir, pattern, self_ty, &mut seed) {
+            return None;
+        }
+        let kind = if let Some(function) = implementation.method(name) {
+            let receiver = self.hir.receiver(function)?;
+            TraitCandidateKind::Provided { function, receiver }
+        } else {
+            let method = self
+                .hir
+                .trait_definition(implementation.trait_ref.trait_def)
+                .and_then(|definition| definition.method(name).cloned())
+                .filter(|method| self.hir.body_of(method.def).is_some())?;
+            method.receiver?;
+            TraitCandidateKind::Default {
+                trait_ref: self.instantiate_trait_ref(&implementation, self_ty, &seed),
+                method,
+            }
+        };
+        if let Some(qualified) = qualified
+            && self_ty != qualified.self_ty
+        {
+            return None;
+        }
+        Some(TraitCandidate {
+            trait_def: implementation.trait_ref.trait_def,
+            kind,
+            seed,
+            self_ty,
+        })
     }
 
     /// Builds the concrete trait reference for an impl selected by its self

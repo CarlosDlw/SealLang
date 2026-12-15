@@ -12,6 +12,7 @@ use std::path::PathBuf;
 const SOURCES: &[&str] = &[
     "runtime/core/env.c",
     "runtime/core/exit.c",
+    "runtime/core/fs.c",
     "runtime/core/io.c",
     "runtime/core/panic.c",
     "runtime/core/time.c",

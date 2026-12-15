@@ -7,6 +7,8 @@ use core::io::Write;
 use core::io::WriteError;
 use core::result::Result;
 
+public use core::io::Error;
+public use core::io::ErrorKind;
 public use core::io::FixedBuffer;
 public use core::io::Write;
 public use core::io::WriteError;

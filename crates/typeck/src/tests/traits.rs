@@ -765,6 +765,24 @@ func main() { \
 }
 
 #[test]
+fn a_blanket_pointer_impl_takes_precedence_over_the_pointee_impl() {
+    let source = "\
+struct Counter { value: i32 } \
+trait Peak { func peak(self: *mut Self) -> i32; func extra(self: *mut Self) -> i32 { self.peak() + 1 } } \
+impl Peak for Counter { func peak(self: *mut Counter) -> i32 { (*self).value } } \
+impl<T: Peak + ?Sized> Peak for *mut T { func peak(self: *mut *mut T) -> i32 { let target = *self; target.peak() + 10 } } \
+func main() -> i32 { \
+    let mut counter = Counter { value: 4 }; \
+    let mut pointer: *mut Counter = &mut counter; \
+    pointer.extra() \
+}";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let resolved = results.method(body, tail(body)).expect("extra is resolved");
+    assert!(matches!(resolved.kind, MethodKind::TraitBound { .. }));
+}
+
+#[test]
 fn an_inherent_method_still_wins_over_a_trait_associated_function() {
     let source = "\
 struct Circle { radius: i32 } \

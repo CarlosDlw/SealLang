@@ -255,6 +255,16 @@ fn returning_a_local_copy_of_a_const_is_rejected() {
 }
 
 #[test]
+fn two_materializations_of_the_same_const_do_not_conflict() {
+    check_clean(
+        "struct Point { x: i32 }\n\
+         const ORIGIN: Point = Point { x: 1 };\n\
+         func same(left: *Point, right: *Point) -> bool {\n  (*left).x == (*right).x\n}\n\
+         func main() -> bool {\n  same(&ORIGIN, &ORIGIN)\n}\n",
+    );
+}
+
+#[test]
 fn returning_a_shared_static_reference_is_allowed() {
     check_clean(
         "static LIMIT: i32 = 10;\n\

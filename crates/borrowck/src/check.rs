@@ -504,8 +504,38 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
     if place.is_deref() {
         check_escaping_store(place, rvalue, statement.span, context);
     }
-    report_write_conflicts(place, statement.span, context);
+    if !is_const_materialization(place, rvalue, context.const_locals) {
+        report_write_conflicts(place, statement.span, context);
+    }
     unknown
+}
+
+/// Returns whether this assignment initializes a fresh temporary from the
+/// constant it stands for.
+///
+/// The compiler materializes each const read into a temporary that borrowck
+/// models as the const's program-lifetime allocation. That initialization is
+/// not a write to the shared allocation, so it must not conflict with loans
+/// other materializations of the same constant already hold.
+fn is_const_materialization(
+    place: &Place,
+    rvalue: &Rvalue,
+    const_locals: &origins::ConstLocals,
+) -> bool {
+    if !place.projections.is_empty() {
+        return false;
+    }
+    let Some(local) = place.local_id() else {
+        return false;
+    };
+    let Some(expected) = const_locals.get(&local) else {
+        return false;
+    };
+    matches!(
+        rvalue,
+        Rvalue::Use(Operand::Const(seal_ty::ConstRef::Def { def, .. }))
+            if def == expected
+    )
 }
 
 /// Rejects storing a reference to frame storage into memory that outlives the

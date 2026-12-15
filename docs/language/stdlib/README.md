@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::derive`, `std::env`, `std::ffi`, `std::hashmap`, `std::hashset`, `std::log`, `std::vec`, `std::string`, and `std::time` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::derive`, `std::env`, `std::ffi`, `std::fs`, `std::hashmap`, `std::hashset`, `std::io`, `std::log`, `std::os`, `std::path`, `std::string`, `std::vec`, and `std::time` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -47,7 +47,11 @@ the compiler.
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
 | [`alloc.md`](alloc.md) | Hosted allocation: `Layout`, raw allocation and reallocation, `Allocator`, `Global`, `TestAllocator`, and `RawBuffer` |
 | [`boxed.md`](boxed.md) | `Box<T: ?Sized, A = Global>`: owned sized and unsized values, slice/string/trait-object constructors, `Deref`/`DerefMut`, safe views, custom allocators, raw ownership, leak, and drop order |
-| [`ffi.md`](ffi.md) | `std::ffi`: the borrowed `CStr`, the owning `CString<A = Global>`, the construction and conversion errors, UTF-8 and lossy views, raw ownership, and C interop |
+| [`ffi.md`](ffi.md) | `std::ffi`: `CStr`/`CString`, the native `OsStr`/`OsString` platform encoding, construction and conversion errors, UTF-8 and lossy views, raw ownership, and C interop |
+| [`io.md`](io.md) | `core::io` and `std::io`: `ErrorKind`/`Error`, the existing `Write`/`FixedBuffer`, `Read`, `Seek`/`SeekFrom`, `BufRead`/`BufReader`, and standard output/error writers |
+| [`path.md`](path.md) | `std::path`: borrowed `Path`, owned `PathBuf`, platform lexical rules, `ComponentKind`/`Component`/`Components`, joining, prefixes, lossy display, and allocation failures |
+| [`fs.md`](fs.md) | `std::fs`: `File`, `OpenOptions`, metadata/file types/permissions, `ReadDir`/`DirEntry`, directory operations, links, copy/rename/canonicalize, error mapping, and symlink-safe recursive removal |
+| [`os.md`](os.md) | `std::os`: Unix `RawFd`/`chmod`/`Metadata::mode`, Windows `RawHandle`, raw ownership rules, and platform differences |
 | [`vec.md`](vec.md) | The growable `Vec<T, A = Global>`: construction (including `vec!`), capacity, mutation, views, iteration, drops, zero-sized elements, allocators, raw parts, and failure behavior |
 | [`string.md`](string.md) | The owned `String<A = Global>`: construction, UTF-8 validation and recovery, views, capacity, mutation, splitting, `Deref<Target = str>`, allocators, and failure behavior |
 
@@ -135,7 +139,10 @@ core::mem::MaybeUninit<T>
 core::fmt::Format<Human>
 core::fmt::write_message
 core::io::Write
+core::io::WriteError
 core::io::FixedBuffer
+core::io::Error
+core::io::ErrorKind
 std::default::Default
 std::derive::Clone
 std::derive::Copy
@@ -176,6 +183,17 @@ std::fmt::format_message
 std::fmt::ToString
 std::io::Stdout
 std::io::Stderr
+std::io::Error
+std::io::ErrorKind
+std::io::Write
+std::io::WriteError
+std::io::FixedBuffer
+std::io::Read
+std::io::Seek
+std::io::SeekFrom
+std::io::BufRead
+std::io::BufReader
+std::io::DEFAULT_BUFFER_CAPACITY
 std::env::args
 std::env::args_bytes
 std::env::var
@@ -200,6 +218,45 @@ std::ffi::FromBytesWithNulError
 std::ffi::FromVecWithNulError
 std::ffi::IntoStringError
 std::ffi::CStringError
+std::ffi::OsStr
+std::ffi::OsString
+std::ffi::OsStringError
+std::ffi::OsIntoStringError
+std::path::Path
+std::path::PathBuf
+std::path::ComponentKind
+std::path::Component
+std::path::Components
+std::fs::OpenOptions
+std::fs::File
+std::fs::FileType
+std::fs::Permissions
+std::fs::Metadata
+std::fs::DirEntry
+std::fs::ReadDir
+std::fs::open
+std::fs::create
+std::fs::read
+std::fs::read_to_string
+std::fs::write
+std::fs::metadata
+std::fs::symlink_metadata
+std::fs::read_dir
+std::fs::create_dir
+std::fs::create_dir_all
+std::fs::remove_file
+std::fs::remove_dir
+std::fs::remove_dir_all
+std::fs::rename
+std::fs::copy
+std::fs::hard_link
+std::fs::symlink
+std::fs::read_link
+std::fs::canonicalize
+std::fs::set_permissions
+std::os::RawFd
+std::os::RawHandle
+std::os::chmod
 std::hashmap::HashMap
 std::hashmap::Iter
 std::hashmap::IterMut

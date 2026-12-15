@@ -139,6 +139,164 @@ SEAL_EXPORT int32_t seal_env_set(const uint8_t *name, size_t name_length,
 SEAL_EXPORT int32_t seal_env_remove(const uint8_t *name, size_t name_length);
 
 /*
+ * Filesystem runtime ABI, version 1.
+ *
+ * Paths are passed as native path bytes plus a length. On Unix the bytes are
+ * the exact bytes the system accepts. On Windows the bytes are WTF-8: UTF-8
+ * extended to encode UTF-16 code units, including unpaired surrogates,
+ * losslessly. The runtime converts WTF-8 to UTF-16 at the boundary. A zero byte
+ * inside a path is rejected with SEAL_FS_KIND_INVALID_INPUT before a system
+ * call.
+ *
+ * Every function returns an int32_t status:
+ *   0   success
+ *  -1   the caller buffer is too small; `out_length` holds the required size
+ *  -2   end of a directory stream
+ *  >0   one of the SEAL_FS_KIND_* values below
+ *
+ * On failure, and when `raw_error` is non-null, `*raw_error` receives the raw
+ * operating-system error (errno on Unix, GetLastError on Windows). The value is
+ * informational; callers branch on the stable status, not on the raw code.
+ * The runtime never returns or retains a caller-owned pointer. Temporary path
+ * copies and directory iteration state are released by the runtime.
+ */
+
+/* Stable error categories shared with the standard library. */
+#define SEAL_FS_KIND_NOT_FOUND 1
+#define SEAL_FS_KIND_PERMISSION_DENIED 2
+#define SEAL_FS_KIND_ALREADY_EXISTS 3
+#define SEAL_FS_KIND_INVALID_INPUT 4
+#define SEAL_FS_KIND_INVALID_DATA 5
+#define SEAL_FS_KIND_INTERRUPTED 6
+#define SEAL_FS_KIND_UNEXPECTED_EOF 7
+#define SEAL_FS_KIND_WOULD_BLOCK 8
+#define SEAL_FS_KIND_WRITE_ZERO 9
+#define SEAL_FS_KIND_DIRECTORY_NOT_EMPTY 10
+#define SEAL_FS_KIND_IS_DIRECTORY 11
+#define SEAL_FS_KIND_NOT_DIRECTORY 12
+#define SEAL_FS_KIND_CROSSES_DEVICES 13
+#define SEAL_FS_KIND_READ_ONLY 14
+#define SEAL_FS_KIND_STORAGE_FULL 15
+#define SEAL_FS_KIND_FILE_TOO_LARGE 16
+#define SEAL_FS_KIND_UNSUPPORTED 17
+#define SEAL_FS_KIND_OTHER 18
+
+/* File-open option bits shared with the standard library. */
+#define SEAL_FS_OPEN_READ 1u
+#define SEAL_FS_OPEN_WRITE 2u
+#define SEAL_FS_OPEN_APPEND 4u
+#define SEAL_FS_OPEN_TRUNCATE 8u
+#define SEAL_FS_OPEN_CREATE 16u
+#define SEAL_FS_OPEN_CREATE_NEW 32u
+
+/* Seek origins shared with the standard library. */
+#define SEAL_FS_SEEK_START 0
+#define SEAL_FS_SEEK_CURRENT 1
+#define SEAL_FS_SEEK_END 2
+
+/* File kinds reported by stat and directory iteration. */
+#define SEAL_FS_TYPE_UNKNOWN 0
+#define SEAL_FS_TYPE_FILE 1
+#define SEAL_FS_TYPE_DIRECTORY 2
+#define SEAL_FS_TYPE_SYMLINK 3
+#define SEAL_FS_TYPE_OTHER 4
+
+/*
+ * Portable metadata layout shared by stat and file_stat. The fields are in
+ * fixed order with explicit padding so the C layout and the Seal extern struct
+ * agree on every supported target.
+ */
+typedef struct SealFsStat {
+    uint64_t size;
+    int64_t modified_seconds;
+    uint32_t modified_nanos;
+    uint32_t mode;
+    int32_t kind;
+    int32_t readonly;
+    int32_t has_modified;
+    int32_t reserved;
+} SealFsStat;
+
+SEAL_EXPORT int32_t seal_fs_v1_open(const uint8_t *path, size_t path_length,
+                                    uint32_t options, uint64_t *handle,
+                                    int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_close_file(uint64_t handle,
+                                          int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_dup(uint64_t handle, uint64_t *duplicate,
+                                   int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_read(uint64_t handle, uint8_t *buffer,
+                                    size_t capacity, size_t *out_length,
+                                    int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_write(uint64_t handle, const uint8_t *buffer,
+                                     size_t length, size_t *written,
+                                     int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_seek(uint64_t handle, int64_t offset,
+                                    int32_t whence, uint64_t *position,
+                                    int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_sync(uint64_t handle, int32_t data_only,
+                                    int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_set_len(uint64_t handle, uint64_t length,
+                                       int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_file_stat(uint64_t handle, SealFsStat *stat,
+                                         int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_stat(const uint8_t *path, size_t path_length,
+                                    int32_t follow, SealFsStat *stat,
+                                    int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_read_dir_open(const uint8_t *path,
+                                             size_t path_length,
+                                             uint64_t *iterator,
+                                             int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_read_dir_next(uint64_t iterator,
+                                             uint8_t *buffer,
+                                             size_t capacity,
+                                             size_t *out_length,
+                                             int32_t *kind,
+                                             int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_read_dir_close(uint64_t iterator,
+                                              int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_mkdir(const uint8_t *path,
+                                     size_t path_length, int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_rmdir(const uint8_t *path,
+                                     size_t path_length, int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_remove_file(const uint8_t *path,
+                                           size_t path_length,
+                                           int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_rename(const uint8_t *old_path,
+                                      size_t old_length,
+                                      const uint8_t *new_path,
+                                      size_t new_length, int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_copy(const uint8_t *source,
+                                    size_t source_length,
+                                    const uint8_t *destination,
+                                    size_t destination_length,
+                                    int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_hard_link(const uint8_t *target,
+                                         size_t target_length,
+                                         const uint8_t *link,
+                                         size_t link_length,
+                                         int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_symlink(const uint8_t *target,
+                                       size_t target_length,
+                                       const uint8_t *link,
+                                       size_t link_length,
+                                       int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_read_link(const uint8_t *path,
+                                         size_t path_length, uint8_t *buffer,
+                                         size_t capacity, size_t *out_length,
+                                         int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_canonicalize(const uint8_t *path,
+                                            size_t path_length,
+                                            uint8_t *buffer, size_t capacity,
+                                            size_t *out_length,
+                                            int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_set_permissions(const uint8_t *path,
+                                               size_t path_length,
+                                               int32_t readonly,
+                                               int32_t *raw_error);
+SEAL_EXPORT int32_t seal_fs_v1_chmod(const uint8_t *path, size_t path_length,
+                                     uint32_t mode, int32_t *raw_error);
+
+/*
  * Allocates `size` bytes aligned to `align`, which must be a power of two.
  * Returns NULL for invalid alignment, layout overflow, or allocation failure.
  * A zero size returns a non-null dangling pointer equal to `align` without
