@@ -95,12 +95,13 @@ pub use seal_hir::ModulePath;
 pub use seal_version::Edition;
 pub use semantic::{
     CallExpansionFacts, CallFacts, ConstUseFacts, DeclKey, DeclKind, Declaration, DeprecationFacts,
-    Dispatch, ExpansionFacts, Export, ExpressionCategory, ExpressionFacts, FieldFacts,
-    FileBodyDiagnostics, FileImports, FileSemantics, GenericArgumentFacts, HeaderDiagnostics,
-    HeaderFacts, Import, Imported, ItemFacts, ItemKey, LayoutFacts, LocalBindingMode,
-    LocalCaptureStorage, LocalFacts, LocalKind, LocatedDiagnostic, MacroFacts, MacroParameterFacts,
-    MacroSignatureFacts, MemberFacts, MemberKind, MemberParamFacts, MethodFacts, ModuleFacts,
-    ModuleRef, ModuleScope, Namespace, Origin, PackageSemantics, ParameterBrackets, ProducedFacts,
-    RenderedSignature, ReturnFacts, ReturnKind, SemanticCache, SemanticCacheStats,
-    SemanticSnapshot, SignatureFacts, SignatureParameterFacts, SupermacroCallFacts, VariantFacts,
+    Dispatch, ExpansionFacts, ExpansionFile, ExpansionFiles, Export, ExpressionCategory,
+    ExpressionFacts, FieldFacts, FileBodyDiagnostics, FileImports, FileSemantics, GeneratedFrom,
+    GeneratedToken, GenericArgumentFacts, HeaderDiagnostics, HeaderFacts, Import, Imported,
+    ItemFacts, ItemKey, LayoutFacts, LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind,
+    LocatedDiagnostic, MacroFacts, MacroParameterFacts, MacroSignatureFacts, MemberFacts,
+    MemberKind, MemberParamFacts, MethodFacts, ModuleFacts, ModuleRef, ModuleScope, Namespace,
+    Origin, PackageSemantics, ParameterBrackets, ProducedFacts, RenderedSignature, ReturnFacts,
+    ReturnKind, SemanticCache, SemanticCacheStats, SemanticSnapshot, SignatureFacts,
+    SignatureParameterFacts, SupermacroCallFacts, TokenOrigin, VariantFacts,
 };

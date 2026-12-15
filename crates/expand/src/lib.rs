@@ -70,7 +70,7 @@ pub use hygiene::{
 pub use ident::{IdentPart, IdentTemplate};
 pub use limits::{Budget, LimitKind, Limits};
 pub use matcher::{Captures, Input, MatchOutcome, Value, try_match};
-pub use print::{print_tokens, print_tree, spelling, token_text};
+pub use print::{Printed, print_tokens, print_tokens_spanned, print_tree, spelling, token_text};
 pub use template::{EmitContext, Template, TemplatePart, emit, emit as emit_template};
 pub use token_tree::{
     MAX_TREE_DEPTH, TreeError, build, close_kind, delimiter_of_close, delimiter_of_open, flatten,

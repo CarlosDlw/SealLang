@@ -16,11 +16,31 @@ use seal_symbol::Interner;
 
 /// Renders a flat token sequence, delimiters included.
 pub fn print_tokens(tokens: &[Token], interner: &Interner) -> String {
+    print_tokens_spanned(tokens, interner).text
+}
+
+/// A rendered token stream and the byte range of each token in it.
+///
+/// The ranges are aligned with the input tokens, so a consumer can place a
+/// token at the position it occupies in the printed text. That is what a
+/// synthetic file needs: the text is the document, and every token's span is a
+/// range into it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Printed {
+    /// The rendered text.
+    pub text: String,
+    /// The `[start, end)` byte range of each token in [`Printed::text`].
+    pub ranges: Vec<(u32, u32)>,
+}
+
+/// Renders a flat token sequence together with the range of every token.
+pub fn print_tokens_spanned(tokens: &[Token], interner: &Interner) -> Printed {
     let mut printer = Printer {
         interner,
         out: String::new(),
         indent: 0,
         at_line_start: true,
+        ranges: Vec::with_capacity(tokens.len()),
     };
     for token in tokens {
         printer.token(*token);
@@ -202,26 +222,29 @@ struct Printer<'a> {
     out: String,
     indent: usize,
     at_line_start: bool,
+    ranges: Vec<(u32, u32)>,
 }
 
 impl Printer<'_> {
     fn token(&mut self, token: Token) {
-        match token.kind {
+        let range = match token.kind {
             TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
                 self.indent = self.indent.saturating_sub(1);
                 self.newline();
-                self.emit(self.spelling_of(token.kind).to_owned());
+                self.emit(self.spelling_of(token.kind).to_owned())
             }
             TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
-                self.emit(self.spelling_of(token.kind).to_owned());
+                let range = self.emit(self.spelling_of(token.kind).to_owned());
                 self.indent += 1;
                 self.newline();
+                range
             }
             _ => {
                 let text = self.text_of(token);
-                self.emit(text);
+                self.emit(text)
             }
-        }
+        };
+        self.ranges.push(range);
     }
 
     fn spelling_of(&self, kind: TokenKind) -> &'static str {
@@ -276,7 +299,10 @@ pub fn token_text(token: Token, interner: &Interner) -> String {
 
 impl Printer<'_> {
     /// Writes one token, separating it from its neighbour.
-    fn emit(&mut self, text: String) {
+    ///
+    /// Returns the byte range the token's own text occupies, which excludes the
+    /// whitespace that separates it from the token before.
+    fn emit(&mut self, text: String) -> (u32, u32) {
         if self.at_line_start {
             for _ in 0..self.indent {
                 self.out.push_str("  ");
@@ -285,7 +311,10 @@ impl Printer<'_> {
         } else {
             self.out.push(' ');
         }
+        let start = u32::try_from(self.out.len()).unwrap_or(u32::MAX);
         self.out.push_str(&text);
+        let end = u32::try_from(self.out.len()).unwrap_or(u32::MAX);
+        (start, end)
     }
 
     fn newline(&mut self) {
@@ -293,9 +322,12 @@ impl Printer<'_> {
         self.at_line_start = true;
     }
 
-    fn finish(mut self) -> String {
+    fn finish(mut self) -> Printed {
         self.out.push('\n');
-        self.out
+        Printed {
+            text: self.out,
+            ranges: self.ranges,
+        }
     }
 }
 

@@ -643,8 +643,7 @@ fn import_hover(
     offset: u32,
 ) -> Option<Hover> {
     let hit = import_at(db, &parse.ast, text, offset)?;
-    let facts = db.project()?;
-    let package = facts.package_of_file(file)?;
+    let package = db.package_of(file)?;
     let package_facts = db.package_facts(package)?;
     let binding = package_facts
         .imports(file)
@@ -694,7 +693,7 @@ fn import_hover(
             }
         }
         if let Some(project) = db.project()
-            && let Some(package) = import_target_package(project, target)
+            && let Some(package) = import_target_package(db, target)
         {
             hover
                 .facts
@@ -734,8 +733,7 @@ fn module_hover_at(
     parse: &seal_ide_db::Parse,
     offset: u32,
 ) -> Option<Hover> {
-    let project = db.project()?;
-    let package = project.package_of_file(file)?;
+    let package = db.package_of(file)?;
     let facts = db.package_facts(package)?;
     let path = facts.file_module(file)?.clone();
     for id in parse.ast.program().items() {
@@ -1148,11 +1146,11 @@ fn target_docs(
     }
 }
 
-fn import_target_package(project: &Project, target: &seal_ide_db::Imported) -> Option<usize> {
+fn import_target_package(db: &RootDatabase, target: &seal_ide_db::Imported) -> Option<usize> {
     match target {
         seal_ide_db::Imported::Module(module) => Some(module.package),
-        seal_ide_db::Imported::Item { key, .. } => project.package_of_file(key.file),
-        seal_ide_db::Imported::Variant { enum_key, .. } => project.package_of_file(enum_key.file),
+        seal_ide_db::Imported::Item { key, .. } => db.package_of(key.file),
+        seal_ide_db::Imported::Variant { enum_key, .. } => db.package_of(enum_key.file),
     }
 }
 

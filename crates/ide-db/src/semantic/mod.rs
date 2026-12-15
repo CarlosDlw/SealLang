@@ -18,6 +18,7 @@ mod bodies;
 mod cache;
 mod declaration;
 mod diagnostics;
+mod expansions;
 mod expressions;
 mod facts;
 mod locals;
@@ -44,6 +45,7 @@ pub use declaration::{
     DeclKey, DeclKind, Declaration, ItemKey, MemberKind, ModuleScope, Namespace,
 };
 pub use diagnostics::{HeaderDiagnostics, LocatedDiagnostic};
+pub use expansions::{ExpansionFile, ExpansionFiles, GeneratedFrom, GeneratedToken, TokenOrigin};
 pub use expressions::{ExpressionCategory, ExpressionFacts};
 pub use facts::{Export, FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
 pub use locals::{LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind};
@@ -66,12 +68,18 @@ use facts::SpanFiles;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectFacts {
     packages: Vec<PackageFacts>,
+    expansions: Arc<ExpansionFiles>,
 }
 
 impl ProjectFacts {
     /// Returns the results of `package`, when the project names it.
     pub(crate) fn get(&self, package: usize) -> Option<&PackageFacts> {
         self.packages.get(package)
+    }
+
+    /// Returns the documents the macro expansions produced.
+    pub(crate) fn expansions(&self) -> &Arc<ExpansionFiles> {
+        &self.expansions
     }
 
     /// Returns the number of packages with results.
@@ -219,6 +227,110 @@ pub(crate) fn project_facts(db: &dyn Db, project: ProjectModel) -> Arc<ProjectFa
     Arc::new(lower(db, project))
 }
 
+/// The owned result of one lowering that ran the macro host.
+///
+/// The lowering creates its own session: it holds the string table, the source
+/// map, the diagnostics, and the target, and it outlives the tree because
+/// generated documents live in its map until the caller has collected them.
+pub(crate) struct Lowered {
+    /// The lowered tree.
+    pub(crate) hir: seal_hir::Hir,
+    /// The span-space files, generated documents included.
+    pub(crate) files: SpanFiles,
+    /// The documents the expansions produced.
+    pub(crate) expansions: Arc<ExpansionFiles>,
+    session: seal_session::Session,
+    recorder: Recording,
+}
+
+impl Lowered {
+    /// Returns the diagnostic context the lowering reported to.
+    pub(crate) fn diag(&self) -> &seal_diagnostics::DiagCtxt {
+        self.session.diag()
+    }
+
+    /// Takes the diagnostics the lowering recorded.
+    pub(crate) fn take_diagnostics(&self) -> Vec<seal_diagnostics::Diagnostic> {
+        self.recorder.take()
+    }
+}
+
+/// What a caller of [`lower_headers`] reads from the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoweringScope {
+    /// Declarations only: the item fixed point runs and no other body does.
+    Declarations,
+    /// Declarations and every body of the package.
+    Bodies,
+}
+
+/// Lowers a project's headers with a macro host installed.
+///
+/// Every lowering path calls this function — the header facts, the per-file
+/// snapshot, and the compact package facts — so a generated item exists in all
+/// three and no path can lower a package without the engine. The session is
+/// built per revision, so one revision is one unit of work with one diagnostic
+/// trail.
+///
+/// The scope separates what a caller reads. The header facts and the compact
+/// package values are declarations, so they skip the bodies: an edit no header
+/// fact depends on then pays for the header, not for rechecking the package.
+/// A snapshot reads bodies and asks for them.
+///
+/// The session runs the engine in editor mode
+/// ([`seal_session::MacroSpans::Expansion`]): each expansion becomes a
+/// document of its own and its produced tokens carry ranges into it.
+pub(crate) fn lower_headers(
+    db: &dyn Db,
+    model: &Project,
+    prepared: &Prepared,
+    ty_ctxt: TyCtxt,
+    scope: LoweringScope,
+) -> Option<Lowered> {
+    let recorder = Recording::default();
+    let session = seal_session::Session::with_emitter(
+        seal_session::Options {
+            macro_spans: seal_session::MacroSpans::Expansion,
+            ..seal_session::Options::default()
+        },
+        Some(Box::new(recorder.clone())),
+    )
+    .ok()?
+    .share_interner(Arc::clone(db.symbols()));
+    register_files(db, model, &session);
+    let registered = session.source_map().len();
+    let timings = seal_macro_host::timings::MacroTimings::disabled();
+    let mut host = seal_macro_host::DefinitionHost::new(&session, "ide", &timings);
+    let hir = {
+        let headers = seal_hir::lower_package_headers_in_arena_with_host(
+            &prepared.plan,
+            &prepared.asts,
+            session.diag(),
+            db.symbols().as_ref(),
+            ty_ctxt,
+            &mut host,
+        );
+        match scope {
+            LoweringScope::Declarations => headers.into_declarations(),
+            LoweringScope::Bodies => headers.finish(),
+        }
+    };
+    let mut files = prepared.files.clone();
+    let expansions = Arc::new(expansions::collect(
+        &hir,
+        session.source_map(),
+        registered,
+        &mut files,
+    ));
+    Some(Lowered {
+        hir,
+        files,
+        expansions,
+        session,
+        recorder,
+    })
+}
+
 /// Lowers the header phase and translates both results for every package.
 fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
     let model = project.model(db);
@@ -239,6 +351,7 @@ fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
                 .iter()
                 .map(|_| PackageFacts::empty(true))
                 .collect(),
+            expansions: Arc::default(),
         };
     }
 
@@ -249,46 +362,32 @@ fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
                 .iter()
                 .map(|_| PackageFacts::empty(false))
                 .collect(),
+            expansions: Arc::default(),
         };
     };
-    let Prepared {
-        plan,
-        asts,
-        lengths,
-        owners,
-        files,
-    } = prepared;
-
-    let recorder = Recording::default();
-    // The host needs a session, and the engine needs one too: it holds the
-    // string table, the source map, the diagnostics and the target. The analysis
-    // builds one per revision instead of borrowing the server's, so a revision
-    // is one unit of work with one diagnostic trail.
-    let Ok(session) = seal_session::Session::with_emitter(
-        seal_session::Options::default(),
-        Some(Box::new(recorder.clone())),
-    )
-    .map(|session| session.share_interner(Arc::clone(db.symbols()))) else {
+    let Some(lowered) = lower_headers(
+        db,
+        model,
+        &prepared,
+        TyCtxt::with_c_abi(CAbiProperties::default()),
+        LoweringScope::Declarations,
+    ) else {
         return ProjectFacts {
             packages: model
                 .packages
                 .iter()
                 .map(|_| PackageFacts::empty(false))
                 .collect(),
+            expansions: Arc::default(),
         };
     };
-    register_files(db, model, &session);
-    let timings = seal_macro_host::timings::MacroTimings::disabled();
-    let mut host = seal_macro_host::DefinitionHost::new(&session, "ide", &timings);
-    let headers = seal_hir::lower_package_headers_in_arena_with_host(
-        &plan,
-        &asts,
-        session.diag(),
-        db.symbols().as_ref(),
-        TyCtxt::with_c_abi(CAbiProperties::default()),
-        &mut host,
-    );
-    let entries = diagnostics::locate(recorder.take(), &files, &lengths);
+    let mut lengths = prepared.lengths.clone();
+    let mut owners = prepared.owners.clone();
+    for expansion in lowered.expansions.files() {
+        lengths.insert(expansion.file, expansion.len());
+        owners.insert(expansion.file, expansion.package);
+    }
+    let entries = diagnostics::locate(lowered.take_diagnostics(), &lowered.files, &lengths);
     let diagnostics = diagnostics::group(entries, &owners, model.packages.len(), true);
     let packages = model
         .packages
@@ -296,8 +395,9 @@ fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
         .enumerate()
         .map(|(index, _)| PackageFacts {
             facts: Arc::new(facts::build(
-                headers.hir(),
-                &files,
+                &lowered.hir,
+                &lowered.files,
+                &lowered.expansions,
                 db.symbols().as_ref(),
                 index,
                 true,
@@ -305,9 +405,11 @@ fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
             diagnostics: Arc::new(diagnostics[index].clone()),
         })
         .collect();
-    drop(headers);
 
-    ProjectFacts { packages }
+    ProjectFacts {
+        packages,
+        expansions: Arc::clone(&lowered.expansions),
+    }
 }
 
 #[cfg(test)]

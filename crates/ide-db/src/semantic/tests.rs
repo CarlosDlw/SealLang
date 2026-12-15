@@ -1,7 +1,7 @@
 //! Tests for the package semantic layer.
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 
 use seal_def::{DefKind, Visibility};
 use seal_hir::ModulePath;
@@ -1228,4 +1228,54 @@ fn a_supermacro_contract_error_reaches_the_snapshot() {
         .for_file(files[0])
         .any(|diagnostic| diagnostic.code.as_deref() == Some("E2301"));
     assert!(reported, "{:?}", diagnostics.entries());
+}
+
+#[test]
+fn a_revision_cancelled_by_a_write_stores_nothing() {
+    // The doc comment names the two invocation markers, so the revision takes
+    // the expansion path instead of the macro-free short circuit.
+    let (db, files) = setup(&[
+        "/// A macro is written `name!(...)` or `@name`.\npublic func answer() -> i32 { 42 }\n",
+    ]);
+    let before = db.expansions().expect("the package lowers");
+    let files_before = db.file_count();
+    let mut stale = db.clone();
+    let mut writer = db;
+    let started = Arc::new(Barrier::new(2));
+    let worker_gate = Arc::clone(&started);
+    let worker = std::thread::spawn(move || {
+        worker_gate.wait();
+        let mut cancelled = false;
+        for _ in 0..1_000_000 {
+            let result = salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
+                stale.expansions().is_some()
+            }));
+            if result.is_err() {
+                cancelled = true;
+                break;
+            }
+        }
+        // The install path of the cancelled revision runs after the query that
+        // was cancelled, and it must not write anything either.
+        let installed = stale.refresh_expansions();
+        (cancelled, installed, stale.file_count())
+    });
+    started.wait();
+    writer.set_file_text(files[0], Arc::from("public func other() -> i32 { 7 }\n"));
+    let (cancelled, installed, files_after) = worker.join().expect("the worker finishes");
+    assert!(cancelled, "the write cancels the query that was running");
+    assert!(
+        !installed,
+        "a cancelled revision installs no generated document"
+    );
+    assert_eq!(
+        files_after, files_before,
+        "the cancelled revision stores no file input"
+    );
+    assert!(
+        before.is_empty(),
+        "the facts the earlier revision computed stay what they were"
+    );
+    let answer = writer.expansions().expect("the new revision lowers");
+    assert!(answer.is_empty());
 }

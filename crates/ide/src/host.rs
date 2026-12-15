@@ -98,8 +98,32 @@ impl AnalysisHost {
     }
 
     /// Returns the view that defines `file`, or `None` for a file no view owns.
+    ///
+    /// A generated document is not named by any model: it belongs to the view
+    /// whose lowering produced it, which is only known from the view's
+    /// database. The search covers the materialized views, in order. The
+    /// language server keeps the view a generated document came from, so a
+    /// multi-view workspace never has to guess from the host.
     pub fn view_containing(&self, file: FileId) -> Option<usize> {
-        self.file_views.get(&file).copied()
+        if let Some(view) = self.file_views.get(&file) {
+            return Some(*view);
+        }
+        if !file.is_synthetic() {
+            return None;
+        }
+        let dbs = lock(&self.dbs);
+        for (view, db) in dbs.iter().enumerate() {
+            let Some(db) = db else {
+                continue;
+            };
+            if db
+                .expansions()
+                .is_some_and(|expansions| expansions.for_file(file).is_some())
+            {
+                return Some(view);
+            }
+        }
+        None
     }
 
     /// Returns the number of installed views.
@@ -140,12 +164,27 @@ impl AnalysisHost {
     }
 
     /// Captures a snapshot of one view, materializing it when it is idle.
+    ///
+    /// The generated documents of the revision are installed before the
+    /// snapshot is handed out: the header query already ran the macro host, so
+    /// its output is written as inputs here, once per revision, under the lock
+    /// that serializes writers. A snapshot that skipped this step would answer
+    /// from the previous revision's expansions after an edit.
     pub fn snapshot_view(&self, view: usize) -> Analysis {
         let mut dbs = lock(&self.dbs);
         let index = view.min(dbs.len().saturating_sub(1));
-        let db = self.database(&mut dbs, index);
+        self.materialize(&mut dbs, index);
+        let db = dbs[index]
+            .as_mut()
+            .expect("a materialized view has a database");
+        // The refresh writes the revision's generated documents as inputs. It
+        // runs on the view's own database, not on a clone: a salsa write needs
+        // the only handle of the storage, and a clone kept here would wait for
+        // itself.
+        db.refresh_expansions();
+        let snapshot = db.clone();
         Analysis::new(
-            db,
+            snapshot,
             Arc::clone(&self.vfs),
             Arc::clone(&self.workspace),
             Arc::clone(&self.cache),
@@ -153,21 +192,19 @@ impl AnalysisHost {
         )
     }
 
-    /// Returns the database of `view`, creating it from the VFS when absent.
+    /// Creates the database of `view` from the VFS when absent.
     ///
     /// A view that is not installed falls back to the base view, so an
     /// out-of-range index answers with the editor's default instead of failing.
-    fn database(&self, dbs: &mut [Option<RootDatabase>], view: usize) -> RootDatabase {
+    fn materialize(&self, dbs: &mut [Option<RootDatabase>], view: usize) {
         let index = view.min(dbs.len().saturating_sub(1));
-        if let Some(db) = &dbs[index] {
-            return db.clone();
+        if dbs[index].is_none() {
+            let db = self
+                .models
+                .get(index)
+                .map_or_else(RootDatabase::new, |project| self.create_database(project));
+            dbs[index] = Some(db);
         }
-        let db = self
-            .models
-            .get(index)
-            .map_or_else(RootDatabase::new, |project| self.create_database(project));
-        dbs[index] = Some(db.clone());
-        db
     }
 
     /// Builds one view's database from its model and the effective texts.
@@ -974,6 +1011,52 @@ mod tests {
             .expect("the declaration is its own target");
         assert_eq!(target.file, app);
         assert_eq!(target.name, "Point");
+    }
+
+    #[test]
+    fn definition_reaches_a_method_call_and_a_field_access() {
+        const SOURCE: &str = "module app;\npublic struct Point { x: i32 }\nimpl Point { public func get_x(self: Point) -> i32 { self.x } }\nfunc read(point: Point) -> i32 { point.get_x() }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let main = open(&mut host, &path("/ws/main.sl"), SOURCE, 1);
+        host.set_project(project(&[main]))
+            .expect("the project is valid");
+        let snapshot = host.snapshot();
+        let method = snapshot
+            .definition(
+                main,
+                offset(SOURCE, "point.get_x") + "point.".len() as u32,
+                &CancellationToken::new(),
+            )
+            .expect("analysis succeeds")
+            .expect("the method call resolves");
+        assert_eq!(method.file, main);
+        assert_eq!(method.name, "get_x");
+        assert_eq!(method.kind, SymbolKind::Function);
+        let declared = offset(SOURCE, "get_x(self");
+        assert_eq!(
+            method.selection_range,
+            TextRange::new(declared, declared + "get_x".len() as u32)
+        );
+        assert!(
+            method.range.start <= declared && method.range.end >= declared,
+            "the range covers the declaration: {:?}",
+            method.range
+        );
+        let field = snapshot
+            .definition(
+                main,
+                offset(SOURCE, "self.x") + "self.".len() as u32,
+                &CancellationToken::new(),
+            )
+            .expect("analysis succeeds")
+            .expect("the field access resolves");
+        assert_eq!(field.file, main);
+        assert_eq!(field.name, "x");
+        let declared = offset(SOURCE, "x: i32");
+        assert_eq!(
+            field.selection_range,
+            TextRange::new(declared, declared + "x".len() as u32)
+        );
     }
 
     #[test]

@@ -18,7 +18,9 @@
 //! any text.
 
 use seal_ast::{Ast, Item, ItemId, ItemKind, PatternKind, TypeKind, UsePath, UseSegment};
-use seal_ide_db::{DefKind, Imported, ItemKey, ModuleScope, Namespace, RootDatabase};
+use seal_ide_db::{
+    DeclKey, DeclKind, DefKind, Imported, ItemKey, ModuleScope, Namespace, RootDatabase,
+};
 use seal_span::Span;
 use seal_symbol::Symbol;
 use seal_vfs::{FileId, TextRange};
@@ -86,8 +88,7 @@ pub(crate) struct Resolved {
 
 /// Resolves the name at `offset`, or `None` when the name is not bound here.
 pub(crate) fn resolve(db: &RootDatabase, file: FileId, offset: u32) -> Option<Resolved> {
-    let project = db.project()?;
-    let package = project.package_of_file(file)?;
+    let package = db.package_of(file)?;
     let parse = db.parse(file)?;
     let offset = offset.min(parse.text_len);
 
@@ -133,25 +134,49 @@ fn semantic_definition(db: &RootDatabase, file: FileId, offset: u32) -> Option<R
         (call.target, call.range)
     } else if let Some(call) = snapshot.file.supermacro_call_at(offset) {
         (call.target, call.range)
+    } else if let Some(method) = snapshot.file.method_at(offset) {
+        (method.target?, method.range)
     } else if let Some(field) = snapshot.file.field_at(offset) {
         (field.target, field.range)
     } else {
         let variant = snapshot.file.variant_at(offset)?;
         (variant.target, variant.range)
     };
-    let item = match key.kind {
-        seal_ide_db::DeclKind::Item(_) => ItemKey {
-            file: key.file,
-            kind: match key.kind {
-                seal_ide_db::DeclKind::Item(kind) => kind,
-                seal_ide_db::DeclKind::Member(_) => return None,
-            },
-            name: key.name,
-            ordinal: key.ordinal,
-        },
-        seal_ide_db::DeclKind::Member(_) => return None,
-    };
-    item_key_resolved(db, item, selection)
+    decl_key_resolved(db, key, selection)
+}
+
+/// Resolves the declaration `key` names, top-level item or member.
+///
+/// A module-level declaration is located by its stable [`ItemKey`]. A member (a
+/// field, a variant, or an implementation method) has no item key, so it is
+/// located in its file by the declaration index that hover and completion use.
+fn decl_key_resolved(db: &RootDatabase, key: DeclKey, selection: TextRange) -> Option<Resolved> {
+    match key.kind {
+        DeclKind::Item(kind) => {
+            let item = ItemKey {
+                file: key.file,
+                kind,
+                name: key.name,
+                ordinal: key.ordinal,
+            };
+            item_key_resolved(db, item, selection)
+        }
+        DeclKind::Member(_) => {
+            let (file, range, selection_range, kind) =
+                crate::hover::declaration::declaration_target(db, key)?;
+            Some(Resolved {
+                target: NavigationTarget {
+                    file,
+                    name: db.symbol_name(key.name).to_owned(),
+                    range,
+                    selection_range,
+                    kind: kind.into(),
+                },
+                detail: ResolvedDetail::Item { def: kind },
+                selection,
+            })
+        }
+    }
 }
 
 /// Returns the editor kind of a local binding.
@@ -176,7 +201,7 @@ pub(crate) fn resolve_reference(
     namespaces: &[Namespace],
 ) -> Option<Reference> {
     let project = db.project()?;
-    let package = project.package_of_file(file)?;
+    let package = db.package_of(file)?;
     let facts = db.package_facts(package)?;
     if let Some(binding) = facts.imports(file).and_then(|imports| imports.get(name)) {
         return Some(match &binding.target {
@@ -185,10 +210,10 @@ pub(crate) fn resolve_reference(
             },
             Imported::Item { key, .. } => Reference::Item {
                 kind: key.kind,
-                package: project.package_of_file(key.file).unwrap_or(package),
+                package: db.package_of(key.file).unwrap_or(package),
             },
             Imported::Variant { enum_key, .. } => Reference::Variant {
-                package: project.package_of_file(enum_key.file).unwrap_or(package),
+                package: db.package_of(enum_key.file).unwrap_or(package),
             },
         });
     }

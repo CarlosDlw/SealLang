@@ -111,10 +111,7 @@ pub(crate) fn collect(
     cancel: &CancellationToken,
 ) -> Cancellable<Vec<Candidate>> {
     cancel.check()?;
-    let Some(project) = db.project() else {
-        return Ok(Vec::new());
-    };
-    let Some(package) = project.package_of_file(file) else {
+    let Some(package) = db.package_of(file) else {
         return Ok(Vec::new());
     };
     if db.package_semantics(package).is_none() {
@@ -210,10 +207,7 @@ fn named_members(db: &RootDatabase, file: FileId, name: &str) -> Vec<Candidate> 
     if name.is_empty() {
         return Vec::new();
     }
-    let Some(project) = db.project() else {
-        return Vec::new();
-    };
-    let Some(package) = project.package_of_file(file) else {
+    let Some(package) = db.package_of(file) else {
         return Vec::new();
     };
     let Some(semantics) = db.package_semantics(package) else {
@@ -382,7 +376,7 @@ fn intrinsic_candidate(method: &MethodDef, owner: MethodOwner, display: &str) ->
 
 /// Builds the candidate a key names, from the package that declares it.
 fn candidate_of(db: &RootDatabase, key: DeclKey, origin: Origin, exact: bool) -> Option<Candidate> {
-    let package = db.project()?.package_of_file(key.file)?;
+    let package = db.package_of(key.file)?;
     let semantics: std::sync::Arc<PackageSemantics> = db.package_semantics(package)?;
     if let Some(item) = semantics.item(&key) {
         if let Some(signature) = item.callable.clone().filter(SignatureFacts::is_renderable) {
@@ -477,7 +471,7 @@ pub(crate) fn origin_of(db: &RootDatabase, key: DeclKey) -> Origin {
     let Some(project) = db.project() else {
         return Origin::Workspace;
     };
-    let Some(package) = project.package_of_file(key.file) else {
+    let Some(package) = db.package_of(key.file) else {
         return Origin::Workspace;
     };
     let Some(data) = project.packages.get(package) else {

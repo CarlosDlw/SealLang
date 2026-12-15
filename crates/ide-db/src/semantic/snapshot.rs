@@ -13,11 +13,10 @@ use std::sync::Arc;
 
 use seal_attributes::{SignatureKind, SignatureMarker};
 use seal_def::{DefId, DefKind, PackageId};
-use seal_diagnostics::DiagCtxt;
-use seal_hir::{BodyKind, ExprKind, Hir, Produced, Protocol, Res, lower_package_headers};
+use seal_hir::{BodyKind, ExprKind, Hir, Produced, Protocol, Res};
 use seal_index::Idx;
 use seal_layout::LayoutCtxt;
-use seal_span::{SourceMap, Span};
+use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
 use seal_ty::{
     CAbiProperties, GenericParamDef, Instance, TraitImplDef, TraitRef, TyCtxt, TyId, TyKind,
@@ -872,22 +871,18 @@ pub(crate) fn file_semantics_query(
 ) -> Arc<SemanticSnapshot> {
     let model = project.model(db);
     let requested = *file.file(db);
-    let file_id = model
+    let named = model
         .packages
         .iter()
         .flat_map(|package| package.files.iter())
-        .map(|entry| entry.file)
-        .find(|candidate| *candidate == requested);
-    let Some(file_id) = file_id else {
+        .any(|entry| entry.file == requested);
+    if !named && !requested.is_synthetic() {
         return Arc::new(SemanticSnapshot::empty());
-    };
-    let Some(package) = model.package_of_file(file_id) else {
-        return Arc::new(SemanticSnapshot::empty());
-    };
+    }
     let Some(prepared) = super::prepare(db, model) else {
         return Arc::new(SemanticSnapshot::empty());
     };
-    Arc::new(build(db, model, prepared, file_id, package))
+    Arc::new(build(db, model, prepared, requested))
 }
 
 /// Returns the compact package facts for a cross-package target.
@@ -905,29 +900,28 @@ pub(crate) fn package_semantics_query(
     let Some(prepared) = super::prepare(db, model) else {
         return Arc::new(PackageSemantics::default());
     };
-    let super::Prepared {
-        plan, asts, files, ..
-    } = prepared;
-    let recorder = crate::compiler::Recording::default();
-    let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));
-    let headers = lower_package_headers(
-        &plan,
-        &asts,
-        &dcx,
+    let Some(lowered) = super::lower_headers(
+        db,
+        model,
+        &prepared,
+        TyCtxt::with_c_abi(CAbiProperties::default()),
+        super::LoweringScope::Bodies,
+    ) else {
+        return Arc::new(PackageSemantics::default());
+    };
+    let results = seal_typeck::check_declarations(
+        &lowered.hir,
+        lowered.diag(),
         db.symbols().as_ref(),
-        CAbiProperties::default(),
+        POINTER_WIDTH,
     );
-    let _ = recorder.take();
-    let hir = headers.finish();
-    let results = seal_typeck::check_declarations(&hir, &dcx, db.symbols().as_ref(), POINTER_WIDTH);
-    let _ = recorder.take();
-    let keys = declarations_keys(&hir, &files);
+    let keys = declarations_keys(&lowered.hir, &lowered.files);
     Arc::new(build_package(
-        &hir,
+        &lowered.hir,
         &results,
         package,
         &keys,
-        &files,
+        &lowered.files,
         db.symbols(),
     ))
 }
@@ -942,25 +936,29 @@ pub(crate) fn build(
     model: &crate::Project,
     prepared: super::Prepared,
     file: FileId,
-    package_index: usize,
 ) -> SemanticSnapshot {
-    let super::Prepared {
-        plan, asts, files, ..
-    } = prepared;
-    let recorder = crate::compiler::Recording::default();
-    let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));
-    let headers = lower_package_headers(
-        &plan,
-        &asts,
-        &dcx,
-        db.symbols().as_ref(),
-        CAbiProperties::default(),
-    );
-    let _ = recorder.take();
-    let hir = headers.finish();
+    let super::Prepared { asts, .. } = &prepared;
+    let Some(lowered) = super::lower_headers(
+        db,
+        model,
+        &prepared,
+        TyCtxt::with_c_abi(CAbiProperties::default()),
+        super::LoweringScope::Bodies,
+    ) else {
+        return SemanticSnapshot::empty();
+    };
+    let Some(package_index) = model
+        .package_of_file(file)
+        .or_else(|| lowered.expansions.package_of(file))
+    else {
+        return SemanticSnapshot::empty();
+    };
+    let hir = &lowered.hir;
+    let files = &lowered.files;
+    let dcx = lowered.diag();
     let declarations =
-        seal_typeck::check_declarations(&hir, &dcx, db.symbols().as_ref(), POINTER_WIDTH);
-    let _ = recorder.take();
+        seal_typeck::check_declarations(hir, dcx, db.symbols().as_ref(), POINTER_WIDTH);
+    let _ = lowered.take_diagnostics();
 
     let mut results = declarations;
     for (owner, data) in hir.definitions().iter_enumerated() {
@@ -974,33 +972,30 @@ pub(crate) fn build(
             continue;
         }
         let checked = seal_typeck::check_body(
-            &hir,
-            &dcx,
+            hir,
+            dcx,
             db.symbols().as_ref(),
             POINTER_WIDTH,
             &results,
             body,
         );
-        let _ = recorder.take();
+        let _ = lowered.take_diagnostics();
         results.merge(checked);
     }
 
-    let keys = declarations_keys(&hir, &files);
+    let keys = declarations_keys(hir, files);
+    // A generated document has no entry in the prepared parse table: it is not
+    // a project file. Its parse is the same input the editor reads through the
+    // database, so the tree a feature walks and the tree the lowering saw are
+    // one text with one span file.
+    let parsed = db.file(file).map(|input| crate::db::parse_file(db, input));
     let ast = asts
         .iter()
         .find(|(span, _)| files.get(*span) == file)
-        .map(|(_, ast)| ast);
-    let package = build_package(&hir, &results, package_index, &keys, &files, db.symbols());
-    let file_facts = build_file(
-        &hir,
-        ast,
-        &files,
-        &results,
-        file,
-        &keys,
-        model,
-        db.symbols(),
-    );
+        .map(|(_, ast)| ast)
+        .or_else(|| parsed.as_ref().map(|parse| &parse.ast));
+    let package = build_package(hir, &results, package_index, &keys, files, db.symbols());
+    let file_facts = build_file(hir, ast, files, &results, file, &keys, model, db.symbols());
     SemanticSnapshot {
         package: Arc::new(package),
         file: Arc::new(file_facts),

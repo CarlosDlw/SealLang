@@ -129,6 +129,34 @@ pub(crate) fn parse_file(db: &dyn Db, file: FileText) -> Arc<Parse> {
     )
 }
 
+/// Returns whether any source of the project can invoke a macro.
+///
+/// Both invocation forms leave a marker in the text: a bang call writes
+/// `name!(...)` and an attribute or derive writes `@name`. A project whose
+/// sources hold neither can name no macro, so no lowering of it produces an
+/// expansion document. The scan is deliberately conservative — an `!` in a
+/// comparison or an `@` in a string only costs one header lowering — and it
+/// never answers `false` for a source that can expand.
+///
+/// The answer is a tracked query: a snapshot asks for it on every revision, and
+/// a file edit is what makes it run again. It is not part of the header facts,
+/// because an editor on a macro-free project must not lower the headers to
+/// learn that there is nothing to lower.
+#[salsa::tracked]
+pub(crate) fn may_expand_query(db: &dyn Db, project: ProjectModel) -> bool {
+    let model = project.model(db);
+    model
+        .packages
+        .iter()
+        .flat_map(|package| package.files.iter())
+        .any(|entry| {
+            db.file(entry.file).is_some_and(|input| {
+                let text = input.text(db);
+                text.contains('@') || text.contains('!')
+            })
+        })
+}
+
 impl RootDatabase {
     /// Creates an empty database with a fresh symbol table.
     pub fn new() -> Self {
@@ -217,6 +245,143 @@ impl RootDatabase {
         self.project.map(|input| input.model(self).as_ref())
     }
 
+    /// Installs or updates a generated document.
+    ///
+    /// The span identity is the lowering's, not the file id's: the session that
+    /// lowered the expansion allocated the span-space id, and the parse must use
+    /// that id so a tree position equals the HIR position it describes. A real
+    /// file's span id is its own VFS id, which is what [`RootDatabase::set_file_text`]
+    /// writes.
+    ///
+    /// Returns `true` when an input was created.
+    pub fn set_generated_file_text(
+        &mut self,
+        file: FileId,
+        span_file: seal_span::FileId,
+        text: Arc<str>,
+    ) -> bool {
+        match self.files.get(&file).copied() {
+            Some(input) => {
+                let same_span = *input.span_file(self) == span_file;
+                if input.text(self).as_ref() != text.as_ref() || !same_span {
+                    if input.text(self).as_ref() != text.as_ref() {
+                        input
+                            .set_text(self)
+                            .with_durability(Durability::LOW)
+                            .to(text);
+                    }
+                    if !same_span {
+                        input
+                            .set_span_file(self)
+                            .with_durability(Durability::LOW)
+                            .to(span_file);
+                    }
+                    self.cache = Arc::new(SemanticCache::new());
+                }
+                false
+            }
+            None => {
+                let input = FileText::builder(file, span_file, text)
+                    .durability(Durability::LOW)
+                    .new(self);
+                self.files.insert(file, input);
+                self.cache = Arc::new(SemanticCache::new());
+                true
+            }
+        }
+    }
+
+    /// Updates the generated documents to match the current lowering.
+    ///
+    /// The documents come from the header query, which already ran the macro
+    /// host; installing their text here is what makes a generated file
+    /// readable by every query like a project file. A document a later lowering
+    /// no longer produces is removed, so a stale expansion cannot answer after
+    /// the macro that produced it changed.
+    ///
+    /// Returns `true` when any input changed.
+    ///
+    /// A revision that was cancelled while it lowered installs nothing: the
+    /// query unwinds, the documents the snapshot already had stay readable,
+    /// and the next revision computes its own. Catching the unwind here is
+    /// what keeps a cancelled request from writing a half revision.
+    pub fn refresh_expansions(&mut self) -> bool {
+        let Some(project) = self.project_input() else {
+            return false;
+        };
+        let mut changed = false;
+        let may_expand = match salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
+            *may_expand_query(self, project)
+        })) {
+            Ok(answer) => answer,
+            Err(_) => return false,
+        };
+        if may_expand {
+            let lowered = salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
+                Arc::clone(crate::semantic::project_facts(self, project).expansions())
+            }));
+            let Ok(expansions) = lowered else {
+                return false;
+            };
+            for expansion in expansions.files() {
+                changed |= self.set_generated_file_text(
+                    expansion.file,
+                    expansion.span_file,
+                    Arc::clone(&expansion.text),
+                );
+            }
+            let stale: Vec<FileId> = self
+                .files
+                .keys()
+                .copied()
+                .filter(|file| file.is_synthetic() && expansions.for_file(*file).is_none())
+                .collect();
+            for file in stale {
+                changed |= self.remove_file(file);
+            }
+            return changed;
+        }
+        // A source with no invocation cannot produce an expansion, so this
+        // revision owns no generated document. Querying the headers anyway
+        // would make an editor on a macro-free project pay for a lowering it
+        // never uses; a document a previous revision installed is removed.
+        let stale: Vec<FileId> = self
+            .files
+            .keys()
+            .copied()
+            .filter(|file| file.is_synthetic())
+            .collect();
+        for file in stale {
+            changed |= self.remove_file(file);
+        }
+        changed
+    }
+
+    /// Returns the generated documents of the installed project.
+    pub fn expansions(&self) -> Option<Arc<crate::semantic::ExpansionFiles>> {
+        let project = self.project_input()?;
+        Some(Arc::clone(
+            crate::semantic::project_facts(self, project).expansions(),
+        ))
+    }
+
+    /// Returns the package that owns `file`.
+    ///
+    /// A generated document belongs to the package whose lowering produced the
+    /// expansion, and a project file belongs to the package that names it. Every
+    /// feature resolves the owner through this method, so generated code takes
+    /// the same package-wide path as written code.
+    pub fn package_of(&self, file: FileId) -> Option<usize> {
+        if let Some(package) = self.project()?.package_of_file(file) {
+            return Some(package);
+        }
+        if !file.is_synthetic() {
+            return None;
+        }
+        self.expansions()
+            .and_then(|expansions| expansions.package_of(file))
+    }
+
     /// Returns the input handle of the project model.
     ///
     /// Queries take the input, not the value: reading it inside the query is
@@ -297,7 +462,10 @@ impl RootDatabase {
     /// missing an input.
     pub fn semantic_snapshot(&self, file: FileId) -> Option<Arc<SemanticSnapshot>> {
         let project = self.project_input()?;
-        let _ = self.project()?.package_of_file(file)?;
+        let named = self.project()?.package_of_file(file).is_some();
+        if !named && !file.is_synthetic() {
+            return None;
+        }
         let input = self.files.get(&file).copied()?;
         if let Some(cached) = self.cache.file(file) {
             return Some(cached);
@@ -360,7 +528,10 @@ impl RootDatabase {
     /// produce a complete plan. A partial package is never lowered.
     pub fn file_body_diagnostics(&self, file: FileId) -> Option<Arc<FileBodyDiagnostics>> {
         let project = self.project_input()?;
-        let _ = self.project()?.package_of_file(file)?;
+        let named = self.project()?.package_of_file(file).is_some();
+        if !named && !file.is_synthetic() {
+            return None;
+        }
         let input = self.files.get(&file).copied()?;
         let diagnostics = crate::semantic::file_body_diagnostics(self, project, input);
         diagnostics

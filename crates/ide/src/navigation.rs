@@ -32,8 +32,12 @@ pub struct NavigationTarget {
 }
 
 /// Resolves the name at `offset` to its declaration.
+///
+/// A declaration the macro generated has no line of its own in a real file:
+/// its target is followed back to the template call or the caller token it
+/// came from, which is the line the author can change.
 pub(crate) fn definition(db: &RootDatabase, file: FileId, offset: u32) -> Option<NavigationTarget> {
-    resolve::resolve(db, file, offset).map(|resolved| resolved.target)
+    resolve::resolve(db, file, offset).map(|resolved| follow_generated(db, resolved.target))
 }
 
 /// Resolves the name at `offset` to the item that declares it.
@@ -46,7 +50,41 @@ pub(crate) fn declaration(
     file: FileId,
     offset: u32,
 ) -> Option<NavigationTarget> {
-    resolve::resolve(db, file, offset).map(|resolved| resolved.target)
+    resolve::resolve(db, file, offset).map(|resolved| follow_generated(db, resolved.target))
+}
+
+/// Maps a target in a generated document back to the source it came from.
+///
+/// The expansion's provenance names the token each generated token came from: a
+/// template token points at the macro body call that wrote it, and a captured
+/// token points at the caller. Following the chain stops at a real file; the
+/// bound is the expansion nesting depth, so a cyclic provenance table cannot
+/// loop forever.
+fn follow_generated(db: &RootDatabase, mut target: NavigationTarget) -> NavigationTarget {
+    const MAX_DEPTH: usize = 64;
+    for _ in 0..MAX_DEPTH {
+        if !target.file.is_synthetic() {
+            break;
+        }
+        let Some(expansions) = db.expansions() else {
+            break;
+        };
+        let Some(expansion) = expansions.for_file(target.file) else {
+            break;
+        };
+        let Some(origin) = expansion.origin_at(target.selection_range.start) else {
+            break;
+        };
+        let (seal_ide_db::TokenOrigin::Template(origin) | seal_ide_db::TokenOrigin::Caller(origin)) =
+            origin;
+        if origin.file == target.file {
+            break;
+        }
+        target.file = origin.file;
+        target.range = origin.range;
+        target.selection_range = origin.range;
+    }
+    target
 }
 
 /// Resolves the name at `offset` to the declaration of its type.

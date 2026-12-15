@@ -249,7 +249,7 @@ fn cfg_values(db: &RootDatabase, file: FileId, kind: CfgValueKind) -> Vec<String
     let Some(project) = db.project() else {
         return Vec::new();
     };
-    let Some(package) = project.package_of_file(file) else {
+    let Some(package) = db.package_of(file) else {
         return Vec::new();
     };
     let cfg = &project.packages[package].cfg;

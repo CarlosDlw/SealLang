@@ -271,6 +271,24 @@ impl SourceMap {
         })
     }
 
+    /// Returns the display name of a generated file produced at `site`.
+    ///
+    /// A document that exists only because a tool generated it has no path, so
+    /// its name says what produced it and where: `<expansion of src/lib.sl:12:3>`.
+    /// The name is for display only, and it is not unique — a generated file's
+    /// identity is the id [`SourceMap::add_file_distinct`] returns.
+    pub fn generated_name(&self, kind: &str, site: Span) -> String {
+        match self.line_col(site) {
+            Some((file, start, _)) => {
+                let origin = self
+                    .display_name(file)
+                    .unwrap_or_else(|| format!("file{}", file.as_usize()));
+                format!("<{kind} of {origin}:{}:{}>", start.line, start.column)
+            }
+            None => format!("<{kind}>"),
+        }
+    }
+
     /// Formats `span` as `path:line:column`.
     pub fn span_to_string(&self, span: Span) -> Option<String> {
         let (id, start, _) = self.line_col(span)?;

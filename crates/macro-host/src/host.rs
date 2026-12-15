@@ -952,7 +952,24 @@ impl MacroHost for DefinitionHost<'_> {
         results
     }
 
-    fn expand(&mut self, mut request: ExpansionRequest<'_>) -> Option<seal_hir::Expansion> {
+    /// Runs one invocation and moves its output into a generated document when
+    /// the caller asked for generated spans.
+    ///
+    /// The rewrite sits at this boundary because it must happen once per
+    /// invocation and in one order: the pass applies the round's results in call
+    /// order, so the generated files receive ids that a second lowering of the
+    /// same inputs repeats exactly. A memo or cache hit is rewritten here like a
+    /// run, because the caller cannot tell the two apart.
+    fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<seal_hir::Expansion> {
+        let expansion = self.expand_owned(request);
+        self.with_expansion_file(expansion)
+    }
+}
+
+impl DefinitionHost<'_> {
+    /// Runs one invocation: rebuilds the item, checks the call, charges the
+    /// chain, and returns the value the memo, the cache, or the run produced.
+    fn expand_owned(&mut self, mut request: ExpansionRequest<'_>) -> Option<seal_hir::Expansion> {
         // The front end records spans; the driver owns the source map. Rebuild
         // the target and argument trees here, before the cache identity is
         // computed, so two invocations on different items can never share a run.
@@ -1366,6 +1383,48 @@ impl MacroHost for DefinitionHost<'_> {
             tokens: replayable.tokens.clone(),
             record: replayable.record.clone(),
         })
+    }
+
+    /// Returns `expansion` with every produced token placed in a generated file.
+    ///
+    /// The file's text is the printed expansion and each token's range is where
+    /// it sits in that text, so a token's span names a real position in real
+    /// text. The build keeps the template positions the run produced
+    /// ([`MacroSpans::Template`]), so this is the editor's view only; the
+    /// provenance the record carries is not touched, which is what lets a tool
+    /// map a generated position back to the call site and the template.
+    fn with_expansion_file(
+        &self,
+        expansion: Option<seal_hir::Expansion>,
+    ) -> Option<seal_hir::Expansion> {
+        let expansion = expansion?;
+        if self.session.options().macro_spans != seal_session::MacroSpans::Expansion
+            || expansion.tokens.is_empty()
+        {
+            return Some(expansion);
+        }
+        let map = self.session.source_map();
+        let printed = seal_expand::print_tokens_spanned(&expansion.tokens, self.session.interner());
+        let name = map.generated_name("expansion", expansion.record.call_span);
+        let Ok(file) = map.add_file_distinct(seal_span::FileName::virtual_name(name), printed.text)
+        else {
+            return Some(expansion);
+        };
+        let mut tokens = expansion.tokens;
+        for (token, (start, end)) in Arc::make_mut(&mut tokens).iter_mut().zip(printed.ranges) {
+            if let Ok(span) = map.span(file, start..end) {
+                token.span = span;
+            }
+        }
+        // The record carries the same stream for the tools that describe a
+        // run, so its copy moves into the generated document too. The record
+        // is shared with the memo table and the cache, so the rewrite clones
+        // it instead of changing the stored value.
+        let record = Arc::new(seal_hir::SupermacroExpansion {
+            tokens: Arc::clone(&tokens),
+            ..(*expansion.record).clone()
+        });
+        Some(seal_hir::Expansion { tokens, record })
     }
 }
 

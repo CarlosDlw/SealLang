@@ -76,7 +76,7 @@ fn resolve(
     segments: &[String],
 ) -> Option<Resolved> {
     let project = db.project()?;
-    let current = project.package_of_file(file)?;
+    let current = db.package_of(file)?;
     let mut index = 0;
     let mut resolved = None;
     match segments.first().map(String::as_str) {
@@ -127,8 +127,7 @@ fn resolve(
 
 /// Returns the macro-prelude module named `name`, when the owner is a macro.
 fn macro_prelude_module(db: &RootDatabase, file: FileId, name: &str) -> Option<ModuleRef> {
-    let project = db.project()?;
-    let package = project.package_of_file(file)?;
+    let package = db.package_of(file)?;
     let facts = db.package_facts(package)?;
     let prelude = facts.macro_prelude()?;
     let symbol = db.symbols().intern(name);
@@ -165,8 +164,7 @@ pub(crate) fn resolve_value_path(
         .collect();
     let resolved = resolve(db, file, offset, &module_segments)?;
     let facts = db.package_facts(resolved.package)?;
-    let project = db.project()?;
-    let current = project.package_of_file(file)?;
+    let current = db.package_of(file)?;
     let current_facts = db.package_facts(current)?;
     let current_module = current_facts.file_module(file);
     let symbol = db.symbols().intern(last);
@@ -246,8 +244,7 @@ pub(crate) fn resolve_type_path(
         .collect();
     let resolved = resolve(db, file, offset, &module_segments)?;
     let facts = db.package_facts(resolved.package)?;
-    let project = db.project()?;
-    let current = project.package_of_file(file)?;
+    let current = db.package_of(file)?;
     let current_facts = db.package_facts(current)?;
     let current_module = current_facts.file_module(file);
     let symbol = db.symbols().intern(last);
@@ -283,10 +280,7 @@ fn module_path_names(
     let Some(resolved) = resolve(db, file, Some(offset), segments) else {
         return;
     };
-    let Some(project) = db.project() else {
-        return;
-    };
-    let Some(current) = project.package_of_file(file) else {
+    let Some(current) = db.package_of(file) else {
         return;
     };
     add_children(db, current, &resolved, push);
@@ -303,7 +297,7 @@ fn use_path_names(
     let Some(project) = db.project() else {
         return;
     };
-    let Some(current) = project.package_of_file(file) else {
+    let Some(current) = db.package_of(file) else {
         return;
     };
     match context {
@@ -527,7 +521,7 @@ fn macro_names(
     let Some(project) = db.project() else {
         return;
     };
-    let Some(current) = project.package_of_file(file) else {
+    let Some(current) = db.package_of(file) else {
         return;
     };
     let Some(facts) = db.package_facts(current) else {
@@ -672,7 +666,7 @@ fn macro_names(
 /// never lower a package's bodies.
 fn bang_macro_facts(db: &RootDatabase, key: DeclKey) -> Option<MacroFacts> {
     let item = key.item_key()?;
-    let package = db.project()?.package_of_file(key.file)?;
+    let package = db.package_of(key.file)?;
     let header = db.package_facts(package)?;
     let facts = header.macro_facts(item)?;
     (facts.form == "bang").then(|| facts.clone())
@@ -736,7 +730,7 @@ fn macro_matches(kind: Option<MacroKind>, position: MacroPosition) -> bool {
 /// A re-export in another package names the target's key, so the lookup starts
 /// from the key's own file instead of the exporting package.
 fn macro_kind_of_item(db: &RootDatabase, key: ItemKey) -> Option<MacroKind> {
-    let package = db.project()?.package_of_file(key.file)?;
+    let package = db.package_of(key.file)?;
     let facts = db.package_facts(package)?;
     facts.declaration(key)?.macro_kind
 }

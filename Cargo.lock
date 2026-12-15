@@ -2106,6 +2106,7 @@ dependencies = [
  "seal-ast",
  "seal-attributes",
  "seal-diagnostics",
+ "seal-fs",
  "seal-ide-db",
  "seal-lexer",
  "seal-methods",

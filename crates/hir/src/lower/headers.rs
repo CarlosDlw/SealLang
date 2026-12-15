@@ -144,6 +144,26 @@ impl<'a> PackageHeaders<'a> {
         self.finish_impl()
     }
 
+    /// Finishes the declarations of a consumer that reads no body.
+    ///
+    /// The item and attribute fixed point runs here, because a generated item is
+    /// a declaration and the host is installed; the remaining bodies are not
+    /// lowered. The passes that read a body are skipped with them, so a header
+    /// consumer pays for the header and the macro definitions, not for every
+    /// body in the package. A consumer that reads bodies uses [`Self::finish`]
+    /// or [`Self::finish_with`] instead.
+    pub fn into_declarations(mut self) -> Hir {
+        self.lowering.lower_deferred_item_calls();
+        // Naming and compiling the package's definitions lowers every declared
+        // signature, which a package that declares no `@supermacro` does not
+        // need: the item fixed point already compiled every definition an
+        // invocation reached.
+        if self.lowering.has_macro_definitions() {
+            self.lowering.prepare_macro_definitions();
+        }
+        self.lowering.into_hir()
+    }
+
     /// The rest of the phase, with the host already installed for the bodies.
     ///
     /// A pass without a runtime keeps `None`: no definition is compiled, so no

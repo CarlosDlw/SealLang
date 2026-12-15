@@ -66,9 +66,24 @@ impl Analysis {
         self.db.semantic_cache_stats()
     }
 
-    /// Returns the effective text of a file.
+    /// Returns the generated documents of this revision.
+    ///
+    /// The macro host printed each expansion into a document of its own; every
+    /// entry names the file, its text, and where each token came from. `None`
+    /// when the view has no project.
+    pub fn expansions(&self) -> Option<Arc<seal_ide_db::ExpansionFiles>> {
+        self.db.expansions()
+    }
+
+    /// Returns the effective text of a file, including a generated document.
+    ///
+    /// A generated document has no VFS file: its text lives in the database
+    /// input the revision installed.
     pub fn file_text(&self, file: FileId) -> Option<Arc<str>> {
-        self.vfs.text(file).cloned()
+        self.db
+            .text(file)
+            .cloned()
+            .or_else(|| self.vfs.text(file).cloned())
     }
 
     /// Returns the outline of a file.
@@ -281,10 +296,7 @@ impl Analysis {
     ) -> Cancellable<Vec<Diagnostic>> {
         cancel.check()?;
         self.run(cancel, || {
-            let Some(project) = self.db.project() else {
-                return Ok(Vec::new());
-            };
-            let Some(package) = project.package_of_file(file) else {
+            let Some(package) = self.db.package_of(file) else {
                 return Ok(Vec::new());
             };
             let Some(diagnostics) = self.db.header_diagnostics(package) else {
@@ -357,11 +369,7 @@ impl Analysis {
             if text.is_empty() {
                 return Ok(None);
             }
-            let in_project = self
-                .db
-                .project()
-                .and_then(|project| project.package_of_file(file))
-                .is_some();
+            let in_project = self.db.project().is_some() && self.db.package_of(file).is_some();
             if !in_project {
                 return Ok(Some(InlayHints {
                     hints: Vec::new(),

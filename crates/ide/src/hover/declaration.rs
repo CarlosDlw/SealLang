@@ -57,9 +57,9 @@ pub(crate) fn target_hover(
     let text = db.text(target_file)?;
     match &resolved.detail {
         ResolvedDetail::Module => {
-            let facts = db.package_facts(db.project()?.package_of_file(target_file)?)?;
+            let package = db.package_of(target_file)?;
+            let facts = db.package_facts(package)?;
             let path = facts.file_module(target_file)?.clone();
-            let package = db.project()?.package_of_file(target_file)?;
             let module = seal_ide_db::ModuleRef { package, path };
             super::module_ref_hover(db, workspace, vfs, &module, resolved.selection)
         }
@@ -176,6 +176,35 @@ pub(crate) fn declaration_location(db: &RootDatabase, key: DeclKey) -> Option<(F
     let text = db.text(key.file)?;
     let found = find_decl_by_key(db, &parse.ast, key.file, text, &key)?;
     Some((key.file, span_range(found.selection_span())))
+}
+
+/// Resolves a declaration key to its navigation target: the whole declaration
+/// range, the name range, and what the declaration introduces.
+///
+/// Unlike [`declaration_location`], which names only the declaration's own name
+/// for a hover action, this also resolves members such as fields, variants, and
+/// implementation methods, and it reports the kind the editor shows.
+pub(crate) fn declaration_target(
+    db: &RootDatabase,
+    key: DeclKey,
+) -> Option<(FileId, TextRange, TextRange, DefKind)> {
+    let parse = db.parse(key.file)?;
+    let text = db.text(key.file)?;
+    let found = find_decl_by_key(db, &parse.ast, key.file, text, &key)?;
+    let (kind, range, selection) = match &found {
+        Found::Item { item, .. } => {
+            let (kind, _, name) = item_identity(item)?;
+            (kind, item.span, name)
+        }
+        Found::Field { field, .. } => (DefKind::Field, field.span, field.name_span),
+        Found::Variant { variant, .. } => (DefKind::Variant, variant.span, variant.name_span),
+    };
+    Some((
+        key.file,
+        span_range(range).clamp(parse.text_len),
+        span_range(selection).clamp(parse.text_len),
+        kind,
+    ))
 }
 
 /// A declaration's completion metadata: its name range, signature, and
@@ -589,9 +618,7 @@ fn build_found(
 ) -> Option<Hover> {
     let parse = db.parse(file)?;
     let project = db.project();
-    let package = project
-        .as_ref()
-        .and_then(|project| project.package_of_file(file));
+    let package = db.package_of(file);
     let module_owner =
         package.map_or_else(String::new, |package| module_owner(db, &parse, package));
     let source = source_path(workspace, vfs, file);
@@ -834,9 +861,7 @@ fn build_impl_hover(
     selection: TextRange,
 ) -> Hover {
     let project = db.project();
-    let package = project
-        .as_ref()
-        .and_then(|project| project.package_of_file(file));
+    let package = db.package_of(file);
     let module_owner = package.map_or_else(String::new, |package| module_owner(db, parse, package));
     let self_ty = span_text(text, parse.ast.ty(declaration.self_ty).span)
         .map(str::trim)
@@ -960,7 +985,7 @@ fn semantic_item(db: &RootDatabase, key: &DeclKey) -> Option<ItemFacts> {
 }
 
 fn semantic_member(db: &RootDatabase, key: &DeclKey) -> Option<MemberFacts> {
-    let package = db.project()?.package_of_file(key.file)?;
+    let package = db.package_of(key.file)?;
     db.package_semantics(package)?.member(key).cloned()
 }
 

@@ -18,18 +18,14 @@
 // The generated helper is not const-evaluated on the supported compiler.
 #![allow(clippy::incompatible_msrv)]
 
-use std::sync::Arc;
-
-use seal_diagnostics::DiagCtxt;
-use seal_hir::{BodyKind, lower_package_headers};
-use seal_span::SourceMap;
+use seal_hir::BodyKind;
 use seal_ty::CAbiProperties;
+use seal_ty::TyCtxt;
 use seal_vfs::FileId;
 
 use super::diagnostics::{self, LocatedDiagnostic};
-use super::{Prepared, prepare};
-use crate::compiler::Recording;
-use crate::db::{Db, FileText, ProjectModel, span_file};
+use super::prepare;
+use crate::db::{Db, FileText, ProjectModel};
 
 /// The pointer width used by the IDE type checker.
 ///
@@ -85,55 +81,52 @@ pub(crate) fn file_body_diagnostics(
     file: FileText,
 ) -> FileBodyDiagnostics {
     let model = project.model(db);
-    let requested_span = *file.span_file(db);
-    let Some(file_id) = model
+    let requested = *file.file(db);
+    let named = model
         .packages
         .iter()
         .flat_map(|package| package.files.iter())
-        .map(|entry| entry.file)
-        .find(|file| span_file(*file) == requested_span)
-    else {
-        return FileBodyDiagnostics::empty(false);
-    };
-    if model.package_of_file(file_id).is_none() {
+        .any(|entry| entry.file == requested);
+    if !named && !requested.is_synthetic() {
         return FileBodyDiagnostics::empty(false);
     }
     let Some(prepared) = prepare(db, model) else {
         return FileBodyDiagnostics::empty(false);
     };
-    let Prepared {
-        plan,
-        asts,
-        lengths,
-        files,
-        ..
-    } = prepared;
-
-    let recorder = Recording::default();
-    let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));
-    let headers = lower_package_headers(
-        &plan,
-        &asts,
-        &dcx,
-        db.symbols().as_ref(),
-        CAbiProperties::default(),
-    );
-    // The header query is the single owner of these diagnostics.
-    let _ = recorder.take();
-    // Signatures are built from body metadata, which the type checker reads
-    // from the tree. Finish the body phase so the declaration pass has every
-    // signature; only the requested file's bodies are type-checked below.
-    let hir = headers.finish();
-    let mut entries = diagnostics::locate(recorder.take(), &files, &lengths);
-
+    let Some(lowered) = super::lower_headers(
+        db,
+        model,
+        &prepared,
+        TyCtxt::with_c_abi(CAbiProperties::default()),
+        super::LoweringScope::Bodies,
+    ) else {
+        return FileBodyDiagnostics::empty(false);
+    };
+    if model.package_of_file(requested).is_none()
+        && lowered.expansions.for_file(requested).is_none()
+    {
+        return FileBodyDiagnostics::empty(false);
+    }
+    let mut lengths = prepared.lengths.clone();
+    for expansion in lowered.expansions.files() {
+        lengths.insert(expansion.file, expansion.len());
+    }
+    let hir = &lowered.hir;
+    let files = &lowered.files;
+    let dcx = lowered.diag();
+    let mut entries = diagnostics::locate(lowered.take_diagnostics(), files, &lengths);
     let declarations =
-        seal_typeck::check_declarations(&hir, &dcx, db.symbols().as_ref(), POINTER_WIDTH);
-    entries.extend(diagnostics::locate(recorder.take(), &files, &lengths));
+        seal_typeck::check_declarations(hir, dcx, db.symbols().as_ref(), POINTER_WIDTH);
+    entries.extend(diagnostics::locate(
+        lowered.take_diagnostics(),
+        files,
+        &lengths,
+    ));
 
     let owners: Vec<_> = hir
         .definitions()
         .iter_enumerated()
-        .filter(|(_, data)| files.get(data.span.file()) == file_id)
+        .filter(|(_, data)| files.get(data.span.file()) == requested)
         .map(|(definition, _)| definition)
         .collect();
     for owner in owners {
@@ -147,17 +140,21 @@ pub(crate) fn file_body_diagnostics(
             continue;
         }
         let _ = seal_typeck::check_body(
-            &hir,
-            &dcx,
+            hir,
+            dcx,
             db.symbols().as_ref(),
             POINTER_WIDTH,
             &declarations,
             body,
         );
-        entries.extend(diagnostics::locate(recorder.take(), &files, &lengths));
+        entries.extend(diagnostics::locate(
+            lowered.take_diagnostics(),
+            files,
+            &lengths,
+        ));
     }
 
-    entries.retain(|entry| entry.file == file_id);
+    entries.retain(|entry| entry.file == requested);
     entries.sort_by(|left, right| {
         left.diagnostic
             .range

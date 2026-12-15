@@ -63,7 +63,7 @@ impl Roles {
     /// Collects every role of `ast` in the file `file`.
     pub(super) fn collect(db: &RootDatabase, file: FileId, text: &str, ast: &Ast) -> Self {
         let project = db.project();
-        let package = project.and_then(|project| project.package_of_file(file));
+        let package = db.package_of(file);
         let locals = LocalScopes::collect(db, file, ast);
         let mut roles = Self::default();
         for (start, role) in locals.definitions() {

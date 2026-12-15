@@ -10,7 +10,7 @@ use seal_ide_db::{DeclKey, ItemFacts, MacroFacts, RootDatabase};
 
 /// Returns the facts of the declaration `key` names.
 pub(crate) fn item_facts(db: &RootDatabase, key: &DeclKey) -> Option<ItemFacts> {
-    let package = db.project()?.package_of_file(key.file)?;
+    let package = db.package_of(key.file)?;
     db.package_semantics(package)?.item(key).cloned()
 }
 

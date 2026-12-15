@@ -238,11 +238,10 @@ fn stopped(result: Cancellable<()>, cancel: &CancellationToken) -> Cancellable<b
 /// A file outside the project, and a database without a project, are complete
 /// by definition: the syntactic sources are the whole answer there.
 fn package_facts_incomplete(db: &RootDatabase, file: FileId) -> bool {
-    let Some(project) = db.project() else {
+    if db.project().is_none() {
         return false;
-    };
-    project
-        .package_of_file(file)
+    }
+    db.package_of(file)
         .is_some_and(|package| db.package_facts(package).is_none())
 }
 

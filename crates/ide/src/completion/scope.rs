@@ -75,7 +75,7 @@ struct Sources {
 impl Sources {
     fn new(db: &RootDatabase, file: FileId, offset: u32) -> Option<Self> {
         let project = db.project()?;
-        let current = project.package_of_file(file)?;
+        let current = db.package_of(file)?;
         let facts = db.package_facts(current)?;
         let module = facts.file_module(file)?.clone();
         let macro_prelude = crate::macros::context(db, file, offset).and_then(|_| {
@@ -515,10 +515,7 @@ fn is_bang_macro(db: &RootDatabase, key: DeclKey) -> bool {
     let Some(item) = key.item_key() else {
         return false;
     };
-    let Some(project) = db.project() else {
-        return false;
-    };
-    let Some(package) = project.package_of_file(key.file) else {
+    let Some(package) = db.package_of(key.file) else {
         return false;
     };
     db.package_facts(package)
@@ -575,16 +572,16 @@ fn kind_of_decl(kind: DeclKind) -> CompletionKind {
 
 /// Returns where a declaration's names rank relative to the request file.
 pub(crate) fn origin_of_file(db: &RootDatabase, request: FileId, file: FileId) -> CompletionOrigin {
-    let Some(project) = db.project() else {
+    if db.project().is_none() {
         return CompletionOrigin::Workspace;
-    };
+    }
     if file == request {
         return CompletionOrigin::CurrentFile;
     }
-    let Some(current) = project.package_of_file(request) else {
+    let Some(current) = db.package_of(request) else {
         return CompletionOrigin::Workspace;
     };
-    let Some(package) = project.package_of_file(file) else {
+    let Some(package) = db.package_of(file) else {
         return CompletionOrigin::Workspace;
     };
     origin_of(db, current, package)
@@ -609,8 +606,7 @@ pub(crate) fn origin_of(db: &RootDatabase, current: usize, package: usize) -> Co
 
 /// Returns the module path a file belongs to.
 pub(crate) fn file_scope(db: &RootDatabase, file: FileId) -> Option<String> {
-    let project = db.project()?;
-    let package = project.package_of_file(file)?;
+    let package = db.package_of(file)?;
     let facts = db.package_facts(package)?;
     let module = facts.file_module(file)?;
     Some(module_display(db, module))

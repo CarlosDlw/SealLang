@@ -11,9 +11,43 @@ use std::fmt;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileId(u32);
 
+/// The first id reserved for files that the analysis generates.
+///
+/// A generated file — a macro expansion, for one — has text and spans like any
+/// other document, but no path, no disk state, and no client document. Its id
+/// comes from this range so it can never collide with a file the VFS allocated:
+/// the VFS allocates densely from zero, and this base is far above any file
+/// count a process reaches.
+const SYNTHETIC_BASE: u32 = 0x4000_0000;
+
 impl FileId {
     pub(crate) const fn from_raw(raw: u32) -> Self {
         Self(raw)
+    }
+
+    /// Returns the id of the `index`th generated file.
+    ///
+    /// The caller assigns the index, so two revisions that generate the same
+    /// files in the same order describe them with the same ids. The value is
+    /// never registered in a [`Vfs`](crate::Vfs): it names a document the
+    /// analysis owns, not a path the editor opened.
+    pub const fn synthetic(index: u32) -> Self {
+        Self(SYNTHETIC_BASE + index)
+    }
+
+    /// Returns whether this id belongs to a generated file.
+    pub const fn is_synthetic(self) -> bool {
+        self.0 >= SYNTHETIC_BASE
+    }
+
+    /// Returns the index [`FileId::synthetic`] was called with, for a generated
+    /// file.
+    pub const fn synthetic_index(self) -> Option<u32> {
+        if self.is_synthetic() {
+            Some(self.0 - SYNTHETIC_BASE)
+        } else {
+            None
+        }
     }
 
     /// Returns the dense zero-based index of this file.

@@ -21,3 +21,6 @@ seal-unicode.workspace = true
 seal-vfs.workspace = true
 seal-workspace.workspace = true
 salsa.workspace = true
+
+[dev-dependencies]
+seal-fs.workspace = true

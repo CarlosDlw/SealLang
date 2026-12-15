@@ -57,7 +57,7 @@ pub(crate) fn collect(
     let Some(project) = db.project() else {
         return Ok(false);
     };
-    let Some(current) = project.package_of_file(file) else {
+    let Some(current) = db.package_of(file) else {
         return Ok(false);
     };
     let Some(current_facts) = db.package_facts(current) else {
@@ -338,15 +338,14 @@ fn variants(
 
 /// Returns the kind of an item from the facts of the package that owns it.
 fn item_kind(db: &RootDatabase, key: ItemKey) -> Option<DefKind> {
-    let package = db.project()?.package_of_file(key.file)?;
+    let package = db.package_of(key.file)?;
     let facts = db.package_facts(package)?;
     facts.declaration(key).map(|declaration| declaration.kind)
 }
 
 /// Returns where an item's package ranks.
 fn origin_of_key(db: &RootDatabase, current: usize, key: ItemKey) -> CompletionOrigin {
-    db.project()
-        .and_then(|project| project.package_of_file(key.file))
+    db.package_of(key.file)
         .map_or(CompletionOrigin::Workspace, |package| {
             origin_of(db, current, package)
         })

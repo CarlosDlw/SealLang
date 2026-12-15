@@ -167,6 +167,32 @@ pub struct Options {
     ///
     /// Untracked: an evicted entry is recomputed to the same value.
     pub macro_cache_bytes: u64,
+    /// How the tokens a macro produced report their source position.
+    ///
+    /// Untracked: it only changes which range a produced token names, never
+    /// what a run produces or what the compiler accepts, so two builds that
+    /// differ in it emit the same artifact. An editor sets [`MacroSpans::Expansion`]
+    /// so generated code occupies a document of its own.
+    pub macro_spans: MacroSpans,
+}
+
+/// Where the tokens a macro produced say they were written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MacroSpans {
+    /// The position in the macro body that produced the token.
+    ///
+    /// This is the build's answer: a diagnostic on generated code points at
+    /// the template line that wrote it, and nothing in the output needs a
+    /// document that does not exist on disk.
+    #[default]
+    Template,
+    /// A range in a generated file the expansion owns.
+    ///
+    /// The language server sets this so generated code is an ordinary document:
+    /// every span-based feature answers on it without a translation step. The
+    /// text of that file is the printed expansion, and each token's range is
+    /// where it sits in that text.
+    Expansion,
 }
 
 impl Default for Options {
@@ -193,6 +219,7 @@ impl Default for Options {
             macro_jobs: 1,
             macro_cache: None,
             macro_cache_bytes: DEFAULT_MACRO_CACHE_BYTES,
+            macro_spans: MacroSpans::default(),
         }
     }
 }

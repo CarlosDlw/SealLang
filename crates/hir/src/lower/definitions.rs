@@ -62,6 +62,17 @@ impl Lowering<'_> {
         }
     }
 
+    /// Returns whether the package declares a `@supermacro` definition.
+    ///
+    /// A caller that reads declarations only uses this to skip the definition
+    /// pass: it exists to lower the bodies a definition is compiled from, and a
+    /// package with no definition has none.
+    pub(super) fn has_macro_definitions(&self) -> bool {
+        self.function_items
+            .iter()
+            .any(|(_, owner)| self.is_macro_definition(*owner))
+    }
+
     /// Compiles every definition of the plan that has not compiled yet.
     ///
     /// A macro body can resolve a name while it runs (`resolve_macro`) and run

@@ -293,6 +293,22 @@ impl SpanFiles {
         self.primary
     }
 
+    /// Adds a generated file: the span-space id a lowering used for it and the
+    /// editor id the analysis publishes it under.
+    ///
+    /// The lowering registers the project's files first, so a span-space id
+    /// outside the project is a generated document; without this mapping a
+    /// translated diagnostic on generated code would fall back to the primary
+    /// file and point at the wrong text.
+    pub(crate) fn insert_synthetic(&mut self, span: seal_span::FileId, file: FileId) {
+        self.by_span.insert(span.as_usize(), file);
+    }
+
+    /// Returns whether `span` names a file the lowering knows.
+    pub(crate) fn contains(&self, span: seal_span::FileId) -> bool {
+        self.by_span.contains_key(&span.as_usize())
+    }
+
     /// Returns the VFS file a span names.
     pub(crate) fn get(&self, span: seal_span::FileId) -> FileId {
         match self.by_span.get(&span.as_usize()) {
@@ -318,6 +334,7 @@ impl SpanFiles {
 pub(crate) fn build(
     hir: &Hir,
     files: &SpanFiles,
+    expansions: &super::ExpansionFiles,
     symbols: &Interner,
     package: usize,
     complete: bool,
@@ -339,15 +356,31 @@ pub(crate) fn build(
         module_files.entry(path.clone()).or_default().push(file);
         file_modules.insert(file, path);
     }
+    // A generated document contributes to the module whose call produced it, so
+    // a name inside generated code resolves in the same scope the call did.
+    for expansion in expansions.files() {
+        if expansion.package != package {
+            continue;
+        }
+        module_files
+            .entry(expansion.module.clone())
+            .or_default()
+            .push(expansion.file);
+        file_modules.insert(expansion.file, expansion.module.clone());
+    }
 
     let mut modules: Vec<ModuleFacts> = hir
         .modules()
         .iter()
         .filter(|module| module.package == owner)
-        .map(|module| ModuleFacts {
-            path: module.path.clone(),
-            exposed: module.exposed,
-            files: module_files.remove(&module.path).unwrap_or_default(),
+        .map(|module| {
+            let mut files = module_files.get(&module.path).cloned().unwrap_or_default();
+            files.sort();
+            ModuleFacts {
+                path: module.path.clone(),
+                exposed: module.exposed,
+                files,
+            }
         })
         .collect();
     modules.sort_by(|left, right| left.path.cmp(&right.path));

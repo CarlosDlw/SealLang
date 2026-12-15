@@ -1,0 +1,458 @@
+//! Feature tests on code a macro generated.
+//!
+//! The fixture is a real package: it loads the shipped standard library, so a
+//! `@supermacro` derive compiles against the contract types the library
+//! declares. The editor sees the expansion as a document of its own, and the
+//! features answer on it exactly as they answer on a written file.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use seal_fs::RealFs;
+use seal_ide::{
+    AnalysisHost, CancellationToken, CompletionOptions, Dependency, Package, PackageFile, Prelude,
+    Project,
+};
+use seal_ide_db::ExpansionFile;
+use seal_vfs::{Change, ChangeBatch, FileId, FileState, Vfs, VfsPath};
+use seal_workspace::Workspace;
+use seal_workspace::project::{self, ProjectSources};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// The largest source file the fixture installs.
+const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The manifest of the fixture package.
+const MANIFEST: &str = "\
+[project]
+name = \"demo\"
+
+[package]
+name = \"demo\"
+version = \"0.1.0\"
+edition = \"2026\"
+";
+
+/// A package whose derive adds two methods to `User`.
+///
+/// `mark_USER` generates one method with a local binding, for hover and inlay
+/// hints, and one method that calls it, for goto definition and completion
+/// inside a generated body.
+const SOURCE: &str = "\
+use std::supermacro::DeriveInput;
+use std::supermacro::Expansion;
+use std::supermacro::ImplBuilder;
+use std::supermacro::Items;
+use std::supermacro::Outcome;
+use std::supermacro::failed;
+use std::supermacro::items;
+use std::supermacro::ok;
+
+@supermacro(form = derive, capabilities(emit))
+func mark_USER(input: DeriveInput) -> Outcome<Items> {
+  let _ = input;
+  let builder = ImplBuilder::new(quote_text(\"User\"));
+  let _ = builder.self_type(quote_text(\"User\"));
+  let _ = builder.item(quote_text(\"func probe_USER(self: *User) -> i32 { let value = 7; value }\"));
+  let _ = builder.item(quote_text(\"func call_USER(self: *User) -> i32 { self.probe_USER() }\"));
+  let decl = match builder.build() {
+    Result::Ok(decl) => decl,
+    Result::Err(_) => { return failed(\"the impl builder refused the output\"); }
+  };
+  let list = items();
+  let _ = list.push(decl);
+  ok(Expansion::of(list.to_tokens()))
+}
+
+@derive(mark_USER)
+public struct User { id: i32 }
+";
+
+/// A scratch workspace directory, removed on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "seal-ide-macros-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("src")).expect("the scratch directory is created");
+        Self(root)
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.0.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("the parent is created");
+        }
+        std::fs::write(path, text).expect("the file is written");
+    }
+
+    fn root(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Installs a workspace with the shipped standard library and returns the
+/// host and the fixture's own source file.
+fn fixture(name: &str, source: &str) -> (AnalysisHost, FileId) {
+    let scratch = Scratch::new(name);
+    scratch.write("seal.toml", MANIFEST);
+    scratch.write("src/lib.sl", source);
+    let root = VfsPath::parse(scratch.root().to_str().expect("a UTF-8 scratch path"))
+        .expect("the path parses");
+    let mut workspace = Workspace::new();
+    workspace.add_root(root.clone());
+    let views = project::load_views(&RealFs, &[root]);
+    assert!(
+        views[0].warnings.is_empty(),
+        "the fixture loads without warnings: {:?}",
+        views[0].warnings
+    );
+
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let mut batch = ChangeBatch::new();
+    let mut loaded = std::collections::BTreeSet::new();
+    for view in &views {
+        for package in &view.packages {
+            for file in &package.files {
+                if !loaded.insert(file.path.clone()) {
+                    continue;
+                }
+                let bytes = std::fs::read(file.path.as_str()).expect("the source is readable");
+                let state = FileState::from_bytes(&bytes, MAX_SOURCE_BYTES);
+                assert!(state.is_loaded(), "the source is text");
+                batch.push(Change::SetFile {
+                    path: file.path.clone(),
+                    state,
+                });
+            }
+        }
+    }
+    let change = host.vfs().apply(&batch);
+    host.apply_vfs_change(&change);
+
+    let project = convert(
+        &host,
+        views.into_iter().next().expect("the base view exists"),
+    );
+    let main = project
+        .packages
+        .iter()
+        .find(|package| package.name == "demo")
+        .and_then(|package| package.files.first())
+        .map(|file| file.file)
+        .expect("the fixture names its source");
+    host.set_project(project)
+        .expect("the fixture project is valid");
+    (host, main)
+}
+
+/// Converts discovered sources into the analysis model.
+fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
+    let packages: Vec<Package> = sources
+        .packages
+        .into_iter()
+        .map(|package| {
+            let files: Vec<PackageFile> = package
+                .files
+                .iter()
+                .filter_map(|entry| {
+                    let file = host.vfs().file_id(&entry.path)?;
+                    Some(PackageFile {
+                        file,
+                        primary: entry.primary,
+                    })
+                })
+                .collect();
+            let mut converted = Package {
+                name: package.name,
+                edition: package.edition,
+                files,
+                exposed: package.exposed,
+                dependencies: package
+                    .dependencies
+                    .into_iter()
+                    .map(|dependency| Dependency {
+                        alias: dependency.alias,
+                        package: dependency.package,
+                    })
+                    .collect(),
+                cfg: Default::default(),
+                prelude: package.prelude.map(|prelude| Prelude {
+                    package: prelude.package,
+                    module: prelude.module,
+                }),
+                stdlib: package.stdlib,
+            };
+            converted.cfg.test = package.test;
+            converted.cfg.bench = package.bench;
+            converted
+        })
+        .collect();
+    let primary = sources.primary.min(packages.len().saturating_sub(1));
+    Project { packages, primary }
+}
+
+/// Returns the generated document that holds `needle`.
+fn generated(host: &AnalysisHost, needle: &str) -> (ExpansionFile, String) {
+    let analysis = host.snapshot();
+    let expansions = analysis.expansions().expect("the project has expansions");
+    let file = expansions
+        .files()
+        .iter()
+        .find(|expansion| expansion.text.contains(needle))
+        .unwrap_or_else(|| {
+            let texts: Vec<&str> = expansions
+                .files()
+                .iter()
+                .map(|expansion| expansion.text.as_ref())
+                .collect();
+            panic!("no expansion holds {needle:?}; generated: {texts:?}")
+        })
+        .clone();
+    let text = file.text.to_string();
+    (file, text)
+}
+
+/// Returns the byte offset of `needle` in `text`.
+fn offset(text: &str, needle: &str) -> u32 {
+    u32::try_from(
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} is in the generated text: {text}")),
+    )
+    .expect("the generated text is small")
+}
+
+/// A package whose derive refuses every item it annotates.
+const FAILING: &str = "\
+use std::supermacro::DeriveInput;
+use std::supermacro::Items;
+use std::supermacro::Outcome;
+use std::supermacro::failed;
+
+@supermacro(form = derive, capabilities(emit))
+func mark_USER(input: DeriveInput) -> Outcome<Items> {
+  let _ = input;
+  failed(\"the derive refused the item\")
+}
+
+@derive(mark_USER)
+public struct User { id: i32 }
+
+public func answer() -> i32 { 42 }
+";
+
+/// Replaces the fixture's source with `text` and applies the revision.
+fn edit(host: &mut AnalysisHost, file: FileId, text: &str) {
+    let path = host
+        .vfs()
+        .path(file)
+        .expect("the fixture file has a path")
+        .clone();
+    let mut batch = ChangeBatch::new();
+    batch.push(Change::SetOverlay {
+        path,
+        text: Arc::from(text),
+        version: 2,
+    });
+    let change = host.vfs().apply(&batch);
+    host.apply_vfs_change(&change);
+}
+
+#[test]
+fn a_failing_macro_reports_the_error_and_keeps_the_facts() {
+    let (mut host, main) = fixture("failing", SOURCE);
+    let before = host.snapshot();
+    let generated = before.expansions().expect("the project answers");
+    assert_eq!(generated.files().len(), 1, "the derive produced a document");
+    let old = generated.files()[0].file;
+    drop(before);
+
+    edit(&mut host, main, FAILING);
+    let analysis = host.snapshot();
+    let diagnostics = analysis
+        .syntax_header_diagnostics(main, &CancellationToken::new())
+        .expect("the package lowers");
+    let error = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message.contains("the derive refused the item"))
+        .unwrap_or_else(|| panic!("the refusal is reported: {diagnostics:?}"));
+    let attribute = offset(FAILING, "@derive(mark_USER)");
+    assert!(
+        error.range.start >= attribute
+            && error.range.end <= attribute + "@derive(mark_USER)".len() as u32,
+        "the refusal points at the derive that ran: {:?}",
+        error.range
+    );
+
+    // The declarations the program still has keep answering: a macro that
+    // refuses its item removes the generated code, not the package.
+    let hover = analysis
+        .hover(main, offset(FAILING, "answer"), &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the declared function is described");
+    assert!(hover.headline.contains("answer"), "{hover:?}");
+
+    // The failed revision stores no generated document, and the document the
+    // previous revision showed is gone instead of surviving as stale text.
+    assert_eq!(
+        analysis
+            .expansions()
+            .expect("the project answers")
+            .files()
+            .len(),
+        0,
+        "a refused expansion produces no document"
+    );
+    assert!(
+        analysis.file_text(old).is_none(),
+        "the failed revision stores no generated text"
+    );
+    assert_eq!(
+        host.view_containing(old),
+        None,
+        "no view owns the removed document"
+    );
+}
+
+#[test]
+fn editing_a_macro_replaces_the_generated_document() {
+    let (mut host, main) = fixture("revision", SOURCE);
+    let (expansion, _) = generated(&host, "let value = 7");
+
+    edit(&mut host, main, &SOURCE.replace("value = 7", "value = 9"));
+    let (updated, text) = generated(&host, "let value = 9");
+    assert_eq!(
+        updated.file, expansion.file,
+        "the document keeps its identity in the next revision"
+    );
+    assert!(
+        !text.contains("value = 7"),
+        "the previous revision's text is replaced: {text:?}"
+    );
+    let analysis = host.snapshot();
+    let stored = analysis
+        .file_text(updated.file)
+        .expect("the new revision installs the document");
+    assert!(
+        stored.contains("value = 9"),
+        "the installed text is the new expansion: {stored:?}"
+    );
+}
+
+#[test]
+fn hover_answers_on_a_generated_method() {
+    let (host, _main) = fixture("hover", SOURCE);
+    let (expansion, text) = generated(&host, "func probe_USER");
+    let analysis = host.snapshot();
+    let hover = analysis
+        .hover(
+            expansion.file,
+            offset(&text, "probe_USER") + 1,
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the generated method is described");
+    assert!(
+        hover.headline.contains("probe_USER"),
+        "{:?}",
+        hover.headline
+    );
+    assert!(
+        hover
+            .signature
+            .as_ref()
+            .is_some_and(|signature| signature.text.contains("probe_USER")),
+        "the generated declaration renders its signature: {hover:?}"
+    );
+}
+
+#[test]
+fn inlay_hints_answer_inside_generated_code() {
+    let (host, _main) = fixture("hints", SOURCE);
+    let (expansion, text) = generated(&host, "let value = 7");
+    let analysis = host.snapshot();
+    let hints = analysis
+        .inlay_hints(expansion.file, &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the generated document has text");
+    assert!(
+        hints.complete,
+        "the generated document's package lowered completely"
+    );
+    let at = offset(&text, "value = 7") + "value".len() as u32;
+    assert!(
+        hints
+            .hints
+            .iter()
+            .any(|hint| hint.offset == at && hint.label.contains("i32")),
+        "a hint names the inferred type of the generated local: {:?}",
+        hints.hints
+    );
+}
+
+#[test]
+fn definition_from_generated_code_lands_on_the_template_line() {
+    let (host, main) = fixture("definition", SOURCE);
+    let (expansion, text) = generated(&host, "self . probe_USER");
+    let analysis = host.snapshot();
+    let at = offset(&text, "self . probe_USER") + "self . ".len() as u32;
+    let target = analysis
+        .definition(expansion.file, at, &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the call resolves to the generated method");
+    assert_eq!(
+        target.file, main,
+        "the followed origin is the template line in the real file"
+    );
+    let source = analysis.file_text(main).expect("the source has text");
+    let line = source[target.selection_range.start as usize..]
+        .lines()
+        .next()
+        .unwrap_or("");
+    assert!(
+        line.contains("probe_USER"),
+        "the template line that wrote the call is the target: {line:?}"
+    );
+}
+
+#[test]
+fn completion_answers_inside_generated_code() {
+    let (host, _main) = fixture("completion", SOURCE);
+    let (expansion, text) = generated(&host, "self . probe_USER");
+    let analysis = host.snapshot();
+    let at = offset(&text, "self . probe_USER") + "self . ".len() as u32;
+    let result = analysis
+        .completion(
+            expansion.file,
+            at,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the generated document has text");
+    let labels: Vec<&str> = result
+        .items
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    assert!(
+        labels.contains(&"probe_USER"),
+        "completion inside generated code offers the generated method: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"call_USER"),
+        "completion inside generated code offers the other generated method: {labels:?}"
+    );
+}

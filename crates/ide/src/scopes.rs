@@ -96,8 +96,7 @@ pub struct FileImport {
 /// Returns `None` when the file is not part of the project, or the package's
 /// header facts are unavailable because one of its inputs is missing.
 pub(crate) fn module_scope(db: &RootDatabase, file: FileId) -> Option<ModuleScope> {
-    let project = db.project()?;
-    let package = project.package_of_file(file)?;
+    let package = db.package_of(file)?;
     let facts = db.package_facts(package)?;
     let module = facts.file_module(file)?;
     let scope = facts.scope(module)?;
@@ -127,8 +126,7 @@ pub(crate) fn module_scope(db: &RootDatabase, file: FileId) -> Option<ModuleScop
 /// Returns `None` when the file is not part of the project, the package facts
 /// are unavailable, or the file has no input.
 pub(crate) fn file_imports(db: &RootDatabase, file: FileId) -> Option<Vec<FileImport>> {
-    let project = db.project()?;
-    let package = project.package_of_file(file)?;
+    let package = db.package_of(file)?;
     let facts = db.package_facts(package)?;
     let interner = db.symbols();
     let imports = facts.imports(file)?;
