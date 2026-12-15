@@ -76,18 +76,26 @@ its layout follows the same load factor as the original.
   `Clone` by copying the handle unless the shared state is meant to be shared.
 - `TestAllocator` clones its counters and its policy. The copy reports its own
   attempts from the value it copied, and the two never share a count.
-- `Clone` is not derived. A user type states its own implementation and clones
-  each field it owns:
+- A user type either derives `Clone` or states its own implementation. The
+  derive clones each field it owns, in declaration order:
 
   ```seal
+  @derive(Clone)
   struct Config {
     retries: u32,
     name: *str,
   }
+  ```
 
+  A manual implementation works the same way:
+
+  ```seal
   impl Clone for Config {
     func clone(self: *Config) -> Config {
       Config { retries: (*self).retries.clone(), name: (*self).name.clone() }
     }
   }
   ```
+
+  See [`derive.md`](derive.md) for the generic bounds, enum rules, and union
+  refusal of the standard derive.

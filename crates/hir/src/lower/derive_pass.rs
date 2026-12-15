@@ -528,6 +528,12 @@ impl Lowering<'_> {
         definitions.sort();
         definitions.dedup();
         for definition in definitions {
+            // A public macro is part of the package's API: its helpers are for
+            // downstream callers, so a package that exports one need not use
+            // every helper itself. Only local macros can be proven unused here.
+            if self.hir.is_public_api(definition) {
+                continue;
+            }
             let Some(spec) = self.hir.supermacro_spec(definition) else {
                 continue;
             };

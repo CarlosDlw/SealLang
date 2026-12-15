@@ -1078,6 +1078,276 @@ fn an_unresolved_receiver_in_a_derive_body_is_a_name_error() {
 }
 
 #[test]
+fn the_standard_library_derives_build_and_run_every_trait() {
+    let source = "\
+@derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)
+struct Point {
+  x: i32,
+  y: i32,
+}
+
+@derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)
+enum Choice {
+  None,
+  One(i32),
+}
+
+func main() -> i32 {
+  let point = Point::default();
+  let copy = point;
+  if !point.eq(&copy) {
+    return 1;
+  }
+  let none = Choice::None;
+  let one = Choice::One(1);
+  if none.eq(&one) {
+    return 2;
+  }
+  if !none.lt(&one) {
+    return 3;
+  }
+  0
+}
+";
+    assert_eq!(runs("derive-stdlib-all", source), 0);
+    let file = SourceFile::new("derive-stdlib-no-warning", source);
+    let output = file.check();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "the program checks: {stderr}");
+    assert!(
+        !stderr.contains("warning[unused_helper]"),
+        "the public Default helper declares no warning: {stderr}"
+    );
+}
+
+#[test]
+fn the_standard_library_trait_derives_refuse_a_union() {
+    let cases = [
+        (
+            "Clone",
+            "a union writes its own Clone: reading an inactive field is undefined",
+        ),
+        (
+            "PartialEq",
+            "a union writes its own PartialEq: reading an inactive field is undefined",
+        ),
+        (
+            "PartialOrd",
+            "a union writes its own PartialOrd: reading an inactive field is undefined",
+        ),
+        (
+            "Ord",
+            "a union writes its own Ord: reading an inactive field is undefined",
+        ),
+        (
+            "Hash",
+            "a union writes its own Hash: reading an inactive field is undefined",
+        ),
+        (
+            "Default",
+            "a union writes its own Default: a default value cannot choose an active field",
+        ),
+    ];
+    for (derive, message) in cases {
+        let source = format!(
+            "@derive({derive})\nunion Bits {{\n  whole: u32,\n  half: u16,\n}}\n\nfunc main() -> i32 {{\n  0\n}}\n"
+        );
+        let stderr = refused(&format!("derive-stdlib-union-{derive}"), &source);
+        assert!(
+            stderr.contains(message),
+            "{derive}: expected {message:?} in: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_union_derives_copy_and_reuses_the_value() {
+    let source = "\
+@derive(Copy)
+union Bits {
+  whole: u32,
+  half: u16,
+}
+
+func main() -> i32 {
+  let bits = Bits { whole: 1u32 };
+  let first = bits;
+  let second = bits;
+  let _ = first;
+  let _ = second;
+  0
+}
+";
+    assert_eq!(runs("derive-stdlib-union-copy", source), 0);
+}
+
+#[test]
+fn a_derived_default_requires_one_marked_unit_variant() {
+    let missing = "\
+@derive(Default)
+enum Mode {
+  Auto,
+  Manual,
+}
+
+func main() -> i32 {
+  0
+}
+";
+    let stderr = refused("derive-default-missing", missing);
+    assert!(
+        stderr.contains("a derived Default needs one unit variant marked `@default`"),
+        "{stderr}"
+    );
+
+    let duplicate = "\
+@derive(Default)
+enum Mode {
+  @default
+  Auto,
+  @default
+  Manual,
+}
+
+func main() -> i32 {
+  0
+}
+";
+    let stderr = refused("derive-default-duplicate", duplicate);
+    assert!(
+        stderr.contains("a derived Default selects one variant; remove the extra `@default`"),
+        "{stderr}"
+    );
+
+    let payload = "\
+@derive(Default)
+enum Mode {
+  @default
+  Auto(i32),
+  Manual,
+}
+
+func main() -> i32 {
+  0
+}
+";
+    let stderr = refused("derive-default-payload", payload);
+    assert!(
+        stderr.contains("the variant a derived Default selects must be a unit variant"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_derived_default_refuses_a_field_helper() {
+    let source = "\
+@derive(Default)
+struct Mode {
+  @default
+  value: i32,
+}
+
+func main() -> i32 {
+  0
+}
+";
+    let stderr = refused("derive-default-field", source);
+    assert!(
+        stderr.contains("the `default` helper applies to an enum variant, not to a field"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_derived_trait_reports_a_field_without_the_trait() {
+    let source = "\
+struct NoClone {
+  value: i32,
+}
+
+@derive(Clone)
+struct Wrapper {
+  inner: NoClone,
+}
+
+func main() -> i32 {
+  0
+}
+";
+    let stderr = refused("derive-missing-field-trait", source);
+    assert!(
+        stderr.contains("no method named `clone` is available for `NoClone`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_derived_copy_validates_every_field() {
+    let source = "\
+use std::string::String;
+
+@derive(Copy)
+struct Label {
+  text: String,
+}
+
+func main() -> i32 {
+  0
+}
+";
+    let stderr = refused("derive-copy-field", source);
+    assert!(
+        stderr.contains("error[E3077]") && stderr.contains("which is not `Copy`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_derived_eq_requires_a_partial_eq_implementation() {
+    let source = "\
+@derive(Eq)
+struct Point {
+  x: i32,
+}
+
+func main() -> i32 {
+  0
+}
+";
+    let stderr = refused("derive-eq-without-partial", source);
+    assert!(
+        stderr.contains("error[E3153]")
+            && stderr.contains("the implementation of `Eq` for `Point` requires `PartialEq`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_derived_copy_reuses_generic_and_lifetime_values() {
+    let source = "\
+static GLOBAL: i32 = 5;
+
+@derive(Copy)
+struct Held<'a, T> {
+  value: T,
+  view: *'a i32,
+}
+
+func main() -> i32 {
+  let held = Held { value: 2, view: &GLOBAL };
+  let first = held;
+  let second = held;
+  if *first.view == 5 && *second.view == 5 && first.value == 2 && second.value == 2 {
+    0
+  } else {
+    1
+  }
+}
+";
+    assert_eq!(runs("derive-copy-generic", source), 0);
+}
+
+#[test]
 fn the_prelude_names_the_derive_and_its_trait() {
     let source = "\
 @derive(Developer)

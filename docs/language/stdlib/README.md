@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::env`, `std::ffi`, `std::hashmap`, `std::hashset`, `std::log`, `std::vec`, `std::string`, and `std::time` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::derive`, `std::env`, `std::ffi`, `std::hashmap`, `std::hashset`, `std::log`, `std::vec`, `std::string`, and `std::time` | hosted targets |
 
 A package chooses one mode in its manifest:
 
@@ -35,6 +35,7 @@ the compiler.
 | [`str.md`](str.md) | The borrowed `str` surface: indices, views, iteration, search, splitting, trimming, and UTF-8 |
 | [`from_str.md`](from_str.md) | `core::from_str`: the `FromStr` contract, `str::parse`, the accepted text per type, the `ParseError` kinds and byte index, and how a user type opts in |
 | [`cmp.md`](cmp.md) | `core::cmp`: `Ordering` and its queries, the `PartialEq`/`Eq` and `PartialOrd`/`Ord` split, the scalar, text, and float implementations, and how generic code states a comparison bound |
+| [`derive.md`](derive.md) | `std::derive`: the `Clone`, `Copy`, `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and `Hash` derive macros, generic bounds, the `@default` helper, unions, and manual-implementation conflicts |
 | [`hash.md`](hash.md) | `core::hash`: the `Hash` contract, the `Hasher` sink, the SipHash-1-3 `DefaultHasher` with its reference vectors, the `BuildHasher` factory and `DefaultBuildHasher`, the scalar, text, slice, and `Ordering` implementations, and the rule that equal values hash the same |
 | [`hashmap.md`](hashmap.md) | `std::hashmap`: `HashMap<K, V, S, A>` with its bucket chains, slot vector, free list, load factor, insertion, lookup, removal, iteration, `Default`, and indexed access |
 | [`hashset.md`](hashset.md) | `std::hashset`: `HashSet<T, S, A>` over the same table, with membership, insertion, replacement, removal, retention, iteration, the set relationships, and the four set operations |
@@ -77,13 +78,43 @@ func main() -> i32 {
 }
 ```
 
+## Derives
+
+`std::derive` provides eight `@derive(...)` macros. The hosted prelude exports
+them in the macro namespace, so a declaration writes:
+
+```seal
+@derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)
+struct Point {
+  x: i32,
+  y: i32,
+}
+```
+
+| Derive | Trait | Struct | Enum | Union |
+|--------|-------|--------|------|-------|
+| `Clone` | `core::clone::Clone` | yes | yes | refused |
+| `Copy` | compiler marker | yes | yes | yes |
+| `Default` | `core::default::Default` | yes | yes, with one `@default` unit variant | refused |
+| `PartialEq` | `core::cmp::PartialEq` | yes | yes | refused |
+| `Eq` | `core::cmp::Eq` | yes, with `PartialEq` | yes, with `PartialEq` | yes, with manual `PartialEq` |
+| `PartialOrd` | `core::cmp::PartialOrd` | yes | yes | refused |
+| `Ord` | `core::cmp::Ord` | yes, with `Eq` and `PartialOrd` | yes, with `Eq` and `PartialOrd` | refused |
+| `Hash` | `core::hash::Hash` | yes | yes | refused |
+
+The implementation is ordinary Seal code with the canonical trait path, and
+every type parameter receives the bound its derived implementation needs.
+[`derive.md`](derive.md) covers the field and variant rules, the `@default`
+helper, region parameters, and the compiler diagnostics for invalid
+implementations.
+
 ## Paths and identity
 
 `core` exposes its `root`, `default`, `option`, `result`, `try_residual`, `str`,
 `ptr`, `mem`, `fmt`, `io`, `time`, `source`, and `prelude` modules. `std`
 re-exports `core::default`, `core::option`, `core::result`, `core::try_residual`,
 `core::str`, `core::ptr`, and `core::mem` from its root, and exposes `alloc`,
-`boxed`, `fmt`, `io`, `log`, `string`, `time`, and `vec` as its own modules, so these
+`boxed`, `derive`, `fmt`, `io`, `log`, `string`, `time`, and `vec` as its own modules, so these
 paths all name the same canonical declarations:
 
 ```seal
@@ -106,6 +137,14 @@ core::fmt::write_message
 core::io::Write
 core::io::FixedBuffer
 std::default::Default
+std::derive::Clone
+std::derive::Copy
+std::derive::Default
+std::derive::Eq
+std::derive::Hash
+std::derive::Ord
+std::derive::PartialEq
+std::derive::PartialOrd
 std::log::Level
 std::log::LevelFilter
 std::log::Logger

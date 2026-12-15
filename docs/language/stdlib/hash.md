@@ -32,6 +32,10 @@ The contract is one sentence: if `a.eq(b)` is true, then `a` and `b` must feed
 the same bytes. A container trusts that rule to find the value it stored, so an
 implementation that breaks it makes lookups fail silently.
 
+The hosted `std` prelude exports `@derive(Hash)`. A struct hashes every field in
+declaration order; an enum writes its variant index followed by the payload
+fields. See [`derive.md`](derive.md) for the exact rules and the union refusal.
+
 Hash a type field by field, in declaration order, and let each field type do its
 own work:
 

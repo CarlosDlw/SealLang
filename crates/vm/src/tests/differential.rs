@@ -80,6 +80,14 @@ fn division_by_zero_agrees_with_constant_evaluation() {
 }
 
 #[test]
+fn a_constant_item_read_agrees_with_constant_evaluation() {
+    let fixture = Fixture::clean("const EXPR: i32 = 6 * 7;\nfunc run() -> i32 { EXPR }");
+    let evaluated = fixture.const_value("EXPR");
+    let executed = fixture.call("run", &[]).expect("the constant is read");
+    assert_eq!(executed, evaluated);
+}
+
+#[test]
 fn arguments_agree_with_constant_evaluation() {
     let fixture = Fixture::clean(
         "const EXPR: i32 = 6 * 7;\n\

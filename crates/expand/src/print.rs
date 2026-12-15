@@ -188,6 +188,10 @@ pub(crate) fn hash_token(token: &Token, hasher: &mut StableHasher) {
             hasher.write(b"backtick");
             hasher.write_u32(symbol.index() as u32);
         }
+        TokenKind::Lifetime(symbol) => {
+            hasher.write(b"lifetime");
+            hasher.write_u32(symbol.index() as u32);
+        }
         other => {
             hasher.write(b"fixed");
             let text = spelling(other).unwrap_or("?");
@@ -293,6 +297,10 @@ pub fn token_text(token: Token, interner: &Interner) -> String {
         TokenKind::Char(character) => format!("'{}'", escape_char(character)),
         TokenKind::Byte(byte) => format!("b'{}'", escape_byte(byte)),
         TokenKind::Backtick(symbol) => format!("`{}`", interner.resolve(symbol)),
+        TokenKind::Lifetime(symbol) => {
+            let name = interner.resolve(symbol);
+            format!("'{name}")
+        }
         other => spelling(other).unwrap_or("?").to_owned(),
     }
 }

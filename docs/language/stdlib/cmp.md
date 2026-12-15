@@ -14,7 +14,10 @@ func largest<T: Ord>(values: *[T]) -> Option<*T> {
 ```
 
 `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and `Ordering` are in both preludes, so
-a program that selects `core` or `std` names them without an import.
+a program that selects `core` or `std` names them without an import. The hosted
+`std` prelude also exports the standard derives `@derive(PartialEq, Eq,
+PartialOrd, Ord)`; see [`derive.md`](derive.md) for their field, variant, and
+supertrait rules.
 
 ## `Ordering`
 
@@ -51,6 +54,10 @@ let order = left.first.cmp(&right.first).then(left.second.cmp(&right.second));
 | `Eq` | none | `eq` is reflexive, symmetric, and transitive |
 | `PartialOrd: PartialEq` | `partial_cmp(self, other) -> Option<Ordering>` | the order of two values, or `None` when they are not comparable |
 | `Ord: Eq + PartialOrd` | `cmp(self, other) -> Ordering` | a total order: every pair has an answer |
+
+The compiler checks the supertrait obligation when it validates an
+implementation: `impl Eq` without `PartialEq`, or `impl Ord` without `Eq` and
+`PartialOrd`, is `E3153`.
 
 `PartialEq` also provides `ne`, the negation of `eq`. `PartialOrd` provides
 `lt`, `le`, `gt`, and `ge`, each derived from `partial_cmp` and each `false`

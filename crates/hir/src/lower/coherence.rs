@@ -6,7 +6,9 @@
 //! because a bound restricts which types can use an impl but does not make two
 //! impls disjoint. Ambiguity is rejected here so the solver never has to guess.
 
+use seal_def::DefId;
 use seal_error_codes as codes;
+use seal_hash::FxHashSet;
 use seal_span::Span;
 use seal_ty::{TemplateUnifier, TraitRef, TyId};
 
@@ -14,6 +16,8 @@ use super::Lowering;
 
 /// One impl header considered by the coherence check.
 struct Header {
+    /// The implementation definition, used to identify new headers.
+    def: DefId,
     trait_ref: TraitRef,
     self_ty: TyId,
     span: Span,
@@ -22,19 +26,31 @@ struct Header {
 impl Lowering<'_> {
     /// Rejects pairs of trait impls whose headers unify.
     pub(super) fn validate_coherence(&mut self) {
-        let headers: Vec<Header> = self
+        let pending: FxHashSet<DefId> = self
             .pending_trait_impls
             .iter()
+            .map(|implementation| implementation.impl_def)
+            .collect();
+        let headers: Vec<Header> = self
+            .hir
+            .trait_impls()
+            .into_iter()
             .map(|implementation| Header {
+                def: implementation.def,
+                span: self.hir.definitions().get(implementation.def).span,
                 trait_ref: implementation.trait_ref,
-                self_ty: implementation.self_ty,
-                span: implementation.span,
+                self_ty: implementation.trait_ref.self_ty,
             })
             .collect();
         for right_index in 1..headers.len() {
             for left_index in 0..right_index {
                 let left = &headers[left_index];
                 let right = &headers[right_index];
+                // A source pair was checked in the header phase; a deferred
+                // pass only checks pairs that involve a generated impl.
+                if !pending.contains(&left.def) && !pending.contains(&right.def) {
+                    continue;
+                }
                 if left.trait_ref.trait_def != right.trait_ref.trait_def {
                     continue;
                 }
@@ -66,20 +82,29 @@ impl Lowering<'_> {
     /// rule.
     pub(super) fn validate_try_impls(&mut self) {
         let try_trait = self.hir.try_trait();
-        let headers: Vec<Header> = self
+        let pending: FxHashSet<DefId> = self
             .pending_trait_impls
             .iter()
+            .map(|implementation| implementation.impl_def)
+            .collect();
+        let headers: Vec<Header> = self
+            .hir
+            .trait_impls()
+            .into_iter()
             .filter(|implementation| implementation.trait_ref.trait_def == try_trait)
             .map(|implementation| Header {
+                def: implementation.def,
+                span: self.hir.definitions().get(implementation.def).span,
                 trait_ref: implementation.trait_ref,
-                self_ty: implementation.self_ty,
-                span: implementation.span,
+                self_ty: implementation.trait_ref.self_ty,
             })
             .collect();
         for (right_index, right) in headers.iter().enumerate().skip(1) {
             let Some(left_index) = (0..right_index).find(|left_index| {
                 let left = &headers[*left_index];
-                self.self_types_unify(left, right) && !self.reported_as_e2058(left, right)
+                (pending.contains(&left.def) || pending.contains(&right.def))
+                    && self.self_types_unify(left, right)
+                    && !self.reported_as_e2058(left, right)
             }) else {
                 continue;
             };

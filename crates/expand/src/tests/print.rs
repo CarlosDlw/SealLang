@@ -42,6 +42,29 @@ fn renders_string_and_char_escapes() {
 }
 
 #[test]
+fn renders_lifetimes_with_their_names() {
+    let fixture = Fixture::new();
+    let source = "func pick<'a, 'b>(left: *'a i32, right: *'b i32) -> *'a i32 { left }";
+    let (original, relexed, printed) = round_trip(&fixture, source);
+    assert_eq!(
+        original, relexed,
+        "printed lifetimes relex to the same names"
+    );
+    assert!(
+        printed.contains("'a"),
+        "the first region is printed: {printed}"
+    );
+    assert!(
+        printed.contains("'b"),
+        "the second region is printed: {printed}"
+    );
+    assert!(
+        !printed.contains('?'),
+        "a lifetime is not printed as an unknown token: {printed}"
+    );
+}
+
+#[test]
 fn renders_numeric_suffixes() {
     let fixture = Fixture::new();
     let (original, relexed, _) = round_trip(&fixture, "1u8 2.5f32 0xFF 0b1010");

@@ -311,6 +311,26 @@ impl Lowering<'_> {
                         item: *item,
                         kind: BodyRequestKind::TraitMethod,
                     })
+            })
+            .or_else(|| {
+                self.value_items
+                    .iter()
+                    .find(|(_, candidate)| *candidate == owner)
+                    .map(|(item, _)| BodyRequest {
+                        owner,
+                        item: *item,
+                        kind: BodyRequestKind::Value,
+                    })
+            })
+            .or_else(|| {
+                self.assoc_const_items
+                    .iter()
+                    .find(|(_, candidate)| *candidate == owner)
+                    .map(|(item, _)| BodyRequest {
+                        owner,
+                        item: *item,
+                        kind: BodyRequestKind::Value,
+                    })
             })?;
         self.lower_declared_signature_of(request.item, owner);
         self.lower_owner(request);

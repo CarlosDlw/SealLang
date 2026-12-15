@@ -357,6 +357,10 @@ impl Collector<'_> {
             generics.span,
             false,
         );
+        for region in &generics.regions {
+            self.push(None, NodeKind::GenericParam, None, region.span, false);
+            self.annotate(Some(region.name_span), None, None, None);
+        }
         for param in &generics.params {
             self.walk_generic_param(*param);
         }
@@ -381,7 +385,7 @@ impl Collector<'_> {
     }
 
     fn walk_where(&mut self, owner: ItemId, clause: &WhereClause) {
-        if clause.predicates.is_empty() {
+        if clause.is_empty() {
             return;
         }
         self.push(

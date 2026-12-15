@@ -6,8 +6,8 @@
 //! Enum field patterns recurse through the same entry point.
 
 use seal_ast::{
-    CaptureKind, ExprId, ExprKind, MatchArm, NamedPatternField, PatternId, PatternKind,
-    PatternLiteral, VariantPatternFields,
+    CaptureKind, ExprId, ExprKind, MatchArm, NamedPatternField, PathSegment, PatternId,
+    PatternKind, PatternLiteral, VariantPatternFields,
 };
 use seal_error_codes as codes;
 use seal_lexer::{NumericSuffix, TokenKind};
@@ -180,17 +180,60 @@ impl Parser<'_> {
                 );
                 self.bump();
                 if self.eat(TokenKind::ColonColon) {
-                    let (name, name_span) = self.expect_ident("a variant name after `::`");
+                    // A variant path may name a module prefix before the enum:
+                    // `core::option::Option::Some` keeps every leading segment
+                    // so resolution can follow the module chain.
+                    let mut rest = Vec::new();
+                    loop {
+                        let (segment_name, segment_span) =
+                            self.expect_ident("a variant name after `::`");
+                        let segment_ctx = self.previous_ctx;
+                        rest.push(PathSegment {
+                            name: segment_name,
+                            name_span: segment_span,
+                            ctx: segment_ctx,
+                            args: None,
+                        });
+                        if !self.eat(TokenKind::ColonColon) {
+                            break;
+                        }
+                    }
                     let fields = self.parse_variant_pattern_fields();
                     let span = token.span.cover(self.previous_span());
+                    let (type_segment, name_segment) = if rest.len() == 1 {
+                        let name = rest.pop().expect("one segment after the root");
+                        (
+                            PathSegment {
+                                name: symbol,
+                                name_span: token.span,
+                                ctx: token.ctx,
+                                args: None,
+                            },
+                            name,
+                        )
+                    } else {
+                        let name = rest.pop().expect("the variant segment");
+                        let type_segment = rest.pop().expect("the type segment");
+                        rest.insert(
+                            0,
+                            PathSegment {
+                                name: symbol,
+                                name_span: token.span,
+                                ctx: token.ctx,
+                                args: None,
+                            },
+                        );
+                        (type_segment, name)
+                    };
                     self.builder.push_pattern(
                         PatternKind::Variant {
-                            type_name: symbol,
-                            type_span: token.span,
-                            type_ctx: token.ctx,
-                            name,
-                            name_ctx: self.previous_ctx,
-                            name_span,
+                            path: rest,
+                            type_name: type_segment.name,
+                            type_span: type_segment.name_span,
+                            type_ctx: type_segment.ctx,
+                            name: name_segment.name,
+                            name_ctx: name_segment.ctx,
+                            name_span: name_segment.name_span,
                             fields,
                         },
                         span,

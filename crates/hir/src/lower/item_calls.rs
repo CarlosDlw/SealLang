@@ -99,6 +99,18 @@ impl Lowering<'_> {
         self.lower_host_declarations();
         self.collect_extern_items();
         self.lower_extern_declarations();
+        // Generated declarations need the same validation as source ones. The
+        // passes that record state keep a validated set, and the ones that only
+        // report diagnostics are idempotent through diagnostic deduplication.
+        self.validate_aggregates();
+        self.validate_supertraits();
+        self.validate_coherence();
+        self.validate_try_impls();
+        self.validate_trait_impls();
+        self.validate_coerce_unsized_impls();
+        self.validate_copy_impls();
+        self.validate_drop_impls();
+        self.validate_union_field_drops();
     }
 
     /// Expands every item-position call to a fixed point.

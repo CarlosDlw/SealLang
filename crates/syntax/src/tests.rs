@@ -351,6 +351,42 @@ mod syntax {
     }
 
     #[test]
+    fn a_region_parameter_is_a_generic_parameter_node() {
+        let fixture = Fixture::new("struct Held<'a, T> { value: *'a T }");
+        let tree = fixture.tree();
+        let root = tree.roots()[0];
+        let generics = tree
+            .children(root)
+            .iter()
+            .copied()
+            .find(|id| tree.kind(*id) == Some(NodeKind::Generics))
+            .expect("the declaration has a parameter list");
+        let params: Vec<_> = tree
+            .children(generics)
+            .iter()
+            .copied()
+            .filter(|id| tree.kind(*id) == Some(NodeKind::GenericParam))
+            .collect();
+        assert_eq!(params.len(), 2, "the region and the type parameter");
+        assert_eq!(fixture.print(&tree, params[0]), "'a");
+        assert_eq!(fixture.print(&tree, params[1]), "T");
+    }
+
+    #[test]
+    fn a_where_clause_with_only_outlives_is_a_node() {
+        let fixture = Fixture::new("func f<'a, 'b>() where 'a: 'b {}");
+        let tree = fixture.tree();
+        let root = tree.roots()[0];
+        let clause = tree
+            .children(root)
+            .iter()
+            .copied()
+            .find(|id| tree.kind(*id) == Some(NodeKind::WhereClause))
+            .expect("the function has a where clause");
+        assert_eq!(fixture.print(&tree, clause), "where 'a: 'b");
+    }
+
+    #[test]
     fn a_deep_tree_does_not_overflow_the_printer() {
         let source = format!("const A: i32 = {}1{};", "(".repeat(64), ")".repeat(64));
         let fixture = Fixture::new(&source);

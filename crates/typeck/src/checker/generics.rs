@@ -78,6 +78,95 @@ impl Checker<'_> {
         }
     }
 
+    /// Checks that every implementation also implements the supertraits of
+    /// its trait for the same instantiated self type.
+    ///
+    /// A supertrait is a promise the implementation makes: proving `T: Ord`
+    /// also proves `T: Eq` and `T: PartialOrd`, so an `Ord` implementation
+    /// without the supertraits would make the proof unsound. Each impl is
+    /// checked under its own parameter environment, so conditional bounds on
+    /// its parameters can discharge a conditional supertrait implementation.
+    pub(super) fn validate_impl_supertraits(&mut self) {
+        let implementations = self.hir.trait_impls();
+        for implementation in implementations {
+            let Some(declaration) = self
+                .hir
+                .trait_definition(implementation.trait_ref.trait_def)
+            else {
+                continue;
+            };
+            if declaration.supertraits.is_empty() {
+                continue;
+            }
+            let saved_env =
+                std::mem::replace(&mut self.env, self.hir.param_env(implementation.def));
+            let saved_cache = std::mem::take(&mut self.proof_cache);
+            let span = self.hir.definitions().get(implementation.def).span;
+            let trait_name = self
+                .interner
+                .resolve(
+                    self.hir
+                        .definitions()
+                        .name(implementation.trait_ref.trait_def),
+                )
+                .to_owned();
+            let type_name = self.ty_text(implementation.trait_ref.self_ty);
+            for supertrait in &declaration.supertraits {
+                let Some(goal) = self
+                    .hir
+                    .ty_ctxt()
+                    .instantiate_supertrait(*supertrait, implementation.trait_ref)
+                else {
+                    continue;
+                };
+                if self.is_error(goal.self_ty) {
+                    continue;
+                }
+                match self.prove_trait(goal) {
+                    Proof::Proven => {}
+                    Proof::Missing => {
+                        let required = self.display_trait_ref(goal);
+                        self.error(
+                            codes::E3153,
+                            span,
+                            format!(
+                                "the implementation of `{trait_name}` for `{type_name}` requires `{required}`, which `{type_name}` does not implement"
+                            ),
+                        )
+                        .help(format!(
+                            "implement `{required}` for `{type_name}`, or remove this implementation"
+                        ))
+                        .emit();
+                    }
+                    Proof::Ambiguous => {
+                        let required = self.display_trait_ref(goal);
+                        self.error(
+                            codes::E3153,
+                            span,
+                            format!("the supertrait `{required}` is ambiguous for `{type_name}`"),
+                        )
+                        .help("remove one of the overlapping implementations")
+                        .emit();
+                    }
+                    Proof::Recursive => {
+                        let required = self.display_trait_ref(goal);
+                        self.error(
+                            codes::E3153,
+                            span,
+                            format!(
+                                "proving the supertrait `{required}` for `{type_name}` exceeded the recursion limit"
+                            ),
+                        )
+                        .help("break the cycle in the conditional implementations")
+                        .emit();
+                    }
+                }
+            }
+            self.env = saved_env;
+            self.proof_cache = saved_cache;
+        }
+    }
+
     fn validate_trait_argument_sizes(&mut self, trait_ref: TraitRef, span: Span) {
         if !self.validated_trait_arguments.insert(trait_ref) {
             return;

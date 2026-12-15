@@ -70,6 +70,17 @@ impl Lowering<'_> {
             if implementation.trait_ref.trait_def != copy_trait {
                 continue;
             }
+            if !self.validated_copy_impls.insert(implementation.def) {
+                // A source impl already validated in the header phase still
+                // owns its aggregate, so a generated duplicate stays with the
+                // coherence diagnostic instead of being recorded again.
+                let self_ty = implementation.trait_ref.self_ty;
+                if let TyKind::Adt { adt, .. } = self.hir.ty_ctxt().kind(self_ty) {
+                    let span = self.hir.definitions().get(implementation.def).span;
+                    seen.entry(adt).or_insert(span);
+                }
+                continue;
+            }
             self.validate_copy_impl(&implementation, &drop_spans, &mut seen, &mut candidates);
         }
 

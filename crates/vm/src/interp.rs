@@ -8,7 +8,7 @@ use seal_mir::{
 };
 use seal_span::Span;
 use seal_supermacro::{BudgetExhausted, BudgetHandle, OpSpec, OpTable};
-use seal_ty::{Instance, IntTy, TraitRef, TyId, TyKind, UintTy};
+use seal_ty::{ConstRef, Instance, IntTy, TraitRef, TyId, TyKind, UintTy};
 
 use crate::error::{Backtrace, BudgetView, FaultKind, FrameInfo, PanicReport, VmError};
 use crate::limits::Limits;
@@ -451,7 +451,7 @@ impl<'a> Machine<'a> {
         values.clear();
         for (argument, ty) in args.iter().zip(&declaration.params) {
             let value = self.read_operand(argument, span)?;
-            values.push(self.host_argument(spec.name, value, *ty, span)?);
+            values.push(self.host_argument(value, *ty, span)?);
         }
         let Some(host) = self.host.take() else {
             return Err(self.fault(
@@ -523,12 +523,10 @@ impl<'a> Machine<'a> {
     /// Converts one argument from a VM value to a host value.
     fn host_argument(
         &self,
-        operation: &str,
         value: ConstValue,
         ty: TyId,
         span: Span,
     ) -> Result<seal_supermacro::HostValue, VmError> {
-        let _ = operation;
         // The declared parameter type is the contract, and the interpreter's own
         // notion of a valid inhabitant is what decides whether the call may cross:
         // a `*str` argument is a reference to `str`, which is a fat pointer in the
@@ -1777,10 +1775,48 @@ impl<'a> Machine<'a> {
                 let resolved = self.resolve_place(place, span)?;
                 self.take_resolved(&resolved, span)
             }
-            Operand::Const(_) => Err(self.unsupported(
-                "read of a constant item (constant programs are not loaded)",
-                span,
-            )),
+            Operand::Const(reference) => self.constant_item(*reference, span),
+        }
+    }
+
+    /// Runs the initializer of a constant item and returns its value.
+    ///
+    /// A constant item is a body like any other: it has no parameters and
+    /// returns its value. Running it here keeps one evaluator for both a
+    /// function and a constant, so a constant that calls a function and a
+    /// function that reads a constant agree by construction.
+    ///
+    /// An associated constant names its declaration and the trait reference
+    /// that selects the implementation. The implementation's definition is the
+    /// body to run; when the implementation inherits the trait's default, the
+    /// declaration's own body is the one that runs.
+    fn constant_item(&mut self, reference: ConstRef, span: Span) -> Result<ConstValue, VmError> {
+        match reference {
+            ConstRef::Def { def, substs } => self.call(Instance::new(def, substs), &[], span),
+            ConstRef::Projection {
+                constant,
+                trait_ref,
+            } => {
+                let Some((implementation, arguments)) = self.env.select_trait_impl(trait_ref)
+                else {
+                    return Err(self.unsupported(
+                        "read of an associated constant whose implementation is not selected",
+                        span,
+                    ));
+                };
+                if let Some((_, def)) = implementation
+                    .assoc_consts
+                    .iter()
+                    .find(|(declaration, _)| *declaration == constant)
+                {
+                    let substs = self.env.types().substs(&arguments);
+                    return self.call(Instance::new(*def, substs), &[], span);
+                }
+                let mut arguments = vec![trait_ref.self_ty];
+                arguments.extend(self.env.types().substs_args(trait_ref.args));
+                let substs = self.env.types().substs(&arguments);
+                self.call(Instance::new(constant, substs), &[], span)
+            }
         }
     }
 

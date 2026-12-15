@@ -369,6 +369,12 @@ pub(crate) struct Lowering<'a> {
     /// appends units after the header collectors ran, so the generated impls
     /// are collected once more, and a source impl must not be duplicated.
     collected_impls: FxHashSet<(usize, ItemId)>,
+    /// `impl Copy` blocks already validated and recorded. The deferred header
+    /// pass validates generated impls without re-recording source ones.
+    validated_copy_impls: FxHashSet<DefId>,
+    /// `impl Drop` blocks already validated and recorded. The deferred header
+    /// pass validates generated impls without re-recording source ones.
+    validated_drop_impls: FxHashSet<DefId>,
     /// Extern items collected before the item fixed point ran.
     collected_externs: FxHashSet<(usize, ItemId)>,
     /// Whether item expansion appended a unit after the header phase.
@@ -818,6 +824,8 @@ impl<'a> Lowering<'a> {
             files,
             lowered_types: FxHashSet::default(),
             collected_impls: FxHashSet::default(),
+            validated_copy_impls: FxHashSet::default(),
+            validated_drop_impls: FxHashSet::default(),
             collected_externs: FxHashSet::default(),
             deferred_item_calls: false,
             defer_host_item_calls: false,

@@ -3,6 +3,14 @@
 module prelude;
 
 public use core::clone::Clone;
+public use derive::Clone;
+public use derive::Copy;
+public use derive::Default;
+public use derive::Eq;
+public use derive::Hash;
+public use derive::Ord;
+public use derive::PartialEq;
+public use derive::PartialOrd;
 public use core::cmp::Eq;
 public use core::cmp::Ord;
 public use core::cmp::Ordering;

@@ -217,6 +217,7 @@ impl<'a> Checker<'a> {
     /// Builds signatures, extern declarations, and bound diagnostics once.
     pub(crate) fn prepare(mut self) -> Self {
         self.validate_bound_arguments();
+        self.validate_impl_supertraits();
         self.validate_generic_defaults();
         self.check_impl_assoc_types();
         self.check_impl_assoc_consts();
@@ -484,6 +485,12 @@ impl<'a> Checker<'a> {
     fn check_body(&mut self, body: &Body) {
         let signature = match self.signature(body.owner) {
             Some(signature) => signature.clone(),
+            // A value body read on demand -- a constant initializer in a
+            // macro unit, for example -- has no declaration signature in the
+            // shared table. Its own body carries the declared type, so build
+            // the same signature the full pass builds instead of asking the
+            // caller to pre-populate it.
+            None if !matches!(body.kind, BodyKind::Function) => self.value_body_signature(body),
             None => self.dcx.bug(format!(
                 "the body of `{}` is checked before its signature was built",
                 self.interner
@@ -512,6 +519,37 @@ impl<'a> Checker<'a> {
             flow.assign(param.def, &[]);
         }
         let _outcome = self.check_block(body.root, Some(self.ret), flow);
+    }
+
+    /// Builds and records the signature of a value body on demand.
+    ///
+    /// The full pass builds every signature before any body runs; an on-demand
+    /// check receives only the declaration table and the body. A constant or
+    /// static has no parameters and its declared type is on the body, so the
+    /// same validation and storage rules produce the missing entry.
+    fn value_body_signature(&mut self, body: &Body) -> Signature {
+        let owner_span = self.hir.definitions().get(body.owner).span;
+        self.env = self.hir.param_env(body.owner);
+        let declared_ret = self
+            .hir
+            .declared_signature(body.owner)
+            .map_or(body.ret, |signature| signature.ret);
+        let ret = match declared_ret {
+            Some(ty) => {
+                let ty = self.value_decl_ty(ty, owner_span, body.kind);
+                self.note_declared_mut_ref(ty, owner_span, body.is_const);
+                ty
+            }
+            None => self.unit(),
+        };
+        let signature = Signature {
+            params: Vec::new(),
+            ret,
+            is_unsafe: body.is_unsafe,
+            generics: self.hir.flattened_generics(body.owner),
+        };
+        self.results.insert_signature(body.owner, signature.clone());
+        signature
     }
 
     /// Reports a call that needs an enclosing `unsafe` block.

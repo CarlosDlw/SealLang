@@ -47,6 +47,27 @@ func main() -> i32 {
 }
 ```
 
+A struct derives the value by implementing `Default` for every field, and an
+enum selects one unit variant with `@default`:
+
+```seal
+@derive(Default)
+struct Config {
+  retries: u32,
+  enabled: bool,
+}
+
+@derive(Default)
+enum Mode {
+  @default
+  Automatic,
+  Manual,
+}
+```
+
+See [`derive.md`](derive.md) for the `@default` helper rules and the generic
+bounds.
+
 The supported call forms are `Type::default()` on a concrete type and
 `T::default()` inside a generic function with `T: Default`. The trait name is
 not a type in an expression, so `Default::default()` is not accepted; name the

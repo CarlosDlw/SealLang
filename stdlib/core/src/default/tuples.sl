@@ -1,9 +1,13 @@
 module default;
 
-// Calls the associated function through one bound at a time. Calling
-// `A::default()` and `B::default()` directly in a tuple impl is ambiguous when
-// both parameters have the same trait bound.
-func default_of<T: Default>() -> T {
+/// Returns `T::default()` through one bound.
+///
+/// A generated implementation calls this function when it needs the default of
+/// a field type it cannot spell as a type argument. Calling `A::default()` and
+/// `B::default()` directly in a tuple impl is ambiguous when both parameters
+/// have the same trait bound, so the tuple implementations use this function
+/// too.
+public func default_of<T: Default>() -> T {
   T::default()
 }
 

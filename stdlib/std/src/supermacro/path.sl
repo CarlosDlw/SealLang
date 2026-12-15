@@ -35,8 +35,12 @@ impl Path {
   }
 
   /// Renders the path as source text that lexes back to the same tokens.
+  ///
+  /// The path has no surrounding layout: the printed stream's trailing line
+  /// break is not part of the spelling, so a caller can compare the result
+  /// with a name directly.
   @macro_helper
   public func text(self: *Path) -> *str {
-    (*self).tokens.to_text()
+    (*self).tokens.to_text().trim()
   }
 }

@@ -239,6 +239,39 @@ fn nested_variant_patterns_and_nested_alternatives_parse() {
 }
 
 #[test]
+fn a_multi_segment_variant_path_keeps_its_module_segments() {
+    let (fixture, ast) = parse_clean(
+        "func main(value: core::option::Option<i32>) -> i32 { \
+         match value { core::option::Option::Some(inner) => inner, core::option::Option::None => 0 } }",
+    );
+    assert_invariants(&fixture, &ast);
+
+    let arms = match_arms(&ast, 0);
+    let PatternKind::Variant {
+        path,
+        type_name,
+        name,
+        fields: VariantPatternFields::Positional(patterns),
+        ..
+    } = &ast.pattern(arms[0].pattern).kind
+    else {
+        panic!("expected a qualified variant path");
+    };
+    let segments: Vec<String> = path
+        .iter()
+        .map(|segment| fixture.symbol(segment.name))
+        .collect();
+    assert_eq!(segments, vec!["core".to_owned(), "option".to_owned()]);
+    assert_eq!(fixture.symbol(*type_name), "Option");
+    assert_eq!(fixture.symbol(*name), "Some");
+    assert_eq!(patterns.len(), 1);
+    assert!(matches!(
+        &ast.pattern(arms[1].pattern).kind,
+        PatternKind::Variant { path, .. } if path.len() == 2
+    ));
+}
+
+#[test]
 fn a_string_pattern_is_rejected_and_the_arm_survives() {
     let fixture = Fixture::new("func main() -> i32 { match 1 { \"text\" => 0, _ => 1 } }");
     let ast = fixture.parse();

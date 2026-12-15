@@ -7,6 +7,7 @@
 use seal_span::Span;
 use seal_symbol::{Symbol, SyntaxContextId};
 
+use crate::generics::PathSegment;
 use crate::id::{ExprId, PatternId};
 
 /// A pattern, with the span of its source text.
@@ -87,8 +88,15 @@ pub enum PatternKind {
         /// `true` for `..=`, `false` for `..`.
         inclusive: bool,
     },
-    /// A qualified enum variant such as `Option::Some(value)`.
+    /// A qualified enum variant such as `Option::Some(value)` or
+    /// `core::option::Option::Some(value)`.
     Variant {
+        /// The module path written before the enum name, in source order.
+        ///
+        /// Empty for the ordinary `Enum::Variant` form. `core::option::Option::Some`
+        /// carries `core` and `option`, and the enum and variant names stay in
+        /// the dedicated fields below.
+        path: Vec<PathSegment>,
         /// The enum name.
         type_name: Symbol,
         /// The span of the enum name.

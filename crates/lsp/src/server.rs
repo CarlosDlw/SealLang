@@ -83,6 +83,11 @@ const HOVER_DEADLINE: Duration = Duration::from_millis(100);
 /// 190 ms for that. Later requests are answered from the warm database in well
 /// under one millisecond, so the budget only has to cover the cold path.
 const SIGNATURE_HELP_DEADLINE: Duration = Duration::from_millis(300);
+/// The budget of the one retry a deadline-hit signature request gets.
+///
+/// The first attempt stops when the deadline covers a cold semantic snapshot;
+/// one longer retry warms the cache and answers instead of a spurious null.
+const SIGNATURE_HELP_COLD_DEADLINE: Duration = Duration::from_millis(1500);
 /// One completion attempt: its position, options, and budget.
 struct CompletionAttempt {
     /// The file the request names.
@@ -1775,6 +1780,15 @@ impl Server {
                                 },
                             );
                         }
+                        let empty_partial = self.last_completion_deadline
+                            && matches!(
+                                &result,
+                                Some(completion)
+                                    if completion.is_incomplete && completion.items.is_empty()
+                            );
+                        if empty_partial {
+                            return self.respond_cancelled(&id, Cancelled::Requested);
+                        }
                         match result {
                             Some(result) => {
                                 let result = Arc::new(result);
@@ -1795,7 +1809,8 @@ impl Server {
                     }
                     Ok(_) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new().with_deadline(COMPLETION_DEADLINE);
+                            let token =
+                                CancellationToken::new().with_deadline(COMPLETION_COLD_DEADLINE);
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_completion(
@@ -1815,7 +1830,8 @@ impl Server {
                     }
                     Err(reason) => {
                         if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new().with_deadline(COMPLETION_DEADLINE);
+                            let token =
+                                CancellationToken::new().with_deadline(COMPLETION_COLD_DEADLINE);
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_completion(
@@ -1895,26 +1911,33 @@ impl Server {
                 self.last_signature_help_deadline = entry
                     .as_ref()
                     .is_some_and(|entry| entry.token.deadline_expired());
+                let deadline_retry = attempts == 0
+                    && entry.as_ref().is_some_and(|entry| {
+                        entry.token.deadline_expired() && !entry.token.is_requested()
+                    });
                 match result {
                     // A null answer is not final while the document is still
                     // moving: a client that reports the trigger character
                     // before its own edit reaches the server scans a buffer
                     // that has no call yet, and one more pass on the newer
-                    // revision sees the parenthesis that arrived late.
+                    // revision sees the parenthesis that arrived late. A cold
+                    // deadline also gets one longer retry before answering null.
                     Ok(help)
                         if help.is_none()
-                            && self.should_retry(entry.as_ref(), attempts, revision) =>
+                            && (self.should_retry(entry.as_ref(), attempts, revision)
+                                || deadline_retry) =>
                     {
-                        let token = CancellationToken::new().with_deadline(SIGNATURE_HELP_DEADLINE);
+                        let token =
+                            CancellationToken::new().with_deadline(SIGNATURE_HELP_COLD_DEADLINE);
                         self.in_flight
                             .insert(id.clone(), InFlight::new(file, token.clone()));
                         self.spawn_signature_help(id, file, offset, previous, token, attempts + 1);
                     }
                     Ok(help) => self.respond_signature_help(id, help),
                     Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token =
-                                CancellationToken::new().with_deadline(SIGNATURE_HELP_DEADLINE);
+                        if self.should_retry(entry.as_ref(), attempts, revision) || deadline_retry {
+                            let token = CancellationToken::new()
+                                .with_deadline(SIGNATURE_HELP_COLD_DEADLINE);
                             self.in_flight
                                 .insert(id.clone(), InFlight::new(file, token.clone()));
                             self.spawn_signature_help(

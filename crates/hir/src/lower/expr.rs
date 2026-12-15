@@ -34,23 +34,23 @@ enum QualifiedRoot {
 /// The parts travel together because each consumer needs a different subset: a
 /// variant construction needs the type arguments and regions, an associated
 /// function needs the member name and its own arguments.
-struct ResolvedTypeMember {
+pub(super) struct ResolvedTypeMember {
     /// The aggregate the type segment names, after alias expansion.
-    definition: DefId,
+    pub(super) definition: DefId,
     /// The name of the type segment, for diagnostics.
-    type_name: Symbol,
+    pub(super) type_name: Symbol,
     /// The span of the type segment.
-    type_span: Span,
+    pub(super) type_span: Span,
     /// The written type arguments of the aggregate.
-    type_args: Option<seal_ty::SubstsId>,
+    pub(super) type_args: Option<seal_ty::SubstsId>,
     /// The written region arguments of the aggregate.
-    regions: Option<seal_ty::RegionList>,
+    pub(super) regions: Option<seal_ty::RegionList>,
     /// The name of the member after the type segment.
-    member_name: Symbol,
+    pub(super) member_name: Symbol,
     /// The span of the member name.
-    member_span: Span,
+    pub(super) member_span: Span,
     /// The arguments written on the member itself.
-    member_args: Option<seal_ast::GenericArgs>,
+    pub(super) member_args: Option<seal_ast::GenericArgs>,
 }
 
 impl Lowering<'_> {
@@ -3001,7 +3001,7 @@ impl Lowering<'_> {
     /// member names a type in that module. Only a direct module root can start
     /// this form: a bare `Type::member` path is handled by the single-segment
     /// branch, and a missing module is reported by the ordinary path lowering.
-    fn resolve_multi_type_member(
+    pub(super) fn resolve_multi_type_member(
         &mut self,
         root: Symbol,
         root_span: Span,
@@ -3126,7 +3126,7 @@ impl Lowering<'_> {
     ///
     /// The alias contributes only its reachability and visibility: construction
     /// always uses the canonical enum and variant, like the qualified spelling.
-    fn module_variant(
+    pub(super) fn module_variant(
         &mut self,
         module: ModuleId,
         name: Symbol,

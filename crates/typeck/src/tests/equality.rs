@@ -18,6 +18,32 @@ public trait PartialEq {\n\
 public trait Eq: PartialEq {}\n";
 
 #[test]
+fn an_implementation_requires_its_supertrait() {
+    let source = format!(
+        "{CORE_CMP}\n\
+         struct Point {{ x: i32 }}\n\
+         impl Eq for Point {{}}\n"
+    );
+    let fixture = Fixture::new(&source);
+    let _ = fixture.check_in_package("core", 64);
+    fixture.expect("E3153", "requires `PartialEq`");
+}
+
+#[test]
+fn a_concrete_supertrait_implementation_satisfies_the_obligation() {
+    let source = format!(
+        "{CORE_CMP}\n\
+         struct Point {{ x: i32 }}\n\
+         impl PartialEq for Point {{\n\
+           func eq(self: *Point, other: *Point) -> bool {{ (*self).x == (*other).x }}\n\
+         }}\n\
+         impl Eq for Point {{}}\n"
+    );
+    let (fixture, _hir, _results) = check_core_clean(&source);
+    assert!(fixture.diagnostics().is_empty());
+}
+
+#[test]
 fn an_implementation_is_called_by_the_operator() {
     let source = format!(
         "{CORE_CMP}\n\

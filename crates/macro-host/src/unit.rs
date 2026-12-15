@@ -43,6 +43,26 @@ pub(crate) fn callees(hir: &Hir, body: &Body) -> Vec<DefId> {
                 seal_hir::ExprKind::Path { res, .. } => match res {
                     Res::Function(definition) => found.push(*definition),
                     Res::TraitFunction { function, .. } => found.push(*function),
+                    Res::Const(definition) => found.push(*definition),
+                    Res::AssocConst {
+                        constant,
+                        trait_ref,
+                        ..
+                    } => {
+                        // A trait constant names its declaration until an
+                        // implementation is selected. The selected implementation
+                        // owns the body that produces the value; an inherited
+                        // default keeps the declaration's own body.
+                        let selected = trait_ref.and_then(|trait_ref| {
+                            let (implementation, _) = hir.ty_ctxt().select_trait_impl(trait_ref)?;
+                            implementation
+                                .assoc_consts
+                                .iter()
+                                .find(|(declaration, _)| declaration == constant)
+                                .map(|(_, definition)| *definition)
+                        });
+                        found.push(selected.unwrap_or(*constant));
+                    }
                     _ => {}
                 },
                 seal_hir::ExprKind::Closure { closure, .. } => found.push(*closure),
@@ -192,6 +212,18 @@ fn finish(hir: &Hir, mut found: Vec<DefId>) -> Vec<DefId> {
         // the implementations are added separately, and a declaration alone has
         // nothing to compile.
         DefKind::TraitMethod => trait_method_has_body(hir, *definition),
+        // A value item is a body too: a constant initializer can call a helper
+        // and run when the macro reads it. An associated constant of a trait
+        // declaration is present only when it declares a default value; one an
+        // implementation defines always has a body.
+        DefKind::Const | DefKind::Static => true,
+        DefKind::AssocConst => {
+            hir.definitions()
+                .get(*definition)
+                .parent
+                .is_some_and(|parent| hir.definitions().kind(parent) == DefKind::Impl)
+                || hir.trait_const_has_default(*definition)
+        }
         _ => false,
     });
     found.sort_unstable_by_key(|definition| definition.index());

@@ -19,7 +19,7 @@
 
 use seal_ast::{Ast, Item, ItemId, ItemKind, PatternKind, TypeKind, UsePath, UseSegment};
 use seal_ide_db::{
-    DeclKey, DeclKind, DefKind, Imported, ItemKey, ModuleScope, Namespace, RootDatabase,
+    DeclKey, DeclKind, DefKind, Imported, ItemKey, ModuleScope, Namespace, RootDatabase, Visibility,
 };
 use seal_span::Span;
 use seal_symbol::Symbol;
@@ -226,12 +226,33 @@ pub(crate) fn resolve_reference(
         return None;
     }
     let prelude_facts = db.package_facts(prelude.package)?;
-    for (path, scope) in prelude_facts.scopes() {
-        if !path_matches(db, path.segments(), &prelude.module) {
+    for facts_module in prelude_facts.modules() {
+        if !path_matches(db, facts_module.path.segments(), &prelude.module) {
             continue;
         }
-        if let Some(reference) = lookup_scope(Some(scope), name, namespaces, prelude.package) {
-            return Some(reference);
+        for export in prelude_facts.exports(&facts_module.path) {
+            if export.name != name || export.visibility != Visibility::Public {
+                continue;
+            }
+            let reference = match &export.target {
+                Imported::Module(module) => Some(Reference::Module {
+                    package: module.package,
+                }),
+                Imported::Item { key, namespace } => {
+                    namespaces.contains(namespace).then_some(Reference::Item {
+                        kind: key.kind,
+                        package: db.package_of(key.file).unwrap_or(prelude.package),
+                    })
+                }
+                Imported::Variant { enum_key, .. } => namespaces
+                    .contains(&Namespace::Value)
+                    .then_some(Reference::Variant {
+                        package: db.package_of(enum_key.file).unwrap_or(prelude.package),
+                    }),
+            };
+            if reference.is_some() {
+                return reference;
+            }
         }
     }
     None

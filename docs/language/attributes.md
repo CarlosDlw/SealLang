@@ -1068,6 +1068,12 @@ least one path is required (`E2302`).
 public struct Point { x: i32, y: i32 }
 ```
 
+The standard library provides `Clone`, `Copy`, `Default`, `PartialEq`, `Eq`,
+`PartialOrd`, `Ord`, and `Hash` in `std::derive`. The hosted prelude exports them
+in the macro namespace, so a program writes `@derive(Clone, PartialEq)` without
+an import. See [`stdlib/derive.md`](stdlib/derive.md) for the generated
+implementations, the `@default` helper, generic bounds, and the union rules.
+
 The attribute is combinable: `@derive(Json)` followed by `@derive(Trace)` is
 the same request as one group, in source order. It cannot be written on a
 field, a variant, a function, an impl, or any other non-type declaration
@@ -1086,7 +1092,9 @@ request.
 ### 10.1 Helper attributes
 
 A derive declares the attributes it reads with `helper(name)` for a member and
-`helper(@name)` for the annotated type:
+`helper(@name)` for the annotated type. The standard `Default` derive uses
+`helper(default)` so an enum can mark its default unit variant with
+`@default`:
 
 ```seal
 @supermacro(form = derive, helper(skip, @rename_all))

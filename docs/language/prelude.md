@@ -54,8 +54,10 @@ The driver resolves `"std"` against the injected standard-library packages, so
 the plan never stores an installation path. The shipped `core::prelude` and `std::prelude` re-export `Default`, `Option`,
 `Result`, `Some`, `None`, `Ok`, and `Err` from their canonical core
 declarations. `std::prelude` also re-exports `Vec` and the `vec!` macro from
-`std::vec`, `String` from `std::string`, the five logging macros from
-`std::log`, and the seven panic macros from `std::panic`; `core` has no growable
+`std::vec`, `String` from `std::string`, the eight standard derive macros
+(`Clone`, `Copy`, `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash`)
+from `std::derive`, the five logging macros from `std::log`, and the seven
+panic macros from `std::panic`; `core` has no growable
 vector or owned string because it has no allocator, and a panic report needs
 `String`. The
 `matches!` macro lives in `core::matches` and both preludes export it, so a

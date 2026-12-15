@@ -7,10 +7,10 @@
 //! public, fully resolved pattern tree built.
 
 use seal_ast::{
-    NamedPatternField, PatternId as AstPatternId, PatternKind as AstPatternKind, PatternLiteral,
-    VariantPatternFields,
+    NamedPatternField, PathSegment, PatternId as AstPatternId, PatternKind as AstPatternKind,
+    PatternLiteral, VariantPatternFields,
 };
-use seal_def::{DefData, DefId, DefKind};
+use seal_def::{DefData, DefId, DefKind, ModuleId};
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
@@ -150,6 +150,7 @@ impl Lowering<'_> {
                 inclusive,
             },
             AstPatternKind::Variant {
+                path,
                 type_name,
                 type_span,
                 type_ctx,
@@ -158,7 +159,7 @@ impl Lowering<'_> {
                 name_span,
                 fields,
             } => self.build_raw_variant(
-                type_name, type_span, type_ctx, name, name_span, name_ctx, fields,
+                path, type_name, type_span, type_ctx, name, name_span, name_ctx, fields,
             ),
             AstPatternKind::Struct {
                 name,
@@ -278,6 +279,7 @@ impl Lowering<'_> {
     #[allow(clippy::too_many_arguments)]
     fn build_raw_variant(
         &mut self,
+        path: Vec<PathSegment>,
         type_name: Symbol,
         type_span: Span,
         type_ctx: seal_symbol::SyntaxContextId,
@@ -286,13 +288,136 @@ impl Lowering<'_> {
         name_ctx: seal_symbol::SyntaxContextId,
         fields: VariantPatternFields,
     ) -> RawPatternKind {
-        let _ = name_ctx;
+        if !path.is_empty() {
+            return self.build_raw_variant_path(
+                &path, type_name, type_span, type_ctx, name, name_span, name_ctx, fields,
+            );
+        }
         let Some(definition) = self.type_def(type_name, type_span, type_ctx) else {
+            if let Some(module) = self.module_named(type_name, type_span, type_ctx) {
+                return self.build_raw_module_variant(
+                    module, type_name, type_span, name, name_span, fields,
+                );
+            }
             self.report_missing_pattern_type(type_name, type_span, type_ctx);
             self.discard_variant_fields(fields);
             return RawPatternKind::Error;
         };
+        self.build_raw_variant_definition(definition, type_name, type_span, name, name_span, fields)
+    }
 
+    /// Resolves a multi-segment variant path such as
+    /// `core::option::Option::Some` or `module::Variant`.
+    #[allow(clippy::too_many_arguments)]
+    fn build_raw_variant_path(
+        &mut self,
+        path: &[PathSegment],
+        type_name: Symbol,
+        type_span: Span,
+        type_ctx: seal_symbol::SyntaxContextId,
+        name: Symbol,
+        name_span: Span,
+        name_ctx: seal_symbol::SyntaxContextId,
+        fields: VariantPatternFields,
+    ) -> RawPatternKind {
+        let root = &path[0];
+        let root_name = root.name;
+        let root_span = root.name_span;
+        let mut segments: Vec<PathSegment> = path[1..].to_vec();
+        segments.push(PathSegment {
+            name: type_name,
+            name_span: type_span,
+            ctx: type_ctx,
+            args: None,
+        });
+        segments.push(PathSegment {
+            name,
+            name_span,
+            ctx: name_ctx,
+            args: None,
+        });
+        let site = self.resolve_site(name_ctx);
+        let member = self.with_resolve_site(site, |this| {
+            this.resolve_multi_type_member(root_name, root_span, &segments, name_ctx)
+        });
+        if let Some(member) = member {
+            return self.build_raw_variant_definition(
+                member.definition,
+                member.type_name,
+                member.type_span,
+                member.member_name,
+                member.member_span,
+                fields,
+            );
+        }
+        let resolved = self.with_resolve_site(site, |this| {
+            this.resolve_module_path(root_name, root_span, &segments, name_ctx)
+        });
+        if let Some((module, Some(last))) = resolved {
+            return self.build_raw_module_variant(
+                module,
+                root_name,
+                root_span,
+                last.name,
+                last.name_span,
+                fields,
+            );
+        }
+        self.discard_variant_fields(fields);
+        RawPatternKind::Error
+    }
+
+    /// Resolves a variant re-exported by `module` as `module::Variant`.
+    fn build_raw_module_variant(
+        &mut self,
+        module: ModuleId,
+        module_name: Symbol,
+        module_span: Span,
+        name: Symbol,
+        name_span: Span,
+        fields: VariantPatternFields,
+    ) -> RawPatternKind {
+        let Some((definition, variant, variant_def)) = self.module_variant(module, name, name_span)
+        else {
+            self.error(
+                codes::E2032,
+                name_span,
+                format!(
+                    "cannot find variant `{}` in module `{}`",
+                    self.interner.resolve(name),
+                    self.interner.resolve(module_name)
+                ),
+            )
+            .help("import the variant, or write its enum path")
+            .emit();
+            self.discard_variant_fields(fields);
+            return RawPatternKind::Error;
+        };
+        let type_name = self.hir.definitions().get(definition).name;
+        self.build_raw_variant_resolved(
+            definition,
+            type_name,
+            variant,
+            &variant_def,
+            VariantSpans {
+                type_span: module_span,
+                name_span,
+            },
+            fields,
+        )
+    }
+
+    /// Resolves a variant on an enum definition, expanding a type alias first.
+    #[allow(clippy::too_many_arguments)]
+    fn build_raw_variant_definition(
+        &mut self,
+        definition: DefId,
+        type_name: Symbol,
+        type_span: Span,
+        name: Symbol,
+        name_span: Span,
+        fields: VariantPatternFields,
+    ) -> RawPatternKind {
         let Some(nominal) = self.nominal_type_for_path(definition, None, type_span, type_span)
         else {
             self.discard_variant_fields(fields);

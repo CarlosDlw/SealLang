@@ -2518,6 +2518,17 @@ impl Lowering<'_> {
                 continue;
             }
             let self_ty = implementation.trait_ref.self_ty;
+            if !self.validated_drop_impls.insert(implementation.def) {
+                // A source impl validated in the header phase still owns its
+                // declaration, so a generated duplicate is reported by
+                // coherence and never reaches the destructor slot again.
+                if let TyKind::Adt { adt, .. } = self.hir.ty_ctxt().kind(self_ty) {
+                    let declaration = self.hir.ty_ctxt().adt(adt).def;
+                    let span = self.hir.definitions().get(implementation.def).span;
+                    registered.entry(declaration).or_insert(span);
+                }
+                continue;
+            }
             let is_nominal = matches!(self.hir.ty_ctxt().kind(self_ty), TyKind::Adt { .. });
             if !is_nominal {
                 let span = self.hir.definitions().get(implementation.def).span;
