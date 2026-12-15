@@ -514,6 +514,27 @@ impl ImportTable {
             .unwrap_or(&[])
     }
 
+    /// Returns every local name and target a glob contributes, in name order.
+    ///
+    /// Multiple candidates under one name are kept: a glob may expose the same
+    /// name in different namespaces, and the editor needs each one. Candidate
+    /// order within a name keeps the target declaration order the compiler
+    /// resolves with.
+    pub fn glob_targets(&self) -> Vec<(Symbol, ImportTarget)> {
+        let mut entries: Vec<(Symbol, GlobCandidate)> = self
+            .glob_candidates
+            .iter()
+            .flat_map(|(name, candidates)| {
+                candidates.iter().map(move |candidate| (*name, *candidate))
+            })
+            .collect();
+        entries.sort_by_key(|(name, candidate)| (*name, candidate.declaration_span));
+        entries
+            .into_iter()
+            .map(|(name, candidate)| (name, candidate.target))
+            .collect()
+    }
+
     /// Returns every glob declaration with its table index, in source order.
     pub(crate) fn globs(&self) -> impl Iterator<Item = (usize, GlobEntry)> + '_ {
         self.globs.iter().copied().enumerate()

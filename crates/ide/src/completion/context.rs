@@ -208,8 +208,11 @@ pub(crate) enum CfgValueKind {
 /// The part of an attribute the caret is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttributeContext {
-    /// The attribute name.
-    Name,
+    /// The attribute name after the `@` at this offset.
+    Name {
+        /// The start offset of the `@` token.
+        at: u32,
+    },
     /// The argument list, where no catalog applies.
     Arguments,
     /// A `cfg(...)` condition key.
@@ -220,6 +223,11 @@ pub(crate) enum AttributeContext {
     CfgValue(CfgValueKind),
     /// A named argument of `deprecated(...)`.
     DeprecatedArgument,
+    /// A derive name in `@derive(...)`.
+    Derive {
+        /// The derive names already written before the caret.
+        written: Vec<String>,
+    },
     /// A top-level argument key of `@supermacro(...)`.
     SupermacroArgument,
     /// A capability name in `capabilities(...)`.
@@ -1689,16 +1697,67 @@ fn attribute_context(
     offset: u32,
     previous: Option<&Token>,
 ) -> Option<AttributeContext> {
-    if previous.is_some_and(|token| token.kind == TokenKind::At) {
-        return Some(AttributeContext::Name);
+    if let Some(token) = previous
+        && token.kind == TokenKind::At
+    {
+        return Some(AttributeContext::Name {
+            at: token.span.lo().to_u32(),
+        });
     }
     let (name, at_index) = enclosing_attribute(lexed, text, offset)?;
     Some(match name.as_str() {
         "cfg" => cfg_context(lexed, text, offset, previous, at_index),
         "deprecated" => deprecated_context(previous),
+        "derive" => derive_context(lexed, text, offset, at_index),
         "supermacro" => supermacro_context(lexed, text, offset, at_index),
         _ => AttributeContext::Arguments,
     })
+}
+
+/// Classifies the argument list of `@derive(...)`.
+///
+/// The attribute takes a comma-separated list of derive paths, so the caret is
+/// always in a derive position while it is inside the parentheses. The names
+/// already followed by a comma are reported so a duplicate is not suggested;
+/// the entry still being edited is the completion prefix, not a written name.
+fn derive_context(lexed: &Lexed, text: &str, offset: u32, at_index: usize) -> AttributeContext {
+    let Some(open) = lexed
+        .tokens
+        .get(at_index + 2)
+        .filter(|token| token.kind == TokenKind::LParen)
+    else {
+        return AttributeContext::Arguments;
+    };
+    if offset <= open.span.lo().to_u32() {
+        return AttributeContext::Arguments;
+    }
+    let mut written = Vec::new();
+    let mut depth = 0usize;
+    let mut pending = None;
+    for token in lexed.tokens.iter().skip(at_index + 3) {
+        if token.span.lo().to_u32() >= offset {
+            break;
+        }
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            TokenKind::Comma if depth == 0 => {
+                if let Some(name) = pending.take() {
+                    written.push(name);
+                }
+            }
+            TokenKind::Ident(_) if depth == 0 => pending = Some(slice(text, token.span)),
+            TokenKind::ColonColon if depth == 0 => {}
+            _ if depth == 0 => pending = None,
+            _ => {}
+        }
+    }
+    AttributeContext::Derive { written }
 }
 
 /// Classifies the nested argument calls of `@supermacro(...)`.

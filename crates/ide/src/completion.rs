@@ -17,6 +17,7 @@ mod paths;
 mod patterns;
 mod ranking;
 mod scope;
+mod supermacros;
 
 pub(crate) use context::receiver_range;
 pub(crate) use members::resolve_named_item;
@@ -335,7 +336,15 @@ pub(crate) fn completion(
         )?;
     }
     if !deadline {
-        attributes::collect(db, file, &cursor.context, options, &mut push);
+        attributes::collect(
+            db,
+            file,
+            &parse.ast,
+            offset,
+            &cursor.context,
+            options,
+            &mut push,
+        );
         format::collect(&cursor.context, &mut push);
         if let CursorContext::Pattern(position) = &cursor.context {
             deadline = stopped(

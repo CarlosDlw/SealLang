@@ -150,6 +150,10 @@ pub struct MacroFacts {
     pub heap_bytes: u64,
     /// The helper attributes the declaration owns, sorted by name.
     pub helpers: Vec<String>,
+    /// The helpers written as `helper(@name)` for the annotated item, sorted by name.
+    pub item_helpers: Vec<String>,
+    /// The helpers written as `helper(name)` for a member, sorted by name.
+    pub member_helpers: Vec<String>,
     /// The call-site shape the declaration states, when it states one.
     pub signature: Option<MacroSignatureFacts>,
 }
@@ -1339,6 +1343,24 @@ pub(super) fn macro_facts(hir: &Hir, def: DefId, interner: &Interner) -> Option<
         .collect();
     helpers.sort();
     helpers.dedup();
+    let mut item_helpers: Vec<String> = spec
+        .helpers
+        .declarations
+        .iter()
+        .filter(|declaration| declaration.item_level)
+        .map(|declaration| hir_display_name(interner, declaration.name))
+        .collect();
+    item_helpers.sort();
+    item_helpers.dedup();
+    let mut member_helpers: Vec<String> = spec
+        .helpers
+        .declarations
+        .iter()
+        .filter(|declaration| !declaration.item_level)
+        .map(|declaration| hir_display_name(interner, declaration.name))
+        .collect();
+    member_helpers.sort();
+    member_helpers.dedup();
     Some(MacroFacts {
         form: spec.form.name().to_owned(),
         mode: hir
@@ -1349,6 +1371,8 @@ pub(super) fn macro_facts(hir: &Hir, def: DefId, interner: &Interner) -> Option<
         step_limit: spec.budget.steps(),
         heap_bytes: spec.budget.heap_bytes(),
         helpers,
+        item_helpers,
+        member_helpers,
         signature: spec
             .signature
             .as_ref()

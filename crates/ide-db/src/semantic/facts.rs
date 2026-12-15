@@ -112,12 +112,23 @@ pub struct Export {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileImports {
     bindings: Vec<Import>,
+    globs: Vec<Import>,
 }
 
 impl FileImports {
     /// Returns every binding in name order.
     pub fn bindings(&self) -> &[Import] {
         &self.bindings
+    }
+
+    /// Returns every name a glob import of this file contributes.
+    ///
+    /// A glob binding is a candidate, not a declaration: an explicit import or
+    /// module declaration with the same name shadows it, and two globs can
+    /// contribute the same name. Consumers that complete or resolve names use
+    /// the normal precedence rules instead of treating the list as one map.
+    pub fn glob_bindings(&self) -> &[Import] {
+        &self.globs
     }
 
     /// Returns the binding for `name`, when the file imports it.
@@ -522,40 +533,8 @@ fn collect_imports(
         };
         let mut bindings = Vec::new();
         for (name, binding) in table.iter() {
-            let target = match binding.target {
-                ImportTarget::Module { module } => {
-                    let module = &hir.modules()[module];
-                    Imported::Module(ModuleRef {
-                        package: module.package.index() as usize,
-                        path: module.path.clone(),
-                    })
-                }
-                ImportTarget::Item {
-                    module,
-                    name: target,
-                    namespace,
-                } => {
-                    let Some(key) = item_key(hir, keys, module, namespace, target) else {
-                        debug_assert!(false, "a resolved import names a declared item");
-                        continue;
-                    };
-                    Imported::Item { namespace, key }
-                }
-                ImportTarget::Variant {
-                    module,
-                    enum_name,
-                    variant_name,
-                } => {
-                    let Some(enum_key) = item_key(hir, keys, module, Namespace::Type, enum_name)
-                    else {
-                        debug_assert!(false, "a resolved variant import names an enum");
-                        continue;
-                    };
-                    Imported::Variant {
-                        enum_key,
-                        variant: variant_name,
-                    }
-                }
+            let Some(target) = translate_import_target(hir, keys, binding.target) else {
+                continue;
             };
             bindings.push(Import {
                 name,
@@ -564,9 +543,91 @@ fn collect_imports(
             });
         }
         bindings.sort_by_key(|binding| binding.name);
-        imports.insert(files.get(span_file), FileImports { bindings });
+        let mut globs = Vec::new();
+        for (name, target) in table.glob_targets() {
+            let Some(target) = translate_import_target(hir, keys, target) else {
+                continue;
+            };
+            globs.push(Import {
+                name,
+                target,
+                visibility: seal_def::Visibility::Private,
+            });
+        }
+        globs.sort_by(|left, right| {
+            left.name
+                .cmp(&right.name)
+                .then_with(|| import_kind_rank(&left.target).cmp(&import_kind_rank(&right.target)))
+        });
+        imports.insert(files.get(span_file), FileImports { bindings, globs });
     }
     imports
+}
+
+/// Translates one resolved HIR import target into a stable header key.
+fn translate_import_target(
+    hir: &Hir,
+    keys: &HashMap<DefId, ItemKey>,
+    target: ImportTarget,
+) -> Option<Imported> {
+    Some(match target {
+        ImportTarget::Module { module } => {
+            let module = &hir.modules()[module];
+            Imported::Module(ModuleRef {
+                package: module.package.index() as usize,
+                path: module.path.clone(),
+            })
+        }
+        ImportTarget::Item {
+            module,
+            name: target,
+            namespace,
+        } => {
+            let Some(key) = item_key(hir, keys, module, namespace, target) else {
+                debug_assert!(false, "a resolved import names a declared item");
+                return None;
+            };
+            Imported::Item { namespace, key }
+        }
+        ImportTarget::Variant {
+            module,
+            enum_name,
+            variant_name,
+        } => {
+            let Some(enum_key) = item_key(hir, keys, module, Namespace::Type, enum_name) else {
+                debug_assert!(false, "a resolved variant import names an enum");
+                return None;
+            };
+            Imported::Variant {
+                enum_key,
+                variant: variant_name,
+            }
+        }
+    })
+}
+
+/// Orders namespace candidates under one glob name deterministically.
+fn import_kind_rank(target: &Imported) -> u8 {
+    match target {
+        Imported::Module(_) => 0,
+        Imported::Item {
+            namespace: Namespace::Value,
+            ..
+        } => 1,
+        Imported::Item {
+            namespace: Namespace::Type,
+            ..
+        } => 2,
+        Imported::Item {
+            namespace: Namespace::Trait,
+            ..
+        } => 3,
+        Imported::Item {
+            namespace: Namespace::Macro,
+            ..
+        } => 4,
+        Imported::Variant { .. } => 5,
+    }
 }
 
 /// Translates the re-exports of the owner's modules.

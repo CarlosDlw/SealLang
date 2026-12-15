@@ -396,6 +396,15 @@ parenthesis is written, the argument keys are no longer offered. An unfinished
 signature after `-> ` still sees the macro prelude, while a completed macro does
 not lend its prelude to the next declaration.
 
+The attribute name after `@` completes the built-in attributes and every
+attribute-form supermacro visible from the current module, imports, or prelude.
+Inside `@derive(...)` it completes the derive-form supermacros from those same
+sources and hides the derives already written in that list. When the target
+already carries an active attribute or derive group, the name completion also
+offers that group's helper attributes: item helpers on the annotated declaration
+and member helpers on its fields and variants. A helper is never offered on a
+target its declaration does not cover.
+
 The declaration contract is checked in a fixed order, and the first structural
 failure is the only one reported:
 

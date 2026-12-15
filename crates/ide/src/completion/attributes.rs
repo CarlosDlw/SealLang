@@ -4,6 +4,7 @@
 //! `cfg` keys come from `seal-attributes` instead of a second list here. The
 //! values of a `cfg` string come from the package's own configuration.
 
+use seal_ast::Ast;
 use seal_attributes::{
     ArgumentSpec, BUILTIN_ATTRIBUTES, BudgetArgument, Capability, MacroForm, SignatureKind,
     SupermacroArgument,
@@ -34,6 +35,8 @@ const CFG_TARGET_KEYS: [&str; 4] = ["os", "arch", "env", "pointer_width"];
 pub(crate) fn collect(
     db: &RootDatabase,
     file: FileId,
+    ast: &Ast,
+    offset: u32,
     context: &CursorContext,
     options: CompletionOptions,
     push: &mut impl FnMut(Candidate),
@@ -42,7 +45,7 @@ pub(crate) fn collect(
         return;
     };
     match context {
-        AttributeContext::Name => {
+        AttributeContext::Name { at } => {
             for spec in BUILTIN_ATTRIBUTES {
                 push(
                     Candidate::new(
@@ -59,6 +62,11 @@ pub(crate) fn collect(
                     .with_scope("attribute"),
                 );
             }
+            super::supermacros::attribute_names(db, file, push);
+            super::supermacros::helper_names(db, file, ast, offset, Some(*at), push);
+        }
+        AttributeContext::Derive { written } => {
+            super::supermacros::derive_names(db, file, written, push);
         }
         AttributeContext::CfgAtom => {
             for atom in CFG_ATOMS {

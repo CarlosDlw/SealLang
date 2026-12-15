@@ -4676,12 +4676,19 @@ fn a_supermacro_declaration_keeps_hover_signature_and_tokens_green() {
 
 /// Starts a client on a project whose `src/main.sl` is `source`.
 fn macro_client(name: &str, source: &str) -> (Scratch, Client, String) {
+    macro_client_with(name, &[("src/main.sl", source)])
+}
+
+/// Starts a client on a project with the given files; returns the main URI.
+fn macro_client_with(name: &str, files: &[(&str, &str)]) -> (Scratch, Client, String) {
     let scratch = Scratch::new(name);
     scratch.file(
         "seal.toml",
         "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
     );
-    scratch.file("src/main.sl", source);
+    for (path, source) in files {
+        scratch.file(path, source);
+    }
     let main_uri = file_uri(&scratch, "src/main.sl");
     let mut client = Client::start();
     client.initialize_with_capabilities(
@@ -4700,6 +4707,224 @@ fn macro_client(name: &str, source: &str) -> (Scratch, Client, String) {
     client.notify("initialized", json!({}));
     wait_for_sweep(&mut client);
     (scratch, client, main_uri)
+}
+
+const DERIVE_IMPORTS: &str = "use std::supermacro::DeriveInput;\nuse std::supermacro::Expansion;\nuse std::supermacro::Items;\nuse std::supermacro::Outcome;\nuse std::supermacro::ok;\nuse std::supermacro::stream::TokenStream;\n";
+const ATTRIBUTE_IMPORTS: &str = "use std::supermacro::AttributeInput;\nuse std::supermacro::Expansion;\nuse std::supermacro::Items;\nuse std::supermacro::Outcome;\nuse std::supermacro::ok;\nuse std::supermacro::stream::TokenStream;\n";
+
+fn derive_macro_source(name: &str, arguments: &str) -> String {
+    format!(
+        "{DERIVE_IMPORTS}@supermacro(form = derive, {arguments}capabilities(emit))\npublic func {name}(input: DeriveInput) -> Outcome<Items> {{\n  let _ = input;\n  ok(Expansion::of(TokenStream::from_handle(token_empty())))\n}}\n"
+    )
+}
+
+fn attribute_macro_source(name: &str, arguments: &str) -> String {
+    format!(
+        "{ATTRIBUTE_IMPORTS}@supermacro(form = attribute, {arguments}capabilities(emit))\npublic func {name}(input: AttributeInput) -> Outcome<Items> {{\n  let _ = input;\n  ok(Expansion::of(TokenStream::from_handle(token_empty())))\n}}\n"
+    )
+}
+
+fn attribute_completion(
+    name: &str,
+    source: &str,
+    marker: &str,
+    cursor: u32,
+    expected: &[&str],
+    absent: &[&str],
+) {
+    let (_scratch, mut client, main_uri) = macro_client(name, source);
+    let (line, character) = position_of(source, marker, 0);
+    let response = request_completion(&mut client, 2, &main_uri, line, character + cursor);
+    let labels = completion_labels(&response);
+    for label in expected {
+        assert!(
+            labels.contains(label),
+            "{label} is offered after {marker:?}: {response}"
+        );
+    }
+    for label in absent {
+        assert!(
+            !labels.contains(label),
+            "{label} is not offered after {marker:?}: {response}"
+        );
+    }
+    finish(&mut client, 3);
+}
+
+#[test]
+fn a_derive_attribute_suggests_project_imported_and_prelude_macros() {
+    let imported = format!(
+        "module app::other;\n{}",
+        derive_macro_source("ImportedDerive", "")
+    );
+    let local = derive_macro_source("LocalDerive", "");
+    let source = format!(
+        "use app::other::ImportedDerive;\n{local}@derive(Clone, )\nstruct Item {{ id: i64 }}\n"
+    );
+    let (_scratch, mut client, main_uri) = macro_client_with(
+        "derive-completion",
+        &[("src/other.sl", &imported), ("src/main.sl", &source)],
+    );
+    let (line, character) = position_of(&source, "@derive(Clone, ", 0);
+    let response = request_completion(
+        &mut client,
+        2,
+        &main_uri,
+        line,
+        character + "@derive(Clone, ".len() as u32,
+    );
+    let labels = completion_labels(&response);
+    for name in [
+        "Copy",
+        "Default",
+        "PartialEq",
+        "Eq",
+        "PartialOrd",
+        "Ord",
+        "Hash",
+        "LocalDerive",
+        "ImportedDerive",
+    ] {
+        assert!(
+            labels.contains(&name),
+            "the derive {name} is offered: {response}"
+        );
+    }
+    assert!(
+        !labels.contains(&"Clone"),
+        "the already written derive is hidden: {response}"
+    );
+    let local = response["result"]["items"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|item| item["label"] == "LocalDerive")
+        .unwrap_or_else(|| panic!("LocalDerive is offered: {response}"));
+    assert!(
+        local["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("supermacro · derive · Items")),
+        "{local}"
+    );
+    finish(&mut client, 3);
+}
+
+#[test]
+fn a_derive_attribute_suggests_glob_imported_macros() {
+    let globbed = format!(
+        "module app::globs;\n{}",
+        derive_macro_source("GlobDerive", "")
+    );
+    let source = "use app::globs::*;\n@derive()\nstruct Item { id: i64 }\n";
+    let (_scratch, mut client, main_uri) = macro_client_with(
+        "derive-glob-completion",
+        &[("src/globs.sl", &globbed), ("src/main.sl", source)],
+    );
+    let (line, character) = position_of(source, "@derive()", 0);
+    let response = request_completion(
+        &mut client,
+        2,
+        &main_uri,
+        line,
+        character + "@derive(".len() as u32,
+    );
+    let labels = completion_labels(&response);
+    for name in ["GlobDerive", "Clone"] {
+        assert!(
+            labels.contains(&name),
+            "the glob-imported derive {name} is offered: {response}"
+        );
+    }
+    finish(&mut client, 3);
+}
+
+#[test]
+fn a_derive_attribute_filters_by_the_typed_prefix() {
+    let local = derive_macro_source("LocalDerive", "");
+    let source = format!("{local}@derive(Clo)\nstruct Item {{ id: i64 }}\n");
+    attribute_completion(
+        "derive-prefix",
+        &source,
+        "@derive(Clo",
+        "@derive(Clo".len() as u32,
+        &["Clone"],
+        &["Copy", "Default", "LocalDerive"],
+    );
+}
+
+#[test]
+fn an_attribute_name_suggests_custom_attribute_macros_but_not_derives() {
+    let source = format!(
+        "{}@\nstruct Item {{ id: i64 }}\n",
+        attribute_macro_source("shape", "")
+    );
+    attribute_completion(
+        "attribute-name",
+        &source,
+        "@\nstruct Item",
+        1,
+        &["test", "derive", "shape"],
+        &["Clone", "item_helper"],
+    );
+}
+
+#[test]
+fn an_attribute_name_suggests_helpers_for_the_target_its_macro_covers() {
+    let local = derive_macro_source("check", "helper(@item_tag, member_tag), ");
+    let item_source = format!("{local}@\n@derive(check)\nstruct Item {{ id: i64 }}\n");
+    attribute_completion(
+        "derive-item-helper",
+        &item_source,
+        "@\n@derive(check)",
+        1,
+        &["item_tag"],
+        &["member_tag"],
+    );
+    let member_source = format!("{local}@derive(check)\nstruct Item {{\n  @\n  id: i64,\n}}\n");
+    attribute_completion(
+        "derive-member-helper",
+        &member_source,
+        "@\n  id: i64",
+        1,
+        &["member_tag"],
+        &["item_tag"],
+    );
+}
+
+#[test]
+fn a_standard_derive_helper_is_offered_on_an_enum_variant() {
+    let source = "@derive(Default)\nenum Mode {\n  First,\n  @\n  Second,\n}\n";
+    attribute_completion(
+        "derive-default-helper",
+        source,
+        "@\n  Second",
+        1,
+        &["default"],
+        &[],
+    );
+}
+
+#[test]
+fn an_attribute_macro_suggests_its_item_and_member_helpers() {
+    let macro_source = attribute_macro_source("shape", "helper(@item_tag, member_tag), ");
+    let item_source = format!("{macro_source}@\n@shape\nstruct Item {{ id: i64 }}\n");
+    attribute_completion(
+        "attribute-macro-item-helper",
+        &item_source,
+        "@\n@shape",
+        1,
+        &["shape", "item_tag"],
+        &["member_tag"],
+    );
+    let member_source = format!("{macro_source}@shape\nstruct Item {{\n  @\n  id: i64,\n}}\n");
+    attribute_completion(
+        "attribute-macro-member-helper",
+        &member_source,
+        "@\n  id: i64",
+        1,
+        &["member_tag"],
+        &["item_tag"],
+    );
 }
 
 #[test]
