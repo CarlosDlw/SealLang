@@ -1426,6 +1426,7 @@ fn fact_rank(fact: &HoverFact) -> usize {
         HoverFact::MacroFailure(_) => 33,
         HoverFact::MacroApi(_) => 34,
         HoverFact::MacroInvocation(_) => 35,
+        HoverFact::GeneratedIn(_) => 36,
     }
 }
 

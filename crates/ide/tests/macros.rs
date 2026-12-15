@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use seal_fs::RealFs;
 use seal_ide::{
-    AnalysisHost, CancellationToken, CompletionOptions, Dependency, Package, PackageFile, Prelude,
-    Project,
+    AnalysisHost, CancellationToken, CompletionOptions, Dependency, HoverFact, Package,
+    PackageFile, Prelude, Project,
 };
 use seal_ide_db::ExpansionFile;
 use seal_vfs::{Change, ChangeBatch, FileId, FileState, Vfs, VfsPath};
@@ -234,6 +234,39 @@ fn offset(text: &str, needle: &str) -> u32 {
     .expect("the generated text is small")
 }
 
+/// A package whose derive adds a method with a type error in its body.
+///
+/// The error lives in the generated document, which no editor can address, so
+/// the editor must see it at the call that produced the code.
+const BROKEN: &str = "\
+use std::supermacro::DeriveInput;
+use std::supermacro::Expansion;
+use std::supermacro::ImplBuilder;
+use std::supermacro::Items;
+use std::supermacro::Outcome;
+use std::supermacro::failed;
+use std::supermacro::items;
+use std::supermacro::ok;
+
+@supermacro(form = derive, capabilities(emit))
+func mark_USER(input: DeriveInput) -> Outcome<Items> {
+  let _ = input;
+  let builder = ImplBuilder::new(quote_text(\"User\"));
+  let _ = builder.self_type(quote_text(\"User\"));
+  let _ = builder.item(quote_text(\"func broken_USER(self: *User) -> i32 { let bad: i32 = true; 0 }\"));
+  let decl = match builder.build() {
+    Result::Ok(decl) => decl,
+    Result::Err(_) => { return failed(\"the impl builder refused the output\"); }
+  };
+  let list = items();
+  let _ = list.push(decl);
+  ok(Expansion::of(list.to_tokens()))
+}
+
+@derive(mark_USER)
+public struct User { id: i32 }
+";
+
 /// A package whose derive refuses every item it annotates.
 const FAILING: &str = "\
 use std::supermacro::DeriveInput;
@@ -454,5 +487,103 @@ fn completion_answers_inside_generated_code() {
     assert!(
         labels.contains(&"call_USER"),
         "completion inside generated code offers the other generated method: {labels:?}"
+    );
+}
+
+#[test]
+fn hover_on_generated_code_names_the_expansion_and_its_call() {
+    let (host, _main) = fixture("generated-note", SOURCE);
+    let (expansion, text) = generated(&host, "func probe_USER");
+    let analysis = host.snapshot();
+    let hover = analysis
+        .hover(
+            expansion.file,
+            offset(&text, "probe_USER") + 1,
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the generated method is described");
+    let note = hover
+        .facts
+        .iter()
+        .find_map(|fact| match fact {
+            HoverFact::GeneratedIn(note) => Some(note),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the hover names the expansion: {:?}", hover.facts));
+    assert!(
+        note.document.contains("expansion of"),
+        "the note names the document: {}",
+        note.document
+    );
+    let call = note
+        .call
+        .as_deref()
+        .expect("the call site is in a real file");
+    let template = note
+        .template
+        .as_deref()
+        .expect("the template is in a real file");
+    assert!(
+        call.contains("src/lib.sl:"),
+        "the call site names the file, line and column: {call}"
+    );
+    assert!(
+        template.contains("src/lib.sl:"),
+        "the template names the file, line and column: {template}"
+    );
+    let provenance = analysis
+        .generated_in(expansion.file, &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the document is an expansion");
+    assert_eq!(
+        provenance, *note,
+        "the provenance query answers what the hover note shows"
+    );
+    let source_file = analysis.expansions().expect("the project answers").files()[0]
+        .call_site
+        .expect("the document names its call")
+        .file;
+    assert!(
+        analysis
+            .generated_in(source_file, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .is_none(),
+        "a real file has no provenance"
+    );
+}
+
+#[test]
+fn a_diagnostic_in_generated_code_moves_to_the_call_with_a_note() {
+    let (host, main) = fixture("generated-diagnostic", BROKEN);
+    let (expansion, _text) = generated(&host, "func broken_USER");
+    let analysis = host.snapshot();
+    let diagnostics = analysis
+        .file_diagnostics(main, &CancellationToken::new())
+        .expect("analysis succeeds");
+    let moved = diagnostics
+        .iter()
+        .find(|diagnostic| {
+            diagnostic
+                .notes
+                .iter()
+                .any(|note| note.contains("in the expansion") && note.contains("line"))
+        })
+        .unwrap_or_else(|| panic!("the generated error reaches the call: {diagnostics:?}"));
+    let attribute = offset(BROKEN, "@derive(mark_USER)");
+    assert!(
+        moved.range.start >= attribute
+            && moved.range.end <= attribute + "@derive(mark_USER)".len() as u32,
+        "the diagnostic points at the call that produced the code: {:?}",
+        moved.range
+    );
+    let note = moved
+        .notes
+        .iter()
+        .find(|note| note.contains("in the expansion"))
+        .expect("the note names the document");
+    assert!(
+        note.contains(&expansion.name),
+        "the note names the document: {note}"
     );
 }

@@ -588,6 +588,7 @@ fn plain_fact(fact: &HoverFact) -> Option<(String, String)> {
             format!("{} bytes, align {}", value.size, value.align),
         ),
         HoverFact::ExpandedFrom(value) => ("Expanded from", expansion(value)),
+        HoverFact::GeneratedIn(value) => ("Generated in", generated_in(value)),
         HoverFact::SelfType(value) => ("Self type", value.clone()),
         HoverFact::Trait(value) => ("Trait", value.clone()),
         HoverFact::Supertraits(values) => ("Supertraits", values.join(", ")),
@@ -609,6 +610,17 @@ fn plain_fact(fact: &HoverFact) -> Option<(String, String)> {
         HoverFact::MacroInvocation(value) => ("Invocation", value.clone()),
     };
     (!value.is_empty()).then(|| (label.to_owned(), value))
+}
+
+fn generated_in(value: &seal_ide::GeneratedIn) -> String {
+    let mut parts = vec![value.document.clone()];
+    if let Some(call) = &value.call {
+        parts.push(format!("call {call}"));
+    }
+    if let Some(template) = &value.template {
+        parts.push(format!("template {template}"));
+    }
+    parts.join("; ")
 }
 
 fn expansion(value: &seal_ide::ExpansionFact) -> String {

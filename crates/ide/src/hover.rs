@@ -229,6 +229,8 @@ pub enum HoverFact {
     Layout(LayoutFact),
     /// The macro invocation that produced the declaration.
     ExpandedFrom(ExpansionFact),
+    /// The expansion document a generated position belongs to.
+    GeneratedIn(GeneratedIn),
     /// How a method call reaches its implementation.
     Dispatch(seal_ide_db::Dispatch),
     /// What kind of macro this is.
@@ -347,6 +349,23 @@ pub struct LayoutFact {
     pub align: u64,
 }
 
+/// The expansion document a generated position belongs to.
+///
+/// The document has no line of its own in a real file, so the note names the
+/// document and the two positions the author can change: the call that
+/// produced it and the template line that wrote the code. Each position is
+/// `path:line:column`, with lines and columns one-based as an editor shows
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneratedIn {
+    /// The displayed name of the expansion document.
+    pub document: String,
+    /// The call that produced the expansion, when it lies in a real file.
+    pub call: Option<String>,
+    /// The template line that wrote the generated code.
+    pub template: Option<String>,
+}
+
 /// A macro expansion origin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpansionFact {
@@ -456,7 +475,51 @@ pub enum HoverActionKind {
 }
 
 /// Renders the hover of the subject at `offset`.
+///
+/// A position inside a generated document also names the document and where it
+/// came from, so the reader can change the macro or the call that produced the
+/// code they are looking at.
 pub(crate) fn hover(
+    db: &RootDatabase,
+    workspace: &Workspace,
+    vfs: &Vfs,
+    file: FileId,
+    offset: u32,
+) -> Option<Hover> {
+    let mut hover = subject_hover(db, workspace, vfs, file, offset)?;
+    if file.is_synthetic()
+        && let Some(generated) = generated_in(db, vfs, file)
+    {
+        hover.facts.push(HoverFact::GeneratedIn(generated));
+    }
+    Some(hover)
+}
+
+/// Names the expansion document a generated position belongs to.
+pub(crate) fn generated_in(db: &RootDatabase, vfs: &Vfs, file: FileId) -> Option<GeneratedIn> {
+    let expansions = db.expansions()?;
+    let expansion = expansions.for_file(file)?;
+    Some(GeneratedIn {
+        document: expansion.name.clone(),
+        call: expansion
+            .call_site
+            .and_then(|site| site_text(vfs, site.file, site.range)),
+        template: expansion
+            .template
+            .and_then(|site| site_text(vfs, site.file, site.range)),
+    })
+}
+
+/// Formats a real-file position as `path:line:column`.
+fn site_text(vfs: &Vfs, file: FileId, range: TextRange) -> Option<String> {
+    let path = vfs.path(file)?;
+    let index = vfs.line_index(file)?;
+    let (line, column) = index.position(range.start, seal_vfs::PositionEncoding::Utf8);
+    Some(format!("{}:{}:{}", path.as_str(), line + 1, column + 1))
+}
+
+/// Renders the hover of the subject itself, without the generated-code note.
+fn subject_hover(
     db: &RootDatabase,
     workspace: &Workspace,
     vfs: &Vfs,

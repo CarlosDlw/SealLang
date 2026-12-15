@@ -1599,6 +1599,7 @@ mod tests {
                     crate::HoverFact::MacroFailure(_) => "macro-failure",
                     crate::HoverFact::MacroApi(_) => "macro-api",
                     crate::HoverFact::MacroInvocation(_) => "macro-invocation",
+                    crate::HoverFact::GeneratedIn(_) => "generated-in",
                 };
                 assert!(
                     !labels.contains(&label),

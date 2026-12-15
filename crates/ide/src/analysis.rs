@@ -7,7 +7,7 @@ use seal_workspace::Workspace;
 
 use crate::completion::{self, CompletionOptions, CompletionResult, CompletionTarget};
 use crate::folding::{self, FoldingRange};
-use crate::hover::{self, Hover};
+use crate::hover::{self, GeneratedIn, Hover};
 use crate::inlay_hints::{self, InlayHints};
 use crate::navigation::{self, NavigationTarget};
 use crate::scopes::module_scope;
@@ -262,7 +262,62 @@ impl Analysis {
     ) -> Cancellable<Vec<Diagnostic>> {
         let mut diagnostics = self.syntax_header_diagnostics(file, cancel)?;
         diagnostics.extend(self.body_diagnostics(file, cancel)?);
+        diagnostics.extend(self.generated_diagnostics(file, cancel)?);
         Ok(merge_diagnostics(diagnostics))
+    }
+
+    /// Returns the diagnostics of the documents the macros invoked in `file`
+    /// produced, moved to the call that produced each one.
+    ///
+    /// A generated document has no URI, so an editor cannot show a diagnostic
+    /// that points into it. The diagnostic keeps its message and code, moves to
+    /// the call site, and gains a note that names the document and the line and
+    /// column inside it. A document produced by a macro call inside another
+    /// document is attributed to the real call at the head of the chain.
+    fn generated_diagnostics(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Vec<Diagnostic>> {
+        if file.is_synthetic() {
+            return Ok(Vec::new());
+        }
+        cancel.check()?;
+        let Some(expansions) = self.run(cancel, || Ok(self.db.expansions()))? else {
+            return Ok(Vec::new());
+        };
+        let expansions = Arc::clone(&expansions);
+        let mut output = Vec::new();
+        for expansion in expansions.files() {
+            let Some((call_file, call_range)) = real_call_site(&expansions, expansion) else {
+                continue;
+            };
+            if call_file != file {
+                continue;
+            }
+            let mut inside = self.header_diagnostics(expansion.file, cancel)?;
+            inside.extend(self.body_diagnostics(expansion.file, cancel)?);
+            let index = seal_vfs::LineIndex::new(Arc::clone(&expansion.text)).ok();
+            for mut diagnostic in inside {
+                let note = match &index {
+                    Some(index) => {
+                        let (line, column) = index
+                            .position(diagnostic.range.start, seal_vfs::PositionEncoding::Utf8);
+                        format!(
+                            "in the expansion `{}` at line {}, column {}",
+                            expansion.name,
+                            line + 1,
+                            column + 1
+                        )
+                    }
+                    None => format!("in the expansion `{}`", expansion.name),
+                };
+                diagnostic.notes.push(note);
+                diagnostic.range = call_range;
+                output.push(diagnostic);
+            }
+        }
+        Ok(output)
     }
 
     /// Returns the declarations of the module `file` belongs to.
@@ -469,6 +524,23 @@ impl Analysis {
         .map_err(|_| Cancelled::Stale)?
     }
 
+    /// Returns the expansion document `file` is, with the call and template
+    /// positions it came from.
+    ///
+    /// The answer names the provenance of a generated document: a real file
+    /// has none. It is the query a feature uses to add the expansion note and
+    /// to open the document behind a call.
+    pub fn generated_in(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Option<GeneratedIn>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            Ok(hover::generated_in(&self.db, &self.vfs, file))
+        })
+    }
+
     /// Returns the hover information of the name at `offset`.
     pub fn hover(
         &self,
@@ -517,6 +589,27 @@ impl Analysis {
         }))
         .map_err(|_| Cancelled::Stale)?
     }
+}
+
+/// Returns the real call that produced `expansion`, following generated call
+/// sites outwards.
+///
+/// The chain depth is bounded by the expansion nesting depth, so a cyclic
+/// provenance table cannot loop forever.
+fn real_call_site(
+    expansions: &seal_ide_db::ExpansionFiles,
+    expansion: &seal_ide_db::ExpansionFile,
+) -> Option<(FileId, TextRange)> {
+    const MAX_DEPTH: usize = 64;
+    let mut current = expansion;
+    for _ in 0..MAX_DEPTH {
+        let call = current.call_site?;
+        if !call.file.is_synthetic() {
+            return Some((call.file, call.range));
+        }
+        current = expansions.for_file(call.file)?;
+    }
+    None
 }
 
 /// Sorts and deduplicates a merged diagnostic list.

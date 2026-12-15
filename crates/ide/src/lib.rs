@@ -84,9 +84,9 @@ pub use diagnostics::{
 pub use folding::{FoldingKind, FoldingRange};
 pub use host::AnalysisHost;
 pub use hover::{
-    ExpansionFact, Hover, HoverAction, HoverActionKind, HoverCode, HoverDeprecation, HoverDocs,
-    HoverEntry, HoverFact, HoverKind, HoverSection, HoverSubject, LayoutFact, Mutability, Origin,
-    Resolution, SectionTitle,
+    ExpansionFact, GeneratedIn, Hover, HoverAction, HoverActionKind, HoverCode, HoverDeprecation,
+    HoverDocs, HoverEntry, HoverFact, HoverKind, HoverSection, HoverSubject, LayoutFact,
+    Mutability, Origin, Resolution, SectionTitle,
 };
 pub use inlay_hints::{InlayHint, InlayHintCategory, InlayHintKind, InlayHints};
 pub use navigation::NavigationTarget;
