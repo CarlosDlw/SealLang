@@ -90,7 +90,9 @@ pub(crate) fn check_jobs_with(
                 ),
             );
         }
-        if let Err(code) = crate::cli::build::run_plan(cli, &plan, Mode::Check, "obj", &[], extra) {
+        if let Err(code) =
+            crate::cli::build::run_plan(cli, project, &plan, Mode::Check, "obj", &[], extra)
+        {
             return code;
         }
     }

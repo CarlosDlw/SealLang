@@ -1018,9 +1018,11 @@ step or host call with `E2326`, and the timer never emits a diagnostic itself.
 
 ### 8.1 The expansion cache
 
-The front end stores the result of every invocation it runs in
-`seal/cache/expand/`, one file per invocation, so a later build replays it
-instead of running the macro again. The entry is keyed by the invocation's
+The front end stores the result of every invocation it runs in the project's
+`seal/cache/expand/`, one file per invocation, so a later command replays it
+instead of running the macro again. `seal build`, `seal run`, `seal check`
+(including the editor on-save checker), and `seal expand` all name that
+directory, so the cache is shared across them. The entry is keyed by the invocation's
 identity — the compiled definition, the invoking package's policy, the call
 position, the argument and target tokens with their contexts, the module and the
 spans — so editing anything the macro read is a different entry, never a stale
@@ -1036,11 +1038,13 @@ whose token fingerprint does not match are all misses: the invocation runs, so
 the cache can only save work, never change a verdict.
 
 The directory is bounded: when it grows past 512 MiB, entries are removed
-oldest-first, and a hit counts as a use. `--no-macro-cache` turns the cache off
-for one invocation, `--macro-cache-dir=<PATH>` and `--macro-cache-size=<MIB>`
-place it and bound it, and `seal build --no-cache` turns it off with every other
-reuse of earlier work. The directory is owner-only, and deleting it is always
-safe.
+oldest-first, and a hit counts as a use. A bare `sealc` invocation has no
+directory unless `--macro-cache-dir=<PATH>` or `SEAL_MACRO_CACHE_DIR` names
+one; `--no-macro-cache` turns it off for one invocation and
+`--macro-cache-size=<MIB>` bounds it. In the project commands,
+`SEAL_MACRO_CACHE_DIR` overrides the directory or disables the cache with
+`off`, and `seal build --no-cache` turns it off with every other reuse of
+earlier work. The directory is owner-only, and deleting it is always safe.
 
 ## 9. `@host`
 

@@ -8,7 +8,7 @@ use seal_plan::BuildMode;
 use seal_project::{PlanOptions, Project};
 
 use crate::cli::Cli;
-use crate::cli::build::compiler_arguments;
+use crate::cli::build::{compiler_arguments, macro_cache_arguments};
 use crate::ui;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -71,6 +71,7 @@ pub(crate) fn generate(
         api_path.display().to_string(),
     ];
     arguments.extend(compiler_arguments(cli));
+    arguments.extend(macro_cache_arguments(project, true));
     let status = seal_driver::run_from(arguments);
     let result = if status == ExitCode::SUCCESS {
         ApiSnapshot::read(&api_path).map_err(|error| ui::error(error.code(), error.message()))

@@ -273,19 +273,17 @@ impl FrontendAction {
         // The expansion cache belongs to the project, so the build names its
         // directory: the front end is invoked from wherever the build runs and
         // cannot guess the project root. `--no-cache` turns it off with every
-        // other reuse of earlier work.
-        if context.use_cache {
+        // other reuse of earlier work. When the environment names the cache,
+        // the driver reads it directly and can also disable it with `off`.
+        if !context.use_cache {
+            arguments.push("--no-macro-cache".to_owned());
+        } else if std::env::var_os(seal_driver::MACRO_CACHE_DIR_ENV).is_none() {
             arguments.push("--macro-cache-dir".to_owned());
             arguments.push(
-                self.project_root
-                    .join("seal")
-                    .join("cache")
-                    .join("expand")
+                seal_project::expansion_cache_dir(&self.project_root)
                     .display()
                     .to_string(),
             );
-        } else {
-            arguments.push("--no-macro-cache".to_owned());
         }
         // The driver still shares process-wide LLVM state. Serializing the
         // frontend keeps concurrent links, generators, and probes meaningful

@@ -754,6 +754,7 @@ static NEXT_PLAN: AtomicU64 = AtomicU64::new(0);
 /// Invokes the compiler for one plan and removes the temporary plan file.
 pub(crate) fn run_plan(
     cli: &Cli,
+    project: &Project,
     plan: &CompilePlan,
     mode: Mode,
     emit: &str,
@@ -776,6 +777,7 @@ pub(crate) fn run_plan(
         arguments.push(format!("--emit={emit}"));
     }
     arguments.extend(compiler_arguments(cli));
+    arguments.extend(macro_cache_arguments(project, true));
     for argument in link_args {
         arguments.push("--link-arg".to_owned());
         arguments.push(argument.clone());
@@ -793,6 +795,26 @@ pub(crate) fn run_plan(
     plan.output
         .clone()
         .ok_or_else(|| ui::error("E8010", "the compiler succeeded without an artifact path"))
+}
+
+/// Returns the compiler flags that select the project's expansion cache.
+///
+/// The project directory is the default. When `SEAL_MACRO_CACHE_DIR` is set,
+/// the driver reads it directly, so no flag is passed and the environment can
+/// still override the directory or disable the cache with `off`. A command
+/// that opted out of reusable work passes `--no-macro-cache`, which wins over
+/// the environment.
+pub(crate) fn macro_cache_arguments(project: &Project, use_cache: bool) -> Vec<String> {
+    if !use_cache {
+        return vec!["--no-macro-cache".to_owned()];
+    }
+    if std::env::var_os(seal_driver::MACRO_CACHE_DIR_ENV).is_some() {
+        return Vec::new();
+    }
+    vec![
+        "--macro-cache-dir".to_owned(),
+        project.expansion_cache_dir().display().to_string(),
+    ]
 }
 
 /// Returns the compiler arguments every invocation forwards.

@@ -27,6 +27,8 @@ use seal_expansion::doc_text;
 use seal_expansion::timings;
 pub(crate) use seal_macro_host::{host as macro_host, query_cache, temp};
 
+pub use cli::resources::MACRO_CACHE_DIR_ENV;
+
 // The engine's modules, named the way the driver's tests reach them.
 #[cfg(test)]
 use seal_expansion::engine as expansion;

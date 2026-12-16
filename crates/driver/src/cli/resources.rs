@@ -16,7 +16,7 @@ pub(crate) const MAX_MACRO_JOBS: usize = 8;
 ///
 /// A build system that invokes the driver without flags needs one way to place
 /// the cache; `off` disables it.
-pub(crate) const MACRO_CACHE_DIR: &str = "SEAL_MACRO_CACHE_DIR";
+pub const MACRO_CACHE_DIR_ENV: &str = "SEAL_MACRO_CACHE_DIR";
 
 /// Physical limits of one compiler invocation.
 #[derive(Clone, Debug, Args)]
@@ -79,8 +79,9 @@ pub(crate) struct ResourceArgs {
 
     /// Directory of the persistent expansion cache.
     ///
-    /// Defaults to `seal/cache/expand` under the working directory, or to
-    /// `SEAL_MACRO_CACHE_DIR` when it is set.
+    /// A bare compiler invocation has no default directory; the project tool
+    /// passes the project's `seal/cache/expand` unless `SEAL_MACRO_CACHE_DIR`
+    /// names another directory or disables the cache with `off`.
     #[arg(
         long = "macro-cache-dir",
         value_name = "PATH",
@@ -125,7 +126,7 @@ impl ResourceArgs {
         if let Some(directory) = &self.macro_cache_dir {
             return Some(directory.clone());
         }
-        let value = std::env::var_os(MACRO_CACHE_DIR)?;
+        let value = std::env::var_os(MACRO_CACHE_DIR_ENV)?;
         let text = value.to_string_lossy();
         if text == "off" || text == "0" {
             return None;

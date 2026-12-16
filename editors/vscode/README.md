@@ -268,6 +268,10 @@ diagnostics without writing an artifact.
 temporary object, reports code generation errors, and removes the object.
 Nothing is linked and no project artifact is written.
 
+The checker reuses the project's macro expansion cache in
+`seal/cache/expand/`, so a macro expanded by a build or a previous check is
+replayed instead of run again.
+
 The other settings are `seal.check.path` (the `seal` executable; empty resolves
 `SEAL`, the server sibling, the checkout target trees, then `PATH`),
 `seal.check.timeoutSeconds` (1-300, default 30), and `seal.check.offline`

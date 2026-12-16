@@ -19,7 +19,7 @@ impl Drop for Project {
     }
 }
 
-fn project(name: &str, source: &str) -> Project {
+fn project_files(name: &str, file: &str, source: &str) -> Project {
     let root = std::env::temp_dir().join(format!(
         "seal-cache-{}-{}-{name}",
         std::process::id(),
@@ -35,8 +35,16 @@ fn project(name: &str, source: &str) -> Project {
         ),
     )
     .expect("the manifest is writable");
-    std::fs::write(root.join("src/lib.sl"), source).expect("the source is writable");
+    std::fs::write(root.join(file), source).expect("the source is writable");
     Project(root)
+}
+
+fn project(name: &str, source: &str) -> Project {
+    project_files(name, "src/lib.sl", source)
+}
+
+fn binary_project(name: &str, source: &str) -> Project {
+    project_files(name, "src/main.sl", source)
 }
 
 impl Project {
@@ -44,13 +52,26 @@ impl Project {
         std::fs::write(self.0.join("src/lib.sl"), source).expect("the source is writable");
     }
 
-    fn run(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_seal"))
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_seal"));
+        command
             .arg("--project")
             .arg(&self.0)
             .args(arguments)
+            .env_remove("SEAL_MACRO_CACHE_DIR");
+        command
+    }
+
+    fn run(&self, arguments: &[&str]) -> Output {
+        self.command(arguments)
             .output()
             .expect("the seal binary runs")
+    }
+
+    fn run_with_cache_env(&self, arguments: &[&str], value: impl AsRef<std::ffi::OsStr>) -> Output {
+        let mut command = self.command(arguments);
+        command.env("SEAL_MACRO_CACHE_DIR", value);
+        command.output().expect("the seal binary runs")
     }
 
     /// Copies the source, keeping the package name so output stays comparable.
@@ -80,6 +101,29 @@ const TWICE: &str = "internal macro twice -> expr { ($value:expr) => $value + $v
 
 const FAILING: &str = "internal macro twice -> expr { ($value:expr) => $value + $value }\n\n\
                        public func value() -> i32 { twice!(true) }\n";
+
+const SUPERMACRO: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n\
+                         let _ = input.tokens().len();\n\
+                         Outcome::Ok(Expansion::of(quote_text(\"42\")))\n\
+                         }\n\
+                         public func main() -> i32 {\n\
+                         answer!() as i32\n\
+                         }\n";
+
+fn cache_entries_at(directory: &std::path::Path) -> usize {
+    std::fs::read_dir(directory)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().is_file())
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn cache_entries(project: &Project) -> usize {
+    cache_entries_at(&project.0.join("seal/cache/expand"))
+}
 
 #[test]
 fn a_cached_run_and_a_clean_run_report_the_same_diagnostics() {
@@ -204,4 +248,73 @@ fn no_stale_generated_unit_survives() {
         "the error names the missing generated item: {}",
         text(&after)
     );
+}
+
+#[test]
+fn all_project_commands_fill_the_project_macro_cache() {
+    let cases: [(&str, &[&str]); 4] = [
+        ("build", &["build"]),
+        (
+            "check",
+            &[
+                "check",
+                "--message-format=json",
+                "--color=never",
+                "--quiet",
+                "--check-codegen",
+            ],
+        ),
+        ("expand", &["expand"]),
+        ("run", &["run"]),
+    ];
+    for (name, arguments) in cases {
+        let project = binary_project(&format!("project-cache-{name}"), SUPERMACRO);
+        let output = project.run(arguments);
+        if name == "run" {
+            assert_eq!(output.status.code(), Some(42), "{name}: {}", text(&output));
+        } else {
+            assert!(output.status.success(), "{name}: {}", text(&output));
+        }
+        assert!(
+            cache_entries(&project) > 0,
+            "`seal {name}` writes the project expansion cache"
+        );
+    }
+}
+
+#[test]
+fn the_cache_environment_overrides_and_can_disable_the_project_cache() {
+    let project = binary_project("cache-override-check", SUPERMACRO);
+    let custom = project.0.join("custom-expand");
+    let output = project.run_with_cache_env(&["check", "--check-codegen"], custom.as_os_str());
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(
+        cache_entries_at(&custom) > 0,
+        "the override directory receives entries"
+    );
+    assert_eq!(
+        cache_entries(&project),
+        0,
+        "the project directory stays unused when the environment names another one"
+    );
+
+    let build = binary_project("cache-override-build", SUPERMACRO);
+    let custom_build = build.0.join("custom-expand");
+    let output = build.run_with_cache_env(&["build"], custom_build.as_os_str());
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(
+        cache_entries_at(&custom_build) > 0,
+        "the build uses the override directory"
+    );
+    assert_eq!(cache_entries(&build), 0);
+
+    let disabled = binary_project("cache-disabled-check", SUPERMACRO);
+    let output = disabled.run_with_cache_env(&["expand"], "off");
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(cache_entries(&disabled), 0, "`off` disables the cache");
+
+    let disabled_build = binary_project("cache-disabled-build", SUPERMACRO);
+    let output = disabled_build.run_with_cache_env(&["build"], "off");
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(cache_entries(&disabled_build), 0);
 }

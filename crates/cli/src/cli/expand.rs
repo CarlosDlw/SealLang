@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use seal_plan::BuildMode;
 
 use crate::cli::ExpandArgs;
-use crate::cli::build::{Job, Mode, compiler_arguments, plan_options, select_jobs};
+use crate::cli::build::{
+    Job, Mode, compiler_arguments, macro_cache_arguments, plan_options, select_jobs,
+};
 use crate::ui;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -79,6 +81,7 @@ fn expand_job(
         arguments.push("--trace".to_owned());
     }
     arguments.extend(compiler_arguments(cli));
+    arguments.extend(macro_cache_arguments(project, true));
     let status = seal_driver::run_from(arguments);
     let _ = std::fs::remove_file(&plan_path);
     if status == ExitCode::SUCCESS {

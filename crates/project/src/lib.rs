@@ -469,6 +469,19 @@ impl Project {
     pub fn write_lockfile(&self) -> ProjectResult<bool> {
         self.lockfile.write_if_changed(&self.root.join("seal.lock"))
     }
+
+    /// Returns the directory of the project's persistent expansion cache.
+    ///
+    /// The cache lives beside the other reusable state under `seal/cache`, so
+    /// `seal clean` removes it with the rest.
+    pub fn expansion_cache_dir(&self) -> PathBuf {
+        expansion_cache_dir(&self.root)
+    }
+}
+
+/// Returns the persistent expansion cache directory for a project root.
+pub fn expansion_cache_dir(root: &Path) -> PathBuf {
+    root.join("seal").join("cache").join("expand")
 }
 
 #[cfg(test)]

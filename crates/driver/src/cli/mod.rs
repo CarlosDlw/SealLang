@@ -19,7 +19,7 @@ mod link;
 mod optimization;
 mod output;
 pub(crate) mod plan;
-mod resources;
+pub(crate) mod resources;
 mod run;
 mod target;
 #[cfg(test)]
