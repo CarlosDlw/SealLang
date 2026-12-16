@@ -1,5 +1,7 @@
 //! Monomorphization of const generic arguments and symbolic arrays.
 
+use crate::vtable_name;
+
 use super::support::{collect_clean, names};
 
 #[test]
@@ -26,6 +28,71 @@ fn const_arguments_produce_distinct_instances_and_validate() {
     unique.sort();
     unique.dedup();
     assert_eq!(unique.len(), rendered.len(), "instance names are distinct");
+    program
+        .validate(&hir)
+        .expect("a concrete program validates");
+    fixture.assert_clean();
+}
+
+#[test]
+fn trait_methods_and_associated_constants_instantiate_per_const_argument() {
+    let (fixture, hir, _mir, program) = collect_clean(
+        "trait Has<const N: usize> { \
+           const SIZE: usize; \
+           func get(self: *Self) -> usize; \
+         } \
+         struct S<const K: usize> { marker: u8 } \
+         impl<const K: usize> Has<K> for S<K> { \
+           const SIZE: usize = K; \
+           func get(self: *Self) -> usize { K } \
+         } \
+         func read<const K: usize, T: Has<K>>(x: *T) -> usize { \
+           K + <T as Has<K>>::SIZE + x.get() \
+         } \
+         func main() -> i32 { \
+           let two: S<2> = S { marker: 0 }; \
+           let three: S<3> = S { marker: 0 }; \
+           read::<2, S<2>>(&two) as i32 + read::<3, S<3>>(&three) as i32 \
+         }",
+    );
+    let rendered = names(&fixture, &hir, &program);
+    for expected in ["read<2, S<2>>", "read<3, S<3>>"] {
+        assert!(
+            rendered.iter().any(|name| name == expected),
+            "expected instance `{expected}` in {rendered:?}"
+        );
+    }
+    program
+        .validate(&hir)
+        .expect("a concrete program validates");
+    fixture.assert_clean();
+}
+
+#[test]
+fn trait_objects_with_distinct_const_arguments_get_distinct_vtables() {
+    let (fixture, hir, _mir, program) = collect_clean(
+        "trait Val<const N: usize> { func value(self: *Self) -> usize; } \
+         struct S {} \
+         impl<const K: usize> Val<K> for S { \
+           func value(self: *Self) -> usize { K } \
+         } \
+         func main() -> i32 { \
+           let s = S {}; \
+           let a: *dyn Val<2> = &s; \
+           let b: *dyn Val<5> = &s; \
+           a.value() as i32 + b.value() as i32 \
+         }",
+    );
+    let mut rendered: Vec<String> = program
+        .vtables()
+        .iter()
+        .map(|table| vtable_name(&hir, fixture.interner(), &table.key))
+        .collect();
+    rendered.sort();
+    assert_eq!(
+        rendered,
+        ["S as Val<2>".to_owned(), "S as Val<5>".to_owned()]
+    );
     program
         .validate(&hir)
         .expect("a concrete program validates");

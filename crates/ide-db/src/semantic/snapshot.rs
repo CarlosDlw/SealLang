@@ -1931,18 +1931,14 @@ fn item_type(hir: &Hir, def: DefId, interner: &Interner, ctxt: &TyCtxt) -> Optio
         data.kind,
         DefKind::Const | DefKind::Static | DefKind::ExternStatic
     ) {
-        return hir
-            .body_of(def)
-            .and_then(|body| body.ret)
-            .map(|ty| display(interner, ctxt, ty));
+        return hir.body_ret(def).map(|ty| display(interner, ctxt, ty));
     }
     if data.kind == DefKind::AssocConst {
         // A required declaration has no body, so the declared type lives in the
         // trait record and nowhere else. An implementation always writes the
         // value, and its body already carries the type it was declared with.
         let declared = hir
-            .body_of(def)
-            .and_then(|body| body.ret)
+            .body_ret(def)
             .or_else(|| ctxt.assoc_const_def(def).map(|constant| constant.ty));
         return declared.map(|ty| display(interner, ctxt, ty));
     }
@@ -2372,7 +2368,8 @@ fn build_file(
                         .iter()
                         .map(|arg| span_range(body.expr(*arg).span))
                         .collect();
-                    let explicit_generics = body.expr_function_args(expr_id).is_some();
+                    let explicit_generics = body.expr_function_args(expr_id).is_some()
+                        || body.method_generic_args(expr_id).is_some();
                     let Some(target) = target else {
                         if matches!(resolved.kind, MethodKind::Intrinsic(_)) {
                             methods.push(MethodFacts {

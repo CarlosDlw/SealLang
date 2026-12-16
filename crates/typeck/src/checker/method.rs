@@ -8,7 +8,7 @@
 use seal_def::DefId;
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
-use seal_hir::{HirExprId, ReceiverKind};
+use seal_hir::{HirExprId, MethodGenericArg, MethodGenericArgs, ReceiverKind};
 use seal_methods::{
     IntrinsicOp, MethodDef, MethodId, MethodOwner, ParamKind, ReceiverMode, ReturnKind,
 };
@@ -33,7 +33,7 @@ pub(super) struct MethodCall<'a> {
     pub(super) receiver: HirExprId,
     pub(super) name: Symbol,
     pub(super) name_span: Span,
-    pub(super) generic_args: Option<seal_ty::SubstsId>,
+    pub(super) generic_args: Option<MethodGenericArgs>,
     pub(super) args: &'a [HirExprId],
     pub(super) trait_ref: Option<seal_ty::TraitRef>,
     pub(super) span: Span,
@@ -91,7 +91,7 @@ impl Checker<'_> {
                 receiver_ty,
                 name,
                 name_span,
-                generic_args,
+                generic_args: generic_args.clone(),
                 args,
                 span,
                 expected,
@@ -878,14 +878,36 @@ impl Checker<'_> {
         let pattern = implementation.trait_ref.self_ty;
         let mut seed = FxHashMap::default();
         let mut const_seed = FxHashMap::default();
-        if !seal_ty::match_template_with_consts(
-            self.hir.ty_ctxt(),
-            pattern,
-            self_ty,
-            &mut seed,
-            &mut const_seed,
-        ) {
+        let tcx = self.hir.ty_ctxt();
+        if !seal_ty::match_template_with_consts(tcx, pattern, self_ty, &mut seed, &mut const_seed) {
             return None;
+        }
+        if let Some(qualified) = qualified {
+            let patterns = tcx.substs_args(implementation.trait_ref.args);
+            let expected = tcx.substs_args(qualified.args);
+            if patterns.len() != expected.len() {
+                return None;
+            }
+            for (pattern, expected) in patterns.into_iter().zip(expected) {
+                let matches = match (pattern, expected) {
+                    (seal_ty::GenericArg::Type(pattern), seal_ty::GenericArg::Type(expected)) => {
+                        seal_ty::match_template_with_consts(
+                            tcx,
+                            pattern,
+                            expected,
+                            &mut seed,
+                            &mut const_seed,
+                        )
+                    }
+                    (seal_ty::GenericArg::Const(pattern), seal_ty::GenericArg::Const(expected)) => {
+                        seal_ty::match_const_arg(pattern, expected, &mut const_seed)
+                    }
+                    _ => false,
+                };
+                if !matches {
+                    return None;
+                }
+            }
         }
         let kind = if let Some(function) = implementation.method(name) {
             let receiver = self.hir.receiver(function)?;
@@ -1410,23 +1432,12 @@ impl Checker<'_> {
             span,
             expected,
         } = call;
-        let own_count = self
+        let generics = self
             .hir
             .generics(function)
-            .map(|generics| generics.params.len())
-            .unwrap_or(0);
-        let const_count = self
-            .hir
-            .generics(function)
-            .map(|generics| {
-                generics
-                    .params
-                    .iter()
-                    .filter(|parameter| parameter.is_const())
-                    .count()
-            })
-            .unwrap_or(0);
-        let explicit = self.method_type_arguments(generic_args, own_count, const_count, span);
+            .map(|generics| generics.params)
+            .unwrap_or_default();
+        let explicit = self.method_type_arguments(generic_args.as_ref(), &generics, span);
         let instantiated = self.instantiate_function_with_consts(
             function,
             &seed,
@@ -1540,14 +1551,8 @@ impl Checker<'_> {
         } = call;
         let receiver_kind =
             trait_receiver_kind(method.receiver.expect("bound methods require a receiver"));
-        let own_count = method.generics.params.len();
-        let const_count = method
-            .generics
-            .params
-            .iter()
-            .filter(|parameter| parameter.is_const())
-            .count();
-        let explicit = self.method_type_arguments(generic_args, own_count, const_count, span);
+        let explicit =
+            self.method_type_arguments(generic_args.as_ref(), &method.generics.params, span);
         let Some(instantiated) =
             self.instantiate_trait_method(trait_ref, &method, explicit.as_deref(), expected)
         else {
@@ -1613,16 +1618,17 @@ impl Checker<'_> {
 
     pub(super) fn method_type_arguments(
         &mut self,
-        generic_args: Option<seal_ty::SubstsId>,
-        expected: usize,
-        const_count: usize,
+        generic_args: Option<&MethodGenericArgs>,
+        generics: &[seal_ty::GenericParamDef],
         span: Span,
     ) -> Option<Vec<seal_ty::GenericArg>> {
         let generic_args = generic_args?;
-        let arguments = self.hir.ty_ctxt().substs_args(generic_args);
-        if arguments.len() == expected {
-            Some(arguments)
-        } else {
+        let expected = generics.len();
+        let const_count = generics
+            .iter()
+            .filter(|parameter| parameter.is_const())
+            .count();
+        if generic_args.args.len() != expected {
             let noun = if const_count == 0 {
                 "type "
             } else {
@@ -1638,12 +1644,92 @@ impl Checker<'_> {
                 span,
                 format!(
                     "this method takes {expected} {noun}argument(s), but {} were supplied",
-                    arguments.len()
+                    generic_args.args.len()
                 ),
             )
             .help(help)
             .emit();
-            None
+            return None;
+        }
+        let mut arguments = Vec::with_capacity(expected);
+        for (parameter, argument) in generics.iter().zip(&generic_args.args) {
+            arguments.push(self.resolve_method_argument(parameter, argument));
+        }
+        Some(arguments)
+    }
+
+    fn resolve_method_argument(
+        &mut self,
+        parameter: &seal_ty::GenericParamDef,
+        argument: &MethodGenericArg,
+    ) -> seal_ty::GenericArg {
+        let span = match argument {
+            MethodGenericArg::Type { span, .. }
+            | MethodGenericArg::ConstPath { span, .. }
+            | MethodGenericArg::ConstExpr { span, .. } => *span,
+        };
+        match (&parameter.kind, argument) {
+            (seal_ty::GenericParamKind::Type(_), MethodGenericArg::Type { ty, .. }) => {
+                seal_ty::GenericArg::Type(*ty)
+            }
+            (
+                seal_ty::GenericParamKind::Const { ty, .. },
+                MethodGenericArg::ConstPath {
+                    param: Some(param), ..
+                },
+            ) => {
+                let data = self.hir.ty_ctxt().const_param_data(*param);
+                if !self.hir.ty_ctxt().same_type(data.ty, *ty) {
+                    let found = self.ty_text(data.ty);
+                    let wanted = self.ty_text(*ty);
+                    self.error(
+                        codes::E3155,
+                        span,
+                        format!(
+                            "the const parameter `{}` has type `{found}`, expected `{wanted}`",
+                            self.interner.resolve(data.name)
+                        ),
+                    )
+                    .emit();
+                    return seal_ty::GenericArg::Const(ConstArg::Error);
+                }
+                seal_ty::GenericArg::Const(ConstArg::Param(*param))
+            }
+            (
+                seal_ty::GenericParamKind::Const { ty, .. },
+                MethodGenericArg::ConstPath { param: None, .. },
+            ) => seal_ty::GenericArg::Const(ConstArg::Hole { ty: *ty }),
+            (
+                seal_ty::GenericParamKind::Const { ty, .. },
+                MethodGenericArg::ConstExpr { def, args, .. },
+            ) => {
+                self.hir.ty_ctxt().resolve_deferred_const_body(*def, *ty);
+                seal_ty::GenericArg::Const(ConstArg::Unevaluated {
+                    def: *def,
+                    args: *args,
+                })
+            }
+            (seal_ty::GenericParamKind::Type(_), MethodGenericArg::ConstPath { .. })
+            | (seal_ty::GenericParamKind::Type(_), MethodGenericArg::ConstExpr { .. }) => {
+                self.error(
+                    codes::E3157,
+                    span,
+                    "a const argument was supplied where a type argument is required",
+                )
+                .help("write a type argument instead")
+                .emit();
+                seal_ty::GenericArg::Type(self.error_ty())
+            }
+            (seal_ty::GenericParamKind::Const { .. }, MethodGenericArg::Type { .. }) => {
+                self.error(
+                    codes::E3157,
+                    span,
+                    "a type was supplied where a const argument is required",
+                )
+                .help("write a const parameter name or a scalar literal")
+                .emit();
+                seal_ty::GenericArg::Const(ConstArg::Error)
+            }
         }
     }
 
@@ -2236,7 +2322,7 @@ struct UserCall<'a> {
     target: UserMethod,
     name: Symbol,
     name_span: Span,
-    generic_args: Option<seal_ty::SubstsId>,
+    generic_args: Option<MethodGenericArgs>,
     args: &'a [HirExprId],
     qualified: bool,
     span: Span,
@@ -2257,7 +2343,7 @@ struct ConcreteCall<'a> {
     seed: FxHashMap<seal_ty::ParamTyId, TyId>,
     const_seed: FxHashMap<ConstParamId, ConstArg>,
     name: Symbol,
-    generic_args: Option<seal_ty::SubstsId>,
+    generic_args: Option<MethodGenericArgs>,
     args: &'a [HirExprId],
     require_exact_receiver: bool,
     span: Span,
@@ -2275,7 +2361,7 @@ struct BoundCall<'a> {
     method: seal_ty::TraitMethodDef,
     self_ty: TyId,
     name: Symbol,
-    generic_args: Option<seal_ty::SubstsId>,
+    generic_args: Option<MethodGenericArgs>,
     args: &'a [HirExprId],
     require_exact_receiver: bool,
     span: Span,

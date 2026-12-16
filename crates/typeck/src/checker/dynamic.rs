@@ -6,7 +6,7 @@
 //! instance is recorded, because dispatch happens at run time.
 
 use seal_error_codes as codes;
-use seal_hir::{ExprKind, HirExprId, ReceiverKind};
+use seal_hir::{ExprKind, HirExprId, MethodGenericArgs, ReceiverKind};
 use seal_layout::VtableLayout;
 use seal_span::Span;
 use seal_symbol::Symbol;
@@ -24,7 +24,7 @@ pub(super) struct DynamicCall<'a> {
     pub(super) receiver_ty: TyId,
     pub(super) name: Symbol,
     pub(super) name_span: Span,
-    pub(super) generic_args: Option<seal_ty::SubstsId>,
+    pub(super) generic_args: Option<MethodGenericArgs>,
     pub(super) args: &'a [HirExprId],
     pub(super) span: Span,
     pub(super) expected: Option<TyId>,
@@ -199,14 +199,8 @@ impl Checker<'_> {
             return self.error_ty();
         };
 
-        let own_count = method.generics.params.len();
-        let const_count = method
-            .generics
-            .params
-            .iter()
-            .filter(|parameter| parameter.is_const())
-            .count();
-        let explicit = self.method_type_arguments(generic_args, own_count, const_count, span);
+        let explicit =
+            self.method_type_arguments(generic_args.as_ref(), &method.generics.params, span);
         let Some(instantiated) =
             self.instantiate_trait_method(declaring_trait, &method, explicit.as_deref(), expected)
         else {

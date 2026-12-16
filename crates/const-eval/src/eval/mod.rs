@@ -9,7 +9,7 @@
 use seal_def::{DefId, DefKind};
 use seal_diagnostics::DiagCtxt;
 use seal_hash::FxHashMap;
-use seal_hir::{Body as HirBody, Hir};
+use seal_hir::Hir;
 use seal_index::IndexVec;
 use seal_layout::{Layout, LayoutCtxt};
 use seal_mir::{
@@ -556,13 +556,10 @@ impl<'a> Interpreter<'a> {
             Some(EvalState::Visiting) => return Err(self.cycle(key)),
             None => {}
         }
-        let hir_body = match self.hir.body_of(def) {
-            Some(body) => body.clone(),
-            None => {
-                self.states.insert(key, EvalState::Failed);
-                return self.internal("constant item has no HIR body", self.def_span(def));
-            }
-        };
+        if self.hir.body_of(def).is_none() {
+            self.states.insert(key, EvalState::Failed);
+            return self.internal("constant item has no HIR body", self.def_span(def));
+        }
         let mir_body = match self.mir.body_of(def) {
             Some(body) => body.clone(),
             None => {
@@ -585,7 +582,7 @@ impl<'a> Interpreter<'a> {
         self.states.insert(key, EvalState::Visiting);
         self.stack.push(key);
         self.dependencies.entry(key).or_default();
-        let result = self.eval_value_body(key, &hir_body, &mir_body, args);
+        let result = self.eval_value_body(key, &mir_body, args);
         self.stack.pop();
         match result {
             Ok(value) => {
@@ -603,14 +600,16 @@ impl<'a> Interpreter<'a> {
     fn eval_value_body(
         &mut self,
         key: Key,
-        hir_body: &HirBody,
         mir_body: &Body,
         args: SubstsId,
     ) -> Result<ConstValue, EvalError> {
         let def = key.def();
-        let ty = self
-            .tcx
-            .substitute(hir_body.ret.unwrap_or_else(|| self.tcx.error_ty()), args);
+        let ty = self.tcx.substitute(
+            self.hir
+                .body_ret(def)
+                .unwrap_or_else(|| self.tcx.error_ty()),
+            args,
+        );
         let (mutable, source) = match mir_body.kind {
             BodyKind::Static { mutable } => (mutable, AllocSource::Static(def)),
             BodyKind::Const | BodyKind::ConstExpr => (false, AllocSource::Const(def)),

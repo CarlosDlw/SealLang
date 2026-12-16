@@ -440,6 +440,17 @@ pub(crate) fn free_const_params(ctxt: &TyCtxt, ty: TyId) -> Vec<ConstParamId> {
     params
 }
 
+/// Returns the declared const parameters that occur in any generic argument
+/// of `args`, in first-occurrence order.
+pub(crate) fn free_const_params_in_args(ctxt: &TyCtxt, args: SubstsId) -> Vec<ConstParamId> {
+    let mut seen = FxHashSet::default();
+    let mut params = Vec::new();
+    for argument in ctxt.substs_args(args) {
+        collect_const_argument(ctxt, argument, &mut seen, &mut params);
+    }
+    params
+}
+
 fn collect_free_params(
     ctxt: &TyCtxt,
     ty: TyId,

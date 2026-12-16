@@ -85,7 +85,7 @@ impl Checker<'_> {
                 },
             ));
         }
-        let declared = self.hir.body_of(constant)?.ret?;
+        let declared = self.hir.body_ret(constant)?;
         let substs = self.inherent_const_substs(constant, self_ty);
         Some((
             tcx.substitute(declared, substs),
@@ -223,7 +223,7 @@ impl Checker<'_> {
     ) {
         let tcx = self.hir.ty_ctxt();
         let declared = tcx.substitute(declaration.ty, substs);
-        let Some(definition_ty) = self.hir.body_of(definition).and_then(|body| body.ret) else {
+        let Some(definition_ty) = self.hir.body_ret(definition) else {
             return;
         };
         // Projections normalize on both sides, exactly as they do for every

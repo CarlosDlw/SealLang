@@ -371,10 +371,7 @@ fn scalar_to_const_arg(
     value: &ConstValue,
 ) -> Result<ConstArg, ()> {
     let tcx = hir.ty_ctxt();
-    let declared = hir
-        .body_of(def)
-        .and_then(|body| body.ret)
-        .map(|ty| tcx.substitute(ty, args));
+    let declared = hir.body_ret(def).map(|ty| tcx.substitute(ty, args));
     match value {
         ConstValue::Int { bits, ty } => Ok(ConstArg::Value {
             ty: *ty,

@@ -4,7 +4,7 @@ use seal_ast::{AssignOp, BinaryOp, Literal, UnaryOp, UpdateOp};
 use seal_def::DefId;
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{ConstArg, RegionList, SubstsId, TyId};
+use seal_ty::{ConstArg, ConstParamId, RegionList, SubstsId, TyId};
 
 use crate::id::{HirBlockId, HirExprId, HirPatternId};
 use crate::pattern::MatchArm;
@@ -122,6 +122,52 @@ impl Place {
     pub fn is_whole(&self) -> bool {
         self.projections.is_empty()
     }
+}
+
+/// Explicit arguments written on a method call, before method resolution
+/// determines whether each position is a type or const parameter.
+///
+/// The parser cannot tell a bare path naming a const parameter from a type
+/// path, and a const expression depends on the selected parameter's scalar
+/// type. Lowering therefore preserves the written form and leaves the final
+/// kind and scalar type to type checking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MethodGenericArgs {
+    /// Positional arguments in source order.
+    pub args: Vec<MethodGenericArg>,
+    /// The span from `<` through the matching `>`.
+    pub span: Span,
+}
+
+/// One explicit argument written on a method call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MethodGenericArg {
+    /// A type expression lowered immediately.
+    Type {
+        /// The lowered type.
+        ty: TyId,
+        /// The span of the argument.
+        span: Span,
+    },
+    /// A bare path that may name a const parameter or the `_` placeholder.
+    ConstPath {
+        /// The const parameter the path names, when it is one.
+        param: Option<ConstParamId>,
+        /// The written name, for diagnostics when the parameter expects a type.
+        name: Symbol,
+        /// The span of the argument.
+        span: Span,
+    },
+    /// A const expression lowered into an anonymous body whose return type is
+    /// resolved from the selected method parameter during type checking.
+    ConstExpr {
+        /// The anonymous const expression body.
+        def: DefId,
+        /// The generic arguments visible at the expression site.
+        args: SubstsId,
+        /// The span of the argument.
+        span: Span,
+    },
 }
 
 /// A lowered expression.
@@ -513,8 +559,8 @@ pub enum ExprKind {
         name: Symbol,
         /// The span of the method name.
         name_span: Span,
-        /// Explicit method type arguments, or `None`.
-        generic_args: Option<SubstsId>,
+        /// Explicit method generic arguments, or `None`.
+        generic_args: Option<MethodGenericArgs>,
         /// Arguments in source order, excluding the receiver.
         args: Vec<HirExprId>,
         /// The trait selected by a fully qualified call, `<Type as Trait>::name`.

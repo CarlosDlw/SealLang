@@ -285,6 +285,8 @@ pub enum ExprKind {
         name: Symbol,
         /// The span of the associated name.
         name_span: Span,
+        /// Explicit generic arguments written on the associated name.
+        args: Option<GenericArgs>,
         /// The syntax context the name was written in.
         name_ctx: SyntaxContextId,
     },

@@ -412,8 +412,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             }
             seal_mir::PlaceRoot::Const(def) => self
                 .hir
-                .body_of(def)
-                .and_then(|body| body.ret)
+                .body_ret(def)
                 .unwrap_or_else(|| self.tcx.error_ty()),
         };
         for projection in &place.projections {

@@ -18,6 +18,7 @@ use seal_ty::{
 
 use super::Lowering;
 use super::paths::TraitPathMiss;
+use crate::{MethodGenericArg, MethodGenericArgs};
 
 /// A trait path lowered to its declaration, arguments, and bindings.
 ///
@@ -689,11 +690,28 @@ impl Lowering<'_> {
                     trait_ref,
                     ..
                 } => {
-                    if let Some(substs) = generic_args
-                        && let Some(name) =
-                            self.substs_forward_reference(owner, current, self_param, *substs, seen)
-                    {
-                        return Some(name);
+                    if let Some(args) = generic_args {
+                        for argument in &args.args {
+                            let reference = match argument {
+                                MethodGenericArg::Type { ty, .. } => {
+                                    self.type_forward_reference(owner, current, self_param, *ty)
+                                }
+                                MethodGenericArg::ConstPath {
+                                    param: Some(param), ..
+                                } => {
+                                    let ty = self.hir.ty_ctxt().const_param_data(*param).ty;
+                                    self.type_forward_reference(owner, current, self_param, ty)
+                                }
+                                MethodGenericArg::ConstPath { param: None, .. } => None,
+                                MethodGenericArg::ConstExpr { args, .. } => self
+                                    .substs_forward_reference(
+                                        owner, current, self_param, *args, seen,
+                                    ),
+                            };
+                            if let Some(name) = reference {
+                                return Some(name);
+                            }
+                        }
                     }
                     if let Some(trait_ref) = trait_ref {
                         if let Some(name) = self.type_forward_reference(
@@ -2089,6 +2107,19 @@ impl Lowering<'_> {
         span: Span,
     ) -> ConstArg {
         let (definition, used) = self.lower_const_expr_body(expr, expected, span);
+        let args = self.const_expr_arguments(definition, &used);
+        ConstArg::Unevaluated {
+            def: definition,
+            args,
+        }
+    }
+
+    /// Builds the generic argument list for an anonymous const expression.
+    ///
+    /// Every enclosing parameter the expression uses is passed as that
+    /// parameter; every unused one becomes a neutral value so the body still
+    /// matches its owner's generic list.
+    fn const_expr_arguments(&self, definition: DefId, used: &FxHashSet<DefId>) -> SubstsId {
         let tcx = self.hir.ty_ctxt();
         let unit = tcx.unit_ty();
         let arguments: Vec<GenericArg> = self
@@ -2107,10 +2138,74 @@ impl Lowering<'_> {
                 }
             })
             .collect();
-        let args = self.hir.ty_ctxt().generic_substs(&arguments);
-        ConstArg::Unevaluated {
-            def: definition,
-            args,
+        self.hir.ty_ctxt().generic_substs(&arguments)
+    }
+
+    /// Lowers the explicit generic arguments written on a method call.
+    ///
+    /// Method resolution happens later, so each argument keeps the form the
+    /// author wrote. A bare path that may name a const parameter stays a path;
+    /// every scalar literal or braced expression becomes an anonymous
+    /// const body whose return type is resolved from the selected method.
+    pub(super) fn lower_method_arguments(
+        &mut self,
+        args: Option<&GenericArgs>,
+    ) -> Option<MethodGenericArgs> {
+        let args = args?;
+        self.reject_assoc_bindings(Some(args), "in a turbofish");
+        self.reject_expression_region_arguments(Some(args));
+        let mut lowered = Vec::with_capacity(args.args.len());
+        for argument in &args.args {
+            let lowered_arg = match argument {
+                AstGenericArg::Type(ty) => self.lower_method_type_argument(*ty),
+                AstGenericArg::Const(expr) => {
+                    let span = self.ast.expr(*expr).span;
+                    let (definition, used) = self.lower_deferred_const_expr_body(*expr, span);
+                    let arguments = self.const_expr_arguments(definition, &used);
+                    MethodGenericArg::ConstExpr {
+                        def: definition,
+                        args: arguments,
+                        span,
+                    }
+                }
+            };
+            lowered.push(lowered_arg);
+        }
+        Some(MethodGenericArgs {
+            args: lowered,
+            span: args.span,
+        })
+    }
+
+    /// Lowers one written method type argument that may actually name a const
+    /// parameter or the `_` placeholder.
+    fn lower_method_type_argument(&mut self, ty: seal_ast::TypeId) -> MethodGenericArg {
+        let ast_type = self.ast.ty(ty).clone();
+        if let seal_ast::TypeKind::Path(path) = &ast_type.kind
+            && path.args.is_none()
+        {
+            if let Some(param) = self.generic_scopes.lookup_const(path.name, path.ctx) {
+                let data = self.hir.ty_ctxt().const_param_data(param);
+                if let Some(used) = self.const_expr_used_params.borrow_mut().as_mut() {
+                    used.insert(data.def);
+                }
+                return MethodGenericArg::ConstPath {
+                    param: Some(param),
+                    name: path.name,
+                    span: ast_type.span,
+                };
+            }
+            if self.interner.resolve(path.name) == "_" {
+                return MethodGenericArg::ConstPath {
+                    param: None,
+                    name: path.name,
+                    span: ast_type.span,
+                };
+            }
+        }
+        MethodGenericArg::Type {
+            ty: self.lower_type_inner(ty, false, true),
+            span: ast_type.span,
         }
     }
 

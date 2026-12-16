@@ -1180,12 +1180,16 @@ impl<'a> Reachability<'a> {
                 self_ty,
                 trait_path,
                 name_span,
+                args,
                 ..
             } => {
                 self.check_type(self_ty);
                 self.assert_span(trait_path.span);
                 self.assert_span(name_span);
                 if let Some(args) = &trait_path.args {
+                    self.check_generic_args(args);
+                }
+                if let Some(args) = args.as_ref() {
                     self.check_generic_args(args);
                 }
             }

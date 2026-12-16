@@ -775,15 +775,18 @@ impl Parser<'_> {
             return self.builder.push_expr(ExprKind::Error, span);
         }
         let name_ctx = self.previous_ctx;
+        let args = self.parse_segment_args();
+        let end = args.as_ref().map_or(name_span, |args| args.span);
         self.builder.push_expr(
             ExprKind::QualifiedPath {
                 self_ty,
                 trait_path,
                 name,
                 name_span,
+                args,
                 name_ctx,
             },
-            start.cover(name_span),
+            start.cover(end),
         )
     }
 

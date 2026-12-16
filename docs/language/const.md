@@ -101,9 +101,10 @@ the ordinary constant-evaluation diagnostics (`E4007`, `E4038`, `E4008` up to
 A layout query such as `size_of` must know a concrete size; a symbolic
 expression in that position is `E3159`. An implementation header cannot depend
 on a symbolic const expression (`E3160`); a closed expression there is evaluated
-before the impl is recorded. Constant slice and array bounds are checked as
-ordinary indexing bounds, and `[value; count]` accepts a symbolic count in a
-generic body.
+before the impl is recorded. A const parameter declared by an implementation
+must occur in its self type or trait arguments (`E3159`). Constant slice and
+array bounds are checked as ordinary indexing bounds, and `[value; count]`
+accepts a symbolic count in a generic body.
 
 The plain const-generic example is
 [`examples/084_const_generics.sl`](../../examples/084_const_generics.sl).

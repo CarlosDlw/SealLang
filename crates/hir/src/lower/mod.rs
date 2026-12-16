@@ -518,6 +518,12 @@ pub(crate) struct Lowering<'a> {
     /// the finished body to the tree. A closure is lowered inside the
     /// expression that creates it, so its frame sits above its parent's.
     body_frames: Vec<Body>,
+    /// Anonymous const expression bodies of method call arguments whose return
+    /// type waits for method resolution.
+    ///
+    /// They are appended after every ordinary body so type checking resolves
+    /// an enclosing body's method calls before reading one of these bodies.
+    deferred_bodies: Vec<Body>,
     /// The declarations of each module, by namespace.
     ///
     /// One map of scopes instead of one flat table per namespace: a module's
@@ -922,6 +928,7 @@ impl<'a> Lowering<'a> {
             reported_glob_ambiguities: RefCell::new(FxHashSet::default()),
             scopes: scope::Scopes::default(),
             body_frames: Vec::new(),
+            deferred_bodies: Vec::new(),
             expander: seal_expand::Expander::new(interner),
             expansion_traces: Vec::new(),
             expansion_callers: Vec::new(),
@@ -1080,6 +1087,12 @@ impl<'a> Lowering<'a> {
     /// of a public const or static from its body, and `finish_imports` reports
     /// an import as unused from the names the bodies resolved.
     fn finish_body_phase(&mut self) {
+        let deferred = std::mem::take(&mut self.deferred_bodies);
+        for body in deferred.into_iter().rev() {
+            let owner = body.owner;
+            let body_id = self.hir_mut().push_body(body);
+            self.hir_mut().set_body_of(owner, body_id);
+        }
         self.validate_api();
         self.validate_dyn_types();
         self.finish_imports();

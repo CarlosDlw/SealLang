@@ -458,12 +458,14 @@ impl TemplateUnifier<'_> {
             }
             (
                 ConstArg::Value {
-                    value: left_value, ..
+                    ty: left_ty,
+                    value: left_value,
                 },
                 ConstArg::Value {
-                    value: right_value, ..
+                    ty: right_ty,
+                    value: right_value,
                 },
-            ) => left_value == right_value,
+            ) => self.ctxt.same_type(left_ty, right_ty) && left_value == right_value,
             (ConstArg::Unevaluated { .. }, _) | (_, ConstArg::Unevaluated { .. }) => false,
         }
     }

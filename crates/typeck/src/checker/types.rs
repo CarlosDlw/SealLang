@@ -69,10 +69,6 @@ impl Checker<'_> {
         self.hir.ty_ctxt().array_ty(element, length)
     }
 
-    pub(super) fn array_parts(&self, ty: TyId) -> Option<(TyId, u64)> {
-        self.hir.ty_ctxt().concrete_array_parts(ty)
-    }
-
     pub(super) fn array_parts_arg(&self, ty: TyId) -> Option<(TyId, ConstArg)> {
         self.hir.ty_ctxt().array_parts(ty)
     }

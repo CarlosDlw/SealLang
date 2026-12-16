@@ -134,6 +134,65 @@ impl Lowering<'_> {
         span: Span,
     ) -> (DefId, seal_hash::FxHashSet<DefId>) {
         let parent = self.generic_owner_stack.last().copied().or(self.function);
+        let (definition, finished, value, used) =
+            self.lower_const_expr_frame(init, Some(expected), span);
+        let mut signature = String::new();
+        canonical_const_expr(&finished, value, &mut signature);
+        let key = (parent.unwrap_or(definition), expected.index(), signature);
+        if let Some(existing) = self.const_expr_cache.get(&key).copied() {
+            return (existing, used);
+        }
+        let mut text = String::new();
+        render_const_expr(
+            &finished,
+            value,
+            self.interner,
+            self.hir.definitions(),
+            &mut text,
+        );
+        self.hir.ty_ctxt().set_const_expr_text(definition, text);
+        self.const_expr_cache.insert(key, definition);
+        let body = self.hir_mut().push_body(finished);
+        self.hir_mut().set_body_of(definition, body);
+        (definition, used)
+    }
+
+    /// Lowers a const expression whose scalar return type is not known yet.
+    ///
+    /// The expression is an explicit const argument of a method call, so its
+    /// parameter type follows method resolution. The finished body stays out of
+    /// the tree's body table until the end of the body phase and is marked in
+    /// the type context so type checking can resolve its return type from the
+    /// selected method and skip it until then.
+    pub(super) fn lower_deferred_const_expr_body(
+        &mut self,
+        init: AstExprId,
+        span: Span,
+    ) -> (DefId, seal_hash::FxHashSet<DefId>) {
+        let (definition, finished, value, used) = self.lower_const_expr_frame(init, None, span);
+        let mut text = String::new();
+        render_const_expr(
+            &finished,
+            value,
+            self.interner,
+            self.hir.definitions(),
+            &mut text,
+        );
+        self.hir.ty_ctxt().set_const_expr_text(definition, text);
+        self.hir.ty_ctxt().mark_deferred_const_body(definition);
+        self.deferred_bodies.push(finished);
+        (definition, used)
+    }
+
+    /// Lowers one const expression into an anonymous body with an optional
+    /// return type.
+    fn lower_const_expr_frame(
+        &mut self,
+        init: AstExprId,
+        ret: Option<seal_ty::TyId>,
+        span: Span,
+    ) -> (DefId, Body, crate::HirExprId, seal_hash::FxHashSet<DefId>) {
+        let parent = self.generic_owner_stack.last().copied().or(self.function);
         let definition = self.define(DefData::new(
             DefKind::ConstExpr,
             Symbol::EMPTY,
@@ -189,27 +248,9 @@ impl Lowering<'_> {
             .body_frames
             .pop()
             .expect("the const expression body frame is on top of the stack");
-        finished.ret = Some(expected);
+        finished.ret = ret;
         finished.root = root;
-        let mut signature = String::new();
-        canonical_const_expr(&finished, value, &mut signature);
-        let key = (parent.unwrap_or(definition), expected.index(), signature);
-        if let Some(existing) = self.const_expr_cache.get(&key).copied() {
-            return (existing, used);
-        }
-        let mut text = String::new();
-        render_const_expr(
-            &finished,
-            value,
-            self.interner,
-            self.hir.definitions(),
-            &mut text,
-        );
-        self.hir.ty_ctxt().set_const_expr_text(definition, text);
-        self.const_expr_cache.insert(key, definition);
-        let body = self.hir_mut().push_body(finished);
-        self.hir_mut().set_body_of(definition, body);
-        (definition, used)
+        (definition, finished, value, used)
     }
 
     /// Lowers one constant or static initializer into its own body.
@@ -488,11 +529,26 @@ fn canonical_const_expr(body: &Body, expr: crate::HirExprId, out: &mut String) {
             trait_ref,
             ..
         } => {
-            let _ = write!(
-                out,
-                "M{name:?}:{:?}:{trait_ref:?}(",
-                generic_args.map(|args| args.index())
-            );
+            let _ = write!(out, "M{name:?}:");
+            if let Some(args) = generic_args {
+                out.push('[');
+                for argument in &args.args {
+                    match argument {
+                        crate::MethodGenericArg::Type { ty, .. } => {
+                            let _ = write!(out, "T{}", ty.index());
+                        }
+                        crate::MethodGenericArg::ConstPath { param, name, .. } => {
+                            let _ =
+                                write!(out, "P{:?}:{name:?};", param.map(|param| param.index()));
+                        }
+                        crate::MethodGenericArg::ConstExpr { def, args, .. } => {
+                            let _ = write!(out, "C{}:{}", def.index(), args.index());
+                        }
+                    }
+                }
+                out.push(']');
+            }
+            let _ = write!(out, ":{trait_ref:?}(");
             canonical_const_expr(body, *receiver, out);
             for argument in args {
                 let _ = write!(out, ",");

@@ -197,7 +197,9 @@ enclosing const parameters in scope; closed expressions normalize to their
 value, while symbolic expressions remain structural and are compared without
 algebraic rewriting (`E3001` on a mismatch). A layout query that needs a
 concrete value from a symbolic expression is `E3159`, and a symbolic
-expression in an impl header is `E3160`.
+expression in an impl header is `E3160`. A const parameter declared by an
+implementation MUST occur in its self type or its trait arguments; a parameter
+that occurs in neither is `E3159`.
 
 Defaults MUST form a suffix: once a parameter has a default, every later
 parameter MUST also have one. A default MAY name only earlier parameters of its
@@ -260,9 +262,11 @@ do not make a foreign type local. Supertrait cycles are `E2064`.
 
 **S25. Dispatch.** Lookup order is inherent method, type-parameter bound, trait
 impl for a concrete type, then the intrinsic catalog. Two equally applicable
-trait methods are ambiguous (`E2028`). A call through a type parameter records a
-symbolic trait method for monomorphization. A call through `*dyn Trait` loads
-the method from the vtable; it never searches at runtime.
+trait methods are ambiguous (`E2028`). A qualified call
+`<T as Trait<Args>>::method` selects the implementation by the full trait
+reference, including its const arguments. A call through a type parameter
+records a symbolic trait method for monomorphization. A call through
+`*dyn Trait` loads the method from the vtable; it never searches at runtime.
 
 **S26. Object safety.** A trait is usable after `dyn` only when every method has
 a `*Self` or `*mut Self` receiver, no `Self` in another parameter or return

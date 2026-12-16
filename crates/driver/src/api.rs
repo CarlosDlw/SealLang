@@ -154,8 +154,7 @@ fn item(session: &Session, hir: &Hir, def: DefId) -> Option<ApiItem> {
         }
         DefKind::Const | DefKind::Static | DefKind::ExternStatic => {
             item.signature = hir
-                .body_of(def)
-                .and_then(|body| body.ret)
+                .body_ret(def)
                 .map(|ty| format!(": {}", display(session, hir, ty)));
         }
         DefKind::TypeAlias => {
@@ -496,7 +495,7 @@ fn signature(session: &Session, hir: &Hir, def: DefId) -> String {
         text.push_str(&display(session, hir, param.ty));
     }
     text.push(')');
-    if let Some(ret) = body.ret {
+    if let Some(ret) = hir.body_ret(body.owner) {
         text.push_str(" -> ");
         text.push_str(&display(session, hir, ret));
     }

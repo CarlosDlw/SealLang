@@ -137,7 +137,7 @@ impl Checker<'_> {
             } = self.hir.ty_ctxt().kind(expected)
             && expected_kind == kind
             && let Some(expected_element) = self.slice_parts(pointee)
-            && let Some((element, _)) = self.array_parts(ty)
+            && let Some((element, _)) = self.array_parts_arg(ty)
             && expected_element == element
         {
             return expected;

@@ -541,6 +541,7 @@ impl Collector<'_> {
                 name,
                 name_span,
                 name_ctx,
+                ..
             } => {
                 let segments = [PathSegment {
                     name: *name,

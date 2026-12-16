@@ -801,8 +801,9 @@ and associated constants, and use const parameters in scope. A closed
 expression normalizes to its value; a symbolic expression stays structural and
 is compared without algebraic rewriting, so `N + 1` and `1 + N` differ until
 substitution makes them concrete. A braced expression in an implementation
-header must be closed (`E3160`), and a layout query that needs a concrete value
-from a symbolic expression is `E3159`.
+header must be closed (`E3160`), a const parameter declared by an
+implementation must occur in its self type or trait arguments (`E3159`), and a
+layout query that needs a concrete value from a symbolic expression is `E3159`.
 
 A `const` or `static` may name a trait object, a slice, or a string through a
 reference, because those pointees are `Sized` behind the pointer. A trait-object

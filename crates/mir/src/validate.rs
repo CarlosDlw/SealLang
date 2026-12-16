@@ -1396,10 +1396,9 @@ pub(crate) fn place_ty_with(hir: &Hir, place: &Place, local_ty: impl Fn(LocalId)
     let tcx = hir.ty_ctxt();
     let mut ty = match place.root {
         crate::place::PlaceRoot::Local(local) => local_ty(local),
-        crate::place::PlaceRoot::Static(def) | crate::place::PlaceRoot::Const(def) => hir
-            .body_of(def)
-            .and_then(|body| body.ret)
-            .unwrap_or_else(|| tcx.error_ty()),
+        crate::place::PlaceRoot::Static(def) | crate::place::PlaceRoot::Const(def) => {
+            hir.body_ret(def).unwrap_or_else(|| tcx.error_ty())
+        }
     };
     for projection in &place.projections {
         ty = match projection {

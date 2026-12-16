@@ -570,7 +570,7 @@ impl Queries for TypeHost<'_> {
                 .and_then(|signature| signature.ret)
                 .unwrap_or_else(|| ctxt.unit_ty()),
             DefKind::Const | DefKind::AssocConst | DefKind::Static | DefKind::ExternStatic => {
-                match self.hir.body_of(def).and_then(|body| body.ret) {
+                match self.hir.body_ret(def) {
                     Some(ty) => ty,
                     None => {
                         return Self::failure(

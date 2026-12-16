@@ -755,6 +755,29 @@ impl Reachability<'_> {
         }
     }
 
+    fn check_method_generic_args(&mut self, args: Option<&crate::MethodGenericArgs>) {
+        let Some(args) = args else {
+            return;
+        };
+        for argument in &args.args {
+            match argument {
+                crate::MethodGenericArg::Type { ty, .. } => self.check_type(*ty),
+                crate::MethodGenericArg::ConstPath {
+                    param: Some(param), ..
+                } => self.check_const(seal_ty::ConstArg::Param(*param)),
+                crate::MethodGenericArg::ConstPath { param: None, .. } => {}
+                crate::MethodGenericArg::ConstExpr { def, args, .. } => {
+                    assert_eq!(
+                        self.hir.definitions().get(*def).kind,
+                        DefKind::ConstExpr,
+                        "a deferred const argument must name a const expression body"
+                    );
+                    self.check_substs(*args);
+                }
+            }
+        }
+    }
+
     fn check_optional_regions(&mut self, regions: Option<seal_ty::RegionList>) {
         let Some(regions) = regions else {
             return;
@@ -1072,7 +1095,7 @@ impl Reachability<'_> {
                 ..
             } => {
                 self.assert_span(name_span);
-                self.check_optional_substs(generic_args);
+                self.check_method_generic_args(generic_args.as_ref());
                 self.check_expr(receiver);
                 for arg in args {
                     self.check_expr(arg);

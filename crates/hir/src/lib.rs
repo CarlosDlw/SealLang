@@ -71,7 +71,9 @@ pub use expansion::{
     printed_count,
 };
 pub use export::Export;
-pub use expr::{Expr, ExprKind, OffsetSelector, Place, Projection};
+pub use expr::{
+    Expr, ExprKind, MethodGenericArg, MethodGenericArgs, OffsetSelector, Place, Projection,
+};
 pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};
 pub use generics::InherentImpl;
 pub use host::HostFunction;
@@ -655,6 +657,23 @@ impl Hir {
     /// Returns the body owned by `owner`, if it has one.
     pub fn body_of(&self, owner: DefId) -> Option<&Body> {
         self.body_id_of(owner).map(|id| &self.bodies[id])
+    }
+
+    /// Returns the return type of `owner`'s body.
+    ///
+    /// A const expression body lowered for an explicit method const argument
+    /// receives its return type from type checking before any other phase
+    /// reads it, so the resolved type takes precedence over the body field.
+    pub fn body_ret(&self, owner: DefId) -> Option<TyId> {
+        self.ty_ctxt
+            .deferred_const_ret(owner)
+            .or_else(|| self.body_of(owner).and_then(|body| body.ret))
+    }
+
+    /// Returns whether `owner`'s body waits for a return type from method
+    /// resolution.
+    pub fn is_deferred_const_body(&self, owner: DefId) -> bool {
+        self.ty_ctxt.is_deferred_const_body(owner)
     }
 
     /// Returns whether calling `function` requires an `unsafe` block.
@@ -1633,7 +1652,7 @@ impl Hir {
         let tcx = self.ty_ctxt();
         match reference {
             seal_ty::ConstRef::Def { def, substs } => {
-                Some(tcx.substitute(self.body_of(def)?.ret?, substs))
+                Some(tcx.substitute(self.body_ret(def)?, substs))
             }
             seal_ty::ConstRef::Projection {
                 constant,

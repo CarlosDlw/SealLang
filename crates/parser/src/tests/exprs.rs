@@ -496,6 +496,27 @@ fn a_trait_qualified_value_path_accepts_trait_arguments() {
 }
 
 #[test]
+fn a_trait_qualified_value_path_accepts_member_generic_arguments() {
+    let (fixture, ast, id) = tail_expr("func main() -> i32 { <S as Factory>::make::<u8, 4>() }");
+    let ExprKind::Call { callee, .. } = &ast.expr(id).kind else {
+        panic!("expected a call, got {:?}", ast.expr(id).kind);
+    };
+    let ExprKind::QualifiedPath {
+        args: Some(args), ..
+    } = &ast.expr(*callee).kind
+    else {
+        panic!(
+            "expected member arguments on a qualified value path, got {:?}",
+            ast.expr(*callee).kind
+        );
+    };
+    assert_eq!(args.args.len(), 2, "both member arguments are kept");
+    assert!(matches!(args.args[0], seal_ast::GenericArg::Type(_)));
+    assert!(matches!(args.args[1], seal_ast::GenericArg::Const(_)));
+    let _ = fixture;
+}
+
+#[test]
 fn a_malformed_trait_qualified_value_path_is_diagnosed() {
     let fixture =
         crate::tests::support::Fixture::new("func main() -> i32 { <Counter Limit>::MAX }");

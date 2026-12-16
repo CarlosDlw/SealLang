@@ -228,7 +228,7 @@ fn layout_queries_and_impl_headers_reject_dependent_const_expressions() {
     let (fixture, _, _) = check_errors(
         "struct Buffer<const N: usize> { marker: u8 } \
          trait Marker {} \
-         impl<const N: usize> Marker for Buffer<{ 1 + 1 }> {}",
+         impl Marker for Buffer<{ 1 + 1 }> {}",
     );
     fixture.assert_clean();
 }
@@ -245,6 +245,288 @@ fn a_const_inference_hole_needs_a_concrete_annotation_or_argument() {
         "func main() { \
            let a: [u8; _] = [1, 2, 3]; \
            let b: [u8; _] = [4; 2]; \
+         }",
+    );
+    let _ = fixture;
+}
+
+#[test]
+fn method_calls_resolve_symbolic_and_inferred_const_arguments() {
+    let (fixture, hir, results) = check_clean(
+        "struct M {} \
+         impl M { \
+           func value<const N: usize>(self: *Self) -> usize { N } \
+           func make<const N: usize>(self: *Self) -> [u8; N] { [9; N] } \
+           func add<const N: usize, const K: usize>(self: *Self) -> usize { N + K } \
+           func typed<T, const N: usize>(self: *Self) -> usize { N } \
+         } \
+         func outer<const N: usize>(m: *M) -> usize { \
+           m.value::<N>() + m.add::<N, { N + 1 }>() \
+         } \
+         func main() -> i32 { \
+           let m = M {}; \
+           let a: [u8; 3] = m.make::<_>(); \
+           let total = m.value::<4>() + a[2] as usize + outer::<2>(&m) \
+             + m.typed::<u8, 5>() + m.value::<{ 1 + 3 }>(); \
+           total as i32 \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let list = statements(body);
+    let array = local_ty(&results, let_binding(body, list[1]));
+    let total = local_ty(&results, let_binding(body, list[2]));
+    assert_eq!(ty_text_with(&fixture, &hir, array), "[u8; 3]");
+    assert!(
+        hir.ty_ctxt()
+            .same_type(total, hir.ty_ctxt().uint_ty(seal_ty::UintTy::Usize))
+    );
+}
+
+#[test]
+fn method_const_argument_kind_and_holes_are_diagnosed() {
+    let (fixture, _, _) = check_errors(
+        "struct M {} \
+         impl M { func typed<T>(self: *Self) -> usize { 1 } } \
+         func main() { let m = M {}; let _value = m.typed::<2>(); }",
+    );
+    fixture.expect(
+        "E3157",
+        "a const argument was supplied where a type argument is required",
+    );
+    assert_eq!(fixture.codes(), ["E3157"]);
+
+    let (fixture, _, _) = check_errors(
+        "struct M {} \
+         impl M { func value<const N: usize>(self: *Self) -> usize { N } } \
+         func main() { let m = M {}; let _value = m.value::<u8>(); }",
+    );
+    fixture.expect(
+        "E3157",
+        "a type was supplied where a const argument is required",
+    );
+    assert_eq!(fixture.codes(), ["E3157"]);
+
+    let (fixture, _, _) = check_errors(
+        "struct M {} \
+         impl M { func value<const N: usize>(self: *Self) -> usize { N } } \
+         func main() { let m = M {}; let _value = m.value::<_>(); }",
+    );
+    fixture.expect("E3038", "cannot infer const parameter `N`");
+    assert_eq!(fixture.codes(), ["E3038"]);
+}
+
+#[test]
+fn trait_const_arguments_select_qualified_methods_and_associated_constants() {
+    let (fixture, hir, results) = check_clean(
+        "trait Bits<const N: usize> { \
+           const WIDTH: usize; \
+           func value(self: *Self) -> usize; \
+         } \
+         struct Word {} \
+         impl Bits<2> for Word { \
+           const WIDTH: usize = 10; \
+           func value(self: *Self) -> usize { <Word as Bits<2>>::WIDTH } \
+         } \
+         impl Bits<4> for Word { \
+           const WIDTH: usize = 20; \
+           func value(self: *Self) -> usize { <Word as Bits<4>>::WIDTH } \
+         } \
+         struct Pair<const N: usize> { marker: u8 } \
+         impl<const N: usize> Bits<N> for Pair<N> { \
+           const WIDTH: usize = N * 3; \
+           func value(self: *Self) -> usize { <Pair<N> as Bits<N>>::WIDTH } \
+         } \
+         trait Factory { func make<const N: usize>() -> usize; } \
+         struct Maker {} \
+         impl Factory for Maker { \
+           func make<const N: usize>() -> usize { N + 1 } \
+         } \
+         trait Val<const N: usize> { \
+           func value(self: *Self) -> usize { N } \
+         } \
+         struct Impl {} \
+         impl<const K: usize> Val<K> for Impl {} \
+         trait Base<const N: usize> { \
+           func base(self: *Self) -> usize; \
+         } \
+         trait Sub<const N: usize>: Base<N> { \
+           func sub(self: *Self) -> usize; \
+         } \
+         impl<const N: usize> Base<N> for Maker { \
+           func base(self: *Self) -> usize { N } \
+         } \
+         impl<const N: usize> Sub<N> for Maker { \
+           func sub(self: *Self) -> usize { N + 10 } \
+         } \
+         func read<T: Sub<4>>(value: *T) -> usize { \
+           value.base() + value.sub() \
+         } \
+         func main() -> i32 { \
+           let word = Word {}; \
+           let pair: Pair<4> = Pair { marker: 0 }; \
+           let maker = Maker {}; \
+           let impl_value = Impl {}; \
+           let object: *dyn Val<3> = &impl_value; \
+           let x = <Word as Bits<2>>::WIDTH + <Word as Bits<4>>::WIDTH \
+             + <Pair<4> as Bits<4>>::WIDTH \
+             + <Word as Bits<2>>::value(&word) \
+             + <Pair<4> as Bits<4>>::value(&pair) \
+             + <Maker as Factory>::make::<4>() + Maker::make::<5>() \
+             + object.value() + read::<Maker>(&maker); \
+           x as i32 \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let list = statements(body);
+    let pair = local_ty(&results, let_binding(body, list[1]));
+    let object = local_ty(&results, let_binding(body, list[4]));
+    let x = local_ty(&results, let_binding(body, list[5]));
+    assert_eq!(ty_text_with(&fixture, &hir, pair), "Pair<4>");
+    assert_eq!(ty_text_with(&fixture, &hir, object), "*dyn Val<3>");
+    assert!(
+        hir.ty_ctxt()
+            .same_type(x, hir.ty_ctxt().uint_ty(seal_ty::UintTy::Usize))
+    );
+}
+
+#[test]
+fn const_defaults_fill_struct_alias_and_trait_arguments() {
+    let (fixture, hir, results) = check_clean(
+        "struct Wrapper<T = u8, const N: usize = 2> { \
+           data: [T; N], \
+         } \
+         type Fixed<T = u16, const N: usize = 3> = [T; N]; \
+         trait Takes<const N: usize = 2> { \
+           const MARK: usize; \
+           func value(self: *Self) -> usize; \
+         } \
+         struct Impl {} \
+         impl Takes for Impl { \
+           const MARK: usize = 5; \
+           func value(self: *Self) -> usize { <Impl as Takes>::MARK } \
+         } \
+         func main() -> i32 { \
+           let wrap: Wrapper = Wrapper { data: [1, 2] }; \
+           let typed: Wrapper<u16, 3> = Wrapper { data: [1, 2, 3] }; \
+           let fixed: Fixed = [4, 5, 6]; \
+           wrap.data[1] as i32 + typed.data[2] as i32 + fixed[2] as i32 \
+             + <Impl as Takes>::MARK as i32 + Impl {}.value() as i32 \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let list = statements(body);
+    let wrap = local_ty(&results, let_binding(body, list[0]));
+    let typed = local_ty(&results, let_binding(body, list[1]));
+    let fixed = local_ty(&results, let_binding(body, list[2]));
+    assert_eq!(ty_text_with(&fixture, &hir, wrap), "Wrapper<u8, 2>");
+    assert_eq!(ty_text_with(&fixture, &hir, typed), "Wrapper<u16, 3>");
+    assert_eq!(ty_text_with(&fixture, &hir, fixed), "[u16; 3]");
+}
+
+#[test]
+fn implementation_const_parameters_must_be_determined_by_the_header() {
+    let (fixture, _, _) = check_errors(
+        "trait Marker { func value(self: *Self) -> usize; } \
+         struct S {} \
+         impl<const K: usize> Marker for S { \
+           func value(self: *Self) -> usize { K } \
+         } \
+         func main() {}",
+    );
+    fixture.expect(
+        "E3159",
+        "the const parameter `K` is not determined by the header of this implementation",
+    );
+    fixture.expect_help("E3159", "use `K` in the self type or trait arguments");
+
+    let (fixture, _, _) = check_errors(
+        "trait Has<const N: usize> { func value(self: *Self) -> usize; } \
+         struct S {} \
+         impl Has<2> for S { func value(self: *Self) -> usize { 1 } } \
+         impl Has<2> for S { func value(self: *Self) -> usize { 2 } } \
+         func main() {}",
+    );
+    fixture.expect("E2021", "the trait `Has` is already implemented for `S`");
+
+    let (fixture, _, _) = check_errors(
+        "trait Has<const N: usize> { func value(self: *Self) -> usize; } \
+         struct S<const K: usize> { marker: u8 } \
+         impl<const K: usize> Has<K> for S<K> { \
+           func value(self: *Self) -> usize { K } \
+         } \
+         impl Has<2> for S<2> { func value(self: *Self) -> usize { 9 } } \
+         func main() {}",
+    );
+    fixture.expect("E2058", "overlaps with an earlier implementation");
+
+    let (fixture, _, _) = check_clean(
+        "trait Has<const N: usize> { func value(self: *Self) -> usize; } \
+         trait Marker { func mark(self: *Self) -> usize; } \
+         struct S {} \
+         struct Other {} \
+         struct G<const K: usize> { marker: u8 } \
+         impl<const K: usize> Has<K> for S { \
+           func value(self: *Self) -> usize { K } \
+         } \
+         impl Has<2> for Other { func value(self: *Self) -> usize { 2 } } \
+         impl<const K: usize> Marker for G<K> { \
+           func mark(self: *Self) -> usize { K } \
+         } \
+         func main() {}",
+    );
+    let _ = fixture;
+}
+
+#[test]
+fn trait_const_arguments_enforce_supertraits_and_object_safety() {
+    let (fixture, _, _) = check_errors(
+        "trait Base<const N: usize> { func base(self: *Self) -> usize; } \
+         trait Sub: Base<3> { func sub(self: *Self) -> usize; } \
+         struct S {} \
+         impl Base<2> for S { func base(self: *Self) -> usize { 2 } } \
+         impl Sub for S { func sub(self: *Self) -> usize { 1 } } \
+         func main() {}",
+    );
+    fixture.expect(
+        "E3153",
+        "the implementation of `Sub` for `S` requires `Base<3>`",
+    );
+
+    let (fixture, _, _) = check_errors(
+        "trait Maker { \
+           func make<const N: usize>(self: *Self) -> usize; \
+         } \
+         struct S {} \
+         impl Maker for S { \
+           func make<const N: usize>(self: *Self) -> usize { N } \
+         } \
+         func use_it(v: *dyn Maker) -> usize { v.make::<3>() } \
+         func main() {}",
+    );
+    fixture.expect("E2065", "cannot be used as a trait object");
+}
+
+#[test]
+fn symbolic_arrays_support_copy_unsize_and_repeat() {
+    let (fixture, _, _) = check_clean(
+        "func copy_identity<const N: usize>(a: [u8; N]) -> [u8; N] { \
+           let b = a; \
+           let c = a; \
+           let _ = b[0] as i32 + c[0] as i32; \
+           b \
+         } \
+         func first<const N: usize>(a: *[u8; N]) -> u8 { \
+           let s: *[u8] = &*a; \
+           s[0] \
+         } \
+         func fill<const N: usize>(value: u8) -> [u8; N] { \
+           [value; N] \
+         } \
+         func main() -> i32 { \
+           let a = fill::<4>(9); \
+           let b = copy_identity(a); \
+           let c = fill::<2>(5); \
+           first(&b) as i32 + b[3] as i32 + c[1] as i32 \
          }",
     );
     let _ = fixture;

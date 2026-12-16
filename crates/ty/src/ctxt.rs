@@ -242,6 +242,13 @@ pub struct TyCtxt {
     /// identity, equality, or hashing. Types remain interned by their
     /// structural definition and arguments.
     const_expr_texts: RefCell<FxHashMap<DefId, String>>,
+    /// Const expression bodies whose return type is supplied later by type
+    /// checking, because the expression is an explicit const argument on a
+    /// method call and the selected method's parameter type is not known while
+    /// lowering the body.
+    deferred_const_bodies: RefCell<FxHashSet<DefId>>,
+    /// The return type resolved for each deferred const expression body.
+    deferred_const_rets: RefCell<FxHashMap<DefId, TyId>>,
 }
 
 impl TyCtxt {
@@ -277,6 +284,29 @@ impl TyCtxt {
         self.const_expr_texts.borrow().get(&def).cloned()
     }
 
+    /// Marks a const expression body as waiting for its return type.
+    pub fn mark_deferred_const_body(&self, def: DefId) {
+        self.deferred_const_bodies.borrow_mut().insert(def);
+    }
+
+    /// Returns whether `def` is a const expression body waiting for its
+    /// return type from method resolution.
+    pub fn is_deferred_const_body(&self, def: DefId) -> bool {
+        self.deferred_const_bodies.borrow().contains(&def)
+    }
+
+    /// Resolves a deferred const expression body to `ty` and makes the type
+    /// visible to every later consumer of the body.
+    pub fn resolve_deferred_const_body(&self, def: DefId, ty: TyId) {
+        self.deferred_const_bodies.borrow_mut().remove(&def);
+        self.deferred_const_rets.borrow_mut().insert(def, ty);
+    }
+
+    /// Returns the resolved return type of a deferred const expression body.
+    pub fn deferred_const_ret(&self, def: DefId) -> Option<TyId> {
+        self.deferred_const_rets.borrow().get(&def).copied()
+    }
+
     /// Clears the declaration registries of a previous HIR unit while keeping
     /// the interned type arena.
     ///
@@ -287,6 +317,8 @@ impl TyCtxt {
     pub fn reset_hir_registries(&self) {
         self.reuse_adt_defs.set(true);
         self.const_expr_texts.borrow_mut().clear();
+        self.deferred_const_bodies.borrow_mut().clear();
+        self.deferred_const_rets.borrow_mut().clear();
         self.generics.borrow_mut().clear();
         self.param_envs.borrow_mut().clear();
         self.trait_defs.borrow_mut().clear();
@@ -1190,6 +1222,12 @@ impl TyCtxt {
     /// occurrence first. Duplicate occurrences are removed.
     pub fn free_const_params(&self, ty: TyId) -> Vec<ConstParamId> {
         crate::substs::free_const_params(self, ty)
+    }
+
+    /// Returns the declared const parameters that occur in any argument of
+    /// `args`, first occurrence first. Duplicate occurrences are removed.
+    pub fn free_const_params_in_args(&self, args: SubstsId) -> Vec<ConstParamId> {
+        crate::substs::free_const_params_in_args(self, args)
     }
 
     /// Returns `true` if `ty` mentions a declared parameter.

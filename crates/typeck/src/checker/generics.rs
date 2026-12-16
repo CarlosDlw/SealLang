@@ -2,7 +2,7 @@
 
 use seal_def::{DefId, DefKind};
 use seal_error_codes as codes;
-use seal_hash::FxHashMap;
+use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
 use seal_ty::{
     AdtId, Bound, ConstArg, ConstParamId, GenericArg, GenericParamDef, GenericParamKind, Instance,
@@ -156,6 +156,70 @@ impl Checker<'_> {
                     self.validate_impl_const_type(ty, implementation.def, span);
                 }
             }
+            let bounded = self.impl_bound_const_params(
+                implementation.trait_ref.self_ty,
+                Some(implementation.trait_ref.args),
+            );
+            self.validate_impl_const_parameters(&implementation.generics, &bounded);
+        }
+        let inherent: Vec<_> = self
+            .hir
+            .inherent_impls()
+            .iter()
+            .map(|implementation| (implementation.self_ty, implementation.generics.clone()))
+            .collect();
+        for (self_ty, generics) in inherent {
+            let bounded = self.impl_bound_const_params(self_ty, None);
+            self.validate_impl_const_parameters(&generics, &bounded);
+        }
+    }
+
+    /// Returns every const parameter determined by an implementation header.
+    fn impl_bound_const_params(
+        &self,
+        self_ty: TyId,
+        trait_args: Option<seal_ty::SubstsId>,
+    ) -> FxHashSet<seal_ty::ConstParamId> {
+        let tcx = self.hir.ty_ctxt();
+        let mut params: FxHashSet<seal_ty::ConstParamId> =
+            tcx.free_const_params(self_ty).into_iter().collect();
+        if let Some(args) = trait_args {
+            params.extend(tcx.free_const_params_in_args(args));
+        }
+        params
+    }
+
+    /// Rejects an implementation const parameter that its header does not name.
+    ///
+    /// The header is the only input that selects an implementation. A const
+    /// parameter that appears in neither the self type nor the trait arguments
+    /// has no value at selection time, so the implementation could never be
+    /// chosen or overlap-checked coherently.
+    fn validate_impl_const_parameters(
+        &mut self,
+        generics: &seal_ty::Generics,
+        bounded: &FxHashSet<seal_ty::ConstParamId>,
+    ) {
+        for parameter in &generics.params {
+            let seal_ty::GenericParamKind::Const { param, .. } = parameter.kind else {
+                continue;
+            };
+            if bounded.contains(&param) {
+                continue;
+            }
+            let span = self.hir.definitions().get(parameter.def).name_span;
+            let name = self.interner.resolve(parameter.name);
+            self.error(
+                codes::E3159,
+                span,
+                format!(
+                    "the const parameter `{name}` is not determined by the header of this implementation"
+                ),
+            )
+            .help(format!(
+                "use `{name}` in the self type or trait arguments of this implementation, or remove it"
+            ))
+            .emit();
         }
     }
 
@@ -438,6 +502,9 @@ impl Checker<'_> {
                         GenericArg::Const(argument)
                     } else {
                         match explicit {
+                            Some(GenericArg::Const(ConstArg::Hole { .. })) => {
+                                GenericArg::Const(self.infer.fresh_const_var())
+                            }
                             Some(GenericArg::Const(argument)) => GenericArg::Const(argument),
                             Some(GenericArg::Type(_)) => {
                                 self.report_argument_kind_mismatch(parameter);
@@ -715,11 +782,9 @@ impl Checker<'_> {
                     let actual = match argument {
                         ConstArg::Value { ty, .. } => *ty,
                         ConstArg::Param(param) => self.hir.ty_ctxt().const_param_data(*param).ty,
-                        ConstArg::Unevaluated { def, .. } => self
-                            .hir
-                            .body_of(*def)
-                            .and_then(|body| body.ret)
-                            .unwrap_or(expected),
+                        ConstArg::Unevaluated { def, .. } => {
+                            self.hir.body_ret(*def).unwrap_or(expected)
+                        }
                         ConstArg::Error | ConstArg::Infer(_) | ConstArg::Hole { .. } => continue,
                     };
                     if !self.hir.ty_ctxt().same_type(expected, actual) {

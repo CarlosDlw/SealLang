@@ -535,11 +535,7 @@ impl Checker<'_> {
                 let external = self.hir.extern_static(def).cloned();
                 let ty = match &external {
                     Some(data) => data.ty,
-                    None => self
-                        .hir
-                        .body_of(def)
-                        .and_then(|body| body.ret)
-                        .unwrap_or_else(|| self.error_ty()),
+                    None => self.hir.body_ret(def).unwrap_or_else(|| self.error_ty()),
                 };
                 let is_static = matches!(res, Res::Static(_));
                 let mutable = is_static && self.hir.definitions().is_mutable(def);

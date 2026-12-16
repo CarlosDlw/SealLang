@@ -1243,8 +1243,7 @@ pub(crate) fn place_ty(hir: &Hir, body: &Body, place: &Place) -> TyId {
     let mut ty = match place.root {
         seal_mir::PlaceRoot::Local(local) => body.local(local).ty,
         seal_mir::PlaceRoot::Static(def) | seal_mir::PlaceRoot::Const(def) => hir
-            .body_of(def)
-            .and_then(|body| body.ret)
+            .body_ret(def)
             .unwrap_or_else(|| hir.ty_ctxt().error_ty()),
     };
     for projection in &place.projections {

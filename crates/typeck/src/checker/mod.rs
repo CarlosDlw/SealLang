@@ -273,8 +273,17 @@ impl<'a> Checker<'a> {
         for body in hir.bodies().iter() {
             // A closure body is checked from its creating expression, where the
             // expected signature is known. Checking it here would run it twice.
+            // A deferred const body waits for its method parameter type; the
+            // enclosing body that resolves it runs first. If that body failed
+            // before resolving the argument, check the anonymous body with the
+            // error type so every expression still receives a type.
             if body.kind == BodyKind::Closure {
                 continue;
+            }
+            if self.hir.is_deferred_const_body(body.owner) {
+                self.hir
+                    .ty_ctxt()
+                    .resolve_deferred_const_body(body.owner, self.error_ty());
             }
             self.body = Some(body);
             self.check_body(body);
@@ -290,6 +299,11 @@ impl<'a> Checker<'a> {
     /// Runs exactly one non-closure body.
     pub(crate) fn run_body(mut self, body_id: BodyId) -> TypeckResults {
         let body = &self.hir.bodies()[body_id];
+        if body.kind != BodyKind::Closure && self.hir.is_deferred_const_body(body.owner) {
+            self.hir
+                .ty_ctxt()
+                .resolve_deferred_const_body(body.owner, self.error_ty());
+        }
         self.body = Some(body);
         self.check_body(body);
         self.results
@@ -410,8 +424,9 @@ impl<'a> Checker<'a> {
         let bodies: Vec<Body> = self.hir.bodies().iter().cloned().collect();
         for body in bodies {
             // Closure signatures come from the expected type at the creating
-            // expression, not from the body list.
-            if body.kind == BodyKind::Closure {
+            // expression, not from the body list. A deferred const body has no
+            // signature until method resolution supplies its return type.
+            if body.kind == BodyKind::Closure || self.hir.is_deferred_const_body(body.owner) {
                 continue;
             }
             self.mut_ref_reported = false;
@@ -429,7 +444,7 @@ impl<'a> Checker<'a> {
             self.env = self.hir.param_env(body.owner);
             let declared_ret = declared
                 .as_ref()
-                .map_or(body.ret, |signature| signature.ret);
+                .map_or_else(|| self.hir.body_ret(body.owner), |signature| signature.ret);
             let ret = match declared_ret {
                 Some(ty) => {
                     let ty = if is_value {
@@ -596,7 +611,7 @@ impl<'a> Checker<'a> {
         let declared_ret = self
             .hir
             .declared_signature(body.owner)
-            .map_or(body.ret, |signature| signature.ret);
+            .map_or_else(|| self.hir.body_ret(body.owner), |signature| signature.ret);
         let ret = match declared_ret {
             Some(ty) => {
                 let ty = self.value_decl_ty(ty, owner_span, body.kind);

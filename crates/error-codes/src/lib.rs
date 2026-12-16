@@ -2884,18 +2884,21 @@ Negative evaluated lengths and lengths above the limit are rejected before
 layout and code generation.\n\nWrite a length in the supported range.",
 };
 
-/// A symbolic type-level constant expression is used where a concrete value is
-/// required.
+/// A type-level const needs a concrete value or a parameter determined by its
+/// implementation header.
 pub const E3159: ErrorCode = ErrorCode {
     code: "E3159",
-    title: "type-level const expression needs a concrete value",
+    title: "type-level const needs a concrete value",
     explanation: "\
 A type-level constant expression is evaluated when the type is formed. Some
 positions must know the value before generic arguments are substituted: an
 implementation header, a layout query, and an item that cannot depend on an
 unresolved parameter all need a concrete scalar. An expression that still
-depends on a generic parameter cannot satisfy that requirement.\n\nUse a literal, a constant that does not depend on a parameter, or move the
-expression into a generic body where it is evaluated per instance.",
+depends on a generic parameter cannot satisfy that requirement. An
+implementation const parameter also needs to occur in the self type or the
+trait arguments, because only the header selects the implementation.\n\nUse a literal, a constant that does not depend on a parameter, name the
+parameter in the implementation header, or move the expression into a generic
+body where it is evaluated per instance.",
 };
 
 /// A const expression is not allowed in a position that requires a concrete

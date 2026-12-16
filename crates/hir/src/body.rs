@@ -241,7 +241,17 @@ impl Body {
             ExprKind::Path { args, .. }
             | ExprKind::Struct { args, .. }
             | ExprKind::Variant { args, .. } => args,
-            ExprKind::MethodCall { generic_args, .. } => generic_args,
+            _ => None,
+        }
+    }
+
+    /// Returns the explicit generic arguments written on a method call.
+    ///
+    /// They stay in lowered form until method resolution knows the parameter
+    /// kinds; a method call with no argument list returns `None`.
+    pub fn method_generic_args(&self, expr: HirExprId) -> Option<&crate::MethodGenericArgs> {
+        match &self.expr(expr).kind {
+            ExprKind::MethodCall { generic_args, .. } => generic_args.as_ref(),
             _ => None,
         }
     }
@@ -254,7 +264,6 @@ impl Body {
     pub fn expr_function_args(&self, expr: HirExprId) -> Option<SubstsId> {
         match self.expr(expr).kind {
             ExprKind::Path { function_args, .. } => function_args,
-            ExprKind::MethodCall { generic_args, .. } => generic_args,
             _ => None,
         }
     }

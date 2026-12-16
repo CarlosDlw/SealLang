@@ -29,6 +29,17 @@ enum QualifiedRoot {
     Missing,
 }
 
+/// One `<Type as Trait>::member` expression waiting to be lowered.
+struct QualifiedMember<'a> {
+    self_ty: seal_ast::TypeId,
+    trait_path: &'a seal_ast::TraitPath,
+    name: Symbol,
+    name_span: Span,
+    member_args: Option<&'a seal_ast::GenericArgs>,
+    call_args: Option<&'a [AstExprId]>,
+    call_span: Span,
+}
+
 /// A `path::to::Type::member` path with every solved part.
 ///
 /// The parts travel together because each consumer needs a different subset: a
@@ -201,10 +212,17 @@ impl Lowering<'_> {
                 trait_path,
                 name,
                 name_span,
+                args,
                 ..
-            } => {
-                self.lower_trait_qualified_member(self_ty, &trait_path, name, name_span, None, span)
-            }
+            } => self.lower_trait_qualified_member(QualifiedMember {
+                self_ty,
+                trait_path: &trait_path,
+                name,
+                name_span,
+                member_args: args.as_ref(),
+                call_args: None,
+                call_span: span,
+            }),
             AstExprKind::PathMulti {
                 root,
                 root_span,
@@ -398,17 +416,19 @@ impl Lowering<'_> {
                     trait_path,
                     name,
                     name_span,
+                    args: member_args,
                     ..
                 } = self.ast.expr(callee).kind.clone()
                 {
-                    self.lower_trait_qualified_member(
+                    self.lower_trait_qualified_member(QualifiedMember {
                         self_ty,
-                        &trait_path,
+                        trait_path: &trait_path,
                         name,
                         name_span,
-                        Some(&args),
-                        span,
-                    )
+                        member_args: member_args.as_ref(),
+                        call_args: Some(&args),
+                        call_span: span,
+                    })
                 } else if let Some(kind) = self.lower_variant_call(callee, &args) {
                     kind
                 } else if self.is_drop_builtin(callee) {
@@ -494,9 +514,7 @@ impl Lowering<'_> {
                 generic_args,
                 args,
             } => {
-                let count = generic_args.as_ref().map_or(0, |args| args.args.len());
-                let owner = self.expression_owner();
-                let generic_args = self.lower_expr_arguments(owner, generic_args.as_ref(), count);
+                let generic_args = self.lower_method_arguments(generic_args.as_ref());
                 ExprKind::MethodCall {
                     receiver: self.lower_expr(receiver),
                     name,
@@ -1055,15 +1073,16 @@ impl Lowering<'_> {
     /// can be selected once the implementation is known. A method in call
     /// position becomes an ordinary method call with the trait fixed, so the
     /// first argument is the receiver and no implicit autoref is applied.
-    fn lower_trait_qualified_member(
-        &mut self,
-        self_ty: seal_ast::TypeId,
-        trait_path: &seal_ast::TraitPath,
-        name: Symbol,
-        name_span: Span,
-        call_args: Option<&[AstExprId]>,
-        call_span: Span,
-    ) -> ExprKind {
+    fn lower_trait_qualified_member(&mut self, member: QualifiedMember<'_>) -> ExprKind {
+        let QualifiedMember {
+            self_ty,
+            trait_path,
+            name,
+            name_span,
+            member_args,
+            call_args,
+            call_span,
+        } = member;
         let self_ty = self.lower_type(self_ty);
         let Some(lowered) = self.lower_bound_trait_path(trait_path, Some(self_ty)) else {
             return ExprKind::Error;
@@ -1077,6 +1096,9 @@ impl Lowering<'_> {
                 return ExprKind::Error;
             }
             self.warn_deprecated(constant, name_span);
+            if member_args.is_some() {
+                let _ = self.lower_expr_arguments(constant, member_args, 0);
+            }
             let constant = ExprKind::Path {
                 res: crate::Res::AssocConst {
                     constant,
@@ -1135,23 +1157,26 @@ impl Lowering<'_> {
                 .emit();
                 return ExprKind::Error;
             };
+            let generic_args = self.lower_method_arguments(member_args);
             return ExprKind::MethodCall {
                 receiver: self.lower_expr(*receiver),
                 name,
                 name_span,
-                generic_args: None,
+                generic_args,
                 args: args.iter().map(|arg| self.lower_expr(*arg)).collect(),
                 trait_ref: Some(trait_ref),
             };
         }
 
+        let expected = method.generics.params.len();
+        let function_args = self.lower_expr_arguments(method.def, member_args, expected);
         let function = ExprKind::Path {
             res: crate::Res::TraitFunction {
                 function: method.def,
                 trait_ref,
             },
             args: None,
-            function_args: None,
+            function_args,
         };
         self.lower_qualified_call_result(function, call_args, call_span)
     }
