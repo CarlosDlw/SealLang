@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use salsa::{Durability, Setter};
@@ -8,8 +9,9 @@ use seal_vfs::FileId;
 
 use crate::project::{Project, ProjectError};
 use crate::semantic::{
-    DeclKey, FileBodyDiagnostics, HeaderDiagnostics, HeaderFacts, PackageSemantics, SemanticCache,
-    SemanticCacheStats, SemanticSnapshot, file_semantics_query, package_semantics_query,
+    DeclKey, ExpansionFiles, FileBodyDiagnostics, HeaderDiagnostics, HeaderFacts, PackageSemantics,
+    SemanticCache, SemanticCacheStats, SemanticSnapshot, file_body_lowering, file_semantics_query,
+    package_semantics_query,
 };
 use crate::{Parse, compiler};
 
@@ -85,6 +87,15 @@ pub trait Db: salsa::Database {
     fn file(&self, file: FileId) -> Option<FileText>;
 }
 
+/// The header and body documents merged for one revision.
+#[derive(Clone)]
+struct MergedExpansions {
+    /// The header result the merge was built from.
+    header: Arc<ExpansionFiles>,
+    /// Header documents followed by the installed body documents.
+    merged: Arc<ExpansionFiles>,
+}
+
 /// The language server's analysis database.
 ///
 /// Cloning is cheap and yields an immutable snapshot for a worker. The main
@@ -97,6 +108,10 @@ pub struct RootDatabase {
     project: Option<ProjectModel>,
     symbols: Arc<Interner>,
     cache: Arc<SemanticCache>,
+    /// The body-phase documents installed for each file of this revision.
+    body_expansions: BTreeMap<FileId, Arc<ExpansionFiles>>,
+    /// The cached union of the header documents and `body_expansions`.
+    merged_expansions: Option<MergedExpansions>,
 }
 
 #[salsa::db]
@@ -171,6 +186,9 @@ impl RootDatabase {
             Some(input) => {
                 if input.text(self).as_ref() != text.as_ref() {
                     self.cache = Arc::new(SemanticCache::new());
+                    if !file.is_synthetic() {
+                        self.clear_body_expansions();
+                    }
                 }
                 input
                     .set_text(self)
@@ -184,6 +202,9 @@ impl RootDatabase {
                     .new(self);
                 self.files.insert(file, input);
                 self.cache = Arc::new(SemanticCache::new());
+                if !file.is_synthetic() {
+                    self.clear_body_expansions();
+                }
                 true
             }
         }
@@ -197,6 +218,9 @@ impl RootDatabase {
         let removed = self.files.remove(&file).is_some();
         if removed {
             self.cache = Arc::new(SemanticCache::new());
+            if !file.is_synthetic() {
+                self.clear_body_expansions();
+            }
         }
         removed
     }
@@ -291,7 +315,17 @@ impl RootDatabase {
         }
     }
 
-    /// Updates the generated documents to match the current lowering.
+    /// Drops the body documents cached for the current revision.
+    ///
+    /// A real input changed, so every body lowering may now describe the
+    /// previous text. The synthetic inputs stay until the next refresh removes
+    /// the ones the new revision no longer produces.
+    fn clear_body_expansions(&mut self) {
+        self.body_expansions.clear();
+        self.merged_expansions = None;
+    }
+
+    /// Updates the generated documents to match the header lowering.
     ///
     /// The documents come from the header query, which already ran the macro
     /// host; installing their text here is what makes a generated file
@@ -306,50 +340,137 @@ impl RootDatabase {
     /// and the next revision computes its own. Catching the unwind here is
     /// what keeps a cancelled request from writing a half revision.
     pub fn refresh_expansions(&mut self) -> bool {
+        self.refresh_expansions_impl(None)
+    }
+
+    /// Updates the generated documents, including the body documents of `file`.
+    ///
+    /// Body invocations run per file, on demand: asking for the expansions of
+    /// a file lowers its bodies once and installs the documents they produced,
+    /// while the header documents are always installed. Passing `file` is the
+    /// request that makes a body call in that file produce a lens and a
+    /// document.
+    pub fn refresh_expansions_for(&mut self, file: FileId) -> bool {
+        self.refresh_expansions_impl(Some(file))
+    }
+
+    /// Refreshes the header documents and, when a file is named, its bodies.
+    fn refresh_expansions_impl(&mut self, file: Option<FileId>) -> bool {
         let Some(project) = self.project_input() else {
             return false;
         };
         let mut changed = false;
-        let may_expand = match salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
-            *may_expand_query(self, project)
-        })) {
-            Ok(answer) => answer,
-            Err(_) => return false,
-        };
-        if may_expand {
-            let lowered = salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
-                Arc::clone(crate::semantic::project_facts(self, project).expansions())
-            }));
-            let Ok(expansions) = lowered else {
-                return false;
+        let may_expand =
+            match salsa::Cancelled::catch(AssertUnwindSafe(|| *may_expand_query(self, project))) {
+                Ok(answer) => answer,
+                Err(_) => return false,
             };
-            for expansion in expansions.files() {
-                changed |= self.set_generated_file_text(
-                    expansion.file,
-                    expansion.span_file,
-                    Arc::clone(&expansion.text),
-                );
-            }
+        if !may_expand {
+            // A source with no invocation cannot produce an expansion, so this
+            // revision owns no generated document. Querying the headers anyway
+            // would make an editor on a macro-free project pay for a lowering
+            // it never uses; a document a previous revision installed is
+            // removed.
+            self.clear_body_expansions();
             let stale: Vec<FileId> = self
                 .files
                 .keys()
                 .copied()
-                .filter(|file| file.is_synthetic() && expansions.for_file(*file).is_none())
+                .filter(|file| file.is_synthetic())
                 .collect();
             for file in stale {
                 changed |= self.remove_file(file);
             }
             return changed;
         }
-        // A source with no invocation cannot produce an expansion, so this
-        // revision owns no generated document. Querying the headers anyway
-        // would make an editor on a macro-free project pay for a lowering it
-        // never uses; a document a previous revision installed is removed.
+        let header = match salsa::Cancelled::catch(AssertUnwindSafe(|| {
+            Arc::clone(crate::semantic::project_facts(self, project).expansions())
+        })) {
+            Ok(expansions) => expansions,
+            Err(_) => return false,
+        };
+        // Compute the body documents before the first write. A cancelled query
+        // then leaves the revision untouched instead of half installed.
+        let body_update: Option<(FileId, Arc<ExpansionFiles>)> = if let Some(file) = file {
+            let input = self.files.get(&file).copied();
+            let has_body_calls = input.is_some_and(|input| {
+                input.text(self).contains('!')
+                    || header.files().iter().any(|expansion| {
+                        expansion.text.contains('!')
+                            && expansion.call_site.is_some_and(|site| site.file == file)
+                    })
+            });
+            if has_body_calls {
+                let input = input.expect("a file with a body call has an input");
+                let lowered = match salsa::Cancelled::catch(AssertUnwindSafe(|| {
+                    file_body_lowering(self, project, input)
+                })) {
+                    Ok(lowered) => lowered,
+                    Err(_) => return false,
+                };
+                Some((file, Arc::clone(&lowered.expansions)))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        for expansion in header.files() {
+            changed |= self.set_generated_file_text(
+                expansion.file,
+                expansion.span_file,
+                Arc::clone(&expansion.text),
+            );
+        }
+        let mut body_changed = false;
+        if let Some((file, expansions)) = body_update {
+            let old = self.body_expansions.get(&file).cloned();
+            body_changed = match &old {
+                Some(old) => !Arc::ptr_eq(old, &expansions),
+                None => !expansions.is_empty(),
+            };
+            if body_changed {
+                if expansions.is_empty() {
+                    self.body_expansions.remove(&file);
+                } else {
+                    self.body_expansions.insert(file, Arc::clone(&expansions));
+                }
+                for expansion in expansions.files() {
+                    changed |= self.set_generated_file_text(
+                        expansion.file,
+                        expansion.span_file,
+                        Arc::clone(&expansion.text),
+                    );
+                }
+            }
+        }
+        let needs_merge = body_changed
+            || self
+                .merged_expansions
+                .as_ref()
+                .is_none_or(|merged| !Arc::ptr_eq(&merged.header, &header));
+        if needs_merge {
+            let mut merged = (*header).clone();
+            for body in self.body_expansions.values() {
+                merged.append(body);
+            }
+            self.merged_expansions = Some(MergedExpansions {
+                header: Arc::clone(&header),
+                merged: Arc::new(merged),
+            });
+        }
+        let merged = Arc::clone(
+            &self
+                .merged_expansions
+                .as_ref()
+                .expect("the merge is installed just above")
+                .merged,
+        );
         let stale: Vec<FileId> = self
             .files
             .keys()
             .copied()
-            .filter(|file| file.is_synthetic())
+            .filter(|file| file.is_synthetic() && merged.for_file(*file).is_none())
             .collect();
         for file in stale {
             changed |= self.remove_file(file);
@@ -358,8 +479,14 @@ impl RootDatabase {
     }
 
     /// Returns the generated documents of the installed project.
-    pub fn expansions(&self) -> Option<Arc<crate::semantic::ExpansionFiles>> {
+    ///
+    /// The header documents are always included. The body documents of the
+    /// files whose bodies were lowered on demand are appended in file order.
+    pub fn expansions(&self) -> Option<Arc<ExpansionFiles>> {
         let project = self.project_input()?;
+        if let Some(merged) = &self.merged_expansions {
+            return Some(Arc::clone(&merged.merged));
+        }
         Some(Arc::clone(
             crate::semantic::project_facts(self, project).expansions(),
         ))
@@ -408,6 +535,7 @@ impl RootDatabase {
                     .with_durability(Durability::MEDIUM)
                     .to(Arc::new(project));
                 self.cache = Arc::new(SemanticCache::new());
+                self.clear_body_expansions();
                 Ok(true)
             }
             None => {
@@ -416,6 +544,7 @@ impl RootDatabase {
                     .new(self);
                 self.project = Some(input);
                 self.cache = Arc::new(SemanticCache::new());
+                self.clear_body_expansions();
                 Ok(true)
             }
         }
@@ -533,10 +662,11 @@ impl RootDatabase {
             return None;
         }
         let input = self.files.get(&file).copied()?;
-        let diagnostics = crate::semantic::file_body_diagnostics(self, project, input);
-        diagnostics
+        let lowered = file_body_lowering(self, project, input);
+        lowered
+            .diagnostics
             .is_complete()
-            .then(|| Arc::new(diagnostics.clone()))
+            .then(|| Arc::clone(&lowered.diagnostics))
     }
 
     /// Returns the text of an interned symbol.

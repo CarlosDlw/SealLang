@@ -206,7 +206,9 @@ pub(crate) fn collect(
 ) -> Vec<ExpressionFacts> {
     let mut expressions = Vec::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
-        if files.get(data.span.file()) != file {
+        if files.get(data.span.file()) != file
+            && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
+        {
             continue;
         }
         let Some(body_id) = hir.body_id_of(owner) else {
@@ -214,6 +216,9 @@ pub(crate) fn collect(
         };
         let body = hir.body(body_id);
         for (expr_id, expr) in body.exprs().iter_enumerated() {
+            if files.get(expr.span.file()) != file {
+                continue;
+            }
             let Some(category) = category_of(&expr.kind) else {
                 continue;
             };
@@ -257,7 +262,7 @@ pub(crate) fn collect(
             });
         }
         for stmt in body.stmts().iter() {
-            if !matches!(stmt.kind, StmtKind::Return(_)) {
+            if !matches!(stmt.kind, StmtKind::Return(_)) || files.get(stmt.span.file()) != file {
                 continue;
             }
             expressions.push(ExpressionFacts {

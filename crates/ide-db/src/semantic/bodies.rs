@@ -18,13 +18,15 @@
 // The generated helper is not const-evaluated on the supported compiler.
 #![allow(clippy::incompatible_msrv)]
 
+use std::sync::Arc;
+
 use seal_hir::BodyKind;
 use seal_ty::CAbiProperties;
 use seal_ty::TyCtxt;
 use seal_vfs::FileId;
 
 use super::diagnostics::{self, LocatedDiagnostic};
-use super::prepare;
+use super::{ExpansionFiles, prepare};
 use crate::db::{Db, FileText, ProjectModel};
 
 /// The pointer width used by the IDE type checker.
@@ -73,13 +75,37 @@ impl FileBodyDiagnostics {
     }
 }
 
-/// Computes the body diagnostics of the file behind `file`.
+/// The result of lowering the bodies of one file.
+///
+/// The diagnostics belong to the requested file. The documents are the
+/// body-phase expansions the lowering produced from calls written in that
+/// file; the header documents belong to the header query and are not repeated
+/// here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BodyLowering {
+    /// The body and type-checking diagnostics of the file.
+    pub(crate) diagnostics: Arc<FileBodyDiagnostics>,
+    /// The body-phase documents produced by calls in the file.
+    pub(crate) expansions: Arc<ExpansionFiles>,
+}
+
+impl BodyLowering {
+    /// Returns a lowering result that could not run.
+    fn empty(complete: bool) -> Self {
+        Self {
+            diagnostics: Arc::new(FileBodyDiagnostics::empty(complete)),
+            expansions: Arc::new(ExpansionFiles::default()),
+        }
+    }
+}
+
+/// Computes the body diagnostics and the body-phase documents of `file`.
 #[salsa::tracked]
-pub(crate) fn file_body_diagnostics(
+pub(crate) fn file_body_lowering(
     db: &dyn Db,
     project: ProjectModel,
     file: FileText,
-) -> FileBodyDiagnostics {
+) -> BodyLowering {
     let model = project.model(db);
     let requested = *file.file(db);
     let named = model
@@ -88,10 +114,10 @@ pub(crate) fn file_body_diagnostics(
         .flat_map(|package| package.files.iter())
         .any(|entry| entry.file == requested);
     if !named && !requested.is_synthetic() {
-        return FileBodyDiagnostics::empty(false);
+        return BodyLowering::empty(false);
     }
     let Some(prepared) = prepare(db, model) else {
-        return FileBodyDiagnostics::empty(false);
+        return BodyLowering::empty(false);
     };
     let Some(lowered) = super::lower_headers(
         db,
@@ -100,12 +126,12 @@ pub(crate) fn file_body_diagnostics(
         TyCtxt::with_c_abi(CAbiProperties::default()),
         super::LoweringScope::Bodies,
     ) else {
-        return FileBodyDiagnostics::empty(false);
+        return BodyLowering::empty(false);
     };
     if model.package_of_file(requested).is_none()
         && lowered.expansions.for_file(requested).is_none()
     {
-        return FileBodyDiagnostics::empty(false);
+        return BodyLowering::empty(false);
     }
     let mut lengths = prepared.lengths.clone();
     for expansion in lowered.expansions.files() {
@@ -126,7 +152,11 @@ pub(crate) fn file_body_diagnostics(
     let owners: Vec<_> = hir
         .definitions()
         .iter_enumerated()
-        .filter(|(_, data)| files.get(data.span.file()) == requested)
+        .filter(|(definition, data)| {
+            files.get(data.span.file()) == requested
+                || (requested.is_synthetic()
+                    && super::body_touches_file(hir, files, *definition, requested))
+        })
         .map(|(definition, _)| definition)
         .collect();
     for owner in owners {
@@ -164,8 +194,11 @@ pub(crate) fn file_body_diagnostics(
             .then_with(|| left.diagnostic.cmp(&right.diagnostic))
     });
     entries.dedup_by(|left, right| left.file == right.file && left.diagnostic == right.diagnostic);
-    FileBodyDiagnostics {
-        entries,
-        complete: true,
+    BodyLowering {
+        diagnostics: Arc::new(FileBodyDiagnostics {
+            entries,
+            complete: true,
+        }),
+        expansions: Arc::new(lowered.expansions.body_for(requested)),
     }
 }

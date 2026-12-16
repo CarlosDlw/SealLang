@@ -89,7 +89,7 @@ impl AnalysisHost {
     /// that names the file answers. A file outside every view still parses
     /// through the base database, but package-wide features answer nothing.
     pub fn snapshot_for(&self, file: FileId) -> Analysis {
-        self.snapshot_view(self.view_of(file))
+        self.snapshot_with_expansions(self.view_of(file), Some(file))
     }
 
     /// Returns the index of the view that answers requests for `file`.
@@ -171,6 +171,15 @@ impl AnalysisHost {
     /// that serializes writers. A snapshot that skipped this step would answer
     /// from the previous revision's expansions after an edit.
     pub fn snapshot_view(&self, view: usize) -> Analysis {
+        self.snapshot_with_expansions(view, None)
+    }
+
+    /// Captures a snapshot and refreshes the body documents of `file`.
+    ///
+    /// The body documents are installed on demand for the file a request is
+    /// about. A snapshot of the whole view does not know which body to lower,
+    /// so it refreshes only the header documents.
+    fn snapshot_with_expansions(&self, view: usize, file: Option<FileId>) -> Analysis {
         let mut dbs = lock(&self.dbs);
         let index = view.min(dbs.len().saturating_sub(1));
         self.materialize(&mut dbs, index);
@@ -181,7 +190,14 @@ impl AnalysisHost {
         // runs on the view's own database, not on a clone: a salsa write needs
         // the only handle of the storage, and a clone kept here would wait for
         // itself.
-        db.refresh_expansions();
+        match file {
+            Some(file) => {
+                db.refresh_expansions_for(file);
+            }
+            None => {
+                db.refresh_expansions();
+            }
+        }
         let snapshot = db.clone();
         Analysis::new(
             snapshot,

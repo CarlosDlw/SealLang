@@ -606,6 +606,122 @@ fn the_call_of_an_expansion_offers_the_document_it_produced() {
     );
 }
 
+/// A package whose body invokes a supermacro that expands to `answer()`.
+const BODY_SOURCE: &str = "\
+@supermacro
+func call_answer(input: Invocation) -> Outcome<Expr> {
+  let _ = input.tokens().len();
+  Outcome::Ok(Expansion::of(quote_text(\"answer()\")))
+}
+public func answer() -> i32 { 42 }
+public func main() -> i32 { call_answer!() }
+";
+
+#[test]
+fn a_body_macro_call_offers_the_document_it_produced() {
+    let (host, main) = fixture("body-targets", BODY_SOURCE);
+    let analysis = host.snapshot_for(main);
+    let targets = analysis
+        .expansion_targets(main, &CancellationToken::new())
+        .expect("analysis succeeds");
+    assert_eq!(
+        targets.len(),
+        1,
+        "the body call is the only call: {targets:?}"
+    );
+    let target = &targets[0];
+    let source = analysis.file_text(main).expect("the source has text");
+    let call = &source[target.call_site.start as usize..target.call_site.end as usize];
+    assert!(
+        call.starts_with("call_answer!"),
+        "the target covers the body call that produced the document: {call:?}"
+    );
+    assert!(
+        target.text.contains("answer"),
+        "the text is the printed body expansion: {:?}",
+        target.text
+    );
+    let stored = analysis
+        .file_text(target.file)
+        .expect("the body document is installed");
+    assert_eq!(
+        stored.as_ref(),
+        target.text.as_ref(),
+        "the installed text is the document's text"
+    );
+}
+
+#[test]
+fn hover_inside_generated_body_code_names_the_expansion() {
+    let (host, main) = fixture("body-hover", BODY_SOURCE);
+    let analysis = host.snapshot_for(main);
+    let targets = analysis
+        .expansion_targets(main, &CancellationToken::new())
+        .expect("analysis succeeds");
+    let target = targets.first().expect("the body call produced a document");
+    let at = offset(target.text.as_ref(), "answer") + 1;
+    let hover = analysis
+        .hover(target.file, at, &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the generated body call is described");
+    assert!(hover.headline.contains("answer"), "{:?}", hover.headline);
+    let note = hover
+        .facts
+        .iter()
+        .find_map(|fact| match fact {
+            HoverFact::GeneratedIn(note) => Some(note),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the hover names the expansion: {:?}", hover.facts));
+    assert!(
+        note.document.contains("expansion of") && note.document.contains("src/lib.sl:"),
+        "the note names the body call that produced the document: {}",
+        note.document
+    );
+    assert!(
+        note.call
+            .as_deref()
+            .is_some_and(|call| call.contains("src/lib.sl:")),
+        "the note names the call site: {:?}",
+        note.call
+    );
+    assert!(
+        note.template
+            .as_deref()
+            .is_some_and(|template| template.contains("src/lib.sl:")),
+        "the note names the template line: {:?}",
+        note.template
+    );
+}
+
+#[test]
+fn removing_a_body_call_removes_its_document() {
+    let (mut host, main) = fixture("body-removed", BODY_SOURCE);
+    let analysis = host.snapshot_for(main);
+    let targets = analysis
+        .expansion_targets(main, &CancellationToken::new())
+        .expect("analysis succeeds");
+    let old = targets
+        .first()
+        .expect("the body call produced a document")
+        .file;
+    drop(analysis);
+
+    edit(&mut host, main, &BODY_SOURCE.replace("call_answer!()", "0"));
+    let analysis = host.snapshot_for(main);
+    let targets = analysis
+        .expansion_targets(main, &CancellationToken::new())
+        .expect("analysis succeeds");
+    assert!(
+        targets.is_empty(),
+        "the removed call offers no document: {targets:?}"
+    );
+    assert!(
+        analysis.file_text(old).is_none(),
+        "the document of the removed call is not installed"
+    );
+}
+
 #[test]
 fn a_diagnostic_in_generated_code_moves_to_the_call_with_a_note() {
     let (host, main) = fixture("generated-diagnostic", BROKEN);

@@ -39,7 +39,7 @@ use crate::db::{Db, ProjectModel, parse_file, span_file};
 use crate::project::Project;
 
 pub use bodies::FileBodyDiagnostics;
-pub(crate) use bodies::file_body_diagnostics;
+pub(crate) use bodies::file_body_lowering;
 pub use cache::{SemanticCache, SemanticCacheStats};
 pub use declaration::{
     DeclKey, DeclKind, Declaration, ItemKey, MemberKind, ModuleScope, Namespace,
@@ -59,6 +59,31 @@ pub use snapshot::{
 pub(crate) use snapshot::{file_semantics_query, package_semantics_query};
 
 use facts::SpanFiles;
+
+/// Returns whether the body owned by `owner` has a node whose span lies in `file`.
+///
+/// A body-phase expansion lives inside the body of a declaration written in a
+/// real file, so the owner's own span names that real file while the generated
+/// expressions and statements name the generated document. A feature of the
+/// generated document includes the owner body when any part of it lies there.
+pub(crate) fn body_touches_file(
+    hir: &seal_hir::Hir,
+    files: &SpanFiles,
+    owner: seal_def::DefId,
+    file: FileId,
+) -> bool {
+    let Some(body_id) = hir.body_id_of(owner) else {
+        return false;
+    };
+    let body = hir.body(body_id);
+    body.exprs()
+        .iter()
+        .any(|expr| files.get(expr.span.file()) == file)
+        || body
+            .stmts()
+            .iter()
+            .any(|stmt| files.get(stmt.span.file()) == file)
+}
 
 /// The header results of every package of one project.
 ///

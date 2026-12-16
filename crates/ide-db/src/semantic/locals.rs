@@ -162,7 +162,9 @@ pub(crate) fn collect(
 
     let mut captures: HashMap<(DefId, u32), LocalFacts> = HashMap::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
-        if files.get(data.span.file()) != file {
+        if files.get(data.span.file()) != file
+            && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
+        {
             continue;
         }
         let Some(body_id) = hir.body_id_of(owner) else {
@@ -179,6 +181,9 @@ pub(crate) fn collect(
             }
         }
         for stmt in body.stmts().iter() {
+            if files.get(stmt.span.file()) != file {
+                continue;
+            }
             match &stmt.kind {
                 StmtKind::Let { local, ty, init } => {
                     let Some(facts) = locals.get_mut(local) else {
@@ -209,7 +214,9 @@ pub(crate) fn collect(
     // Uses run after every declaration exists, so a binding declared later in
     // arena order still resolves to its use in an earlier body.
     for (owner, data) in hir.definitions().iter_enumerated() {
-        if files.get(data.span.file()) != file {
+        if files.get(data.span.file()) != file
+            && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
+        {
             continue;
         }
         let Some(body_id) = hir.body_id_of(owner) else {
@@ -217,6 +224,9 @@ pub(crate) fn collect(
         };
         let body = hir.body(body_id);
         for (expr_id, expr) in body.exprs().iter_enumerated() {
+            if files.get(expr.span.file()) != file {
+                continue;
+            }
             match &expr.kind {
                 ExprKind::Path {
                     res: Res::Local(def) | Res::Const(def) | Res::Static(def),

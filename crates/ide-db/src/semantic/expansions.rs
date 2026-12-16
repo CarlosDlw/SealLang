@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use seal_hir::{ExpansionOrigin, Hir, ModulePath};
+use seal_hir::{ExpansionOrigin, Hir, InvocationPosition, ModulePath};
 use seal_span::{FileId as SpanFile, SourceMap, Span};
 use seal_vfs::{FileId, TextRange};
 
@@ -110,6 +110,13 @@ impl ExpansionFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExpansionFiles {
     files: Vec<ExpansionFile>,
+    /// Whether each entry was produced by a body invocation.
+    ///
+    /// Item, attribute and derive invocations belong to the header phase;
+    /// expression, statement, type and pattern invocations belong to the body
+    /// phase. The body lowering keeps only its own documents for a file, so
+    /// this flag keeps the two phases apart when one lowering contains both.
+    body: Vec<bool>,
     by_span: BTreeMap<usize, usize>,
     by_file: HashMap<FileId, usize>,
 }
@@ -146,6 +153,54 @@ impl ExpansionFiles {
     /// Returns whether no expansion produced a document.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// Appends every document of `other` that this table does not hold yet.
+    ///
+    /// The header documents and the body documents of one revision share one
+    /// file space, so a span or file already present is the same document and
+    /// is skipped. The order is deterministic: the caller decides the order of
+    /// the inputs to this method.
+    pub(crate) fn append(&mut self, other: &ExpansionFiles) {
+        for (index, expansion) in other.files.iter().enumerate() {
+            if self.by_span.contains_key(&expansion.span_file.as_usize())
+                || self.by_file.contains_key(&expansion.file)
+            {
+                continue;
+            }
+            let body = other.body.get(index).copied().unwrap_or(false);
+            self.push(expansion.clone(), body);
+        }
+    }
+
+    /// Returns the documents the body lowering produced from calls in `file`.
+    ///
+    /// A document belongs to the file that holds the call that produced it: a
+    /// call in a real file answers for that file, and a call inside a generated
+    /// document answers for that document. A nested call therefore becomes
+    /// visible when the document that holds it is itself lowered, which keeps
+    /// every surface keyed by the file the call is written in.
+    pub(crate) fn body_for(&self, file: FileId) -> ExpansionFiles {
+        let mut documents = ExpansionFiles::default();
+        for (index, expansion) in self.files.iter().enumerate() {
+            if !self.body.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            if expansion.call_site.is_some_and(|site| site.file == file) {
+                documents.push(expansion.clone(), true);
+            }
+        }
+        documents
+    }
+
+    /// Adds one document and its indexes.
+    fn push(&mut self, expansion: ExpansionFile, body: bool) {
+        let position = self.files.len();
+        self.by_span
+            .insert(expansion.span_file.as_usize(), position);
+        self.by_file.insert(expansion.file, position);
+        self.files.push(expansion);
+        self.body.push(body);
     }
 }
 
@@ -211,20 +266,21 @@ pub(crate) fn collect(
                 origin,
             });
         }
-        let position = expansions.files.len();
-        expansions.by_span.insert(index, position);
-        expansions.by_file.insert(synthetic, position);
-        expansions.files.push(ExpansionFile {
-            file: synthetic,
-            span_file,
-            package,
-            module,
-            name,
-            text,
-            call_site,
-            template,
-            tokens,
-        });
+        let body = record.position != InvocationPosition::Item;
+        expansions.push(
+            ExpansionFile {
+                file: synthetic,
+                span_file,
+                package,
+                module,
+                name,
+                text,
+                call_site,
+                template,
+                tokens,
+            },
+            body,
+        );
     }
     expansions
 }

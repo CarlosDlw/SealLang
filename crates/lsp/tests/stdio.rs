@@ -4249,6 +4249,43 @@ fn editor_features_answer_inside_a_generated_document() {
 }
 
 #[test]
+fn a_body_macro_call_offers_the_document_it_produced() {
+    const SOURCE: &str = "@supermacro\nfunc call_answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().len();\n  Outcome::Ok(Expansion::of(quote_text(\"answer()\")))\n}\npublic func answer() -> i32 { 42 }\npublic func main() -> i32 { call_answer!() }\n";
+    let (_scratch, mut client, main_uri) = macro_client("body-expansion-lens", SOURCE);
+    let uri = generated_uri(&mut client, &main_uri);
+    assert!(uri.starts_with("seal-expansion:"), "{uri}");
+
+    let document = client.request(4, "seal/expansionDocument", json!({"uri": uri}));
+    let text = document["result"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the answer carries the text: {document}"))
+        .to_owned();
+    assert!(
+        text.contains("answer"),
+        "the text is the printed body expansion: {text:?}"
+    );
+
+    let (line, character) = position_of(&text, "answer", 0);
+    let hover = client.request(
+        5,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": at((line, character + 1)),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("answer"), "{value}");
+    assert!(
+        value.contains("**Generated in:**"),
+        "the hover names the body expansion: {value}"
+    );
+    finish(&mut client, 6);
+}
+
+#[test]
 fn a_stale_nested_address_answers_null() {
     let (_scratch, mut client, main_uri) = macro_client("nested-address", GENERATED_SOURCE);
     let outer = generated_uri(&mut client, &main_uri);

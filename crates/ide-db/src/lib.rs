@@ -15,7 +15,7 @@
 //!   -> project_facts(project) -> Arc<ProjectFacts>
 //!        package facts          -> Arc<HeaderFacts>
 //!        located header errors  -> Arc<HeaderDiagnostics>
-//!   -> file_body_diagnostics(file, project) -> Arc<FileBodyDiagnostics>
+//!   -> file_body_lowering(file, project) -> diagnostics + body documents
 //! ```
 //!
 //! One query lowers the whole plan and answers every package, because the

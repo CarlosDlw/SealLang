@@ -997,7 +997,9 @@ pub(crate) fn build(
 
     let mut results = declarations;
     for (owner, data) in hir.definitions().iter_enumerated() {
-        if files.get(data.span.file()) != file {
+        if files.get(data.span.file()) != file
+            && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
+        {
             continue;
         }
         let Some(body) = hir.body_id_of(owner) else {
@@ -2327,7 +2329,9 @@ fn build_file(
     // produced node and the call were both in hand.
     let mut productions: HashMap<Span, ProducedFacts> = HashMap::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
-        if files.get(data.span.file()) != file {
+        if files.get(data.span.file()) != file
+            && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
+        {
             continue;
         }
         let Some(body_id) = hir.body_id_of(owner) else {
@@ -2345,6 +2349,9 @@ fn build_file(
         }
         let generated = data.expansion.is_some();
         for (expr_id, expr) in body.exprs().iter_enumerated() {
+            if files.get(expr.span.file()) != file {
+                continue;
+            }
             let generated = generated || generated_span(hir, files, expr.span);
             match &expr.kind {
                 ExprKind::MethodCall {
