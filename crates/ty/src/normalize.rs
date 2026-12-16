@@ -182,7 +182,7 @@ impl<'a> Normalizer<'a> {
                     ty: if normalized.ty == element {
                         ty
                     } else {
-                        self.ctxt.array_ty(normalized.ty, length)
+                        self.ctxt.array_ty_with(normalized.ty, length)
                     },
                     status: normalized.status,
                 }
@@ -212,13 +212,16 @@ impl<'a> Normalizer<'a> {
             }
             TyKind::Adt { adt, args, regions } => {
                 let arguments = self.ctxt.substs_args(args);
-                let (resolved, status) = self.normalize_list(arguments.clone(), depth + 1);
+                let (resolved, status) = self.normalize_generic_list(arguments.clone(), depth + 1);
                 Normalized {
                     ty: if resolved == arguments {
                         ty
                     } else {
-                        self.ctxt
-                            .adt_ty_with_regions(adt, self.ctxt.substs(&resolved), regions)
+                        self.ctxt.adt_ty_with_regions(
+                            adt,
+                            self.ctxt.generic_substs(&resolved),
+                            regions,
+                        )
                     },
                     status,
                 }
@@ -231,7 +234,8 @@ impl<'a> Normalizer<'a> {
                 region,
             } => {
                 let arguments = self.ctxt.substs_args(args);
-                let (resolved, args_status) = self.normalize_list(arguments.clone(), depth + 1);
+                let (resolved, args_status) =
+                    self.normalize_generic_list(arguments.clone(), depth + 1);
                 let (resolved_bindings, bindings_status) =
                     self.normalize_bindings(bindings, depth + 1);
                 if resolved == arguments && resolved_bindings == bindings {
@@ -243,7 +247,7 @@ impl<'a> Normalizer<'a> {
                 let args = if resolved == arguments {
                     args
                 } else {
-                    self.ctxt.substs(&resolved)
+                    self.ctxt.generic_substs(&resolved)
                 };
                 Normalized {
                     ty: self.ctxt.dyn_ty_with_regions(
@@ -294,6 +298,27 @@ impl<'a> Normalizer<'a> {
             }
             _ => Normalized::resolved(ty),
         }
+    }
+
+    /// Rewrites the type arguments of a generic argument list.
+    fn normalize_generic_list(
+        &mut self,
+        arguments: Vec<crate::GenericArg>,
+        depth: usize,
+    ) -> (Vec<crate::GenericArg>, NormalizeStatus) {
+        let mut status = NormalizeStatus::Resolved;
+        let resolved = arguments
+            .into_iter()
+            .map(|argument| match argument {
+                crate::GenericArg::Type(ty) => {
+                    let normalized = self.normalize(ty, depth);
+                    status = status.combine(normalized.status);
+                    crate::GenericArg::Type(normalized.ty)
+                }
+                other => other,
+            })
+            .collect();
+        (resolved, status)
     }
 
     /// Rewrites each type of a list, combining the statuses.
@@ -361,11 +386,11 @@ impl<'a> Normalizer<'a> {
     ) -> Normalized {
         let self_ty = self.normalize(self_ty, depth + 1);
         let arguments = self.ctxt.substs_args(args);
-        let (arguments, args_status) = self.normalize_list(arguments.clone(), depth + 1);
-        let args = if arguments == self.ctxt.substs_args(args) {
+        let (arguments, args_status) = self.normalize_generic_list(arguments.clone(), depth + 1);
+        let args = if self.ctxt.substs_args(args) == arguments {
             args
         } else {
-            self.ctxt.substs(&arguments)
+            self.ctxt.generic_substs(&arguments)
         };
         let projection = self.ctxt.projection_ty(assoc, self_ty.ty, args);
         if self_ty.status != NormalizeStatus::Resolved {
@@ -482,11 +507,13 @@ impl<'a> Normalizer<'a> {
         let mut matched = Vec::new();
         for implementation in self.ctxt.trait_impls_for(parent, self_ty) {
             let mut mapping = FxHashMap::default();
-            if !crate::template::match_template(
+            let mut const_mapping = FxHashMap::default();
+            if !crate::template::match_template_with_consts(
                 self.ctxt,
                 implementation.trait_ref.self_ty,
                 self_ty,
                 &mut mapping,
+                &mut const_mapping,
             ) {
                 continue;
             }
@@ -496,7 +523,13 @@ impl<'a> Normalizer<'a> {
                     .into_iter()
                     .zip(actual_args.iter().copied())
                     .all(|(pattern, actual)| {
-                        crate::template::match_template(self.ctxt, pattern, actual, &mut mapping)
+                        crate::template::match_generic_arg_with_consts(
+                            self.ctxt,
+                            pattern,
+                            actual,
+                            &mut mapping,
+                            &mut const_mapping,
+                        )
                     })
             {
                 continue;
@@ -504,7 +537,7 @@ impl<'a> Normalizer<'a> {
             let Some(definition) = implementation.assoc_ty(assoc) else {
                 continue;
             };
-            matched.push((implementation, definition, mapping));
+            matched.push((implementation, definition, mapping, const_mapping));
         }
         match matched.len() {
             0 => Normalized {
@@ -512,14 +545,19 @@ impl<'a> Normalizer<'a> {
                 status: NormalizeStatus::Missing,
             },
             1 => {
-                let Some((implementation, definition, mapping)) = matched.pop() else {
+                let Some((implementation, definition, mapping, const_mapping)) = matched.pop()
+                else {
                     return Normalized {
                         ty: projection,
                         status: NormalizeStatus::Missing,
                     };
                 };
-                let definition =
-                    self.instantiate_definition(implementation.def, definition, &mapping);
+                let definition = self.instantiate_definition(
+                    implementation.def,
+                    definition,
+                    &mapping,
+                    &const_mapping,
+                );
                 self.normalize(definition, depth + 1)
             }
             _ => Normalized {
@@ -538,18 +576,27 @@ impl<'a> Normalizer<'a> {
         impl_def: DefId,
         definition: TyId,
         mapping: &FxHashMap<ParamTyId, TyId>,
+        const_mapping: &FxHashMap<crate::ConstParamId, crate::ConstArg>,
     ) -> TyId {
         let params = self.ctxt.flattened_generics(impl_def);
-        let arguments: Vec<TyId> = params
+        let arguments: Vec<crate::GenericArg> = params
             .iter()
-            .map(|param| {
-                mapping
-                    .get(&param.param)
-                    .copied()
-                    .unwrap_or_else(|| self.ctxt.param_ty(param.param))
+            .map(|param| match param.kind {
+                crate::GenericParamKind::Type(param) => crate::GenericArg::Type(
+                    mapping
+                        .get(&param)
+                        .copied()
+                        .unwrap_or_else(|| self.ctxt.param_ty(param)),
+                ),
+                crate::GenericParamKind::Const { param, .. } => crate::GenericArg::Const(
+                    const_mapping
+                        .get(&param)
+                        .copied()
+                        .unwrap_or(crate::ConstArg::Param(param)),
+                ),
             })
             .collect();
-        let substs = self.ctxt.substs(&arguments);
+        let substs = self.ctxt.generic_substs(&arguments);
         self.ctxt.substitute(definition, substs)
     }
 

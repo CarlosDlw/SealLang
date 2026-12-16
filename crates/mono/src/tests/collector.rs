@@ -189,8 +189,7 @@ fn generic_enum_types_are_substituted_in_signatures_and_variants() {
             .iter()
             .map(|argument| hir
                 .ty_ctxt()
-                .display_with(*argument, fixture.interner())
-                .to_string())
+                .display_generic_arg_with(*argument, fixture.interner()))
             .collect::<Vec<_>>(),
         ["i32"]
     );
@@ -252,8 +251,7 @@ fn aggregate_kinds_carry_the_instance_arguments() {
             .iter()
             .map(|argument| hir
                 .ty_ctxt()
-                .display_with(*argument, fixture.interner())
-                .to_string())
+                .display_generic_arg_with(*argument, fixture.interner()))
             .collect::<Vec<_>>(),
         ["i32"]
     );
@@ -339,8 +337,7 @@ fn a_generic_default_method_keeps_its_own_type_arguments() {
         .iter()
         .map(|argument| {
             hir.ty_ctxt()
-                .display_with(*argument, fixture.interner())
-                .to_string()
+                .display_generic_arg_with(*argument, fixture.interner())
         })
         .collect();
     assert_eq!(arguments, ["Item", "bool"]);
@@ -637,8 +634,7 @@ fn a_qualified_associated_default_is_monomorphized() {
         .iter()
         .map(|argument| {
             hir.ty_ctxt()
-                .display_with(*argument, fixture.interner())
-                .to_string()
+                .display_generic_arg_with(*argument, fixture.interner())
         })
         .collect();
     assert_eq!(arguments, ["Circle"]);
@@ -724,8 +720,7 @@ fn a_generic_default_keeps_self_and_trait_arguments() {
         .iter()
         .map(|argument| {
             hir.ty_ctxt()
-                .display_with(*argument, fixture.interner())
-                .to_string()
+                .display_generic_arg_with(*argument, fixture.interner())
         })
         .collect();
     assert_eq!(arguments, ["Wrapper<i32>", "i32"]);

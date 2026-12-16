@@ -93,7 +93,7 @@ impl Checker<'_> {
                 self.contains_mut_ref(element)
             }
             TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => tcx
-                .substs_args(args)
+                .type_args(args)
                 .iter()
                 .any(|ty| self.contains_mut_ref(*ty)),
             TyKind::Tuple(tuple) => tcx

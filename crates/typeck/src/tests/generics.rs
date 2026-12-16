@@ -18,7 +18,7 @@ fn instantiation_args(
     let instance = results
         .instantiation(body, expr)
         .expect("the expression has an instantiation");
-    hir.ty_ctxt().substs_args(instance.args)
+    hir.ty_ctxt().type_args(instance.args)
 }
 
 const PAIR: &str = "\

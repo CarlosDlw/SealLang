@@ -7,7 +7,7 @@
 use seal_span::Span;
 use seal_symbol::{Symbol, SyntaxContextId};
 
-use crate::id::{BoundId, GenericParamId, TypeId};
+use crate::id::{BoundId, ExprId, GenericParamId, TypeId};
 use crate::region::{Region, RegionOutlives};
 
 /// The `<...>` parameter list written after an item or method name.
@@ -65,7 +65,26 @@ pub struct RegionParamDecl {
     pub span: Span,
 }
 
-/// One declared type parameter and the bounds attached to it inline.
+/// What kind of generic parameter was declared.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GenericParamKind {
+    /// A type parameter with its inline bounds and optional default type.
+    Type {
+        /// Inline bounds in source order.
+        bounds: Vec<BoundId>,
+        /// The default type written after `=`, if any.
+        default: Option<TypeId>,
+    },
+    /// A const parameter with its scalar type and optional default value.
+    Const {
+        /// The declared scalar type.
+        ty: TypeId,
+        /// The default value expression written after `=`, if any.
+        default: Option<ExprId>,
+    },
+}
+
+/// One declared generic parameter and the data attached to it inline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenericParamDecl {
     /// The parameter name.
@@ -78,14 +97,56 @@ pub struct GenericParamDecl {
     /// so the body the template wrote names it and a caller's `T` stays the
     /// caller's.
     pub ctx: SyntaxContextId,
-    /// Inline bounds in source order.
-    pub bounds: Vec<BoundId>,
-    /// The default type written after `=`, or `None` when the parameter has no
-    /// default. The default's own span is `ast.ty(id).span`.
-    pub default: Option<TypeId>,
-    /// The span from the name through the last bound. The default is not part
-    /// of this span, so bound diagnostics stay precise.
+    /// Whether this is a type or a const parameter, with its declaration data.
+    pub kind: GenericParamKind,
+    /// The span from the name through the last declaration item. The default is
+    /// not part of this span, so bound diagnostics stay precise.
     pub span: Span,
+}
+
+impl GenericParamDecl {
+    /// Returns the inline bounds of a type parameter.
+    pub fn bounds(&self) -> &[BoundId] {
+        match &self.kind {
+            GenericParamKind::Type { bounds, .. } => bounds,
+            GenericParamKind::Const { .. } => &[],
+        }
+    }
+
+    /// Returns the default type of a type parameter, if written.
+    pub fn type_default(&self) -> Option<TypeId> {
+        match &self.kind {
+            GenericParamKind::Type { default, .. } => *default,
+            GenericParamKind::Const { .. } => None,
+        }
+    }
+
+    /// Returns the declared scalar type of a const parameter, if written.
+    pub fn const_ty(&self) -> Option<TypeId> {
+        match &self.kind {
+            GenericParamKind::Const { ty, .. } => Some(*ty),
+            GenericParamKind::Type { .. } => None,
+        }
+    }
+}
+
+/// One positional generic argument written in source.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GenericArg {
+    /// A type argument.
+    Type(TypeId),
+    /// A const argument written as a literal or path expression.
+    Const(ExprId),
+}
+
+impl GenericArg {
+    /// Returns the type of a type argument.
+    pub fn ty(&self) -> Option<TypeId> {
+        match self {
+            Self::Type(ty) => Some(*ty),
+            Self::Const(_) => None,
+        }
+    }
 }
 
 /// The `<...>` arguments written after a type or trait name.
@@ -100,8 +161,8 @@ pub struct GenericArgs {
     /// Positional region arguments in source order, written before every type
     /// argument.
     pub regions: Vec<Region>,
-    /// Positional type arguments in source order.
-    pub args: Vec<TypeId>,
+    /// Positional type and const arguments in source order.
+    pub args: Vec<GenericArg>,
     /// Associated-type bindings in source order.
     pub bindings: Vec<AssocBinding>,
     /// The span from `<` through the matching `>`.
@@ -109,8 +170,20 @@ pub struct GenericArgs {
 }
 
 impl GenericArgs {
-    /// Creates an argument list with no region arguments and no bindings.
+    /// Creates an argument list from type arguments, with no region arguments
+    /// and no bindings.
     pub fn new(args: Vec<TypeId>, span: Span) -> Self {
+        let args = args.into_iter().map(GenericArg::Type).collect();
+        Self {
+            regions: Vec::new(),
+            args,
+            bindings: Vec::new(),
+            span,
+        }
+    }
+
+    /// Creates an argument list from mixed positional arguments.
+    pub fn new_generic(args: Vec<GenericArg>, span: Span) -> Self {
         Self {
             regions: Vec::new(),
             args,
@@ -121,12 +194,24 @@ impl GenericArgs {
 
     /// Creates an argument list with region and type arguments.
     pub fn with_regions(regions: Vec<Region>, args: Vec<TypeId>, span: Span) -> Self {
+        let args = args.into_iter().map(GenericArg::Type).collect();
         Self {
             regions,
             args,
             bindings: Vec::new(),
             span,
         }
+    }
+
+    /// Returns the type arguments in source order, skipping const arguments.
+    pub fn type_args(&self) -> Vec<TypeId> {
+        self.args
+            .iter()
+            .filter_map(|argument| match argument {
+                GenericArg::Type(ty) => Some(*ty),
+                GenericArg::Const(_) => None,
+            })
+            .collect()
     }
 }
 

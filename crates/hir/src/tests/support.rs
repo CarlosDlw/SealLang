@@ -690,9 +690,11 @@ impl Reachability<'_> {
                 );
             }
             seal_ty::TyKind::Adt { args, .. } => self.check_substs(args),
-            seal_ty::TyKind::Array { element, .. } | seal_ty::TyKind::Slice { element } => {
-                self.check_type(element)
+            seal_ty::TyKind::Array { element, length } => {
+                self.check_type(element);
+                self.check_const(length);
             }
+            seal_ty::TyKind::Slice { element } => self.check_type(element),
             seal_ty::TyKind::Tuple(tuple) => {
                 for element in self.hir.ty_ctxt().tuple_elements(tuple) {
                     self.check_type(element);
@@ -705,7 +707,25 @@ impl Reachability<'_> {
 
     fn check_substs(&mut self, substs: seal_ty::SubstsId) {
         for argument in self.hir.ty_ctxt().substs_args(substs) {
-            self.check_type(argument);
+            match argument {
+                seal_ty::GenericArg::Type(ty) => self.check_type(ty),
+                seal_ty::GenericArg::Const(value) => self.check_const(value),
+            }
+        }
+    }
+
+    fn check_const(&mut self, argument: seal_ty::ConstArg) {
+        match argument {
+            seal_ty::ConstArg::Param(param) => {
+                let data = self.hir.ty_ctxt().const_param_data(param);
+                assert_eq!(
+                    self.hir.definitions().get(data.def).kind,
+                    DefKind::GenericParam,
+                    "a const parameter must name a declaration"
+                );
+            }
+            seal_ty::ConstArg::Value { ty, .. } => self.check_type(ty),
+            seal_ty::ConstArg::Infer(_) | seal_ty::ConstArg::Error => {}
         }
     }
 

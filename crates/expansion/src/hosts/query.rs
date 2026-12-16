@@ -25,7 +25,9 @@ use seal_lexer::Token;
 use seal_span::{SourceMap, Span};
 use seal_supermacro::{ConfigValue, Queries, QueryError, QueryOutcome};
 use seal_symbol::Interner;
-use seal_ty::{AdtKind, FloatTy, IntTy, ParamEnv, TyId, TyKind};
+use seal_ty::{
+    AdtKind, ConstArg, FloatTy, GenericArg, GenericParamKind, IntTy, ParamEnv, TyId, TyKind,
+};
 use seal_typeck::TraitProof;
 
 /// The front end behind one invocation's semantic questions.
@@ -582,18 +584,25 @@ impl Queries for TypeHost<'_> {
                 let Some(adt) = self.hir.adt(def) else {
                     return Self::failure(TypeQueryKind::NotFound, "the aggregate is not lowered");
                 };
-                let args: Vec<TyId> = self
+                let args: Vec<GenericArg> = self
                     .hir
                     .generics(def)
                     .map(|generics| {
                         generics
                             .params
                             .iter()
-                            .map(|param| ctxt.param_ty(param.param))
+                            .map(|param| match param.kind {
+                                GenericParamKind::Type(param) => {
+                                    GenericArg::Type(ctxt.param_ty(param))
+                                }
+                                GenericParamKind::Const { param, .. } => {
+                                    GenericArg::Const(ConstArg::Param(param))
+                                }
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
-                ctxt.adt_ty_with(adt, ctxt.substs(&args))
+                ctxt.adt_ty_with(adt, ctxt.generic_substs(&args))
             }
             _ => {
                 return Self::failure(
@@ -937,7 +946,8 @@ fn layout_kind(error: &LayoutError) -> u64 {
         LayoutError::Unknown(_)
         | LayoutError::Parameter(_)
         | LayoutError::Projection(_)
-        | LayoutError::Dependent(_) => TypeQueryKind::PhaseUnavailable,
+        | LayoutError::Dependent(_)
+        | LayoutError::DependentConst(_) => TypeQueryKind::PhaseUnavailable,
         LayoutError::Recursive(_)
         | LayoutError::Unsized(_)
         | LayoutError::TooLarge(_)

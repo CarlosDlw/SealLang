@@ -149,7 +149,7 @@ impl Parser<'_> {
         } else if self.eat(TokenKind::LBracket) {
             let element = self.parse_type();
             if self.eat(TokenKind::Semicolon) {
-                let (length, length_span) = self.parse_array_length("array length");
+                let (length, length_span) = self.parse_type_array_length();
                 let _ = self.expect(TokenKind::RBracket, "`]` to close the array type");
                 let span = start.cover(self.previous_span());
                 self.builder.push_type(

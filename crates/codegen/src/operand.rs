@@ -25,6 +25,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 Constant::Bool(_) => self.tcx.bool_ty(),
                 Constant::Char(_) => self.tcx.char_ty(),
                 Constant::FunctionAddr { ty, .. } | Constant::ClosureFnPtr { ty, .. } => *ty,
+                Constant::ConstParam { ty, .. } => *ty,
                 Constant::Unit => self.tcx.unit_ty(),
             },
         })

@@ -58,7 +58,7 @@ fn dyn_accepts_generic_trait_arguments() {
     let args = path.args.as_ref().expect("trait arguments");
     assert_eq!(args.args.len(), 1);
     assert!(matches!(
-        ast.ty(args.args[0]).kind,
+        ast.ty(super::support::type_arg(&args.args[0])).kind,
         TypeKind::Primitive(PrimitiveType::I32)
     ));
     assert_eq!(fixture.text(args.span), "<i32>");

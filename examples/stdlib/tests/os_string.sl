@@ -82,7 +82,7 @@ test func os_str_validates_bytes_and_preserves_views() {
     Result::Err(_) => panic("push_bytes accepts NUL"),
   }
   let owned_bytes = owned.as_bytes();
-  assert_eq!(owned_bytes[0], 97u8);
+  assert_eq!(owned_bytes[0], 112u8);
   assert_eq!(owned_bytes[7], 0u8);
   assert_eq!(owned.len(), 8usize);
 

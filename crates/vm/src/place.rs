@@ -205,7 +205,11 @@ impl Machine<'_> {
                 let length = match state {
                     Resolved::Slice { length, .. } => Some(*length),
                     _ => match self.kind(ty) {
-                        TyKind::Array { length, .. } => Some(length),
+                        TyKind::Array { length, .. } => {
+                            Some(self.env.types().const_to_u64(length).ok_or_else(|| {
+                                self.unsupported("array length is not concrete", span)
+                            })?)
+                        }
                         _ => None,
                     },
                 };

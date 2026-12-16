@@ -122,7 +122,9 @@ fn a_generic_implementation_resolves_at_the_concrete_arguments() {
     assert!(
         hir.ty_ctxt()
             .substs_args(instance.args)
-            .contains(&hir.ty_ctxt().int_ty(seal_ty::IntTy::I32)),
+            .contains(&seal_ty::GenericArg::Type(
+                hir.ty_ctxt().int_ty(seal_ty::IntTy::I32)
+            )),
         "the instance is specialized at `i32`"
     );
     fixture.assert_clean();
@@ -150,8 +152,10 @@ fn a_generic_fallible_enum_resolves_through_its_implementation() {
     let result = parent_of(&hir, instance.def).expect("the method belongs to the type");
     assert_eq!(fixture.symbol(hir.definitions().name(result)), "Result");
     let args = hir.ty_ctxt().substs_args(instance.args);
-    assert!(args.contains(&hir.ty_ctxt().unit_ty()));
-    assert!(args.contains(&hir.ty_ctxt().int_ty(seal_ty::IntTy::I32)));
+    assert!(args.contains(&seal_ty::GenericArg::Type(hir.ty_ctxt().unit_ty())));
+    assert!(args.contains(&seal_ty::GenericArg::Type(
+        hir.ty_ctxt().int_ty(seal_ty::IntTy::I32)
+    )));
     fixture.assert_clean();
 }
 

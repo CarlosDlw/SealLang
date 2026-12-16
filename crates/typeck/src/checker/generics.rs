@@ -5,7 +5,8 @@ use seal_error_codes as codes;
 use seal_hash::FxHashMap;
 use seal_span::Span;
 use seal_ty::{
-    AdtId, Bound, GenericParamDef, Instance, ParamTyId, Sizedness, SubstsId, TraitRef, TyId, TyKind,
+    AdtId, Bound, ConstArg, ConstParamId, GenericArg, GenericParamDef, GenericParamKind, Instance,
+    ParamTyId, Sizedness, SubstsId, TraitRef, TyId, TyKind,
 };
 
 use super::Checker;
@@ -14,7 +15,7 @@ use super::trait_solver::Proof;
 /// A signature with fresh or pre-matched arguments substituted.
 pub(super) struct Instantiated {
     /// One argument per flattened generic parameter.
-    pub(super) args: Vec<TyId>,
+    pub(super) args: Vec<GenericArg>,
     /// The flattened generic parameter declarations.
     pub(super) generics: Vec<GenericParamDef>,
     /// Parameter types after substitution.
@@ -177,6 +178,9 @@ impl Checker<'_> {
             return;
         }
         for argument in self.hir.ty_ctxt().substs_args(trait_ref.args) {
+            let GenericArg::Type(argument) = argument else {
+                continue;
+            };
             if !self.is_error(argument) && !self.is_sized(argument) {
                 self.report_unsized(span, argument, "trait argument");
             }
@@ -195,25 +199,69 @@ impl Checker<'_> {
         &mut self,
         generics: &[GenericParamDef],
         seed: &FxHashMap<ParamTyId, TyId>,
-        explicit_own: Option<&[TyId]>,
+        const_seed: &FxHashMap<ConstParamId, ConstArg>,
+        explicit_own: Option<&[GenericArg]>,
         own_start: usize,
-    ) -> Vec<TyId> {
+    ) -> Vec<GenericArg> {
         let mut args = Vec::with_capacity(generics.len());
         for (index, parameter) in generics.iter().enumerate() {
-            if let Some(argument) = seed.get(&parameter.param).copied() {
-                args.push(argument);
-                continue;
-            }
-            if index >= own_start
-                && let Some(explicit) = explicit_own
-                && let Some(argument) = explicit.get(index - own_start).copied()
-            {
-                args.push(argument);
-                continue;
-            }
-            args.push(self.infer.fresh_ty_var(self.hir.ty_ctxt()));
+            let explicit = if index >= own_start {
+                explicit_own.and_then(|explicit| explicit.get(index - own_start).copied())
+            } else {
+                None
+            };
+            let argument = match parameter.kind {
+                GenericParamKind::Type(param) => {
+                    if let Some(argument) = seed.get(&param).copied() {
+                        GenericArg::Type(argument)
+                    } else {
+                        match explicit {
+                            Some(GenericArg::Type(argument)) => GenericArg::Type(argument),
+                            Some(GenericArg::Const(ConstArg::Error)) | None => {
+                                GenericArg::Type(self.infer.fresh_ty_var(self.hir.ty_ctxt()))
+                            }
+                            Some(GenericArg::Const(_)) => {
+                                self.report_argument_kind_mismatch(parameter);
+                                GenericArg::Type(self.error_ty())
+                            }
+                        }
+                    }
+                }
+                GenericParamKind::Const { param, .. } => {
+                    if let Some(argument) = const_seed.get(&param).copied() {
+                        GenericArg::Const(argument)
+                    } else {
+                        match explicit {
+                            Some(GenericArg::Const(argument)) => GenericArg::Const(argument),
+                            Some(GenericArg::Type(_)) => {
+                                self.report_argument_kind_mismatch(parameter);
+                                GenericArg::Const(ConstArg::Error)
+                            }
+                            None => GenericArg::Const(self.infer.fresh_const_var()),
+                        }
+                    }
+                }
+            };
+            args.push(argument);
         }
         args
+    }
+
+    /// Reports an explicit argument whose kind does not match its parameter.
+    fn report_argument_kind_mismatch(&mut self, parameter: &GenericParamDef) {
+        let span = self.hir.definitions().get(parameter.def).name_span;
+        let name = self.interner.resolve(parameter.name).to_owned();
+        let (found, expected) = match parameter.kind {
+            GenericParamKind::Type(_) => ("a const argument", "a type argument"),
+            GenericParamKind::Const { .. } => ("a type argument", "a const argument"),
+        };
+        self.error(
+            codes::E3157,
+            span,
+            format!("`{name}` takes {expected}, but {found} was supplied"),
+        )
+        .help(format!("supply {expected} for `{name}`"))
+        .emit();
     }
 
     /// Reports a call to a function whose signature was never built.
@@ -238,7 +286,25 @@ impl Checker<'_> {
         &mut self,
         function: DefId,
         seed: &FxHashMap<ParamTyId, TyId>,
-        explicit_own: Option<&[TyId]>,
+        explicit_own: Option<&[GenericArg]>,
+        expected: Option<TyId>,
+    ) -> Instantiated {
+        self.instantiate_function_with_consts(
+            function,
+            seed,
+            &FxHashMap::default(),
+            explicit_own,
+            expected,
+        )
+    }
+
+    /// Instantiates a function with pre-matched const arguments as well.
+    pub(super) fn instantiate_function_with_consts(
+        &mut self,
+        function: DefId,
+        seed: &FxHashMap<ParamTyId, TyId>,
+        const_seed: &FxHashMap<ConstParamId, ConstArg>,
+        explicit_own: Option<&[GenericArg]>,
         expected: Option<TyId>,
     ) -> Instantiated {
         let signature = match self.signature(function) {
@@ -251,9 +317,15 @@ impl Checker<'_> {
             .map(|generics| generics.params.len())
             .unwrap_or(0);
         let own_start = signature.generics.len().saturating_sub(own_count);
-        let args = self.instantiate_arguments(&signature.generics, seed, explicit_own, own_start);
+        let args = self.instantiate_arguments(
+            &signature.generics,
+            seed,
+            const_seed,
+            explicit_own,
+            own_start,
+        );
         self.register_argument_bounds(&signature.generics, &args);
-        let substs = self.hir.ty_ctxt().substs(&args);
+        let substs = self.hir.ty_ctxt().generic_substs(&args);
         let params: Vec<TyId> = signature
             .params
             .iter()
@@ -280,22 +352,33 @@ impl Checker<'_> {
         &mut self,
         trait_ref: TraitRef,
         method: &seal_ty::TraitMethodDef,
-        explicit_own: Option<&[TyId]>,
+        explicit_own: Option<&[GenericArg]>,
         expected: Option<TyId>,
     ) -> Option<Instantiated> {
         let declaration = self.hir.trait_definition(trait_ref.trait_def)?;
         let mut generics = declaration.generics.params.clone();
         generics.extend(method.generics.params.iter().cloned());
         let mut seed = FxHashMap::default();
-        seed.insert(generics.first()?.param, trait_ref.self_ty);
+        let self_param = generics.first().and_then(GenericParamDef::ty_param)?;
+        seed.insert(self_param, trait_ref.self_ty);
         let trait_args = self.hir.ty_ctxt().substs_args(trait_ref.args);
+        let mut const_seed = FxHashMap::default();
         let own_start = declaration.generics.params.len();
         for (parameter, argument) in declaration.generics.params.iter().skip(1).zip(trait_args) {
-            seed.insert(parameter.param, argument);
+            match (parameter.kind, argument) {
+                (GenericParamKind::Type(param), GenericArg::Type(ty)) => {
+                    seed.insert(param, ty);
+                }
+                (GenericParamKind::Const { param, .. }, GenericArg::Const(value)) => {
+                    const_seed.insert(param, value);
+                }
+                _ => {}
+            }
         }
-        let args = self.instantiate_arguments(&generics, &seed, explicit_own, own_start);
+        let args =
+            self.instantiate_arguments(&generics, &seed, &const_seed, explicit_own, own_start);
         self.register_argument_bounds(&generics, &args);
-        let substs = self.hir.ty_ctxt().substs(&args);
+        let substs = self.hir.ty_ctxt().generic_substs(&args);
         // The substituted signature may name `Self::Name`. Instantiating the
         // method replaced `Self` with the receiver's type, so the projection is
         // resolvable here, and every caller expects the chosen type.
@@ -333,7 +416,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Option<(Vec<TyId>, TyId, SubstsId)> {
         let args = self.finish_arguments(&instantiated.generics, &instantiated.args, span)?;
-        let substs = self.hir.ty_ctxt().substs(&args);
+        let substs = self.hir.ty_ctxt().generic_substs(&args);
         let signature = match self.signature(function) {
             Some(signature) => signature.clone(),
             None => self.bug_missing_signature(function),
@@ -362,43 +445,86 @@ impl Checker<'_> {
     pub(super) fn finish_arguments(
         &mut self,
         generics: &[GenericParamDef],
-        args: &[TyId],
+        args: &[GenericArg],
         span: Span,
-    ) -> Option<Vec<TyId>> {
+    ) -> Option<Vec<GenericArg>> {
         // An argument may be an associated type the caller named; its bounds are
         // checked against the type it resolves to, so normalization happens before
         // the proof and before the argument is recorded.
-        let resolved: Vec<TyId> = args
+        let resolved: Vec<GenericArg> = args
             .iter()
-            .map(|argument| self.normalize_deep(*argument))
+            .map(|argument| match *argument {
+                GenericArg::Type(ty) => GenericArg::Type(self.normalize_deep(ty)),
+                GenericArg::Const(value) => GenericArg::Const(self.infer.resolve_const_deep(value)),
+            })
             .collect();
         let unresolved: Vec<&GenericParamDef> = generics
             .iter()
             .zip(&resolved)
-            .filter_map(|(parameter, argument)| self.contains_infer(*argument).then_some(parameter))
+            .filter_map(|(parameter, argument)| {
+                let unresolved = match argument {
+                    GenericArg::Type(ty) => self.contains_infer(*ty),
+                    GenericArg::Const(ConstArg::Infer(_)) => true,
+                    GenericArg::Const(_) => false,
+                };
+                unresolved.then_some(parameter)
+            })
             .collect();
         if !unresolved.is_empty() {
             self.report_unresolved(&unresolved, span);
             return None;
         }
-        let substs = self.hir.ty_ctxt().substs(&resolved);
+        let substs = self.hir.ty_ctxt().generic_substs(&resolved);
         let mut valid = true;
         for (parameter, argument) in generics.iter().zip(&resolved) {
-            if self.is_error(*argument) {
-                continue;
-            }
-            // A trait's implicit `Self` may be a trait object: the object type
-            // is unsized by construction and dispatch never stores it by value.
-            let relaxed =
-                self.hir.ty_ctxt().param_sizedness(parameter.param) == Sizedness::MaybeUnsized;
-            if !parameter.is_self && !relaxed && !self.is_sized(*argument) {
-                self.report_unsized(span, *argument, "type argument");
-                valid = false;
-                continue;
-            }
-            for bound in &parameter.bounds {
-                if !self.check_bound(parameter, *argument, bound, substs, span) {
-                    valid = false;
+            match argument {
+                GenericArg::Type(argument) => {
+                    let argument = *argument;
+                    if self.is_error(argument) {
+                        continue;
+                    }
+                    // A trait's implicit `Self` may be a trait object: the object type
+                    // is unsized by construction and dispatch never stores it by value.
+                    let Some(param) = parameter.ty_param() else {
+                        continue;
+                    };
+                    let relaxed =
+                        self.hir.ty_ctxt().param_sizedness(param) == Sizedness::MaybeUnsized;
+                    if !parameter.is_self && !relaxed && !self.is_sized(argument) {
+                        self.report_unsized(span, argument, "type argument");
+                        valid = false;
+                        continue;
+                    }
+                    for bound in &parameter.bounds {
+                        if !self.check_bound(parameter, argument, bound, substs, span) {
+                            valid = false;
+                        }
+                    }
+                }
+                GenericArg::Const(argument) => {
+                    let GenericParamKind::Const { ty: expected, .. } = parameter.kind else {
+                        self.report_argument_kind_mismatch(parameter);
+                        valid = false;
+                        continue;
+                    };
+                    let actual = match argument {
+                        ConstArg::Value { ty, .. } => *ty,
+                        ConstArg::Param(param) => self.hir.ty_ctxt().const_param_data(*param).ty,
+                        ConstArg::Error | ConstArg::Infer(_) => continue,
+                    };
+                    if !self.hir.ty_ctxt().same_type(expected, actual) {
+                        self.error(
+                            codes::E3155,
+                            span,
+                            format!(
+                                "the const argument has type `{}`, expected `{}`",
+                                self.ty_text(actual),
+                                self.ty_text(expected)
+                            ),
+                        )
+                        .emit();
+                        valid = false;
+                    }
                 }
             }
         }
@@ -411,11 +537,11 @@ impl Checker<'_> {
         expr: seal_hir::HirExprId,
         definition: DefId,
         generics: &[GenericParamDef],
-        args: &[TyId],
+        args: &[GenericArg],
         span: Span,
-    ) -> Option<Vec<TyId>> {
+    ) -> Option<Vec<GenericArg>> {
         let args = self.finish_arguments(generics, args, span)?;
-        let substs = self.hir.ty_ctxt().substs(&args);
+        let substs = self.hir.ty_ctxt().generic_substs(&args);
         self.record_instantiation(expr, Instance::new(definition, substs));
         Some(args)
     }
@@ -432,7 +558,7 @@ impl Checker<'_> {
         generics: &[GenericParamDef],
         explicit: Option<SubstsId>,
         expected: Option<TyId>,
-    ) -> Vec<TyId> {
+    ) -> Vec<GenericArg> {
         if let Some(explicit) = explicit {
             let args = self.hir.ty_ctxt().substs_args(explicit);
             if args.len() == generics.len() {
@@ -454,8 +580,13 @@ impl Checker<'_> {
                 return args;
             }
         }
-        let args =
-            self.instantiate_arguments(generics, &FxHashMap::default(), None, generics.len());
+        let args = self.instantiate_arguments(
+            generics,
+            &FxHashMap::default(),
+            &FxHashMap::default(),
+            None,
+            generics.len(),
+        );
         self.register_argument_bounds(generics, &args);
         args
     }
@@ -491,16 +622,21 @@ impl Checker<'_> {
                 .params
                 .iter()
                 .find(|parameter| parameter.is_self)
-                .map(|parameter| parameter.param);
+                .and_then(GenericParamDef::ty_param);
             let saved = self.env.clone();
             self.env = self.hir.param_env(definition);
             for parameter in generics.explicit_params() {
                 let Some(default) = parameter.default else {
                     continue;
                 };
-                if self.is_error(default) {
+                let default = match default {
+                    GenericArg::Type(ty) if !self.is_error(ty) => ty,
+                    GenericArg::Type(_) | GenericArg::Const(ConstArg::Error) => continue,
+                    GenericArg::Const(_) => continue,
+                };
+                let Some(param) = parameter.ty_param() else {
                     continue;
-                }
+                };
                 let span = self.hir.definitions().get(parameter.def).name_span;
                 let mentions_self = self
                     .hir
@@ -508,8 +644,7 @@ impl Checker<'_> {
                     .free_params(default)
                     .iter()
                     .any(|param| Some(*param) == self_param);
-                let relaxed =
-                    self.hir.ty_ctxt().param_sizedness(parameter.param) == Sizedness::MaybeUnsized;
+                let relaxed = self.hir.ty_ctxt().param_sizedness(param) == Sizedness::MaybeUnsized;
                 let has_sized_bound = parameter
                     .bounds
                     .iter()
@@ -526,16 +661,23 @@ impl Checker<'_> {
                 // The bound is already written in the owner's scope. An
                 // identity substitution keeps its parameters unchanged instead
                 // of asking `substitute` to index an empty argument list.
-                let mut identity: Vec<TyId> = generics
+                let mut identity: Vec<GenericArg> = generics
                     .params
                     .iter()
-                    .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param))
+                    .map(|parameter| match parameter.kind {
+                        GenericParamKind::Type(param) => {
+                            GenericArg::Type(self.hir.ty_ctxt().param_ty(param))
+                        }
+                        GenericParamKind::Const { param, .. } => {
+                            GenericArg::Const(ConstArg::Param(param))
+                        }
+                    })
                     .collect();
                 // Replace the checked parameter with its default, so a trait
                 // bound's `self_ty` becomes the default argument instead of the
                 // parameter. Earlier parameters stay identity-mapped.
-                identity[parameter.index as usize] = default;
-                let substs = self.hir.ty_ctxt().substs(&identity);
+                identity[parameter.index as usize] = GenericArg::Type(default);
+                let substs = self.hir.ty_ctxt().generic_substs(&identity);
                 for bound in &parameter.bounds {
                     if mentions_self && matches!(bound, Bound::Sized { relaxed: false }) {
                         continue;
@@ -732,19 +874,19 @@ impl Checker<'_> {
 
     pub(super) fn substitute_trait_ref(&self, trait_ref: TraitRef, substs: SubstsId) -> TraitRef {
         let self_ty = self.hir.ty_ctxt().substitute(trait_ref.self_ty, substs);
-        let args: Vec<TyId> = self
+        let args: Vec<GenericArg> = self
             .hir
             .ty_ctxt()
             .substs_args(trait_ref.args)
             .into_iter()
-            .map(|argument| self.hir.ty_ctxt().substitute(argument, substs))
+            .map(|argument| self.hir.ty_ctxt().substitute_generic_arg(argument, substs))
             .collect();
         // A bound may bind an associated type (`T: Trait<Name = Type>`). The
         // binding is part of what the bound requires, so it survives substitution.
         TraitRef::new(
             trait_ref.trait_def,
             self_ty,
-            self.hir.ty_ctxt().substs(&args),
+            self.hir.ty_ctxt().generic_substs(&args),
         )
         .with_bindings(trait_ref.bindings)
     }
@@ -759,10 +901,36 @@ impl Checker<'_> {
         } else {
             let args = args
                 .iter()
-                .map(|argument| self.ty_text(*argument))
+                .map(|argument| self.display_generic_arg(*argument))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{name}<{args}>")
+        }
+    }
+
+    /// Renders one generic argument for diagnostics.
+    pub(super) fn display_generic_arg(&self, argument: GenericArg) -> String {
+        match argument {
+            GenericArg::Type(ty) => self.ty_text(ty),
+            GenericArg::Const(ConstArg::Value { ty, value }) => {
+                self.display_const_scalar(ty, value)
+            }
+            GenericArg::Const(ConstArg::Param(param)) => {
+                let data = self.hir.ty_ctxt().const_param_data(param);
+                self.interner.resolve(data.name).to_owned()
+            }
+            GenericArg::Const(ConstArg::Infer(_)) => "_".to_owned(),
+            GenericArg::Const(ConstArg::Error) => "{const error}".to_owned(),
+        }
+    }
+
+    /// Renders a scalar const value as its source-like literal.
+    pub(super) fn display_const_scalar(&self, ty: TyId, value: seal_ty::ConstScalar) -> String {
+        let _ = ty;
+        match value {
+            seal_ty::ConstScalar::Bool(value) => value.to_string(),
+            seal_ty::ConstScalar::Char(value) => format!("'{value}'"),
+            seal_ty::ConstScalar::Int(bits) => bits.to_string(),
         }
     }
 
@@ -781,7 +949,7 @@ impl Checker<'_> {
                 } else {
                     let args = args
                         .iter()
-                        .map(|argument| self.ty_text(*argument))
+                        .map(|argument| self.display_generic_arg(*argument))
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!("{name}: {trait_name}<{args}>")
@@ -801,21 +969,33 @@ impl Checker<'_> {
         } else {
             "parameters"
         };
+        let const_count = parameters
+            .iter()
+            .filter(|parameter| parameter.is_const())
+            .count();
+        let kind = if const_count == parameters.len() {
+            "const "
+        } else if const_count > 0 {
+            "generic "
+        } else {
+            "type "
+        };
         let call_site = self.expansion_call_site(span);
         let mut diagnostic = self.error(
             codes::E3038,
             call_site.unwrap_or(span),
-            format!("cannot infer type {noun} {names}"),
+            format!("cannot infer {kind}{noun} {names}"),
         );
         if call_site.is_some() {
             diagnostic =
                 diagnostic.note("the inference failure happens inside the macro expansion");
         }
-        diagnostic
-            .help(
-                "annotate the value, pass a type argument, or supply an argument that determines it",
-            )
-            .emit();
+        let help = if const_count == parameters.len() {
+            "annotate the value, pass a const argument, or supply an argument that determines it"
+        } else {
+            "annotate the value, pass a generic argument, or supply an argument that determines it"
+        };
+        diagnostic.help(help).emit();
     }
 
     /// Returns the call site when `span` belongs to a macro expansion.
@@ -878,15 +1058,18 @@ impl Checker<'_> {
     pub(super) fn associated_seed(
         &mut self,
         function: DefId,
-        explicit: Option<&[TyId]>,
+        explicit: Option<&[GenericArg]>,
         expected: Option<TyId>,
         span: Span,
-    ) -> Option<FxHashMap<ParamTyId, TyId>> {
+    ) -> Option<(
+        FxHashMap<ParamTyId, TyId>,
+        FxHashMap<ConstParamId, ConstArg>,
+    )> {
         let Some(impl_def) = self.impl_of_function(function) else {
-            return Some(FxHashMap::default());
+            return Some((FxHashMap::default(), FxHashMap::default()));
         };
         let Some(self_ty) = self.impl_self_ty(impl_def) else {
-            return Some(FxHashMap::default());
+            return Some((FxHashMap::default(), FxHashMap::default()));
         };
         let TyKind::Adt { adt, .. } = self.hir.ty_ctxt().kind(self_ty) else {
             self.error(
@@ -901,7 +1084,7 @@ impl Checker<'_> {
             Some(
                 self.hir
                     .ty_ctxt()
-                    .adt_ty_with(adt, self.hir.ty_ctxt().substs(explicit)),
+                    .adt_ty_with(adt, self.hir.ty_ctxt().generic_substs(explicit)),
             )
         } else if let Some(expected) = expected
             && let TyKind::Adt {
@@ -914,11 +1097,18 @@ impl Checker<'_> {
             None
         };
         let Some(actual) = actual else {
-            return Some(FxHashMap::default());
+            return Some((FxHashMap::default(), FxHashMap::default()));
         };
         let mut mapping = FxHashMap::default();
-        if super::trait_solver::match_type(self.hir, self_ty, actual, &mut mapping) {
-            Some(mapping)
+        let mut const_mapping = FxHashMap::default();
+        if seal_ty::match_template_with_consts(
+            self.hir.ty_ctxt(),
+            self_ty,
+            actual,
+            &mut mapping,
+            &mut const_mapping,
+        ) {
+            Some((mapping, const_mapping))
         } else if explicit.is_some() {
             let name = self.def_name(function);
             self.error(
@@ -930,7 +1120,7 @@ impl Checker<'_> {
             .emit();
             None
         } else {
-            Some(FxHashMap::default())
+            Some((FxHashMap::default(), FxHashMap::default()))
         }
     }
 }

@@ -33,7 +33,7 @@ fn object_type(hir: &crate::Hir, ty: seal_ty::TyId) -> (DefId, Vec<seal_ty::TyId
             hir.ty_ctxt().kind(pointee)
         );
     };
-    (trait_def, hir.ty_ctxt().substs_args(args))
+    (trait_def, hir.ty_ctxt().type_args(args))
 }
 
 fn count(fixture: &Fixture, code: &str) -> usize {

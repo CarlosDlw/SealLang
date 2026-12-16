@@ -458,8 +458,10 @@ fn check_concrete_type(
             check_pointee_metadata(tcx, ty, pointee, span)?;
             check_concrete_type(tcx, pointee, span, visited)
         }
-        TyKind::Array { element, .. } | TyKind::Slice { element } => {
-            check_concrete_type(tcx, element, span, visited)
+        TyKind::Slice { element } => check_concrete_type(tcx, element, span, visited),
+        TyKind::Array { element, length } => {
+            check_concrete_type(tcx, element, span, visited)?;
+            check_concrete_generic_arg(tcx, seal_ty::GenericArg::Const(length), span, visited)
         }
         TyKind::Tuple(tuple) => {
             for element in tcx.tuple_elements(tuple) {
@@ -469,7 +471,7 @@ fn check_concrete_type(
         }
         TyKind::Adt { adt, args, .. } => {
             for argument in tcx.substs_args(args) {
-                check_concrete_type(tcx, argument, span, visited)?;
+                check_concrete_generic_arg(tcx, argument, span, visited)?;
             }
             let definition = tcx.adt(adt);
             // This instance carries no contract, so neither does a field: the
@@ -488,7 +490,7 @@ fn check_concrete_type(
         }
         TyKind::Dyn { args, .. } => {
             for argument in tcx.substs_args(args) {
-                check_concrete_type(tcx, argument, span, visited)?;
+                check_concrete_generic_arg(tcx, argument, span, visited)?;
             }
             Ok(())
         }
@@ -509,6 +511,30 @@ fn check_concrete_type(
             check_concrete_type(tcx, signature.ret, span, visited)
         }
         _ => Ok(()),
+    }
+}
+
+/// Rejects one generic argument that is not fully concrete.
+fn check_concrete_generic_arg(
+    tcx: &TyCtxt,
+    argument: seal_ty::GenericArg,
+    span: Span,
+    visited: &mut FxHashSet<TyId>,
+) -> Result<(), ConcreteDefect> {
+    match argument {
+        seal_ty::GenericArg::Type(ty) => check_concrete_type(tcx, ty, span, visited),
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Value { ty, .. }) => {
+            check_concrete_type(tcx, ty, span, visited)
+        }
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(param)) => {
+            let data = tcx.const_param_data(param);
+            Err(ConcreteDefect::Parameter { ty: data.ty, span })
+        }
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => Err(ConcreteDefect::Inference {
+            ty: tcx.error_ty(),
+            span,
+        }),
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Error) => Ok(()),
     }
 }
 
@@ -570,6 +596,9 @@ impl crate::MonoMir {
                 }
                 TerminatorKind::PanicValue { message } => {
                     check_operand(hir, instance, message)?;
+                }
+                TerminatorKind::IndexOutOfBounds { length } => {
+                    check_operand(hir, instance, length)?;
                 }
                 TerminatorKind::Exit { code } => check_operand(hir, instance, code)?,
                 TerminatorKind::Goto(_)
@@ -690,7 +719,7 @@ fn check_rvalue(
         } => {
             check_type(tcx, instance, object_trait_ref.self_ty)?;
             for argument in tcx.substs_args(object_trait_ref.args) {
-                check_type(tcx, instance, argument)?;
+                check_generic_arg(tcx, instance, argument)?;
             }
             check_operand(hir, instance, receiver)?;
             for argument in args {
@@ -808,7 +837,7 @@ fn check_rvalue(
                         return Err(MonoValidationError::UnknownInstance { instance: callee });
                     }
                     for argument in tcx.substs_args(callee.args) {
-                        check_type(tcx, instance, argument)?;
+                        check_generic_arg(tcx, instance, argument)?;
                     }
                 }
                 CallTarget::TraitMethod { .. } | CallTarget::FnTrait { .. } => {
@@ -823,7 +852,7 @@ fn check_rvalue(
                         return Err(MonoValidationError::UnknownInstance { instance: closure });
                     }
                     for argument in tcx.substs_args(closure.args) {
-                        check_type(tcx, instance, argument)?;
+                        check_generic_arg(tcx, instance, argument)?;
                     }
                 }
             }
@@ -839,7 +868,7 @@ fn check_rvalue(
                 | AggregateKind::Union { args, .. } => args,
             };
             for argument in tcx.substs_args(arguments) {
-                check_type(tcx, instance, argument)?;
+                check_generic_arg(tcx, instance, argument)?;
             }
             for (_, operand) in fields {
                 check_operand(hir, instance, operand)?;
@@ -879,7 +908,7 @@ fn check_operand(
         }
         if let seal_ty::ConstRef::Def { substs, .. } = reference {
             for argument in tcx.substs_args(*substs) {
-                check_type(tcx, instance, argument)?;
+                check_generic_arg(tcx, instance, argument)?;
             }
         }
         return Ok(());
@@ -902,11 +931,12 @@ fn check_operand(
         } => {
             check_type(tcx, instance, *ty)?;
             for argument in tcx.substs_args(function.args) {
-                check_type(tcx, instance, argument)?;
+                check_generic_arg(tcx, instance, argument)?;
             }
             Ok(())
         }
         Constant::Bool(_) | Constant::Char(_) | Constant::Unit => Ok(()),
+        Constant::ConstParam { .. } => Err(MonoValidationError::TypeParameter { instance }),
     }
 }
 
@@ -933,7 +963,7 @@ pub(crate) fn validate_vtable(
         });
     }
     for argument in tcx.substs_args(table.key.trait_ref.args) {
-        check_vtable_type(tcx, id, argument)?;
+        check_vtable_generic_arg(tcx, id, argument)?;
     }
     let layout = VtableLayout::new(tcx, table.key.trait_ref)
         .map_err(|_| MonoValidationError::VtableLayout { vtable: id })?;
@@ -953,14 +983,37 @@ pub(crate) fn validate_vtable(
     Ok(())
 }
 
+/// Rejects a vtable generic argument that is not fully concrete.
+fn check_vtable_generic_arg(
+    tcx: &TyCtxt,
+    vtable: VtableId,
+    argument: seal_ty::GenericArg,
+) -> Result<(), MonoValidationError> {
+    match argument {
+        seal_ty::GenericArg::Type(ty) => check_vtable_type(tcx, vtable, ty),
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Value { ty, .. }) => {
+            check_vtable_type(tcx, vtable, ty)
+        }
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_)) => {
+            Err(MonoValidationError::VtableParameter { vtable })
+        }
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => {
+            Err(MonoValidationError::VtableInferenceVariable { vtable })
+        }
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Error) => Ok(()),
+    }
+}
+
 /// Rejects a vtable type that is not fully concrete.
 fn check_vtable_type(tcx: &TyCtxt, vtable: VtableId, ty: TyId) -> Result<(), MonoValidationError> {
     match tcx.kind(ty) {
         TyKind::Param(_) => Err(MonoValidationError::VtableParameter { vtable }),
         TyKind::Infer(_) => Err(MonoValidationError::VtableInferenceVariable { vtable }),
         TyKind::Ref { pointee, .. } => check_vtable_type(tcx, vtable, pointee),
-        TyKind::Slice { element } | TyKind::Array { element, .. } => {
-            check_vtable_type(tcx, vtable, element)
+        TyKind::Slice { element } => check_vtable_type(tcx, vtable, element),
+        TyKind::Array { element, length } => {
+            check_vtable_type(tcx, vtable, element)?;
+            check_vtable_generic_arg(tcx, vtable, seal_ty::GenericArg::Const(length))
         }
         TyKind::Tuple(tuple) => {
             for element in tcx.tuple_elements(tuple) {
@@ -970,13 +1023,13 @@ fn check_vtable_type(tcx: &TyCtxt, vtable: VtableId, ty: TyId) -> Result<(), Mon
         }
         TyKind::Adt { args, .. } => {
             for argument in tcx.substs_args(args) {
-                check_vtable_type(tcx, vtable, argument)?;
+                check_vtable_generic_arg(tcx, vtable, argument)?;
             }
             Ok(())
         }
         TyKind::Dyn { args, .. } => {
             for argument in tcx.substs_args(args) {
-                check_vtable_type(tcx, vtable, argument)?;
+                check_vtable_generic_arg(tcx, vtable, argument)?;
             }
             Ok(())
         }
@@ -1040,6 +1093,9 @@ fn check_body_globals(
             }
             TerminatorKind::PanicValue { message } => {
                 check_operand_global(program, constants, message)?;
+            }
+            TerminatorKind::IndexOutOfBounds { length } => {
+                check_operand_global(program, constants, length)?;
             }
             TerminatorKind::Exit { code } => check_operand_global(program, constants, code)?,
             TerminatorKind::Goto(_)
@@ -1285,6 +1341,27 @@ fn check_const_value(
     }
 }
 
+/// Rejects one generic argument that is not fully concrete.
+fn check_generic_arg(
+    tcx: &seal_ty::TyCtxt,
+    instance: Instance,
+    argument: seal_ty::GenericArg,
+) -> Result<(), MonoValidationError> {
+    match argument {
+        seal_ty::GenericArg::Type(ty) => check_type(tcx, instance, ty),
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Value { ty, .. }) => {
+            check_type(tcx, instance, ty)
+        }
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_)) => {
+            Err(MonoValidationError::TypeParameter { instance })
+        }
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => {
+            Err(MonoValidationError::InferenceVariable { instance })
+        }
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Error) => Ok(()),
+    }
+}
+
 /// Rejects a type that is not fully concrete.
 fn check_type(
     tcx: &seal_ty::TyCtxt,
@@ -1301,8 +1378,10 @@ fn check_type(
         TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
             check_type(tcx, instance, pointee)
         }
-        TyKind::Slice { element } | TyKind::Array { element, .. } => {
-            check_type(tcx, instance, element)
+        TyKind::Slice { element } => check_type(tcx, instance, element),
+        TyKind::Array { element, length } => {
+            check_type(tcx, instance, element)?;
+            check_generic_arg(tcx, instance, seal_ty::GenericArg::Const(length))
         }
         TyKind::FnPtr(_) => {
             let Some(definition) = tcx.fn_ptr_parts(ty) else {
@@ -1328,7 +1407,7 @@ fn check_type(
         }
         TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => {
             for argument in tcx.substs_args(args) {
-                check_type(tcx, instance, argument)?;
+                check_generic_arg(tcx, instance, argument)?;
             }
             Ok(())
         }

@@ -202,7 +202,13 @@ fn aliases_expand_in_every_type_constructor() {
     ));
     assert!(matches!(
         hir.ty_ctxt().kind(target("A")),
-        TyKind::Array { length: 3, .. }
+        TyKind::Array {
+            length: seal_ty::ConstArg::Value {
+                value: seal_ty::ConstScalar::Int(3),
+                ..
+            },
+            ..
+        }
     ));
     assert!(matches!(
         hir.ty_ctxt().kind(target("S")),
@@ -346,7 +352,7 @@ fn alias_defaults_expand_and_compose_with_a_nominal_alias() {
         hir.ty_ctxt().adt(adt).def,
         alias_target(&fixture, &hir, "Pair")
     );
-    let args = hir.ty_ctxt().substs_args(args);
+    let args = hir.ty_ctxt().type_args(args);
     assert!(matches!(hir.ty_ctxt().kind(args[0]), TyKind::Bool));
     assert!(matches!(
         hir.ty_ctxt().kind(args[1]),

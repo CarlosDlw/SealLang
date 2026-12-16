@@ -81,6 +81,9 @@ pub(super) fn collect(
             TerminatorKind::PanicValue { message } => {
                 collect_operand(hir, message, &mut direct);
             }
+            TerminatorKind::IndexOutOfBounds { length } => {
+                collect_operand(hir, length, &mut direct);
+            }
             TerminatorKind::Exit { code } => collect_operand(hir, code, &mut direct),
             TerminatorKind::Goto(_)
             | TerminatorKind::Return

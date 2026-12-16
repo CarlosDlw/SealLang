@@ -45,7 +45,7 @@ impl Lowering<'_> {
             .hir
             .ty_ctxt()
             .substs_args(implementation.trait_ref.args);
-        let [target] = targets.as_slice() else {
+        let [seal_ty::GenericArg::Type(target)] = targets.as_slice() else {
             // The ordinary trait-arity diagnostic already covers this header.
             return;
         };
@@ -264,7 +264,7 @@ fn header_matches(tcx: &TyCtxt, header: &TraitRef, source: TyId, target: TyId) -
         return false;
     }
     let arguments = tcx.substs_args(header.args);
-    let [target_pattern] = arguments.as_slice() else {
+    let [seal_ty::GenericArg::Type(target_pattern)] = arguments.as_slice() else {
         return false;
     };
     seal_ty::match_template(tcx, *target_pattern, target, &mut mapping)

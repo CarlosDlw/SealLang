@@ -28,6 +28,42 @@ static EDGE: i32 = 18;
 The complete runnable program is
 [`examples/039_const_static.sl`](../../examples/039_const_static.sl).
 
+## Const generic parameters
+
+A declaration may take compile-time scalar parameters alongside type
+parameters. The parameter is written `const N: usize`, and its argument is a
+scalar literal or another const parameter in scope. Const parameters work on
+structs, enums, unions, traits, type aliases, functions, methods, impls, and
+trait implementations.
+
+```sl
+struct Buffer<const N: usize> {
+  data: [u8; N],
+}
+
+func count<const N: usize>() -> usize {
+  N
+}
+
+func main() -> i32 {
+  let buffer: Buffer<3> = Buffer { data: [1, 2, 3] };
+  count::<4>() as i32 + buffer.data[2] as i32
+}
+```
+
+A const parameter type must be an integer type, `usize`, `bool`, or `char`
+(`E3154`). A const argument must have the declared scalar type (`E3155`), and a
+const parameter without a default must receive one (`E3156`). Type and const
+parameters share one ordered list, so each argument fills its parameter's kind
+(`E3157`) and a default forms a suffix of the whole list. An array length may
+be a literal or a const parameter in scope; in a generic declaration it stays
+symbolic until monomorphization computes the concrete length. A runtime body
+may read `N` as a value of its declared type. `const N: usize = 4;` at item
+scope is still an ordinary value item, not a type-level constant.
+
+The complete runnable example is
+[`examples/084_const_generics.sl`](../../examples/084_const_generics.sl).
+
 ## `const func`
 
 A `const func` is a function whose body constant evaluation may execute. The

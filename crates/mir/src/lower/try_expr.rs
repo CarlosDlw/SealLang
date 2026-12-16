@@ -133,7 +133,7 @@ impl BodyLowering<'_> {
     /// A concrete implementation is a direct call. A bound stays symbolic until
     /// monomorphization substitutes the implementing type.
     fn try_call_target(&self, call: &TryCall, method: DefId) -> CallTarget {
-        let substs = self.hir.ty_ctxt().substs(&call.parameters);
+        let substs = self.hir.ty_ctxt().generic_substs(&call.parameters);
         match call.instance {
             Some(function) => CallTarget::Direct {
                 instance: Instance::new(function, substs),

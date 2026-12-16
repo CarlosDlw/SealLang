@@ -9,8 +9,9 @@ use std::fmt;
 
 use seal_index::IndexVec;
 
+use crate::const_arg::{ConstArg, GenericArg};
 use crate::ctxt::TyCtxt;
-use crate::id::{BindingsId, InferTyId, TyId};
+use crate::id::{BindingsId, ConstInferId, InferTyId, TyId};
 use crate::kind::TyKind;
 
 /// Holds the inference variables created for one body.
@@ -21,6 +22,8 @@ pub struct InferCtxt {
     /// Following bindings always terminates because binding performs an occurs
     /// check first.
     vars: IndexVec<InferTyId, Option<TyId>>,
+    /// The bound value of each const variable, or `None` while unbound.
+    const_vars: IndexVec<ConstInferId, Option<ConstArg>>,
 }
 
 impl InferCtxt {
@@ -34,6 +37,36 @@ impl InferCtxt {
     pub fn fresh_ty_var(&mut self, ctxt: &TyCtxt) -> TyId {
         let var = self.vars.push(None);
         ctxt.infer_ty(var)
+    }
+
+    /// Creates a fresh, unbound const variable.
+    pub fn fresh_const_var(&mut self) -> ConstArg {
+        let var = self.const_vars.push(None);
+        ConstArg::Infer(var)
+    }
+
+    /// Resolves one const argument through variable bindings.
+    pub fn resolve_const_shallow(&mut self, value: ConstArg) -> ConstArg {
+        let mut current = value;
+        let mut steps = 0usize;
+        loop {
+            let ConstArg::Infer(var) = current else {
+                return current;
+            };
+            match self.const_vars[var] {
+                Some(next) if steps <= 64 => {
+                    self.const_vars[var] = Some(next);
+                    current = next;
+                    steps += 1;
+                }
+                _ => return current,
+            }
+        }
+    }
+
+    /// Resolves every const variable inside one const argument.
+    pub fn resolve_const_deep(&mut self, value: ConstArg) -> ConstArg {
+        self.resolve_const_shallow(value)
     }
 
     /// Returns the number of variables created so far.
@@ -116,7 +149,8 @@ impl InferCtxt {
                     element: found_element,
                     length: found_length,
                 },
-            ) if expected_length == found_length => {
+            ) => {
+                self.unify_const(ctxt, expected_length, found_length)?;
                 self.unify(ctxt, expected_element, found_element)
             }
             (
@@ -160,7 +194,7 @@ impl InferCtxt {
                 for (expected_argument, found_argument) in
                     expected_arguments.into_iter().zip(found_arguments)
                 {
-                    self.unify(ctxt, expected_argument, found_argument)?;
+                    self.unify_generic(ctxt, expected_argument, found_argument)?;
                 }
                 Ok(())
             }
@@ -186,7 +220,7 @@ impl InferCtxt {
                 for (expected_argument, found_argument) in
                     expected_arguments.into_iter().zip(found_arguments)
                 {
-                    self.unify(ctxt, expected_argument, found_argument)?;
+                    self.unify_generic(ctxt, expected_argument, found_argument)?;
                 }
                 self.unify_bindings(ctxt, expected_bindings, found_bindings)?;
                 Ok(())
@@ -212,7 +246,7 @@ impl InferCtxt {
                 for (expected_argument, found_argument) in
                     expected_arguments.into_iter().zip(found_arguments)
                 {
-                    self.unify(ctxt, expected_argument, found_argument)?;
+                    self.unify_generic(ctxt, expected_argument, found_argument)?;
                 }
                 Ok(())
             }
@@ -222,6 +256,59 @@ impl InferCtxt {
                 Ok(())
             }
             _ => Err(UnifyError::Mismatch { expected, found }),
+        }
+    }
+
+    /// Unifies one positional generic argument.
+    pub fn unify_generic(
+        &mut self,
+        ctxt: &TyCtxt,
+        expected: GenericArg,
+        found: GenericArg,
+    ) -> Result<(), UnifyError> {
+        match (expected, found) {
+            (GenericArg::Type(expected), GenericArg::Type(found)) => {
+                self.unify(ctxt, expected, found)
+            }
+            (GenericArg::Const(expected), GenericArg::Const(found)) => {
+                self.unify_const(ctxt, expected, found)
+            }
+            (GenericArg::Type(_), GenericArg::Const(_))
+            | (GenericArg::Const(_), GenericArg::Type(_)) => {
+                Err(UnifyError::KindMismatch { expected, found })
+            }
+        }
+    }
+
+    /// Unifies two const arguments, binding const variables as needed.
+    pub fn unify_const(
+        &mut self,
+        ctxt: &TyCtxt,
+        expected: ConstArg,
+        found: ConstArg,
+    ) -> Result<(), UnifyError> {
+        let expected = self.resolve_const_shallow(expected);
+        let found = self.resolve_const_shallow(found);
+        if expected == found {
+            return Ok(());
+        }
+        match (expected, found) {
+            (ConstArg::Error, _) | (_, ConstArg::Error) => Ok(()),
+            (ConstArg::Infer(var), other) | (other, ConstArg::Infer(var)) => {
+                self.const_vars[var] = Some(other);
+                Ok(())
+            }
+            (
+                ConstArg::Value {
+                    ty: expected_ty,
+                    value: expected_value,
+                },
+                ConstArg::Value {
+                    ty: found_ty,
+                    value: found_value,
+                },
+            ) if expected_value == found_value && ctxt.same_type(expected_ty, found_ty) => Ok(()),
+            _ => Err(UnifyError::ConstMismatch { expected, found }),
         }
     }
 
@@ -251,8 +338,9 @@ impl InferCtxt {
             }
             TyKind::Array { element, length } => {
                 let resolved = self.resolve_deep(ctxt, element);
-                if resolved != element {
-                    return ctxt.array_ty(resolved, length);
+                let resolved_length = self.resolve_const_deep(length);
+                if resolved != element || resolved_length != length {
+                    return ctxt.array_ty_with(resolved, resolved_length);
                 }
             }
             TyKind::Slice { element } => {
@@ -277,18 +365,9 @@ impl InferCtxt {
                 }
             }
             TyKind::Adt { adt, args, regions } => {
-                let arguments = ctxt.substs_args(args);
-                let mut changed = false;
-                let resolved: Vec<TyId> = arguments
-                    .iter()
-                    .map(|argument| {
-                        let resolved = self.resolve_deep(ctxt, *argument);
-                        changed |= resolved != *argument;
-                        resolved
-                    })
-                    .collect();
+                let (resolved, changed) = self.resolve_generic_args_deep(ctxt, args);
                 if changed {
-                    return ctxt.adt_ty_with_regions(adt, ctxt.substs(&resolved), regions);
+                    return ctxt.adt_ty_with_regions(adt, resolved, regions);
                 }
             }
             TyKind::Dyn {
@@ -298,25 +377,11 @@ impl InferCtxt {
                 regions,
                 region,
             } => {
-                let arguments = ctxt.substs_args(args);
-                let mut changed = false;
-                let resolved: Vec<TyId> = arguments
-                    .iter()
-                    .map(|argument| {
-                        let resolved = self.resolve_deep(ctxt, *argument);
-                        changed |= resolved != *argument;
-                        resolved
-                    })
-                    .collect();
+                let (resolved, mut changed) = self.resolve_generic_args_deep(ctxt, args);
                 let bindings = self.resolve_bindings_deep(ctxt, bindings, &mut changed);
                 if changed {
-                    return ctxt.dyn_ty_with_regions(
-                        trait_def,
-                        ctxt.substs(&resolved),
-                        bindings,
-                        regions,
-                        region,
-                    );
+                    return ctxt
+                        .dyn_ty_with_regions(trait_def, resolved, bindings, regions, region);
                 }
             }
             TyKind::Projection {
@@ -325,28 +390,47 @@ impl InferCtxt {
                 args,
             } => {
                 let resolved_self = self.resolve_deep(ctxt, self_ty);
-                let arguments = ctxt.substs_args(args);
-                let mut changed = resolved_self != self_ty;
-                let resolved: Vec<TyId> = arguments
-                    .iter()
-                    .map(|argument| {
-                        let resolved = self.resolve_deep(ctxt, *argument);
-                        changed |= resolved != *argument;
-                        resolved
-                    })
-                    .collect();
+                let (resolved, mut changed) = self.resolve_generic_args_deep(ctxt, args);
+                changed |= resolved_self != self_ty;
                 if changed {
-                    let args = if resolved == arguments {
-                        args
-                    } else {
-                        ctxt.substs(&resolved)
-                    };
-                    return ctxt.projection_ty(assoc, resolved_self, args);
+                    return ctxt.projection_ty(assoc, resolved_self, resolved);
                 }
             }
             _ => {}
         }
         shallow
+    }
+
+    /// Resolves every variable inside one substitution, reporting whether any
+    /// argument changed.
+    fn resolve_generic_args_deep(
+        &mut self,
+        ctxt: &TyCtxt,
+        args: crate::SubstsId,
+    ) -> (crate::SubstsId, bool) {
+        let arguments = ctxt.substs_args(args);
+        let mut changed = false;
+        let resolved: Vec<GenericArg> = arguments
+            .iter()
+            .map(|argument| match argument {
+                GenericArg::Type(ty) => {
+                    let resolved = self.resolve_deep(ctxt, *ty);
+                    changed |= resolved != *ty;
+                    GenericArg::Type(resolved)
+                }
+                GenericArg::Const(value) => {
+                    let resolved = self.resolve_const_deep(*value);
+                    changed |= resolved != *value;
+                    GenericArg::Const(resolved)
+                }
+            })
+            .collect();
+        let args = if changed {
+            ctxt.generic_substs(&resolved)
+        } else {
+            args
+        };
+        (args, changed)
     }
 
     /// Resolves the types of one binding list, reporting whether any changed.
@@ -446,11 +530,11 @@ impl InferCtxt {
                 .into_iter()
                 .any(|element| self.occurs(ctxt, var, element)),
             TyKind::Adt { args, .. } => ctxt
-                .substs_args(args)
+                .type_args(args)
                 .into_iter()
                 .any(|argument| self.occurs(ctxt, var, argument)),
             TyKind::Dyn { args, bindings, .. } => {
-                ctxt.substs_args(args)
+                ctxt.type_args(args)
                     .into_iter()
                     .any(|argument| self.occurs(ctxt, var, argument))
                     || ctxt
@@ -461,7 +545,7 @@ impl InferCtxt {
             TyKind::Projection { self_ty, args, .. } => {
                 self.occurs(ctxt, var, self_ty)
                     || ctxt
-                        .substs_args(args)
+                        .type_args(args)
                         .into_iter()
                         .any(|argument| self.occurs(ctxt, var, argument))
             }
@@ -488,6 +572,21 @@ pub enum UnifyError {
         /// The type that mentions it.
         ty: TyId,
     },
+    /// Two const arguments are distinct and neither is an inference variable.
+    ConstMismatch {
+        /// The required argument.
+        expected: ConstArg,
+        /// The argument actually found.
+        found: ConstArg,
+    },
+    /// A type argument was written where a const argument was required, or the
+    /// reverse.
+    KindMismatch {
+        /// The required argument.
+        expected: GenericArg,
+        /// The argument actually found.
+        found: GenericArg,
+    },
 }
 
 impl fmt::Display for UnifyError {
@@ -498,6 +597,15 @@ impl fmt::Display for UnifyError {
             }
             Self::Occurs { variable, ty } => {
                 write!(f, "inference variable `{variable:?}` occurs in `{ty:?}`")
+            }
+            Self::ConstMismatch { expected, found } => {
+                write!(f, "cannot unify const `{expected:?}` with `{found:?}`")
+            }
+            Self::KindMismatch { expected, found } => {
+                write!(
+                    f,
+                    "generic argument kind mismatch: `{expected:?}` and `{found:?}`"
+                )
             }
         }
     }
@@ -829,7 +937,7 @@ mod tests {
         let error = infer
             .unify(&ctxt, ctxt.array_ty(int, 2), ctxt.array_ty(int, 3))
             .expect_err("lengths are part of the type");
-        assert!(matches!(error, UnifyError::Mismatch { .. }));
+        assert!(matches!(error, UnifyError::ConstMismatch { .. }));
     }
 
     #[test]

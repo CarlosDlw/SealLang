@@ -101,6 +101,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 )),
             },
             TyKind::Array { element, length } => {
+                let Some(length) = self.tcx.const_to_u64(length) else {
+                    return Err(CodegenError::internal(format!(
+                        "array length {length:?} is not concrete"
+                    )));
+                };
                 let count = self.mapper.usize_type()?.const_int(length, false);
                 self.equal_elements(element, lhs, rhs, count, span)
             }

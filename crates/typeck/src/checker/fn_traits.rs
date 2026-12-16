@@ -15,7 +15,7 @@ use seal_error_codes as codes;
 use seal_hash::FxHashMap;
 use seal_hir::HirExprId;
 use seal_span::Span;
-use seal_ty::{Bound, ClosureKind, GenericParamDef, TraitRef, TyId, TyKind};
+use seal_ty::{Bound, ClosureKind, GenericArg, GenericParamDef, TraitRef, TyId, TyKind};
 
 use super::Checker;
 use super::flow::Flow;
@@ -30,13 +30,20 @@ impl Checker<'_> {
     /// the bounds of `F` must remain reachable after instantiation. Substituting
     /// them here lets closure signature inference and the call-site coercion
     /// read exactly the requirements the declaration wrote.
-    pub(super) fn register_argument_bounds(&mut self, generics: &[GenericParamDef], args: &[TyId]) {
+    pub(super) fn register_argument_bounds(
+        &mut self,
+        generics: &[GenericParamDef],
+        args: &[GenericArg],
+    ) {
         if generics.len() != args.len() {
             return;
         }
-        let substs = self.hir.ty_ctxt().substs(args);
+        let substs = self.hir.ty_ctxt().generic_substs(args);
         for (parameter, argument) in generics.iter().zip(args) {
-            if !self.contains_infer(*argument) {
+            let GenericArg::Type(argument) = *argument else {
+                continue;
+            };
+            if !self.contains_infer(argument) {
                 continue;
             }
             let mut bounds = Vec::with_capacity(parameter.bounds.len());
@@ -50,7 +57,7 @@ impl Checker<'_> {
             }
             if !bounds.is_empty() {
                 self.inferred_bounds
-                    .entry(*argument)
+                    .entry(argument)
                     .or_default()
                     .extend(bounds);
             }
@@ -81,7 +88,7 @@ impl Checker<'_> {
 
     /// Returns the callable signature of a function-trait reference.
     pub(super) fn fn_trait_signature(&mut self, trait_ref: TraitRef) -> Option<(Vec<TyId>, TyId)> {
-        let args = self.hir.ty_ctxt().substs_args(trait_ref.args);
+        let args = self.hir.ty_ctxt().type_args(trait_ref.args);
         let [parameters, output] = args.as_slice() else {
             return None;
         };

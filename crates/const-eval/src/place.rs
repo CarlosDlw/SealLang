@@ -284,6 +284,7 @@ pub(crate) fn locate_view(
                 return (offset == 0).then_some(vec![PathStep::Index(0)]);
             }
             let index = offset / size;
+            let length = tcx.const_to_u64(length)?;
             if index >= length {
                 return None;
             }

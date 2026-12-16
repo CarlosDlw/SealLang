@@ -4,6 +4,7 @@ use std::fmt;
 
 use seal_symbol::Interner;
 
+use crate::const_arg::{ConstArg, ConstScalar, GenericArg};
 use crate::ctxt::TyCtxt;
 use crate::id::{BindingsId, SubstsId, TyId};
 use crate::kind::TyKind;
@@ -32,6 +33,19 @@ impl TyCtxt {
             ctxt: self,
             ty,
             interner: Some(interner),
+        }
+    }
+
+    /// Renders one generic argument (type or const) in source syntax.
+    pub fn display_generic_arg_with(&self, argument: GenericArg, interner: &Interner) -> String {
+        let display = TyDisplay {
+            ctxt: self,
+            ty: self.error_ty(),
+            interner: Some(interner),
+        };
+        match argument {
+            GenericArg::Type(ty) => display.display(ty).to_string(),
+            GenericArg::Const(value) => display.display_const(value),
         }
     }
 }
@@ -70,7 +84,12 @@ impl fmt::Display for TyDisplay<'_> {
                 write!(f, "{}{}", kind.prefix(), self.display(pointee))
             }
             TyKind::Array { element, length } => {
-                write!(f, "[{}; {length}]", self.display(element))
+                write!(
+                    f,
+                    "[{}; {}]",
+                    self.display(element),
+                    self.display_const(length)
+                )
             }
             TyKind::Opaque { name, .. } => match self.interner {
                 Some(interner) => f.write_str(interner.resolve(name)),
@@ -201,12 +220,47 @@ impl fmt::Display for TyDisplay<'_> {
     }
 }
 
+fn sign_extend(bits: u128, width: u16) -> u128 {
+    if width >= 128 {
+        return bits;
+    }
+    let shift = 128 - width;
+    ((bits << shift) as i128 >> shift) as u128
+}
+
 impl TyDisplay<'_> {
     fn display(&self, ty: TyId) -> TyDisplay<'_> {
         TyDisplay {
             ctxt: self.ctxt,
             ty,
             interner: self.interner,
+        }
+    }
+
+    /// Renders one const generic argument in source spelling.
+    fn display_const(&self, argument: ConstArg) -> String {
+        match argument {
+            ConstArg::Param(param) => {
+                let data = self.ctxt.const_param_data(param);
+                match self.interner {
+                    Some(interner) => interner.resolve(data.name).to_owned(),
+                    None => format!("?C{}", data.index),
+                }
+            }
+            ConstArg::Value { ty, value } => match (self.ctxt.kind(ty), value) {
+                (TyKind::Bool, ConstScalar::Bool(value)) => value.to_string(),
+                (TyKind::Char, ConstScalar::Char(value)) => format!("{value:?}"),
+                (TyKind::Int(int), ConstScalar::Int(bits)) => {
+                    let width = int.bits().unwrap_or(128);
+                    let signed = sign_extend(bits, width) as i128;
+                    signed.to_string()
+                }
+                (_, ConstScalar::Int(bits)) => bits.to_string(),
+                (_, ConstScalar::Bool(value)) => value.to_string(),
+                (_, ConstScalar::Char(value)) => format!("{value:?}"),
+            },
+            ConstArg::Infer(var) => format!("?C{}", var.index()),
+            ConstArg::Error => "<error>".to_owned(),
         }
     }
 
@@ -258,7 +312,10 @@ impl TyDisplay<'_> {
                 f.write_str(", ")?;
             }
             first = false;
-            write!(f, "{}", self.display(argument))?;
+            match argument {
+                GenericArg::Type(ty) => write!(f, "{}", self.display(ty))?,
+                GenericArg::Const(value) => write!(f, "{}", self.display_const(value))?,
+            }
         }
         for (assoc, ty) in entries {
             if !first {

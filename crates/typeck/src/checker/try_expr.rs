@@ -12,7 +12,9 @@ use seal_hash::FxHashMap;
 use seal_hir::{ControlFlowVariant, HirExprId, Protocol, ProtocolMethod};
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{ParamTyId, TraitMethodDef, TraitRef, TyId, TyKind};
+use seal_ty::{
+    ConstArg, GenericArg, GenericParamDef, ParamTyId, TraitMethodDef, TraitRef, TyId, TyKind,
+};
 
 use super::Checker;
 use super::flow::Flow;
@@ -228,7 +230,7 @@ impl Checker<'_> {
                 continue;
             }
             if let Some(residual) = residual {
-                let Some(argument) = self
+                let Some(GenericArg::Type(argument)) = self
                     .hir
                     .ty_ctxt()
                     .substs_args(implementation.trait_ref.args)
@@ -267,7 +269,7 @@ impl Checker<'_> {
                 continue;
             }
             if let Some(residual) = residual {
-                let args = self.hir.ty_ctxt().substs_args(trait_ref.args);
+                let args = self.hir.ty_ctxt().type_args(trait_ref.args);
                 if args.len() != 1 || args[0] != residual {
                     continue;
                 }
@@ -329,7 +331,7 @@ impl Checker<'_> {
                 let instantiated = self.instantiate_function(*function, seed, None, None);
                 let args =
                     self.finish_try_arguments(&instantiated.generics, &instantiated.args, span)?;
-                let substs = self.hir.ty_ctxt().substs(&args);
+                let substs = self.hir.ty_ctxt().generic_substs(&args);
                 let signature = self.signature(*function)?.clone();
                 let ret_ty = self.substitute(signature.ret, substs);
                 Some(TryCall {
@@ -344,7 +346,7 @@ impl Checker<'_> {
                     self.instantiate_trait_method(candidate.trait_ref, method, None, None)?;
                 let args =
                     self.finish_try_arguments(&instantiated.generics, &instantiated.args, span)?;
-                let substs = self.hir.ty_ctxt().substs(&args);
+                let substs = self.hir.ty_ctxt().generic_substs(&args);
                 let ret_ty = self.substitute(method.signature.ret, substs);
                 Some(TryCall {
                     instance: None,
@@ -358,13 +360,17 @@ impl Checker<'_> {
 
     fn finish_try_arguments(
         &mut self,
-        generics: &[seal_ty::GenericParamDef],
-        args: &[TyId],
+        generics: &[GenericParamDef],
+        args: &[GenericArg],
         span: Span,
-    ) -> Option<Vec<TyId>> {
-        let unresolved = args.iter().any(|argument| {
-            let argument = self.resolve_deep(*argument);
-            !self.is_error(argument) && self.contains_infer(argument)
+    ) -> Option<Vec<GenericArg>> {
+        let unresolved = args.iter().any(|argument| match *argument {
+            GenericArg::Type(ty) => {
+                let ty = self.resolve_deep(ty);
+                !self.is_error(ty) && self.contains_infer(ty)
+            }
+            GenericArg::Const(ConstArg::Infer(_)) => true,
+            GenericArg::Const(_) => false,
         });
         if unresolved {
             self.report_unresolved_try(span);
@@ -382,7 +388,7 @@ impl Checker<'_> {
         if adt != self.hir.control_flow_adt() {
             return None;
         }
-        let args = self.hir.ty_ctxt().substs_args(args);
+        let args = self.hir.ty_ctxt().type_args(args);
         (args.len() == 2).then(|| (args[0], args[1]))
     }
 
@@ -572,7 +578,7 @@ impl Checker<'_> {
         let args = self.hir.ty_ctxt().substs_args(candidate.trait_ref.args);
         let args = args
             .iter()
-            .map(|argument| self.ty_text(*argument))
+            .map(|argument| self.display_generic_arg(*argument))
             .collect::<Vec<_>>()
             .join(", ");
         let name = self.hir.definitions().name(candidate.trait_ref.trait_def);

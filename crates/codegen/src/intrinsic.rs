@@ -557,11 +557,18 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             IntrinsicReceiver::Place(place) => {
                 let ty = self.place_type(place)?;
                 match self.tcx.kind(ty) {
-                    TyKind::Array { element, length } => Ok(Sequence {
-                        data: self.place_ptr(place)?,
-                        length: self.mapper.usize_type()?.const_int(length, false),
-                        element,
-                    }),
+                    TyKind::Array { element, length } => {
+                        let Some(length) = self.tcx.const_to_u64(length) else {
+                            return Err(CodegenError::internal(format!(
+                                "array length {length:?} is not concrete"
+                            )));
+                        };
+                        Ok(Sequence {
+                            data: self.place_ptr(place)?,
+                            length: self.mapper.usize_type()?.const_int(length, false),
+                            element,
+                        })
+                    }
                     TyKind::Ref { pointee, .. } => match self.tcx.kind(pointee) {
                         TyKind::Slice { element } => {
                             let fat = self

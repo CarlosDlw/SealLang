@@ -105,12 +105,12 @@ The wrapper suppresses the destructor, but constructing it still needs a value.
 Tuple implementations cover arities one through twelve. The empty tuple is the
 unit implementation.
 
-Generic array implementations are not declared. `[T; N]` needs const generics,
-which the language does not support yet; fixed-size subsets are deliberately
-not added because an arity cutoff would make the standard library depend on an
-arbitrary limit. `[T; N]` will join `Default` with const generics. A concrete
-type can still implement `Default` manually for a fixed array length, and
-`mem::take` on an array will work once that implementation exists.
+Generic array implementations are not declared yet. `[T; N]` needs a blanket
+const-generic array `Default` implementation whose element construction is
+specified for symbolic lengths; fixed-size subsets are deliberately not added
+because an arity cutoff would make the standard library depend on an arbitrary
+limit. A concrete type can still implement `Default` manually for a fixed array
+length, and `mem::take` on such a type works through that implementation.
 
 ## Relationship to memory utilities
 

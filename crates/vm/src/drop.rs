@@ -116,6 +116,9 @@ impl Machine<'_> {
         match self.kind(ty) {
             TyKind::Adt { adt, args, .. } => self.drop_adt(place, adt, args, span),
             TyKind::Array { element, length } => {
+                let Some(length) = self.env.types().const_to_u64(length) else {
+                    return Err(self.unsupported("array length is not concrete", span));
+                };
                 for index in 0..length {
                     let child = self.element_place(place, index, element, span)?;
                     self.drop_place(&child, span)?;

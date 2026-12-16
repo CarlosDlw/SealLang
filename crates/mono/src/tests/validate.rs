@@ -3,7 +3,9 @@
 use seal_hash::FxHashMap;
 use seal_index::{Idx, IndexVec};
 use seal_mir::{Body, CallTarget, Rvalue, StatementKind, ValidationError};
-use seal_ty::{CastKind, IntTy, NumericCastKind, RefKind, RegionKind, RegionParamId};
+use seal_ty::{
+    CastKind, ConstArg, IntTy, NumericCastKind, RefKind, RegionKind, RegionParamId, UintTy,
+};
 use seal_ty::{InferTyId, Instance};
 
 use crate::tests::support::collect_clean;
@@ -63,7 +65,8 @@ fn a_leftover_type_parameter_is_rejected() {
         .flattened_generics(owner)
         .first()
         .expect("identity is generic")
-        .param;
+        .ty_param()
+        .expect("a type parameter");
     mono.body.locals[Body::return_local()].ty = hir.ty_ctxt().param_ty(parameter);
     let malformed = program_with(mono);
     assert_eq!(
@@ -134,7 +137,8 @@ fn a_projection_that_survives_monomorphization_is_rejected() {
         .flattened_generics(owner)
         .first()
         .expect("read is generic")
-        .param;
+        .ty_param()
+        .expect("a type parameter");
     let parameter_ty = hir.ty_ctxt().param_ty(parameter);
     let projection = hir
         .ty_ctxt()
@@ -176,7 +180,8 @@ fn a_surviving_dependent_pointer_is_rejected() {
         .flattened_generics(mono.instance.def)
         .first()
         .expect("identity is generic")
-        .param;
+        .ty_param()
+        .expect("a type parameter");
     let param_ty = hir.ty_ctxt().param_ty(parameter);
     mono.body.locals[Body::return_local()].ty = hir.ty_ctxt().ref_ty(param_ty);
     let malformed = program_with(mono);
@@ -283,7 +288,8 @@ fn a_cast_with_a_type_parameter_endpoint_is_rejected() {
         .flattened_generics(owner)
         .first()
         .expect("convert is generic")
-        .param;
+        .ty_param()
+        .expect("a type parameter");
     let param_ty = hir.ty_ctxt().param_ty(parameter);
     let mut found = false;
     for statement in mono
@@ -389,6 +395,31 @@ fn a_mismatched_argument_list_is_rejected() {
             ValidationError::CallArityMismatch { .. }
         ))
     ));
+}
+
+#[test]
+fn a_leftover_const_parameter_is_rejected() {
+    let (fixture, hir, _mir, program) = collect_clean(
+        "func identity<const N: usize>() -> usize { N }\
+         func main() -> usize { identity::<3>() }",
+    );
+    let mut mono = instance(&program, "identity<3>", &hir, fixture.interner());
+    let owner = mono.instance.def;
+    let param = hir
+        .flattened_generics(owner)
+        .iter()
+        .find_map(|generic| generic.const_param())
+        .expect("identity has a const parameter");
+    let tcx = hir.ty_ctxt();
+    let symbolic = tcx.array_ty_with(tcx.uint_ty(UintTy::U8), ConstArg::Param(param));
+    mono.body.locals[Body::return_local()].ty = symbolic;
+    let malformed = program_with(mono);
+    assert_eq!(
+        malformed.validate(&hir),
+        Err(MonoValidationError::TypeParameter {
+            instance: mono_instance(&malformed)
+        })
+    );
 }
 
 /// Returns the first call target in a mutable body.

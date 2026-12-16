@@ -5,7 +5,9 @@
 //! concrete arguments of one instance. Keeping it here prevents the two phases
 //! from drifting apart.
 
-use seal_ty::{ConstRef, Instance, ParamEnv, SubstsId, TyId, TypeView};
+use seal_ty::{
+    ConstArg, ConstRef, ConstScalar, GenericArg, Instance, ParamEnv, SubstsId, TyId, TypeView,
+};
 
 use crate::body::Body;
 use crate::operand::{Constant, Operand};
@@ -63,6 +65,9 @@ pub fn instantiate_body(tcx: &dyn TypeView, body: &Body, instance: Instance) -> 
             }
             TerminatorKind::PanicValue { message } => {
                 substitute_operand(tcx, substs, message);
+            }
+            TerminatorKind::IndexOutOfBounds { length } => {
+                substitute_operand(tcx, substs, length);
             }
             TerminatorKind::Exit { code } => substitute_operand(tcx, substs, code),
             TerminatorKind::Goto(_)
@@ -298,12 +303,15 @@ fn substitute_const(tcx: &dyn TypeView, substs: SubstsId, reference: ConstRef) -
 }
 
 fn substitute_substs(tcx: &dyn TypeView, substs: SubstsId, target: SubstsId) -> SubstsId {
-    let arguments: Vec<TyId> = tcx
+    let arguments: Vec<GenericArg> = tcx
         .substs_args(target)
         .iter()
-        .map(|argument| tcx.specialize(*argument, substs))
+        .map(|argument| match *argument {
+            GenericArg::Type(ty) => GenericArg::Type(tcx.specialize(ty, substs)),
+            GenericArg::Const(value) => GenericArg::Const(tcx.substitute_const(value, substs)),
+        })
         .collect();
-    tcx.substs(&arguments)
+    tcx.generic_substs(&arguments)
 }
 
 fn substitute_operand(tcx: &dyn TypeView, substs: SubstsId, operand: &mut Operand) {
@@ -322,6 +330,24 @@ fn substitute_operand(tcx: &dyn TypeView, substs: SubstsId, operand: &mut Operan
         | Constant::FunctionAddr { ty, .. }
         | Constant::ClosureFnPtr { ty, .. } => {
             *ty = tcx.specialize(*ty, substs);
+        }
+        Constant::ConstParam { param, ty } => {
+            let ty = tcx.specialize(*ty, substs);
+            match tcx.substitute_const(ConstArg::Param(*param), substs) {
+                ConstArg::Value { value, .. } => {
+                    *constant = match value {
+                        ConstScalar::Bool(value) => Constant::Bool(value),
+                        ConstScalar::Char(value) => Constant::Char(value),
+                        ConstScalar::Int(value) => Constant::Int { value, ty },
+                    };
+                }
+                ConstArg::Param(param) => {
+                    *constant = Constant::ConstParam { param, ty };
+                }
+                ConstArg::Infer(_) | ConstArg::Error => {
+                    *constant = Constant::Int { value: 0, ty };
+                }
+            }
         }
         Constant::Bool(_) | Constant::Char(_) | Constant::Unit => {}
     }

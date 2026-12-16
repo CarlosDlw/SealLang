@@ -160,7 +160,7 @@ impl Lowering<'_> {
             .params
             .iter()
             .find(|parameter| parameter.is_self)
-            .map(|parameter| parameter.param);
+            .and_then(seal_ty::GenericParamDef::ty_param);
 
         for method in &definition.methods {
             let span = self.hir.definitions().get(method.def).name_span;
@@ -276,7 +276,7 @@ impl Lowering<'_> {
         for assoc in &definition.assoc_types {
             let dependent = assoc.bounds.iter().any(|bound| match bound {
                 seal_ty::Bound::Trait(trait_ref) => tcx
-                    .substs_args(trait_ref.args)
+                    .type_args(trait_ref.args)
                     .into_iter()
                     .chain(
                         tcx.bindings_entries(trait_ref.bindings)
@@ -324,7 +324,7 @@ impl Lowering<'_> {
             TyKind::Param(candidate) => candidate == param,
             TyKind::Projection { self_ty, args, .. } => {
                 let _ = self_ty;
-                tcx.substs_args(args)
+                tcx.type_args(args)
                     .into_iter()
                     .any(|argument| self.mentions_bare_self(argument, param))
             }
@@ -339,11 +339,11 @@ impl Lowering<'_> {
                 .into_iter()
                 .any(|element| self.mentions_bare_self(element, param)),
             TyKind::Adt { args, .. } => tcx
-                .substs_args(args)
+                .type_args(args)
                 .into_iter()
                 .any(|argument| self.mentions_bare_self(argument, param)),
             TyKind::Dyn { args, bindings, .. } => tcx
-                .substs_args(args)
+                .type_args(args)
                 .into_iter()
                 .chain(tcx.bindings_entries(bindings).into_iter().map(|(_, ty)| ty))
                 .any(|candidate| self.mentions_bare_self(candidate, param)),
@@ -389,10 +389,10 @@ impl Lowering<'_> {
         };
         for (slot, path) in declaration.supertraits.iter().enumerate() {
             let mentions_self = path.args.as_ref().is_some_and(|arguments| {
-                arguments
-                    .args
-                    .iter()
-                    .any(|argument| self.ast_type_mentions_self(*argument))
+                arguments.args.iter().any(|argument| match argument {
+                    seal_ast::GenericArg::Type(ty) => self.ast_type_mentions_self(*ty),
+                    seal_ast::GenericArg::Const(_) => false,
+                })
             });
             if !mentions_self {
                 continue;
@@ -419,16 +419,16 @@ impl Lowering<'_> {
         match self.ast.ty(ty).kind.clone() {
             AstTypeKind::Path(path) if path.name == self.self_symbol => true,
             AstTypeKind::Path(path) => path.args.as_ref().is_some_and(|arguments| {
-                arguments
-                    .args
-                    .iter()
-                    .any(|argument| self.ast_type_mentions_self(*argument))
+                arguments.args.iter().any(|argument| match argument {
+                    seal_ast::GenericArg::Type(ty) => self.ast_type_mentions_self(*ty),
+                    seal_ast::GenericArg::Const(_) => false,
+                })
             }),
             AstTypeKind::Dyn(path) => path.args.as_ref().is_some_and(|arguments| {
-                arguments
-                    .args
-                    .iter()
-                    .any(|argument| self.ast_type_mentions_self(*argument))
+                arguments.args.iter().any(|argument| match argument {
+                    seal_ast::GenericArg::Type(ty) => self.ast_type_mentions_self(*ty),
+                    seal_ast::GenericArg::Const(_) => false,
+                })
             }),
             AstTypeKind::Pointer { pointee, .. } | AstTypeKind::RawPointer { pointee, .. } => {
                 self.ast_type_mentions_self(pointee)

@@ -216,7 +216,7 @@ pub fn safety(tcx: &TyCtxt, ty: TyId, position: FfiPosition) -> Result<(), NotFf
             }
         },
         TyKind::Array { element, length } => {
-            if length == 0 {
+            if tcx.const_to_u64(length) == Some(0) {
                 return Err(NotFfiSafe::EmptyArray);
             }
             safety(tcx, element, position)

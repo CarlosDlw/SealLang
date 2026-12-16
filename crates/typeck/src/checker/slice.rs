@@ -150,7 +150,7 @@ impl Checker<'_> {
         match self.hir.ty_ctxt().kind(ty) {
             TyKind::Array { element, length } => Some(SliceSource {
                 element,
-                length: Some(length),
+                length: self.hir.ty_ctxt().const_to_u64(length),
                 reference: None,
             }),
             TyKind::Slice { element } => Some(SliceSource {
@@ -161,7 +161,7 @@ impl Checker<'_> {
             TyKind::Ref { kind, pointee, .. } => match self.hir.ty_ctxt().kind(pointee) {
                 TyKind::Array { element, length } => Some(SliceSource {
                     element,
-                    length: Some(length),
+                    length: self.hir.ty_ctxt().const_to_u64(length),
                     reference: Some(kind),
                 }),
                 TyKind::Slice { element } => Some(SliceSource {

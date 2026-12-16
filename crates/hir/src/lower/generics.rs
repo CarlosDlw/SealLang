@@ -1,7 +1,9 @@
 //! Generic parameter registration, scopes, and bound lowering.
 
 use seal_ast::{
-    BoundKind, GenericArgs, GenericParams, ItemKind, PrimitiveType, TraitPath, WhereClause,
+    BoundKind, ExprKind, GenericArg as AstGenericArg, GenericArgs,
+    GenericParamKind as AstGenericParamKind, GenericParams, ItemKind, Literal, PrimitiveType,
+    TraitPath, UnaryOp, WhereClause,
 };
 use seal_def::{DefData, DefId, DefKind};
 use seal_error_codes as codes;
@@ -9,8 +11,9 @@ use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
 use seal_symbol::{Symbol, SyntaxContextId};
 use seal_ty::{
-    AssocConstDef, AssocTypeDef, BindingsId, Bound, GenericParamDef, Generics, ParamEnv, ParamTyId,
-    Sizedness, SubstsId, TraitRef, TyId, TyKind,
+    AssocConstDef, AssocTypeDef, BindingsId, Bound, ConstArg, ConstScalar, GenericArg,
+    GenericParamDef, GenericParamKind, Generics, ParamEnv, ParamTyId, Sizedness, SubstsId,
+    TraitRef, TyId, TyKind,
 };
 
 use super::Lowering;
@@ -165,7 +168,19 @@ impl Lowering<'_> {
             }
             self.generic_param_names.entry(name).or_insert(name_span);
             let index = base + declared.len() as u32;
-            declared.push(self.define_generic_param(owner, name, name_span, name_ctx, index));
+            match declaration.kind.clone() {
+                AstGenericParamKind::Type { .. } => {
+                    declared
+                        .push(self.define_generic_param(owner, name, name_span, name_ctx, index));
+                }
+                AstGenericParamKind::Const { ty, .. } => {
+                    declared.push(
+                        self.define_const_generic_param(
+                            owner, name, name_span, name_ctx, index, ty,
+                        ),
+                    );
+                }
+            }
         }
 
         self.hir
@@ -176,6 +191,100 @@ impl Lowering<'_> {
             unit: self.current_unit,
             params: params.clone(),
         });
+    }
+
+    fn define_const_generic_param(
+        &mut self,
+        owner: DefId,
+        name: Symbol,
+        name_span: Span,
+        name_ctx: SyntaxContextId,
+        index: u32,
+        ast_ty: seal_ast::TypeId,
+    ) -> GenericParamDef {
+        // Register the parameter now so every use resolves to one identity;
+        // the scalar type is lowered once all module type names exist, because
+        // declarations are collected by item kind and a type alias can be
+        // collected after the struct or enum that names it.
+        let placeholder = self.hir.ty_ctxt_mut().error_ty();
+        let definition = self.define(DefData::new(
+            DefKind::GenericParam,
+            name,
+            name_span,
+            self.hir.definitions().get(owner).span,
+            Some(owner),
+            false,
+        ));
+        let param =
+            self.hir
+                .ty_ctxt_mut()
+                .push_const_param(definition, owner, index, name, placeholder);
+        self.pending_const_param_types
+            .push(super::PendingConstParamType {
+                unit: self.current_unit,
+                param,
+                ast_ty,
+            });
+        GenericParamDef::new_const(definition, param, placeholder, name, index).with_ctx(name_ctx)
+    }
+
+    /// Lowers the declared scalar types of registered const parameters.
+    ///
+    /// Runs after every item collector has filled module scopes, so a scalar
+    /// type written through a type alias resolves regardless of the item kinds'
+    /// collection order. An unsupported type is diagnosed here and keeps the
+    /// error type as its scalar type, so later uses do not cascade.
+    pub(super) fn lower_pending_const_types(&mut self) {
+        let pending = std::mem::take(&mut self.pending_const_param_types);
+        if pending.is_empty() {
+            return;
+        }
+        let saved = self.saved_unit();
+        for entry in pending {
+            self.enter_unit(entry.unit);
+            let ty = self.lower_type(entry.ast_ty);
+            let ty_span = self.ast.ty(entry.ast_ty).span;
+            if self.validate_const_scalar_type(ty, ty_span, true) {
+                self.hir.ty_ctxt_mut().set_const_param_type(entry.param, ty);
+            }
+        }
+        self.restore_unit(saved);
+    }
+
+    /// Reports a const parameter type that is not a concrete scalar.
+    fn validate_const_scalar_type(&mut self, ty: TyId, span: Span, declaration: bool) -> bool {
+        match self.hir.ty_ctxt().kind(ty) {
+            TyKind::Bool | TyKind::Char | TyKind::Int(_) | TyKind::Uint(_) => true,
+            TyKind::Error => false,
+            _ => {
+                let display = self
+                    .hir
+                    .ty_ctxt()
+                    .display_with(ty, self.interner)
+                    .to_string();
+                if declaration {
+                    self.error(
+                        codes::E3154,
+                        span,
+                        format!("the const parameter type `{display}` is not a concrete scalar"),
+                    )
+                    .help(
+                        "use an integer type, `usize`, `bool`, or `char`; float, pointer, reference, \
+                         aggregate, and generic types are not const parameter types",
+                    )
+                    .emit();
+                } else {
+                    self.error(
+                        codes::E3154,
+                        span,
+                        format!("the const value type `{display}` is not a concrete scalar"),
+                    )
+                    .help("a const generic value must have an integer, `usize`, `bool`, or `char` type")
+                    .emit();
+                }
+                false
+            }
+        }
     }
 
     fn define_generic_param(
@@ -243,14 +352,22 @@ impl Lowering<'_> {
             let ast = self.files[entry.unit].ast.clone();
             for (position, declaration_id) in entry.params.params.iter().enumerate() {
                 let declaration = ast.generic_param(*declaration_id);
-                let Some(default) = declaration.default else {
-                    continue;
+                let value = match &declaration.kind {
+                    AstGenericParamKind::Type {
+                        default: Some(default),
+                        ..
+                    } => super::DefaultValue::Type(*default),
+                    AstGenericParamKind::Const {
+                        default: Some(default),
+                        ..
+                    } => super::DefaultValue::Const(*default),
+                    _ => continue,
                 };
                 self.default_decls.insert(
                     (entry.owner, position),
                     super::DefaultDecl {
                         unit: entry.unit,
-                        ty: default,
+                        value,
                     },
                 );
             }
@@ -290,21 +407,28 @@ impl Lowering<'_> {
         let ast = self.files[entry.unit].ast.clone();
         for declaration_id in &entry.params.params {
             let declaration = ast.generic_param(*declaration_id);
-            let Some(default) = declaration.default else {
-                continue;
+            let span = match &declaration.kind {
+                AstGenericParamKind::Type {
+                    default: Some(default),
+                    ..
+                } => ast.ty(*default).span,
+                AstGenericParamKind::Const {
+                    default: Some(default),
+                    ..
+                } => ast.expr(*default).span,
+                _ => continue,
             };
-            let span = ast.ty(default).span;
             self.error(
                 codes::E3119,
                 span,
                 format!(
-                    "the {noun} `{}` cannot declare a default type argument",
+                    "the {noun} `{}` cannot declare a default generic argument",
                     self.interner.resolve(owner_name)
                 ),
             )
             .help(
                 "defaults are allowed only on struct, enum, union, trait, and type alias \
-                 declarations; remove `= Type`",
+                 declarations; remove `= ...`",
             )
             .emit();
         }
@@ -318,7 +442,7 @@ impl Lowering<'_> {
         let ast = self.files[entry.unit].ast.clone();
         let mut first_default = None;
         for (position, declaration_id) in entry.params.params.iter().enumerate() {
-            if ast.generic_param(*declaration_id).default.is_some() {
+            if super::default_span(&ast, *declaration_id).is_some() {
                 first_default = Some(position);
                 break;
             }
@@ -327,14 +451,14 @@ impl Lowering<'_> {
             return;
         };
         let defaulted = ast.generic_param(entry.params.params[first_default]);
-        let Some(default) = defaulted.default else {
+        let Some(default_span) = super::default_span(&ast, entry.params.params[first_default])
+        else {
             return;
         };
-        let default_span = ast.ty(default).span;
         let default_name = self.interner.resolve(defaulted.name);
         for declaration_id in &entry.params.params[first_default + 1..] {
             let declaration = ast.generic_param(*declaration_id);
-            if declaration.default.is_some() {
+            if super::default_span(&ast, *declaration_id).is_some() {
                 continue;
             }
             let later_name = self.interner.resolve(declaration.name);
@@ -361,7 +485,11 @@ impl Lowering<'_> {
     /// Returns `None` when the declaration has no default at this position.
     /// An invalid default is stored as the error type, so uses stop cascading
     /// while the declaration keeps a complete argument list.
-    pub(super) fn ensure_generic_default(&mut self, owner: DefId, position: usize) -> Option<TyId> {
+    pub(super) fn ensure_generic_default(
+        &mut self,
+        owner: DefId,
+        position: usize,
+    ) -> Option<GenericArg> {
         let generics = self.hir.generics(owner)?;
         let offset = usize::from(generics.params.first().is_some_and(|param| param.is_self));
         let index = offset + position;
@@ -370,7 +498,18 @@ impl Lowering<'_> {
         }
         let declaration = self.default_decls.get(&(owner, position)).copied()?;
         let key = (owner, position);
-        let span = self.files[declaration.unit].ast.ty(declaration.ty).span;
+        let value = declaration.value;
+        let span = match value {
+            super::DefaultValue::Type(ty) => self.files[declaration.unit].ast.ty(ty).span,
+            super::DefaultValue::Const(expr) => self.files[declaration.unit].ast.expr(expr).span,
+        };
+        let error_argument = match generics.params[index].kind {
+            GenericParamKind::Type(_) => {
+                let error = self.hir.ty_ctxt_mut().error_ty();
+                GenericArg::Type(error)
+            }
+            GenericParamKind::Const { .. } => GenericArg::Const(ConstArg::Error),
+        };
 
         if let Some(start) = self.default_stack.iter().position(|entry| *entry == key) {
             let current = self.describe_default(key);
@@ -382,22 +521,30 @@ impl Lowering<'_> {
             self.error(
                 codes::E3119,
                 span,
-                format!("the default type argument for {current} expands recursively"),
+                format!("the default argument for {current} expands recursively"),
             )
             .help(format!("the expansion cycle is {}", path.join(" -> ")))
             .emit();
-            let error = self.hir.ty_ctxt_mut().error_ty();
             self.hir
                 .ty_ctxt_mut()
-                .set_generic_default(owner, index, error);
-            return Some(error);
+                .set_generic_default(owner, index, error_argument);
+            return Some(error_argument);
         }
 
         self.default_stack.push(key);
         let previous_unit = self.current_unit;
         self.enter_unit(declaration.unit);
         let levels = self.push_generic_scope(owner);
-        let lowered = self.lower_type(declaration.ty);
+        let lowered = match value {
+            super::DefaultValue::Type(ty) => GenericArg::Type(self.lower_type(ty)),
+            super::DefaultValue::Const(expr) => {
+                let expected = match generics.params[index].kind {
+                    GenericParamKind::Const { ty, .. } => ty,
+                    GenericParamKind::Type(_) => self.hir.ty_ctxt().error_ty(),
+                };
+                GenericArg::Const(self.lower_const_expr_arg(expr, expected))
+            }
+        };
         self.pop_generic_scope(levels);
         self.enter_unit(previous_unit);
         self.default_stack.pop();
@@ -417,11 +564,10 @@ impl Lowering<'_> {
                  also use `Self`",
             )
             .emit();
-            let error = self.hir.ty_ctxt_mut().error_ty();
             self.hir
                 .ty_ctxt_mut()
-                .set_generic_default(owner, index, error);
-            return Some(error);
+                .set_generic_default(owner, index, error_argument);
+            return Some(error_argument);
         }
 
         self.hir
@@ -430,29 +576,47 @@ impl Lowering<'_> {
         Some(lowered)
     }
 
-    /// Returns the first parameter in `ty` that the default may not mention.
+    /// Returns the first parameter in `value` that the default may not mention.
     ///
     /// A default may mention earlier parameters of the same declaration and,
     /// in a trait, the implicit `Self` parameter.
-    fn default_forward_reference(&self, owner: DefId, index: usize, ty: TyId) -> Option<String> {
+    fn default_forward_reference(
+        &self,
+        owner: DefId,
+        index: usize,
+        value: GenericArg,
+    ) -> Option<String> {
         let generics = self.hir.generics(owner)?;
         let current = generics.params.get(index)?.index;
         let self_param = generics
             .params
             .iter()
             .find(|param| param.is_self)
-            .map(|param| param.param);
-        for param in self.hir.ty_ctxt().free_params(ty) {
-            if Some(param) == self_param {
-                continue;
+            .and_then(GenericParamDef::ty_param);
+        match value {
+            GenericArg::Type(ty) => {
+                for param in self.hir.ty_ctxt().free_params(ty) {
+                    if Some(param) == self_param {
+                        continue;
+                    }
+                    let data = self.hir.ty_ctxt().param_data(param);
+                    if data.owner == owner && data.index < current {
+                        continue;
+                    }
+                    return Some(self.interner.resolve(data.name).to_owned());
+                }
+                None
             }
-            let data = self.hir.ty_ctxt().param_data(param);
-            if data.owner == owner && data.index < current {
-                continue;
+            GenericArg::Const(ConstArg::Param(param)) => {
+                let data = self.hir.ty_ctxt().const_param_data(param);
+                if data.owner == owner && data.index < current {
+                    None
+                } else {
+                    Some(self.interner.resolve(data.name).to_owned())
+                }
             }
-            return Some(self.interner.resolve(data.name).to_owned());
+            GenericArg::Const(_) => None,
         }
-        None
     }
 
     /// Describes one declaration and parameter for a cycle path.
@@ -494,9 +658,16 @@ impl Lowering<'_> {
         let offset = usize::from(generics.params.first().is_some_and(|param| param.is_self));
         let mut relaxed_spans: FxHashMap<ParamTyId, Span> = FxHashMap::default();
         for (position, declaration_id) in pending.params.params.iter().enumerate() {
-            let bounds = self.ast.generic_param(*declaration_id).bounds.clone();
+            let declaration = self.ast.generic_param(*declaration_id);
+            let AstGenericParamKind::Type { bounds, .. } = &declaration.kind else {
+                continue;
+            };
+            let bounds = bounds.clone();
             let parameter = &generics.params[offset + position];
-            let target = self.hir.ty_ctxt().param_ty(parameter.param);
+            let Some(type_param) = parameter.ty_param() else {
+                continue;
+            };
+            let target = self.hir.ty_ctxt().param_ty(type_param);
             self.record_relaxed_bounds(target, &bounds, &mut relaxed_spans);
             let lowered = self.lower_bound_ids(target, &bounds, true);
             merge_bounds(&mut generics.params[offset + position].bounds, lowered);
@@ -504,8 +675,10 @@ impl Lowering<'_> {
 
         // Supertraits are bounds on the implicit `Self` parameter, so they go
         // through the same environment as inline and where-clause bounds.
-        if let Some(position) = generics.params.iter().position(|param| param.is_self) {
-            let target = self.hir.ty_ctxt().param_ty(generics.params[position].param);
+        if let Some(position) = generics.params.iter().position(|param| param.is_self)
+            && let Some(self_param) = generics.params[position].ty_param()
+        {
+            let target = self.hir.ty_ctxt().param_ty(self_param);
             let mut lowered = Vec::with_capacity(pending.supertraits.len());
             for path in &pending.supertraits {
                 if let Some(bound) = self.lower_trait_bound(target, path)
@@ -547,7 +720,7 @@ impl Lowering<'_> {
             let is_self = generics
                 .params
                 .iter()
-                .any(|parameter| parameter.is_self && parameter.param == param);
+                .any(|parameter| parameter.is_self && parameter.ty_param() == Some(param));
             if is_self && self.has_relaxed_bound(&predicate.bounds) {
                 self.error(
                     codes::E2099,
@@ -563,18 +736,27 @@ impl Lowering<'_> {
         }
 
         for parameter in &mut generics.params {
-            if let Some(bounds) = extra.remove(&parameter.param) {
+            let Some(type_param) = parameter.ty_param() else {
+                continue;
+            };
+            if let Some(bounds) = extra.remove(&type_param) {
                 merge_bounds(&mut parameter.bounds, bounds);
             }
         }
         if !extra.is_empty() {
             for parameter in &generics.params {
-                if let Some(bounds) = extra.remove(&parameter.param) {
-                    env.insert(parameter.param, bounds);
+                let Some(type_param) = parameter.ty_param() else {
+                    continue;
+                };
+                if let Some(bounds) = extra.remove(&type_param) {
+                    env.insert(type_param, bounds);
                 }
             }
         }
         for parameter in &generics.params {
+            let Some(type_param) = parameter.ty_param() else {
+                continue;
+            };
             let sizedness = if parameter.is_self {
                 Sizedness::Sized
             } else {
@@ -582,7 +764,7 @@ impl Lowering<'_> {
             };
             self.hir
                 .ty_ctxt_mut()
-                .set_param_sizedness(parameter.param, sizedness);
+                .set_param_sizedness(type_param, sizedness);
         }
         let mut outlives: Vec<(seal_ty::RegionParamId, seal_ty::RegionParamId)> = Vec::new();
         for declaration in &pending.params.regions {
@@ -615,16 +797,19 @@ impl Lowering<'_> {
         self.hir.ty_ctxt_mut().insert_generics(generics);
 
         for parameter in self.hir.ty_ctxt().flattened_generics(owner) {
+            let Some(type_param) = parameter.ty_param() else {
+                continue;
+            };
             let mut merged = Vec::new();
             merge_bounds(&mut merged, parameter.bounds.clone());
-            if let Some(bounds) = extra.remove(&parameter.param) {
+            if let Some(bounds) = extra.remove(&type_param) {
                 merge_bounds(&mut merged, bounds);
             }
             let mut local = Vec::new();
-            merge_bounds(&mut local, env.bounds(parameter.param).to_vec());
+            merge_bounds(&mut local, env.bounds(type_param).to_vec());
             merge_bounds(&mut merged, local);
             if !merged.is_empty() {
-                env.insert(parameter.param, merged);
+                env.insert(type_param, merged);
             }
         }
         self.hir.ty_ctxt_mut().set_param_env(owner, env);
@@ -745,7 +930,7 @@ impl Lowering<'_> {
                 if self.hir.fn_trait_kind(trait_ref.trait_def).is_none() {
                     continue;
                 }
-                let args = self.hir.ty_ctxt().substs_args(trait_ref.args);
+                let args = self.hir.ty_ctxt().type_args(trait_ref.args);
                 let Some(output) = args.get(1).copied() else {
                     continue;
                 };
@@ -1070,7 +1255,9 @@ impl Lowering<'_> {
             }
             if let Some(args) = &path.args {
                 for argument in &args.args {
-                    let _ = self.lower_type_inner(*argument, true, false);
+                    if let AstGenericArg::Type(ty) = argument {
+                        let _ = self.lower_type_inner(*ty, true, false);
+                    }
                 }
             }
             return None;
@@ -1098,7 +1285,7 @@ impl Lowering<'_> {
                 .params
                 .first()
                 .filter(|param| param.is_self)
-                .map(|param| param.param)
+                .and_then(GenericParamDef::ty_param)
         });
         let Some(self_param) = self_param else {
             let expected = generics.as_ref().map_or(0, |generics| generics.len());
@@ -1127,12 +1314,13 @@ impl Lowering<'_> {
             let explicit = path.args.as_ref().map_or(0, |args| args.args.len());
             let arguments = self.hir.ty_ctxt().substs_args(args);
             for argument in arguments.iter().skip(explicit) {
-                if self
-                    .hir
-                    .ty_ctxt()
-                    .free_params(*argument)
-                    .contains(&self_param)
-                {
+                let mentions_self = match argument {
+                    GenericArg::Type(ty) => {
+                        self.hir.ty_ctxt().free_params(*ty).contains(&self_param)
+                    }
+                    GenericArg::Const(_) => false,
+                };
+                if mentions_self {
                     let name = self.interner.resolve(path.name);
                     self.error(
                         codes::E3119,
@@ -1189,15 +1377,30 @@ impl Lowering<'_> {
             .help(format!("write the bound as `{name}(A, B) -> R`"))
             .emit();
             for argument in &args.args {
-                let _ = self.lower_type_inner(*argument, true, false);
+                if let AstGenericArg::Type(ty) = argument {
+                    let _ = self.lower_type_inner(*ty, true, false);
+                }
             }
             return None;
         }
-        let lowered: Vec<TyId> = args
-            .args
-            .iter()
-            .map(|argument| self.lower_type_inner(*argument, true, false))
-            .collect();
+        let mut lowered: Vec<TyId> = Vec::with_capacity(args.args.len());
+        for argument in &args.args {
+            match argument {
+                AstGenericArg::Type(ty) => {
+                    lowered.push(self.lower_type_inner(*ty, true, false));
+                }
+                AstGenericArg::Const(expr) => {
+                    let span = self.ast.expr(*expr).span;
+                    self.error(
+                        codes::E3157,
+                        span,
+                        "a function trait takes type arguments only",
+                    )
+                    .emit();
+                    return None;
+                }
+            }
+        }
         let parameters = lowered[0];
         if !matches!(
             self.hir.ty_ctxt().kind(parameters),
@@ -1288,19 +1491,27 @@ impl Lowering<'_> {
                 .params
                 .iter()
                 .find(|parameter| parameter.is_self)
-                .map(|parameter| parameter.param);
+                .and_then(GenericParamDef::ty_param);
             // Every method declared by the trait has the implicit `Self: Trait`
             // bound, not only a method with a default body: a signature-only
             // method may name `Self::Name` just as well, and its environment is
             // the only place that bound can come from.
             let method_defs: Vec<seal_def::DefId> =
                 methods.iter().map(|method| method.def).collect();
-            let trait_arguments: Vec<seal_ty::TyId> = generics
+            let trait_arguments: Vec<GenericArg> = generics
                 .params
                 .iter()
                 .filter(|parameter| !parameter.is_self)
-                .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param))
+                .map(|parameter| match parameter.kind {
+                    GenericParamKind::Type(param) => {
+                        GenericArg::Type(self.hir.ty_ctxt().param_ty(param))
+                    }
+                    GenericParamKind::Const { param, .. } => {
+                        GenericArg::Const(ConstArg::Param(param))
+                    }
+                })
                 .collect();
+            let trait_args = self.hir.ty_ctxt().generic_substs(&trait_arguments);
             let mut supertraits = Vec::new();
             if let Some(self_param) = self_param {
                 for bound in self.hir.param_env(trait_def).bounds(self_param) {
@@ -1326,11 +1537,7 @@ impl Lowering<'_> {
             // trait's own supertrait list unchanged.
             if let Some(self_param) = self_param {
                 let self_ty = self.hir.ty_ctxt().param_ty(self_param);
-                let trait_ref = seal_ty::TraitRef::new(
-                    trait_def,
-                    self_ty,
-                    self.hir.ty_ctxt().substs(&trait_arguments),
-                );
+                let trait_ref = seal_ty::TraitRef::new(trait_def, self_ty, trait_args);
                 for method in method_defs {
                     let mut env = self.hir.param_env(method);
                     let already = env.bounds(self_param).iter().any(|bound| {
@@ -1359,17 +1566,22 @@ impl Lowering<'_> {
             .params
             .iter()
             .find(|parameter| parameter.is_self)
-            .map(|parameter| parameter.param)
+            .and_then(GenericParamDef::ty_param)
         else {
             return Vec::new();
         };
-        let trait_arguments: Vec<TyId> = generics
+        let trait_arguments: Vec<GenericArg> = generics
             .params
             .iter()
             .filter(|parameter| !parameter.is_self)
-            .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param))
+            .map(|parameter| match parameter.kind {
+                GenericParamKind::Type(param) => {
+                    GenericArg::Type(self.hir.ty_ctxt().param_ty(param))
+                }
+                GenericParamKind::Const { param, .. } => GenericArg::Const(ConstArg::Param(param)),
+            })
             .collect();
-        let trait_substs = self.hir.ty_ctxt().substs(&trait_arguments);
+        let trait_substs = self.hir.ty_ctxt().generic_substs(&trait_arguments);
         let levels = self.push_generic_scope(trait_def);
         let saved = self
             .self_ty
@@ -1425,7 +1637,7 @@ impl Lowering<'_> {
             .params
             .iter()
             .find(|parameter| parameter.is_self)
-            .map(|parameter| parameter.param)
+            .and_then(GenericParamDef::ty_param)
         else {
             return Vec::new();
         };
@@ -1544,6 +1756,328 @@ impl Lowering<'_> {
         self.generic_param_names.get(&name).copied()
     }
 
+    /// Lowers one const literal or path accepted in this slice.
+    pub(super) fn lower_const_expr_arg(
+        &mut self,
+        expr: seal_ast::ExprId,
+        expected: TyId,
+    ) -> ConstArg {
+        let ast_expr = self.ast.expr(expr).clone();
+        if matches!(self.hir.ty_ctxt().kind(expected), TyKind::Error) {
+            return ConstArg::Error;
+        }
+        match ast_expr.kind {
+            ExprKind::Lit(literal) => self.lower_const_literal(literal, expected, ast_expr.span),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => {
+                let operand_expr = self.ast.expr(operand).clone();
+                let ExprKind::Lit(Literal::Int { value, .. }) = operand_expr.kind else {
+                    self.error(
+                        codes::E3154,
+                        ast_expr.span,
+                        "a const generic argument must be a scalar literal or a const parameter",
+                    )
+                    .help("write an integer literal, `bool` or `char` literal, or a const parameter name")
+                    .emit();
+                    return ConstArg::Error;
+                };
+                match self.hir.ty_ctxt().kind(expected) {
+                    TyKind::Int(_) => {
+                        let bits =
+                            truncate_const(0u128.wrapping_sub(value), expected, self.hir.ty_ctxt());
+                        if !value_fits_negative(value, expected, self.hir.ty_ctxt()) {
+                            self.report_const_out_of_range(ast_expr.span, value, true, expected);
+                            return ConstArg::Error;
+                        }
+                        ConstArg::Value {
+                            ty: expected,
+                            value: ConstScalar::Int(bits),
+                        }
+                    }
+                    TyKind::Error => ConstArg::Error,
+                    _ => {
+                        self.report_const_type_mismatch(
+                            ast_expr.span,
+                            expected,
+                            "a negative integer",
+                        );
+                        ConstArg::Error
+                    }
+                }
+            }
+            ExprKind::Path {
+                name,
+                name_span,
+                ctx,
+                ..
+            } => self.lower_const_path(name, name_span, ctx, expected, ast_expr.span),
+            ExprKind::Error => ConstArg::Error,
+            _ => {
+                self.error(
+                    codes::E3154,
+                    ast_expr.span,
+                    "a const generic argument must be a scalar literal or a const parameter",
+                )
+                .help(
+                    "write an integer literal, `bool` or `char` literal, or a const parameter name",
+                )
+                .emit();
+                ConstArg::Error
+            }
+        }
+    }
+
+    fn lower_const_literal(&mut self, literal: Literal, expected: TyId, span: Span) -> ConstArg {
+        match (literal, self.hir.ty_ctxt().kind(expected)) {
+            (Literal::Bool(value), TyKind::Bool) => ConstArg::Value {
+                ty: expected,
+                value: ConstScalar::Bool(value),
+            },
+            (Literal::Char(value), TyKind::Char) => ConstArg::Value {
+                ty: expected,
+                value: ConstScalar::Char(value),
+            },
+            (Literal::Int { value, suffix, .. }, TyKind::Int(_) | TyKind::Uint(_)) => {
+                if let Some(suffix) = suffix {
+                    let expected_name = match self.hir.ty_ctxt().kind(expected) {
+                        TyKind::Int(int) => Some(int.as_str()),
+                        TyKind::Uint(uint) => Some(uint.as_str()),
+                        _ => None,
+                    };
+                    let written = self.interner.resolve(suffix);
+                    if expected_name.is_some_and(|name| name != written) {
+                        self.error(
+                            codes::E3155,
+                            span,
+                            format!(
+                                "the const argument has type `{written}`, expected `{}`",
+                                expected_name.unwrap_or("usize")
+                            ),
+                        )
+                        .emit();
+                        return ConstArg::Error;
+                    }
+                }
+                if !value_fits_nonnegative(value, expected, self.hir.ty_ctxt()) {
+                    self.report_const_out_of_range(span, value, false, expected);
+                    return ConstArg::Error;
+                }
+                let bits = truncate_const(value, expected, self.hir.ty_ctxt());
+                ConstArg::Value {
+                    ty: expected,
+                    value: ConstScalar::Int(bits),
+                }
+            }
+            (Literal::Int { .. }, TyKind::Error)
+            | (Literal::Bool(_), TyKind::Error)
+            | (Literal::Char(_), TyKind::Error) => ConstArg::Error,
+            _ => {
+                let found = match literal {
+                    Literal::Bool(_) => "`bool`",
+                    Literal::Char(_) => "`char`",
+                    Literal::Int { .. } => "an integer",
+                    _ => "a literal",
+                };
+                self.report_const_type_mismatch(span, expected, found);
+                ConstArg::Error
+            }
+        }
+    }
+
+    fn lower_const_path(
+        &mut self,
+        name: Symbol,
+        name_span: Span,
+        ctx: SyntaxContextId,
+        expected: TyId,
+        span: Span,
+    ) -> ConstArg {
+        if self.interner.resolve(name) == "_" {
+            self.error(
+                codes::E3156,
+                span,
+                "the inferred const argument `_` cannot be resolved in this position",
+            )
+            .help("write a concrete value or name a const parameter")
+            .emit();
+            return ConstArg::Error;
+        }
+        let Some(param) = self.generic_scopes.lookup_const(name, ctx) else {
+            let text = self.interner.resolve(name).to_owned();
+            self.error(
+                codes::E3156,
+                span,
+                format!("cannot find const parameter `{text}` in this scope"),
+            )
+            .help("declare it as a `const` parameter in this item's generic list")
+            .emit();
+            return ConstArg::Error;
+        };
+        let data = self.hir.ty_ctxt().const_param_data(param);
+        if data.ty != expected && !matches!(self.hir.ty_ctxt().kind(expected), TyKind::Error) {
+            let found = self
+                .hir
+                .ty_ctxt()
+                .display_with(data.ty, self.interner)
+                .to_string();
+            let wanted = self
+                .hir
+                .ty_ctxt()
+                .display_with(expected, self.interner)
+                .to_string();
+            self.error(
+                codes::E3155,
+                span,
+                format!(
+                    "the const parameter `{}` has type `{found}`, expected `{wanted}`",
+                    self.interner.resolve(data.name)
+                ),
+            )
+            .emit();
+            return ConstArg::Error;
+        }
+        let _ = name_span;
+        ConstArg::Param(param)
+    }
+
+    /// Lowers a bare type path written where a const argument is expected.
+    ///
+    /// The parser cannot distinguish a const parameter path from a type path in
+    /// argument position, so the declared parameter kind decides here. A name
+    /// that resolves to a type is a kind mismatch; an unknown name is a missing
+    /// const parameter.
+    fn lower_const_type_arg(&mut self, ast_ty: seal_ast::TypeId, expected: TyId) -> ConstArg {
+        let ast_type = self.ast.ty(ast_ty).clone();
+        match ast_type.kind {
+            seal_ast::TypeKind::Path(path) if path.args.is_none() => {
+                if self
+                    .generic_scopes
+                    .lookup_const(path.name, path.ctx)
+                    .is_none()
+                    && self.type_exists(path.name)
+                {
+                    let name = self.interner.resolve(path.name).to_owned();
+                    self.error(
+                        codes::E3157,
+                        ast_type.span,
+                        format!(
+                            "the type `{name}` was supplied where a const argument is required"
+                        ),
+                    )
+                    .help("write a const parameter name or a scalar literal")
+                    .emit();
+                    return ConstArg::Error;
+                }
+                self.lower_const_path(
+                    path.name,
+                    path.name_span,
+                    path.ctx,
+                    expected,
+                    path.name_span,
+                )
+            }
+            seal_ast::TypeKind::Error => ConstArg::Error,
+            _ => {
+                self.error(
+                    codes::E3157,
+                    ast_type.span,
+                    "a type was supplied where a const argument is required",
+                )
+                .help("write a const parameter name or a scalar literal")
+                .emit();
+                ConstArg::Error
+            }
+        }
+    }
+
+    fn report_const_type_mismatch(&mut self, span: Span, expected: TyId, found: &str) {
+        let expected_text = self
+            .hir
+            .ty_ctxt()
+            .display_with(expected, self.interner)
+            .to_string();
+        self.error(
+            codes::E3155,
+            span,
+            format!("the const argument has type {found}, expected `{expected_text}`"),
+        )
+        .help("write a value of the parameter's declared scalar type")
+        .emit();
+    }
+
+    fn report_const_out_of_range(
+        &mut self,
+        span: Span,
+        value: u128,
+        negative: bool,
+        expected: TyId,
+    ) {
+        let expected_text = self
+            .hir
+            .ty_ctxt()
+            .display_with(expected, self.interner)
+            .to_string();
+        let signed = if negative {
+            format!("-{value}")
+        } else {
+            value.to_string()
+        };
+        self.error(
+            codes::E3155,
+            span,
+            format!("the const value `{signed}` does not fit in `{expected_text}`"),
+        )
+        .emit();
+    }
+
+    /// Lowers an array length expression and checks the array bound.
+    pub(super) fn lower_array_length(&mut self, expr: seal_ast::ExprId, span: Span) -> ConstArg {
+        let ast_expr = self.ast.expr(expr).clone();
+        if let ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } = ast_expr.kind
+            && matches!(
+                self.ast.expr(operand).kind,
+                ExprKind::Lit(Literal::Int { .. })
+            )
+        {
+            self.error(
+                codes::E3158,
+                ast_expr.span,
+                "the array length cannot be negative",
+            )
+            .help("write a non-negative `usize` length")
+            .emit();
+            return ConstArg::Error;
+        }
+        let usize_ty = self.hir.ty_ctxt().uint_ty(seal_ty::UintTy::Usize);
+        let lowered = self.lower_const_expr_arg(expr, usize_ty);
+        if let ConstArg::Value {
+            value: ConstScalar::Int(bits),
+            ..
+        } = lowered
+            && bits > u128::from(u32::MAX)
+        {
+            let ast_expr = self.ast.expr(expr).clone();
+            let _ = span;
+            self.error(
+                codes::E3158,
+                ast_expr.span,
+                "the array length exceeds the supported maximum",
+            )
+            .help(format!(
+                "the maximum supported array length is {} elements",
+                u32::MAX
+            ))
+            .emit();
+            return ConstArg::Error;
+        }
+        lowered
+    }
+
     /// Lowers an explicit type-argument list.
     ///
     /// Returns `None` when the list is omitted or malformed; type annotations
@@ -1571,20 +2105,36 @@ impl Lowering<'_> {
         if args.args.len() != expected {
             self.report_argument_count(args, expected);
             for argument in &args.args {
-                let _ = self.lower_type_inner(*argument, unknown_parameter, true);
+                match argument {
+                    AstGenericArg::Type(ty) => {
+                        let _ = self.lower_type_inner(*ty, unknown_parameter, true);
+                    }
+                    AstGenericArg::Const(_) => {}
+                }
             }
             return None;
         }
-        // A type argument is not laid out where it is named: the declaration
-        // decides whether the argument is stored, and a relaxed parameter keeps
-        // it behind a pointer. An opaque type or C signature is therefore
-        // allowed here, and monomorphization rejects a safe reference to it.
-        let lowered: Vec<TyId> = args
-            .args
-            .iter()
-            .map(|argument| self.lower_type_inner(*argument, unknown_parameter, true))
-            .collect();
-        Some(self.hir.ty_ctxt().substs(&lowered))
+        let mut lowered = Vec::with_capacity(args.args.len());
+        for argument in &args.args {
+            match argument {
+                AstGenericArg::Type(ty) => {
+                    let ty = self.lower_type_inner(*ty, unknown_parameter, true);
+                    lowered.push(GenericArg::Type(ty));
+                }
+                AstGenericArg::Const(expr) => {
+                    let span = self.ast.expr(*expr).span;
+                    self.error(
+                        codes::E3157,
+                        span,
+                        "a const argument was supplied where a type argument is required",
+                    )
+                    .help("write a type argument instead")
+                    .emit();
+                    lowered.push(GenericArg::Type(self.hir.ty_ctxt().error_ty()));
+                }
+            }
+        }
+        Some(self.hir.ty_ctxt().generic_substs(&lowered))
     }
 
     /// Lowers a type-position argument list, filling trailing defaults.
@@ -1601,18 +2151,35 @@ impl Lowering<'_> {
         unknown_parameter: bool,
         span: Span,
     ) -> Option<seal_ty::SubstsId> {
+        let prefix: Vec<GenericArg> = prefix.iter().copied().map(GenericArg::Type).collect();
+        self.complete_generic_arguments(owner, &prefix, args, unknown_parameter, span)
+    }
+
+    /// Lowers a generic argument list with mixed type and const parameters,
+    /// filling trailing defaults.
+    pub(super) fn complete_generic_arguments(
+        &mut self,
+        owner: DefId,
+        prefix: &[GenericArg],
+        args: Option<&GenericArgs>,
+        unknown_parameter: bool,
+        span: Span,
+    ) -> Option<seal_ty::SubstsId> {
         let Some(generics) = self.hir.generics(owner) else {
             if let Some(args) = args {
                 self.report_argument_count(args, 0);
                 for argument in &args.args {
-                    let _ = self.lower_type_inner(*argument, unknown_parameter, true);
+                    match argument {
+                        AstGenericArg::Type(ty) => {
+                            let _ = self.lower_type_inner(*ty, unknown_parameter, true);
+                        }
+                        AstGenericArg::Const(_) => {}
+                    }
                 }
             }
             return Some(self.hir.ty_ctxt().empty_substs());
         };
 
-        // A default may name a type whose own defaults have not been lowered
-        // yet. Resolve them before reading the parameter list.
         for position in 0..generics.explicit_params().len() {
             let _ = self.ensure_generic_default(owner, position);
         }
@@ -1628,41 +2195,91 @@ impl Lowering<'_> {
                     self.report_too_many_arguments(args, own.len());
                 }
                 for argument in explicit {
-                    let _ = self.lower_type_inner(*argument, unknown_parameter, true);
+                    match argument {
+                        AstGenericArg::Type(ty) => {
+                            let _ = self.lower_type_inner(*ty, unknown_parameter, true);
+                        }
+                        AstGenericArg::Const(_) => {}
+                    }
                 }
             }
             return None;
         }
 
-        let mut resolved: Vec<TyId> = prefix.to_vec();
+        let mut resolved: Vec<GenericArg> = prefix.to_vec();
         for (position, parameter) in own.iter().enumerate() {
+            let expected_ty = match parameter.kind {
+                GenericParamKind::Const { ty, .. } => Some(ty),
+                GenericParamKind::Type(_) => None,
+            };
             if let Some(argument) = explicit.get(position) {
-                resolved.push(self.lower_type_inner(*argument, unknown_parameter, true));
+                let lowered = match (&parameter.kind, argument) {
+                    (GenericParamKind::Type(_), AstGenericArg::Type(ty)) => {
+                        GenericArg::Type(self.lower_type_inner(*ty, unknown_parameter, true))
+                    }
+                    (GenericParamKind::Type(_), AstGenericArg::Const(expr)) => {
+                        let span = self.ast.expr(*expr).span;
+                        self.error(
+                            codes::E3157,
+                            span,
+                            "a const argument was supplied where a type argument is required",
+                        )
+                        .help("write a type argument instead")
+                        .emit();
+                        GenericArg::Type(self.hir.ty_ctxt().error_ty())
+                    }
+                    (GenericParamKind::Const { ty, .. }, AstGenericArg::Const(expr)) => {
+                        GenericArg::Const(self.lower_const_expr_arg(*expr, *ty))
+                    }
+                    (GenericParamKind::Const { ty, .. }, AstGenericArg::Type(ast_ty)) => {
+                        GenericArg::Const(self.lower_const_type_arg(*ast_ty, *ty))
+                    }
+                };
+                resolved.push(lowered);
                 continue;
             }
             let Some(default) = parameter.default else {
-                let name = self.interner.resolve(parameter.name);
-                self.error(
-                    codes::E2052,
-                    span,
-                    format!(
-                        "expected {} type argument(s), but {} were supplied",
-                        own.len(),
-                        explicit.len()
-                    ),
-                )
-                .help(format!(
-                    "`{name}` has no default; supply its type argument, or give it a default in \
-                     the declaration"
-                ))
-                .emit();
+                let name = self.interner.resolve(parameter.name).to_owned();
+                match expected_ty {
+                    Some(ty) => {
+                        let ty_text = self
+                            .hir
+                            .ty_ctxt()
+                            .display_with(ty, self.interner)
+                            .to_string();
+                        self.error(
+                            codes::E3156,
+                            span,
+                            format!("missing const argument for `{name}: {ty_text}`"),
+                        )
+                        .help(format!(
+                            "`{name}` has no default; supply its const argument, or give it a default in the declaration"
+                        ))
+                        .emit();
+                    }
+                    None => {
+                        self.error(
+                            codes::E2052,
+                            span,
+                            format!(
+                                "expected {} type argument(s), but {} were supplied",
+                                own.len(),
+                                explicit.len()
+                            ),
+                        )
+                        .help(format!(
+                            "`{name}` has no default; supply its type argument, or give it a default in the declaration"
+                        ))
+                        .emit();
+                    }
+                }
                 return None;
             };
-            let previous = self.hir.ty_ctxt().substs(&resolved);
-            let filled = self.hir.ty_ctxt().substitute(default, previous);
+            let previous = self.hir.ty_ctxt().generic_substs(&resolved);
+            let filled = self.hir.ty_ctxt().substitute_generic_arg(default, previous);
             resolved.push(filled);
         }
-        Some(self.hir.ty_ctxt().substs(&resolved[prefix.len()..]))
+        Some(self.hir.ty_ctxt().generic_substs(&resolved[prefix.len()..]))
     }
 
     /// Reports more type arguments than a declaration accepts.
@@ -1886,22 +2503,54 @@ impl Lowering<'_> {
     /// Omitted arguments remain `None` so type checking can infer them.
     pub(super) fn lower_expr_arguments(
         &mut self,
+        owner: DefId,
         args: Option<&GenericArgs>,
         expected: usize,
     ) -> Option<seal_ty::SubstsId> {
         let args = args?;
         self.reject_assoc_bindings(Some(args), "in a turbofish");
         self.reject_expression_region_arguments(Some(args));
+        let generics = self.hir.generics(owner);
+        let own: Vec<GenericParamDef> = generics
+            .as_ref()
+            .map(|generics| generics.explicit_params().to_vec())
+            .unwrap_or_default();
         let valid = args.args.len() == expected;
         if !valid {
             self.report_argument_count(args, expected);
         }
-        let lowered: Vec<TyId> = args
-            .args
-            .iter()
-            .map(|argument| self.lower_type_inner(*argument, false, true))
-            .collect();
-        valid.then(|| self.hir.ty_ctxt().substs(&lowered))
+        let mut lowered = Vec::with_capacity(args.args.len());
+        for (position, argument) in args.args.iter().enumerate() {
+            let kind = own.get(position).map(|parameter| parameter.kind);
+            let lowered_arg = match (kind, argument) {
+                (Some(GenericParamKind::Type(_)), AstGenericArg::Type(ty)) => {
+                    GenericArg::Type(self.lower_type_inner(*ty, false, true))
+                }
+                (Some(GenericParamKind::Type(_)), AstGenericArg::Const(expr)) => {
+                    let span = self.ast.expr(*expr).span;
+                    self.error(
+                        codes::E3157,
+                        span,
+                        "a const argument was supplied where a type argument is required",
+                    )
+                    .help("write a type argument instead")
+                    .emit();
+                    GenericArg::Type(self.hir.ty_ctxt().error_ty())
+                }
+                (Some(GenericParamKind::Const { ty, .. }), AstGenericArg::Const(expr)) => {
+                    GenericArg::Const(self.lower_const_expr_arg(*expr, ty))
+                }
+                (Some(GenericParamKind::Const { ty, .. }), AstGenericArg::Type(ast_ty)) => {
+                    GenericArg::Const(self.lower_const_type_arg(*ast_ty, ty))
+                }
+                (None, AstGenericArg::Type(ty)) => {
+                    GenericArg::Type(self.lower_type_inner(*ty, false, true))
+                }
+                (None, AstGenericArg::Const(_)) => GenericArg::Const(ConstArg::Error),
+            };
+            lowered.push(lowered_arg);
+        }
+        valid.then(|| self.hir.ty_ctxt().generic_substs(&lowered))
     }
 
     fn report_argument_count(&mut self, args: &GenericArgs, expected: usize) {
@@ -1928,6 +2577,51 @@ impl Lowering<'_> {
             .help("supply exactly one argument per declared parameter")
             .emit();
         }
+    }
+}
+
+fn truncate_const(value: u128, ty: TyId, ctxt: &seal_ty::TyCtxt) -> u128 {
+    let width = match ctxt.kind(ty) {
+        TyKind::Int(int) => int.bits().unwrap_or(64),
+        TyKind::Uint(uint) => uint.bits().unwrap_or(64),
+        _ => 128,
+    };
+    if width >= 128 {
+        value
+    } else {
+        value & ((1u128 << width) - 1)
+    }
+}
+
+fn value_fits_nonnegative(value: u128, ty: TyId, ctxt: &seal_ty::TyCtxt) -> bool {
+    match ctxt.kind(ty) {
+        TyKind::Uint(uint) => match uint.bits() {
+            Some(width) if width < 128 => value <= ((1u128 << width) - 1),
+            _ => true,
+        },
+        TyKind::Int(int) => {
+            let width = int.bits().unwrap_or(64);
+            if width >= 128 {
+                true
+            } else {
+                value <= ((1u128 << (width - 1)) - 1)
+            }
+        }
+        _ => true,
+    }
+}
+
+fn value_fits_negative(value: u128, ty: TyId, ctxt: &seal_ty::TyCtxt) -> bool {
+    match ctxt.kind(ty) {
+        TyKind::Int(int) => {
+            let width = int.bits().unwrap_or(64);
+            if width >= 128 {
+                value <= (1u128 << 127)
+            } else {
+                value <= (1u128 << (width - 1))
+            }
+        }
+        _ => false,
     }
 }
 

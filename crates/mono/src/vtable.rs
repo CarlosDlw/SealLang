@@ -162,9 +162,9 @@ pub(crate) fn build_vtable(
                 detail: "a method entry has no declaring trait".to_owned(),
             })?;
         let mut arguments = Vec::with_capacity(1 + tcx.substs_len(declaring_trait.args));
-        arguments.push(key.concrete);
+        arguments.push(seal_ty::GenericArg::Type(key.concrete));
         arguments.extend(tcx.substs_args(declaring_trait.args));
-        let instance = Instance::new(method, tcx.substs(&arguments));
+        let instance = Instance::new(method, tcx.generic_substs(&arguments));
         entries.push(resolve_trait_instance(hir, interner, instance)?);
     }
     Ok(MonoVTable { key, entries })

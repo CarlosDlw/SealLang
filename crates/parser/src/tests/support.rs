@@ -728,22 +728,27 @@ impl<'a> Reachability<'a> {
             self.generic_params.insert(id),
             "generic parameter {id:?} visited twice"
         );
-        let (name_span, span, bounds, default) = {
+        let (name_span, span, kind) = {
             let param = self.ast.generic_param(id);
-            (
-                param.name_span,
-                param.span,
-                param.bounds.clone(),
-                param.default,
-            )
+            (param.name_span, param.span, param.kind.clone())
         };
         self.assert_span(name_span);
         self.assert_span(span);
-        for bound in bounds {
-            self.check_bound(bound);
-        }
-        if let Some(default) = default {
-            self.check_type(default);
+        match kind {
+            seal_ast::GenericParamKind::Type { bounds, default } => {
+                for bound in bounds {
+                    self.check_bound(bound);
+                }
+                if let Some(default) = default {
+                    self.check_type(default);
+                }
+            }
+            seal_ast::GenericParamKind::Const { ty, default } => {
+                self.check_type(ty);
+                if let Some(default) = default {
+                    self.check_expr(default);
+                }
+            }
         }
     }
 
@@ -784,7 +789,10 @@ impl<'a> Reachability<'a> {
             self.assert_span(region.span);
         }
         for arg in &args.args {
-            self.check_type(*arg);
+            match arg {
+                seal_ast::GenericArg::Type(ty) => self.check_type(*ty),
+                seal_ast::GenericArg::Const(expr) => self.check_expr(*expr),
+            }
         }
         for binding in &args.bindings {
             self.assert_span(binding.name_span);
@@ -1340,11 +1348,12 @@ impl<'a> Reachability<'a> {
             }
             TypeKind::Array {
                 element,
+                length,
                 length_span,
-                ..
             } => {
                 self.assert_span(length_span);
                 self.check_type(element);
+                self.check_expr(length);
             }
             TypeKind::Slice { element } => self.check_type(element),
             TypeKind::FnPtr { params, ret, .. } => {
@@ -1428,5 +1437,13 @@ impl<'a> Reachability<'a> {
             TypeKind::MacroCall(call) => self.check_macro_call(&call),
             _ => {}
         }
+    }
+}
+
+/// Returns the type of a type argument, failing on a const argument.
+pub(crate) fn type_arg(argument: &seal_ast::GenericArg) -> TypeId {
+    match argument {
+        seal_ast::GenericArg::Type(ty) => *ty,
+        seal_ast::GenericArg::Const(_) => panic!("expected a type argument"),
     }
 }

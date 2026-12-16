@@ -1,7 +1,7 @@
 //! The result of resolving a name.
 
 use seal_def::DefId;
-use seal_ty::TraitRef;
+use seal_ty::{ConstParamId, TraitRef, TyId};
 
 /// What a name resolved to.
 ///
@@ -25,6 +25,15 @@ pub enum Res {
     },
     /// A constant item or block-scope constant declaration.
     Const(DefId),
+    /// A const generic parameter read as a value.
+    ConstParam {
+        /// The const parameter identity.
+        param: ConstParamId,
+        /// The parameter's declaration.
+        def: DefId,
+        /// The declared scalar type of the value.
+        ty: TyId,
+    },
     /// An associated constant whose value is selected later.
     ///
     /// The stored constant is the trait declaration when the value comes from a
@@ -77,6 +86,7 @@ impl Res {
         match self {
             Self::Function(def)
             | Self::Const(def)
+            | Self::ConstParam { def, .. }
             | Self::AssocConst { constant: def, .. }
             | Self::Static(def)
             | Self::Variant { def, .. }

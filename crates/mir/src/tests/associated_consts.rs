@@ -166,7 +166,11 @@ fn a_generic_impl_read_takes_the_instance_arguments() {
     let args = hir.ty_ctxt().substs_args(substs);
     assert_eq!(args.len(), 1, "the impl's one parameter is recorded");
     assert!(
-        matches!(hir.ty_ctxt().kind(args[0]), TyKind::Param(_)),
+        matches!(
+            args[0],
+            seal_ty::GenericArg::Type(ty)
+                if matches!(hir.ty_ctxt().kind(ty), TyKind::Param(_))
+        ),
         "the read names the impl's parameter before instantiation"
     );
 
@@ -179,5 +183,8 @@ fn a_generic_impl_read_takes_the_instance_arguments() {
         panic!("the definition survives substitution");
     };
     assert_eq!(def, first);
-    assert_eq!(hir.ty_ctxt().substs_args(substs), vec![int]);
+    assert_eq!(
+        hir.ty_ctxt().substs_args(substs),
+        vec![seal_ty::GenericArg::Type(int)]
+    );
 }

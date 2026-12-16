@@ -5,6 +5,7 @@ mod support;
 mod aggregates;
 mod calls;
 mod closures;
+mod const_generics;
 mod control;
 mod determinism;
 mod differential;

@@ -225,8 +225,7 @@ fn trait_arg_names(fixture: &Fixture, hir: &seal_hir::Hir, key: &VtableKey) -> V
         .iter()
         .map(|argument| {
             hir.ty_ctxt()
-                .display_with(*argument, fixture.interner())
-                .to_string()
+                .display_generic_arg_with(*argument, fixture.interner())
         })
         .collect()
 }
@@ -383,7 +382,7 @@ fn mono_substitutes_dynamic_call_arguments() {
     );
     assert_eq!(
         hir.ty_ctxt().substs_args(object_trait_ref.args),
-        [hir.ty_ctxt().int_ty(IntTy::I32)]
+        [seal_ty::GenericArg::Type(hir.ty_ctxt().int_ty(IntTy::I32))]
     );
 }
 
@@ -548,8 +547,7 @@ fn a_generic_default_vtable_entry_carries_the_trait_arguments() {
         .iter()
         .map(|argument| {
             hir.ty_ctxt()
-                .display_with(*argument, fixture.interner())
-                .to_string()
+                .display_generic_arg_with(*argument, fixture.interner())
         })
         .collect();
     assert_eq!(arguments, ["Meter", "i32"]);

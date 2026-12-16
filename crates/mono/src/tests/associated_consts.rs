@@ -68,8 +68,7 @@ fn const_arguments(fixture: &Fixture, hir: &Hir, program: &MonoProgram) -> Vec<V
                 .into_iter()
                 .map(|argument| {
                     hir.ty_ctxt()
-                        .display_with(argument, fixture.interner())
-                        .to_string()
+                        .display_generic_arg_with(argument, fixture.interner())
                 })
                 .collect()
         })

@@ -98,8 +98,16 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> ControlFlowDefs {
     hir.ty_ctxt_mut().insert_generics(generics.clone());
     hir.ty_ctxt().set_generic_count(adt, 2);
 
-    let break_ty = hir.ty_ctxt().param_ty(generics.params[0].param);
-    let continue_ty = hir.ty_ctxt().param_ty(generics.params[1].param);
+    let break_ty = hir.ty_ctxt().param_ty(
+        generics.params[0]
+            .ty_param()
+            .expect("B is a type parameter"),
+    );
+    let continue_ty = hir.ty_ctxt().param_ty(
+        generics.params[1]
+            .ty_param()
+            .expect("C is a type parameter"),
+    );
 
     let (break_variant, break_field) =
         define_variant(hir, interner, enum_def, ControlFlowVariant::Break);

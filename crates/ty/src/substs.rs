@@ -1,4 +1,4 @@
-//! Substitution of type arguments into structural types.
+//! Substitution of generic arguments into structural types.
 //!
 //! Substitution is deliberately shallow: it rewrites the finite [`TyId`] graph
 //! it is given and never expands an aggregate's declaration. This keeps it
@@ -8,8 +8,9 @@
 use seal_hash::FxHashSet;
 
 use crate::FnPtrDef;
+use crate::const_arg::{ConstArg, GenericArg};
 use crate::ctxt::TyCtxt;
-use crate::id::{BindingsId, ParamTyId, SubstsId, TyId};
+use crate::id::{BindingsId, ConstParamId, ParamTyId, SubstsId, TyId};
 use crate::kind::TyKind;
 
 /// Replaces every declared parameter in `ty` using `substs`.
@@ -18,18 +19,23 @@ pub(crate) fn substitute(ctxt: &TyCtxt, ty: TyId, substs: SubstsId) -> TyId {
     substitute_args(ctxt, ty, &args)
 }
 
-fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
+fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[GenericArg]) -> TyId {
     match ctxt.kind(ty) {
         TyKind::Param(param) => {
             let data = ctxt.param_data(param);
             let index = data.index as usize;
-            args.get(index).copied().unwrap_or_else(|| {
-                panic!(
+            match args.get(index).copied() {
+                Some(GenericArg::Type(replacement)) => replacement,
+                Some(GenericArg::Const(_)) => panic!(
+                    "type parameter `{}` has index {index}, but the argument there is const",
+                    data.name.index()
+                ),
+                None => panic!(
                     "type parameter `{}` has index {index}, but the substitution has {} args",
                     data.name.index(),
                     args.len()
-                )
-            })
+                ),
+            }
         }
         TyKind::Ref {
             kind,
@@ -45,7 +51,8 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
         }
         TyKind::Array { element, length } => {
             let element = substitute_args(ctxt, element, args);
-            ctxt.array_ty(element, length)
+            let length = substitute_const_arg(ctxt, length, args);
+            ctxt.array_ty_with(element, length)
         }
         TyKind::Slice { element } => {
             let element = substitute_args(ctxt, element, args);
@@ -100,14 +107,14 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
             regions,
         } => {
             let inner_args = ctxt.substs_args(inner);
-            let substituted: Vec<TyId> = inner_args
+            let substituted: Vec<GenericArg> = inner_args
                 .iter()
-                .map(|argument| substitute_args(ctxt, *argument, args))
+                .map(|argument| substitute_arg(ctxt, *argument, args))
                 .collect();
             let inner = if substituted == inner_args {
                 inner
             } else {
-                ctxt.substs(&substituted)
+                ctxt.generic_substs(&substituted)
             };
             ctxt.adt_ty_with_regions(adt, inner, regions)
         }
@@ -119,9 +126,9 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
             region,
         } => {
             let inner_args = ctxt.substs_args(inner);
-            let substituted: Vec<TyId> = inner_args
+            let substituted: Vec<GenericArg> = inner_args
                 .iter()
-                .map(|argument| substitute_args(ctxt, *argument, args))
+                .map(|argument| substitute_arg(ctxt, *argument, args))
                 .collect();
             let substituted_bindings = substitute_bindings(ctxt, bindings, args);
             if substituted == inner_args && substituted_bindings == bindings {
@@ -129,7 +136,7 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
             }
             ctxt.dyn_ty_with_regions(
                 trait_def,
-                ctxt.substs(&substituted),
+                ctxt.generic_substs(&substituted),
                 substituted_bindings,
                 regions,
                 region,
@@ -142,9 +149,9 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
         } => {
             let substituted_self = substitute_args(ctxt, self_ty, args);
             let inner_args = ctxt.substs_args(inner);
-            let substituted: Vec<TyId> = inner_args
+            let substituted: Vec<GenericArg> = inner_args
                 .iter()
-                .map(|argument| substitute_args(ctxt, *argument, args))
+                .map(|argument| substitute_arg(ctxt, *argument, args))
                 .collect();
             if substituted_self == self_ty && substituted == inner_args {
                 return ty;
@@ -152,7 +159,7 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
             let inner = if substituted == inner_args {
                 inner
             } else {
-                ctxt.substs(&substituted)
+                ctxt.generic_substs(&substituted)
             };
             ctxt.projection_ty(assoc, substituted_self, inner)
         }
@@ -160,8 +167,51 @@ fn substitute_args(ctxt: &TyCtxt, ty: TyId, args: &[TyId]) -> TyId {
     }
 }
 
+fn substitute_arg(ctxt: &TyCtxt, argument: GenericArg, args: &[GenericArg]) -> GenericArg {
+    match argument {
+        GenericArg::Type(ty) => GenericArg::Type(substitute_args(ctxt, ty, args)),
+        GenericArg::Const(value) => GenericArg::Const(substitute_const_arg(ctxt, value, args)),
+    }
+}
+
+pub(crate) fn substitute_generic_arg(
+    ctxt: &TyCtxt,
+    argument: GenericArg,
+    substs: SubstsId,
+) -> GenericArg {
+    let args = ctxt.substs_args(substs);
+    substitute_arg(ctxt, argument, &args)
+}
+
+pub(crate) fn substitute_const(ctxt: &TyCtxt, argument: ConstArg, substs: SubstsId) -> ConstArg {
+    let args = ctxt.substs_args(substs);
+    substitute_const_arg(ctxt, argument, &args)
+}
+
+fn substitute_const_arg(ctxt: &TyCtxt, argument: ConstArg, args: &[GenericArg]) -> ConstArg {
+    match argument {
+        ConstArg::Param(param) => {
+            let data = ctxt.const_param_data(param);
+            let index = data.index as usize;
+            match args.get(index).copied() {
+                Some(GenericArg::Const(replacement)) => replacement,
+                Some(GenericArg::Type(_)) => panic!(
+                    "const parameter `{}` has index {index}, but the argument there is a type",
+                    data.name.index()
+                ),
+                None => panic!(
+                    "const parameter `{}` has index {index}, but the substitution has {} args",
+                    data.name.index(),
+                    args.len()
+                ),
+            }
+        }
+        other => other,
+    }
+}
+
 /// Substitutes parameters into every type one binding list chooses.
-fn substitute_bindings(ctxt: &TyCtxt, bindings: BindingsId, args: &[TyId]) -> BindingsId {
+fn substitute_bindings(ctxt: &TyCtxt, bindings: BindingsId, args: &[GenericArg]) -> BindingsId {
     if bindings == BindingsId::EMPTY {
         return bindings;
     }
@@ -177,11 +227,21 @@ fn substitute_bindings(ctxt: &TyCtxt, bindings: BindingsId, args: &[TyId]) -> Bi
     }
 }
 
-/// Returns the declared parameters that occur in `ty` in first-occurrence order.
+/// Returns the declared type parameters that occur in `ty` in first-occurrence
+/// order.
 pub(crate) fn free_params(ctxt: &TyCtxt, ty: TyId) -> Vec<ParamTyId> {
     let mut seen = FxHashSet::default();
     let mut params = Vec::new();
     collect_free_params(ctxt, ty, &mut seen, &mut params);
+    params
+}
+
+/// Returns the declared const parameters that occur in `ty` in
+/// first-occurrence order.
+pub(crate) fn free_const_params(ctxt: &TyCtxt, ty: TyId) -> Vec<ConstParamId> {
+    let mut seen = FxHashSet::default();
+    let mut params = Vec::new();
+    collect_free_const_params(ctxt, ty, &mut seen, &mut params);
     params
 }
 
@@ -210,12 +270,16 @@ fn collect_free_params(
         }
         TyKind::Adt { args, .. } => {
             for argument in ctxt.substs_args(args) {
-                collect_free_params(ctxt, argument, seen, params);
+                if let GenericArg::Type(ty) = argument {
+                    collect_free_params(ctxt, ty, seen, params);
+                }
             }
         }
         TyKind::Dyn { args, bindings, .. } => {
             for argument in ctxt.substs_args(args) {
-                collect_free_params(ctxt, argument, seen, params);
+                if let GenericArg::Type(ty) = argument {
+                    collect_free_params(ctxt, ty, seen, params);
+                }
             }
             for (_, ty) in ctxt.bindings_entries(bindings) {
                 collect_free_params(ctxt, ty, seen, params);
@@ -224,7 +288,9 @@ fn collect_free_params(
         TyKind::Projection { self_ty, args, .. } => {
             collect_free_params(ctxt, self_ty, seen, params);
             for argument in ctxt.substs_args(args) {
-                collect_free_params(ctxt, argument, seen, params);
+                if let GenericArg::Type(ty) = argument {
+                    collect_free_params(ctxt, ty, seen, params);
+                }
             }
         }
         TyKind::FnSig(id) => {
@@ -245,37 +311,118 @@ fn collect_free_params(
     }
 }
 
-/// Returns `true` if `ty` mentions a declared parameter.
+fn collect_free_const_params(
+    ctxt: &TyCtxt,
+    ty: TyId,
+    seen: &mut FxHashSet<ConstParamId>,
+    params: &mut Vec<ConstParamId>,
+) {
+    match ctxt.kind(ty) {
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+            collect_free_const_params(ctxt, pointee, seen, params);
+        }
+        TyKind::Array { element, length } => {
+            if let ConstArg::Param(param) = length
+                && seen.insert(param)
+            {
+                params.push(param);
+            }
+            collect_free_const_params(ctxt, element, seen, params);
+        }
+        TyKind::Slice { element } => collect_free_const_params(ctxt, element, seen, params),
+        TyKind::Tuple(tuple) => {
+            for element in ctxt.tuple_elements(tuple) {
+                collect_free_const_params(ctxt, element, seen, params);
+            }
+        }
+        TyKind::Adt { args, .. } => {
+            for argument in ctxt.substs_args(args) {
+                collect_const_argument(ctxt, argument, seen, params);
+            }
+        }
+        TyKind::Dyn { args, bindings, .. } => {
+            for argument in ctxt.substs_args(args) {
+                collect_const_argument(ctxt, argument, seen, params);
+            }
+            for (_, ty) in ctxt.bindings_entries(bindings) {
+                collect_free_const_params(ctxt, ty, seen, params);
+            }
+        }
+        TyKind::Projection { self_ty, args, .. } => {
+            collect_free_const_params(ctxt, self_ty, seen, params);
+            for argument in ctxt.substs_args(args) {
+                collect_const_argument(ctxt, argument, seen, params);
+            }
+        }
+        TyKind::FnSig(id) => {
+            let signature = ctxt.fn_sig(id);
+            for parameter in &signature.params {
+                collect_free_const_params(ctxt, *parameter, seen, params);
+            }
+            collect_free_const_params(ctxt, signature.ret, seen, params);
+        }
+        TyKind::FnPtr(id) => {
+            let definition = ctxt.fn_ptr_def(id);
+            for parameter in &definition.params {
+                collect_free_const_params(ctxt, *parameter, seen, params);
+            }
+            collect_free_const_params(ctxt, definition.ret, seen, params);
+        }
+        _ => {}
+    }
+}
+
+fn collect_const_argument(
+    ctxt: &TyCtxt,
+    argument: GenericArg,
+    seen: &mut FxHashSet<ConstParamId>,
+    params: &mut Vec<ConstParamId>,
+) {
+    match argument {
+        GenericArg::Const(ConstArg::Param(param)) => {
+            if seen.insert(param) {
+                params.push(param);
+            }
+        }
+        GenericArg::Type(ty) => collect_free_const_params(ctxt, ty, seen, params),
+        GenericArg::Const(_) => {}
+    }
+}
+
+/// Returns `true` if `ty` mentions a declared generic parameter.
 pub(crate) fn contains_param(ctxt: &TyCtxt, ty: TyId) -> bool {
     match ctxt.kind(ty) {
         TyKind::Param(_) => true,
         TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
             contains_param(ctxt, pointee)
         }
-        TyKind::Array { element, .. } | TyKind::Slice { element } => contains_param(ctxt, element),
+        TyKind::Array { element, length } => {
+            matches!(length, ConstArg::Param(_)) || contains_param(ctxt, element)
+        }
+        TyKind::Slice { element } => contains_param(ctxt, element),
         TyKind::Tuple(tuple) => ctxt
             .tuple_elements(tuple)
             .into_iter()
             .any(|element| contains_param(ctxt, element)),
-        TyKind::Adt { args, .. } => ctxt
-            .substs_args(args)
-            .into_iter()
-            .any(|argument| contains_param(ctxt, argument)),
+        TyKind::Adt { args, .. } => ctxt.substs_args(args).into_iter().any(|argument| {
+            matches!(argument, GenericArg::Const(ConstArg::Param(_)))
+                || matches!(argument, GenericArg::Type(ty) if contains_param(ctxt, ty))
+        }),
         TyKind::Dyn { args, bindings, .. } => {
-            ctxt.substs_args(args)
+            ctxt.substs_args(args).into_iter().any(|argument| {
+                matches!(argument, GenericArg::Const(ConstArg::Param(_)))
+                    || matches!(argument, GenericArg::Type(ty) if contains_param(ctxt, ty))
+            }) || ctxt
+                .bindings_entries(bindings)
                 .into_iter()
-                .any(|argument| contains_param(ctxt, argument))
-                || ctxt
-                    .bindings_entries(bindings)
-                    .into_iter()
-                    .any(|(_, ty)| contains_param(ctxt, ty))
+                .any(|(_, ty)| contains_param(ctxt, ty))
         }
         TyKind::Projection { self_ty, args, .. } => {
             contains_param(ctxt, self_ty)
-                || ctxt
-                    .substs_args(args)
-                    .into_iter()
-                    .any(|argument| contains_param(ctxt, argument))
+                || ctxt.substs_args(args).into_iter().any(|argument| {
+                    matches!(argument, GenericArg::Const(ConstArg::Param(_)))
+                        || matches!(argument, GenericArg::Type(ty) if contains_param(ctxt, ty))
+                })
         }
         TyKind::FnSig(id) => {
             let signature = ctxt.fn_sig(id);

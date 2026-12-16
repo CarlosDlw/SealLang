@@ -19,6 +19,7 @@
 mod abi;
 mod adt;
 mod cast;
+mod const_arg;
 mod consts;
 mod copy;
 mod ctxt;
@@ -43,6 +44,7 @@ mod view;
 pub use abi::{Abi, CallConv};
 pub use adt::{AdtDef, AdtKind, AdtRepr, FieldDef, VariantDef};
 pub use cast::{CastKind, NumericCastKind};
+pub use const_arg::{ConstArg, ConstScalar, GenericArg};
 pub use consts::{ConstRef, substitute_const_ref, trait_ref_substs};
 pub use ctxt::{ImplHead, TyCtxt, UnsizedTail};
 pub use display::TyDisplay;
@@ -50,12 +52,13 @@ pub use ffi::{FfiPosition, NotFfiSafe, safety};
 pub use fn_ptr::{ClosureKind, FnPtrDef};
 pub use fn_sig::FnSigDef;
 pub use generics::{
-    AssocConstDef, AssocTypeDef, Bound, GenericParamDef, GenericSignature, Generics, Instance,
-    ParamEnv, ParamTy, Sizedness, TraitDef, TraitImplDef, TraitMethodDef, TraitMethodReceiver,
-    TraitRef,
+    AssocConstDef, AssocTypeDef, Bound, ConstParam, GenericParamDef, GenericParamKind,
+    GenericSignature, Generics, Instance, ParamEnv, ParamTy, Sizedness, TraitDef, TraitImplDef,
+    TraitMethodDef, TraitMethodReceiver, TraitRef,
 };
 pub use id::{
-    AdtId, BindingsId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId, VariantIdx,
+    AdtId, BindingsId, ConstInferId, ConstParamId, FnPtrId, FnSigId, InferTyId, ParamTyId,
+    SubstsId, TupleId, TyId, VariantIdx,
 };
 pub use infer::{InferCtxt, UnifyError};
 pub use init::{InitPaths, InitState, PathElem, place_type};
@@ -64,6 +67,9 @@ pub use metadata::PointerMetadata;
 pub use normalize::{MAX_NORMALIZE_DEPTH, NormalizeStatus, Normalized};
 pub use region::{RegionKind, RegionList, RegionParamDef, RegionParamId, RegionVid};
 pub use seal_target::CAbiProperties;
-pub use template::{TemplateMatch, TemplateUnifier, match_template, unify_templates};
+pub use template::{
+    TemplateMatch, TemplateUnifier, match_const_arg, match_generic_arg_with_consts, match_template,
+    match_template_with_consts, unify_templates,
+};
 pub use unsize::{CoerceUnsizeError, MAX_COERCE_UNSIZE_DEPTH, UnsizePlan, UnsizeTerminal};
 pub use view::TypeView;

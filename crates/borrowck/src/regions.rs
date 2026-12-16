@@ -87,10 +87,14 @@ fn mentions_reference(tcx: &TyCtxt, ty: TyId) -> bool {
             .tuple_elements(tuple)
             .into_iter()
             .any(|element| mentions_reference(tcx, element)),
-        TyKind::Adt { args, .. } => tcx
-            .substs_args(args)
-            .into_iter()
-            .any(|argument| mentions_reference(tcx, argument)),
+        TyKind::Adt { args, .. } => {
+            tcx.substs_args(args)
+                .into_iter()
+                .any(|argument| match argument {
+                    seal_ty::GenericArg::Type(ty) => mentions_reference(tcx, ty),
+                    seal_ty::GenericArg::Const(_) => false,
+                })
+        }
         TyKind::Dyn { .. } | TyKind::Projection { .. } => true,
         _ => false,
     }

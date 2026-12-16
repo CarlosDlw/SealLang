@@ -1044,6 +1044,9 @@ fn check_terminator(
         TerminatorKind::PanicValue { message } => {
             read_terminator_operand(message, block_index, block, init, context)
         }
+        TerminatorKind::IndexOutOfBounds { length } => {
+            read_terminator_operand(length, block_index, block, init, context)
+        }
         TerminatorKind::Exit { code } => {
             read_terminator_operand(code, block_index, block, init, context)
         }

@@ -7,7 +7,7 @@
 use seal_hash::{Fingerprint, StableHasher};
 use seal_hir::Hir;
 use seal_symbol::Interner;
-use seal_ty::{BindingsId, Instance, TyCtxt, TyId, TyKind};
+use seal_ty::{BindingsId, ConstArg, ConstScalar, GenericArg, Instance, TyCtxt, TyId, TyKind};
 
 use crate::vtable::VtableKey;
 
@@ -33,7 +33,7 @@ pub fn instance_hash(hir: &Hir, instance: Instance) -> Fingerprint {
     let arguments = tcx.substs_args(instance.args);
     hasher.write_length(arguments.len());
     for argument in arguments {
-        hash_type(tcx, argument, &mut hasher);
+        hash_generic_arg(tcx, argument, &mut hasher);
     }
     hasher.finish()
 }
@@ -58,7 +58,7 @@ pub fn instance_name(hir: &Hir, interner: &Interner, instance: Instance) -> Stri
     }
     let rendered: Vec<String> = arguments
         .iter()
-        .map(|argument| hir.ty_ctxt().display_with(*argument, interner).to_string())
+        .map(|argument| hir.ty_ctxt().display_generic_arg_with(*argument, interner))
         .collect();
     format!("{base}<{}>", rendered.join(", "))
 }
@@ -80,7 +80,7 @@ pub fn vtable_hash(hir: &Hir, key: &VtableKey) -> Fingerprint {
     let arguments = tcx.substs_args(key.trait_ref.args);
     hasher.write_length(arguments.len());
     for argument in arguments {
-        hash_type(tcx, argument, &mut hasher);
+        hash_generic_arg(tcx, argument, &mut hasher);
     }
     hash_bindings(tcx, key.trait_ref.bindings, &mut hasher);
     hasher.finish()
@@ -106,7 +106,7 @@ pub fn vtable_name(hir: &Hir, interner: &Interner, key: &VtableKey) -> String {
     let mut arguments: Vec<String> = tcx
         .substs_args(key.trait_ref.args)
         .iter()
-        .map(|argument| tcx.display_with(*argument, interner).to_string())
+        .map(|argument| tcx.display_generic_arg_with(*argument, interner))
         .collect();
     for (assoc, ty) in tcx.bindings_entries(key.trait_ref.bindings) {
         let name = match tcx.assoc_type_def(assoc) {
@@ -169,7 +169,7 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
         }
         TyKind::Array { element, length } => {
             hasher.write_u8(11);
-            hasher.write_u64(length);
+            hash_const(tcx, length, hasher);
             hash_type(tcx, element, hasher);
         }
         TyKind::Tuple(tuple) => {
@@ -186,7 +186,7 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
             let arguments = tcx.substs_args(args);
             hasher.write_length(arguments.len());
             for argument in arguments {
-                hash_type(tcx, argument, hasher);
+                hash_generic_arg(tcx, argument, hasher);
             }
         }
         TyKind::Dyn {
@@ -200,7 +200,7 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
             let arguments = tcx.substs_args(args);
             hasher.write_length(arguments.len());
             for argument in arguments {
-                hash_type(tcx, argument, hasher);
+                hash_generic_arg(tcx, argument, hasher);
             }
             hash_bindings(tcx, bindings, hasher);
         }
@@ -215,7 +215,7 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
             let arguments = tcx.substs_args(args);
             hasher.write_length(arguments.len());
             for argument in arguments {
-                hash_type(tcx, argument, hasher);
+                hash_generic_arg(tcx, argument, hasher);
             }
         }
         TyKind::Opaque { def, .. } => {
@@ -251,6 +251,52 @@ fn hash_type(tcx: &TyCtxt, ty: TyId, hasher: &mut StableHasher) {
             hasher.write_u8(15);
             hasher.write_usize(variable.index() as usize);
         }
+    }
+}
+
+/// Hashes one generic argument, preserving the type-only encoding.
+fn hash_generic_arg(tcx: &TyCtxt, argument: GenericArg, hasher: &mut StableHasher) {
+    match argument {
+        GenericArg::Type(ty) => hash_type(tcx, ty, hasher),
+        GenericArg::Const(value) => {
+            hasher.write_u8(22);
+            hash_const(tcx, value, hasher);
+        }
+    }
+}
+
+/// Hashes one const generic argument by its structure.
+fn hash_const(tcx: &TyCtxt, argument: ConstArg, hasher: &mut StableHasher) {
+    match argument {
+        ConstArg::Param(param) => {
+            let data = tcx.const_param_data(param);
+            hasher.write_u8(0);
+            hasher.write_usize(data.index as usize);
+            hash_type(tcx, data.ty, hasher);
+        }
+        ConstArg::Value { ty, value } => {
+            hasher.write_u8(1);
+            hash_type(tcx, ty, hasher);
+            match value {
+                ConstScalar::Bool(value) => {
+                    hasher.write_u8(0);
+                    hasher.write_u8(u8::from(value));
+                }
+                ConstScalar::Char(value) => {
+                    hasher.write_u8(1);
+                    hasher.write_u32(value as u32);
+                }
+                ConstScalar::Int(value) => {
+                    hasher.write_u8(2);
+                    hasher.write_u128(value);
+                }
+            }
+        }
+        ConstArg::Infer(variable) => {
+            hasher.write_u8(2);
+            hasher.write_usize(variable.index() as usize);
+        }
+        ConstArg::Error => hasher.write_u8(3),
     }
 }
 

@@ -26,6 +26,13 @@ pub enum Constant {
     Bool(bool),
     /// A character literal.
     Char(char),
+    /// A const generic parameter read as a scalar value.
+    ConstParam {
+        /// The parameter identity.
+        param: seal_ty::ConstParamId,
+        /// The declared scalar type of the value.
+        ty: TyId,
+    },
     /// A string literal; the symbol holds the unescaped contents.
     Str {
         /// The unescaped contents.

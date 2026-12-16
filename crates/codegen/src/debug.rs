@@ -472,6 +472,11 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
                 // One subscript describes the whole dimension. Building one
                 // range per element would allocate memory proportional to the
                 // array length while emitting debug information.
+                let Some(length) = self.tcx.const_to_u64(length) else {
+                    return Err(CodegenError::internal(format!(
+                        "array length {length:?} is not concrete"
+                    )));
+                };
                 let mut subscripts = Vec::new();
                 if length != 0 {
                     let upper = i64::try_from(length).map_err(|_| {

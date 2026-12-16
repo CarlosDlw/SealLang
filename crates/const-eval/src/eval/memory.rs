@@ -270,6 +270,9 @@ impl<'a> Interpreter<'a> {
         let TyKind::Array { element, length } = self.tcx.kind(resolved.ty) else {
             return self.internal("index projection on a non-array", span);
         };
+        let Some(length) = self.tcx.const_to_u64(length) else {
+            return self.internal("array length is not concrete", span);
+        };
         if index >= length {
             return Err(self.error(EvalErrorKind::IndexOutOfBounds { index, length }, span));
         }

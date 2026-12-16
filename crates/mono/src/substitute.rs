@@ -222,7 +222,9 @@ fn resolve_dynamic_call(
 ) -> Option<Result<Rvalue, MonoError>> {
     let tcx = hir.ty_ctxt();
     let arguments = tcx.substs_args(instance.args);
-    let self_ty = *arguments.first()?;
+    let Some(seal_ty::GenericArg::Type(self_ty)) = arguments.first().copied() else {
+        return None;
+    };
     let TyKind::Dyn {
         trait_def,
         args: dyn_args,
@@ -319,7 +321,7 @@ pub(crate) fn resolve_trait_instance(
     };
     let trait_own = definition.generics.params.len().saturating_sub(1);
     let arguments = tcx.substs_args(instance.args);
-    let Some(self_ty) = arguments.first().copied() else {
+    let Some(seal_ty::GenericArg::Type(self_ty)) = arguments.first().copied() else {
         return Err(MonoError::MissingMethod {
             trait_name,
             method: display_def(hir, interner, instance.def),
@@ -349,7 +351,7 @@ pub(crate) fn resolve_trait_instance(
     }
 
     let method_name = hir.definitions().name(instance.def);
-    let mut matches: Vec<(TraitImplDef, Vec<TyId>)> = Vec::new();
+    let mut matches: Vec<(TraitImplDef, Vec<seal_ty::GenericArg>)> = Vec::new();
     for implementation in hir.trait_impls() {
         if implementation.trait_ref.trait_def != trait_def {
             continue;
@@ -365,7 +367,7 @@ pub(crate) fn resolve_trait_instance(
         let matches_every_argument = pattern_arguments
             .into_iter()
             .zip(trait_arguments.iter().copied())
-            .all(|(pattern, argument)| unifier.unify(pattern, argument));
+            .all(|(pattern, argument)| unifier.unify_generic_args(pattern, argument));
         if !matches_every_argument {
             continue;
         }
@@ -373,7 +375,19 @@ pub(crate) fn resolve_trait_instance(
         let mut impl_arguments = Vec::with_capacity(implementation.generics.params.len());
         let mut unresolved = None;
         for parameter in &implementation.generics.params {
-            match matched.left().get(&parameter.param).copied() {
+            let argument = match parameter.kind {
+                seal_ty::GenericParamKind::Type(param) => matched
+                    .left()
+                    .get(&param)
+                    .copied()
+                    .map(seal_ty::GenericArg::Type),
+                seal_ty::GenericParamKind::Const { param, .. } => matched
+                    .left_consts()
+                    .get(&param)
+                    .copied()
+                    .map(seal_ty::GenericArg::Const),
+            };
+            match argument {
                 Some(argument) => impl_arguments.push(argument),
                 None => {
                     unresolved = Some(parameter);
@@ -426,7 +440,7 @@ pub(crate) fn resolve_trait_instance(
     }
     let mut all_arguments = impl_arguments.clone();
     all_arguments.extend_from_slice(method_arguments);
-    let substs = tcx.substs(&all_arguments);
+    let substs = tcx.generic_substs(&all_arguments);
     check_impl_bounds(hir, interner, &implementation, substs, &impl_arguments)?;
     Ok(Instance::new(function, substs))
 }
@@ -441,7 +455,7 @@ fn resolve_default_method(
     interner: &Interner,
     instance: Instance,
     implementation: &TraitImplDef,
-    method_arguments: &[TyId],
+    method_arguments: &[seal_ty::GenericArg],
     trait_name: &str,
     method_name: seal_symbol::Symbol,
 ) -> Result<Instance, MonoError> {
@@ -488,7 +502,7 @@ fn check_impl_bounds(
     interner: &Interner,
     implementation: &TraitImplDef,
     substs: SubstsId,
-    arguments: &[TyId],
+    arguments: &[seal_ty::GenericArg],
 ) -> Result<(), MonoError> {
     check_param_bounds(
         hir,
@@ -507,7 +521,7 @@ fn check_method_bounds(
     owner: seal_def::DefId,
     generics: &seal_ty::Generics,
     substs: SubstsId,
-    arguments: &[TyId],
+    arguments: &[seal_ty::GenericArg],
 ) -> Result<(), MonoError> {
     check_param_bounds(hir, interner, owner, &generics.params, substs, arguments)
 }
@@ -519,35 +533,51 @@ fn check_param_bounds(
     owner: seal_def::DefId,
     parameters: &[seal_ty::GenericParamDef],
     substs: SubstsId,
-    arguments: &[TyId],
+    arguments: &[seal_ty::GenericArg],
 ) -> Result<(), MonoError> {
     let tcx = hir.ty_ctxt();
     for (parameter, argument) in parameters.iter().zip(arguments) {
+        if parameter.is_const() {
+            continue;
+        }
+        let seal_ty::GenericArg::Type(argument) = *argument else {
+            return Err(MonoError::MissingBound {
+                implementation: display_def(hir, interner, owner),
+                argument: tcx.display_generic_arg_with(*argument, interner),
+            });
+        };
         for bound in &parameter.bounds {
             match bound {
                 Bound::Sized { relaxed: false } => {
-                    if !tcx.is_sized(*argument) {
+                    if !tcx.is_sized(argument) {
                         return Err(MonoError::MissingBound {
                             implementation: display_def(hir, interner, owner),
-                            argument: display_type(tcx, interner, *argument),
+                            argument: display_type(tcx, interner, argument),
                         });
                     }
                 }
                 Bound::Sized { relaxed: true } => {}
                 Bound::Copy => {
-                    if !tcx.is_copy(*argument) {
+                    if !tcx.is_copy(argument) {
                         return Err(MonoError::MissingBound {
                             implementation: display_def(hir, interner, owner),
-                            argument: display_type(tcx, interner, *argument),
+                            argument: display_type(tcx, interner, argument),
                         });
                     }
                 }
                 Bound::Trait(trait_ref) => {
                     let goal_self = tcx.substitute(trait_ref.self_ty, substs);
-                    let goal_arguments: Vec<TyId> = tcx
+                    let goal_arguments: Vec<seal_ty::GenericArg> = tcx
                         .substs_args(trait_ref.args)
                         .iter()
-                        .map(|argument| tcx.substitute(*argument, substs))
+                        .map(|argument| match *argument {
+                            seal_ty::GenericArg::Type(ty) => {
+                                seal_ty::GenericArg::Type(tcx.substitute(ty, substs))
+                            }
+                            seal_ty::GenericArg::Const(value) => {
+                                seal_ty::GenericArg::Const(tcx.substitute_const(value, substs))
+                            }
+                        })
                         .collect();
                     if !has_impl(hir, trait_ref.trait_def, goal_self, &goal_arguments) {
                         return Err(MonoError::MissingBound {
@@ -563,7 +593,12 @@ fn check_param_bounds(
 }
 
 /// Returns `true` when some impl's header matches the concrete goal.
-fn has_impl(hir: &Hir, trait_def: seal_def::DefId, self_ty: TyId, arguments: &[TyId]) -> bool {
+fn has_impl(
+    hir: &Hir,
+    trait_def: seal_def::DefId,
+    self_ty: TyId,
+    arguments: &[seal_ty::GenericArg],
+) -> bool {
     let tcx = hir.ty_ctxt();
     hir.trait_impls().iter().any(|implementation| {
         if implementation.trait_ref.trait_def != trait_def {
@@ -578,7 +613,7 @@ fn has_impl(hir: &Hir, trait_def: seal_def::DefId, self_ty: TyId, arguments: &[T
             && pattern
                 .into_iter()
                 .zip(arguments.iter().copied())
-                .all(|(pattern, argument)| unifier.unify(pattern, argument))
+                .all(|(pattern, argument)| unifier.unify_generic_args(pattern, argument))
     })
 }
 

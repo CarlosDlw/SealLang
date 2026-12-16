@@ -8,7 +8,10 @@
 use seal_def::DefId;
 use seal_hash::FxHashMap;
 use seal_symbol::{Symbol, SyntaxContextId};
-use seal_ty::{GenericParamDef, Generics, ParamTyId, RegionParamDef, RegionParamId, TyId};
+use seal_ty::{
+    ConstParamId, GenericParamDef, GenericParamKind, Generics, ParamTyId, RegionParamDef,
+    RegionParamId, TyId,
+};
 
 /// One implementation block with a nominal target.
 ///
@@ -37,6 +40,7 @@ pub(crate) struct GenericScopes {
 #[derive(Debug, Default)]
 struct GenericRib {
     types: FxHashMap<(Symbol, SyntaxContextId), ParamTyId>,
+    consts: FxHashMap<(Symbol, SyntaxContextId), ConstParamId>,
     regions: FxHashMap<(Symbol, SyntaxContextId), RegionParamId>,
 }
 
@@ -48,8 +52,16 @@ impl GenericScopes {
     /// caller's parameter of the same spelling.
     pub(crate) fn push(&mut self, params: &[GenericParamDef], regions: &[RegionParamDef]) {
         let mut rib = GenericRib::default();
-        for param in params {
-            rib.types.insert((param.name, param.ctx), param.param);
+        for def in params {
+            let key = (def.name, def.ctx);
+            match def.kind {
+                GenericParamKind::Type(param) => {
+                    rib.types.insert(key, param);
+                }
+                GenericParamKind::Const { param, .. } => {
+                    rib.consts.insert(key, param);
+                }
+            }
         }
         for region in regions {
             rib.regions.insert((region.id.name, region.ctx), region.id);
@@ -68,6 +80,15 @@ impl GenericScopes {
             .iter()
             .rev()
             .find_map(|rib| rib.regions.get(&(name, ctx)).copied())
+    }
+
+    /// Returns the const parameter named `name` and written in `ctx`,
+    /// searching outward.
+    pub(crate) fn lookup_const(&self, name: Symbol, ctx: SyntaxContextId) -> Option<ConstParamId> {
+        self.ribs
+            .iter()
+            .rev()
+            .find_map(|rib| rib.consts.get(&(name, ctx)).copied())
     }
 
     /// Leaves the innermost owner's scope.
@@ -148,15 +169,17 @@ mod tests {
         scopes.push(std::slice::from_ref(&outer), &[]);
         scopes.push(std::slice::from_ref(&inner), &[]);
         let root = SyntaxContextId::ROOT;
-        assert_eq!(scopes.lookup(outer.name, root), Some(inner.param));
-        assert_eq!(scopes.lookup_ignoring_ctx(outer.name), Some(inner.param));
+        let inner_param = inner.ty_param().expect("inner is a type parameter");
+        assert_eq!(scopes.lookup(outer.name, root), Some(inner_param));
+        assert_eq!(scopes.lookup_ignoring_ctx(outer.name), Some(inner_param));
         assert_eq!(
             scopes.lookup(outer.name, SyntaxContextId::from_index(1)),
             None
         );
 
         scopes.pop();
-        assert_eq!(scopes.lookup(outer.name, root), Some(outer.param));
+        let outer_param = outer.ty_param().expect("outer is a type parameter");
+        assert_eq!(scopes.lookup(outer.name, root), Some(outer_param));
         scopes.pop();
         assert_eq!(scopes.lookup(outer.name, root), None);
     }

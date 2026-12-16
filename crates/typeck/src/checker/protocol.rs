@@ -13,13 +13,15 @@ use seal_hir::{HirExprId, Protocol, ProtocolMethod, ReceiverKind};
 use seal_layout::{VtableLayout, VtableSlot};
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{ParamTyId, RefKind, TraitImplDef, TraitMethodDef, TraitRef, TyId, TyKind};
+use seal_ty::{
+    ConstArg, ConstParamId, ParamTyId, RefKind, TraitImplDef, TraitMethodDef, TraitRef, TyId,
+    TyKind,
+};
 
 use super::Checker;
 use super::PlaceMode;
 use super::flow::Flow;
 use super::method::trait_receiver_kind;
-use super::trait_solver::match_type;
 use crate::results::{
     IndexProtocol, MethodKind, PlaceProjection, ProtocolCall, ReceiverAdjust, ReceiverForm,
     ResolvedMethod,
@@ -52,6 +54,7 @@ pub(super) enum CandidateTarget {
         function: DefId,
         receiver: ReceiverKind,
         seed: FxHashMap<ParamTyId, TyId>,
+        const_seed: FxHashMap<ConstParamId, ConstArg>,
     },
     /// A trait method reached through a bound on a type parameter.
     Bound {
@@ -236,31 +239,48 @@ impl Checker<'_> {
             return None;
         }
         let mut seed = FxHashMap::default();
-        if !match_type(
-            self.hir,
+        let mut const_arguments = FxHashMap::default();
+        if !seal_ty::match_template_with_consts(
+            self.hir.ty_ctxt(),
             implementation.trait_ref.self_ty,
             layer_ty,
             &mut seed,
+            &mut const_arguments,
         ) {
             return None;
         }
 
         let mut arguments = Vec::with_capacity(implementation.generics.params.len());
         for parameter in &implementation.generics.params {
-            let argument = seed
-                .get(&parameter.param)
-                .copied()
-                .unwrap_or_else(|| self.infer.fresh_ty_var(self.hir.ty_ctxt()));
-            seed.insert(parameter.param, argument);
-            arguments.push(argument);
+            match parameter.kind {
+                seal_ty::GenericParamKind::Type(param) => {
+                    let argument = seed
+                        .get(&param)
+                        .copied()
+                        .unwrap_or_else(|| self.infer.fresh_ty_var(self.hir.ty_ctxt()));
+                    seed.insert(param, argument);
+                    arguments.push(seal_ty::GenericArg::Type(argument));
+                }
+                seal_ty::GenericParamKind::Const { param, .. } => {
+                    let argument = match const_arguments.get(&param).copied() {
+                        Some(argument) => argument,
+                        None => {
+                            let argument = self.infer.fresh_const_var();
+                            const_arguments.insert(param, argument);
+                            argument
+                        }
+                    };
+                    arguments.push(seal_ty::GenericArg::Const(argument));
+                }
+            }
         }
-        let substs = self.hir.ty_ctxt().substs(&arguments);
-        let trait_arguments: Vec<TyId> = self
+        let substs = self.hir.ty_ctxt().generic_substs(&arguments);
+        let trait_arguments: Vec<seal_ty::GenericArg> = self
             .hir
             .ty_ctxt()
             .substs_args(implementation.trait_ref.args)
             .into_iter()
-            .map(|argument| self.hir.ty_ctxt().substitute(argument, substs))
+            .map(|argument| self.hir.ty_ctxt().substitute_generic_arg(argument, substs))
             .collect();
         let function = implementation.method(method_name)?;
         let receiver = self.hir.receiver(function)?;
@@ -274,7 +294,7 @@ impl Checker<'_> {
             trait_ref: TraitRef::new(
                 trait_def,
                 layer_ty,
-                self.hir.ty_ctxt().substs(&trait_arguments),
+                self.hir.ty_ctxt().generic_substs(&trait_arguments),
             )
             .with_bindings(self.hir.ty_ctxt().bindings(&bindings)),
             self_ty: layer_ty,
@@ -282,6 +302,7 @@ impl Checker<'_> {
                 function,
                 receiver,
                 seed,
+                const_seed: const_arguments,
             },
         })
     }
@@ -416,7 +437,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn candidate_trait_args(&self, candidate: &ProtocolCandidate) -> Option<Vec<TyId>> {
-        let args = self.hir.ty_ctxt().substs_args(candidate.trait_ref.args);
+        let args = self.hir.ty_ctxt().type_args(candidate.trait_ref.args);
         (!args.is_empty()).then_some(args)
     }
 
@@ -430,7 +451,12 @@ impl Checker<'_> {
         method_name: Symbol,
     ) -> Option<ProtocolCandidate> {
         let target = match &candidate.target {
-            CandidateTarget::Impl { function, seed, .. } => {
+            CandidateTarget::Impl {
+                function,
+                seed,
+                const_seed,
+                ..
+            } => {
                 let implementations = self.hir.trait_impls();
                 let implementation = implementations.iter().find(|implementation| {
                     implementation
@@ -444,6 +470,7 @@ impl Checker<'_> {
                     function,
                     receiver,
                     seed: seed.clone(),
+                    const_seed: const_seed.clone(),
                 }
             }
             CandidateTarget::Bound { .. } => {
@@ -642,11 +669,13 @@ impl Checker<'_> {
                 function,
                 receiver,
                 seed,
+                const_seed,
             } => {
-                let instantiated = self.instantiate_function(*function, seed, None, None);
+                let instantiated =
+                    self.instantiate_function_with_consts(*function, seed, const_seed, None, None);
                 let args =
                     self.finish_arguments(&instantiated.generics, &instantiated.args, span)?;
-                let substs = self.hir.ty_ctxt().substs(&args);
+                let substs = self.hir.ty_ctxt().generic_substs(&args);
                 let signature = self.signature(*function)?.clone();
                 let params: Vec<TyId> = signature
                     .params
@@ -680,7 +709,7 @@ impl Checker<'_> {
                     self.instantiate_trait_method(candidate.trait_ref, method, None, None)?;
                 let args =
                     self.finish_arguments(&instantiated.generics, &instantiated.args, span)?;
-                let substs = self.hir.ty_ctxt().substs(&args);
+                let substs = self.hir.ty_ctxt().generic_substs(&args);
                 let arg_tys = method
                     .signature
                     .params
@@ -718,7 +747,7 @@ impl Checker<'_> {
                     self.instantiate_trait_method(candidate.trait_ref, method, None, None)?;
                 let args =
                     self.finish_arguments(&instantiated.generics, &instantiated.args, span)?;
-                let substs = self.hir.ty_ctxt().substs(&args);
+                let substs = self.hir.ty_ctxt().generic_substs(&args);
                 let arg_tys = method
                     .signature
                     .params

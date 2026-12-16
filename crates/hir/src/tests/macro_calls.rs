@@ -10,10 +10,11 @@ use crate::{ExprKind, PatternKind, Res, StmtKind};
 
 use seal_ast::MacroKind;
 use seal_def::DefKind;
+use seal_ty::TyKind;
 
 use super::support::{
-    Fixture, PackageSpec, child_module, function, item_in_module, lower_clean, lower_package_clean,
-    path_res, root_module, tail,
+    Fixture, PackageSpec, assert_invariants, child_module, function, item_in_module, lower_clean,
+    lower_package_clean, path_res, root_module, tail,
 };
 
 fn first_let(body: &crate::Body) -> crate::HirStmtId {
@@ -706,6 +707,49 @@ fn a_public_reexport_chains_a_macro() {
         main.expr(tail(main)).kind,
         ExprKind::Binary { .. }
     ));
+}
+
+#[test]
+fn const_generic_parameters_survive_macro_expansion_and_keep_contexts() {
+    let (fixture, hir) = lower_clean(
+        "macro keep -> expr { ($value:expr) => $value }\n\
+         macro buffer_decl -> item { () => { struct Buffer<const N: usize> { data: [u8; N] } } }\n\
+         buffer_decl!();\n\
+         func len<const N: usize>() -> usize { keep!(N) }",
+    );
+    let (owner, body) = function(&fixture, &hir, "len");
+    let symbol = fixture.interner.intern("N");
+    let param = hir
+        .generics(owner)
+        .expect("len has generics")
+        .param_by_name(symbol)
+        .and_then(|param| param.const_param())
+        .expect("len declares N");
+    assert!(matches!(
+        path_res(body, tail(body)),
+        Res::ConstParam { param: found, .. } if found == param
+    ));
+    let buffer = item_in_module(&hir, &fixture, root_module(&hir), DefKind::Struct, "Buffer");
+    let adt = hir.adt(buffer).expect("Buffer has an aggregate");
+    let TyKind::Array { length, .. } = hir.ty_ctxt().kind(hir.ty_ctxt().adt(adt).fields[0].ty)
+    else {
+        panic!("expected [u8; N]");
+    };
+    let buffer_n = hir
+        .generics(buffer)
+        .expect("Buffer has generics")
+        .param_by_name(symbol)
+        .and_then(|param| param.const_param())
+        .expect("Buffer declares N");
+    assert_eq!(length, seal_ty::ConstArg::Param(buffer_n));
+    assert_invariants(&fixture, &hir);
+
+    let fixture = Fixture::new(
+        "macro template_n -> expr { () => N }\n\
+         func caller<const N: usize>() -> usize { template_n!() }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2002", "cannot find");
 }
 
 #[test]

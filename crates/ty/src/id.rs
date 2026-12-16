@@ -43,10 +43,24 @@ newtype_index! {
 }
 
 newtype_index! {
-    /// Index of an interned ordered list of type arguments.
+    /// Index of a declared const parameter in a [`TyCtxt`](crate::TyCtxt).
     ///
-    /// Substitutions are structural: `[i32, bool]` and `[bool, i32]` are
-    /// different lists, while two requests for `[i32, bool]` share one ID.
+    /// A const parameter is separate from a type parameter: its identity names a
+    /// compile-time scalar value, not a type.
+    pub struct ConstParamId;
+}
+
+newtype_index! {
+    /// Index of a const inference variable in an [`InferCtxt`](crate::InferCtxt).
+    pub struct ConstInferId;
+}
+
+newtype_index! {
+    /// Index of an interned ordered list of generic arguments.
+    ///
+    /// Substitutions are structural and keep type and const arguments in one
+    /// positional list: `[i32, true]` and `[true, i32]` are different lists, while
+    /// two requests for the same list share one ID.
     pub struct SubstsId;
 }
 

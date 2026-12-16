@@ -221,11 +221,15 @@ impl Lowering<'_> {
             && arguments
                 .iter()
                 .zip(&implementation.generics.params)
-                .all(|(argument, parameter)| {
-                    matches!(
-                        tcx.kind(*argument),
-                        TyKind::Param(param) if param == parameter.param
-                    )
+                .all(|(argument, parameter)| match (*argument, parameter.kind) {
+                    (seal_ty::GenericArg::Type(ty), seal_ty::GenericParamKind::Type(param)) => {
+                        matches!(tcx.kind(ty), TyKind::Param(found) if found == param)
+                    }
+                    (
+                        seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(found)),
+                        seal_ty::GenericParamKind::Const { param, .. },
+                    ) => found == param,
+                    _ => false,
                 })
     }
 

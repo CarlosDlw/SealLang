@@ -41,6 +41,15 @@ pub enum TerminatorKind {
         /// The message written to standard error.
         message: String,
     },
+    /// Stops the program because an array index is outside its bounds.
+    ///
+    /// The array has a length known only after monomorphization, so the check
+    /// carries the length operand and the panic message is formatted from its
+    /// concrete value. Dynamic slices keep the static [`Self::Panic`] form.
+    IndexOutOfBounds {
+        /// The concrete array length checked against the index.
+        length: Operand,
+    },
     /// Stops the program with a runtime panic whose message is a `*str` value.
     ///
     /// Unlike [`Self::Panic`], the message is computed by the program, so the
@@ -73,6 +82,7 @@ impl TerminatorKind {
                 .collect(),
             Self::Return
             | Self::Panic { .. }
+            | Self::IndexOutOfBounds { .. }
             | Self::PanicValue { .. }
             | Self::Exit { .. }
             | Self::Unreachable => Vec::new(),

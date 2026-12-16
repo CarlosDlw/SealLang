@@ -187,6 +187,7 @@ pub(crate) fn terminator_uses(kind: &TerminatorKind, uses: &mut PlaceSet) {
     match kind {
         TerminatorKind::SwitchInt { discriminant, .. } => operand_uses(discriminant, uses),
         TerminatorKind::PanicValue { message } => operand_uses(message, uses),
+        TerminatorKind::IndexOutOfBounds { length } => operand_uses(length, uses),
         TerminatorKind::Exit { code } => operand_uses(code, uses),
         TerminatorKind::Return => {
             add_place(uses, Place::local(seal_mir::Body::return_local()));

@@ -13,7 +13,8 @@
 use seal_def::DefId;
 use seal_symbol::{Symbol, SyntaxContextId};
 
-use crate::id::{BindingsId, ParamTyId, SubstsId, TyId};
+use crate::const_arg::GenericArg;
+use crate::id::{BindingsId, ConstParamId, ParamTyId, SubstsId, TyId};
 use crate::kind::RefKind;
 use crate::region::{RegionList, RegionParamId};
 
@@ -33,13 +34,42 @@ pub struct ParamTy {
     pub name: Symbol,
 }
 
+/// The identity and display data of one declared const parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ConstParam {
+    /// The parameter's declaration.
+    pub def: DefId,
+    /// The owner that declares the parameter.
+    pub owner: DefId,
+    /// The parameter's flattened position in its owner's generic list.
+    pub index: u32,
+    /// The source-level name, used for display.
+    pub name: Symbol,
+    /// The scalar type the value must have.
+    pub ty: TyId,
+}
+
+/// The kind of one declared generic parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GenericParamKind {
+    /// A type parameter, identified by its interned parameter type.
+    Type(ParamTyId),
+    /// A const parameter, with its scalar type.
+    Const {
+        /// The interned const parameter identity.
+        param: ConstParamId,
+        /// The declared scalar type.
+        ty: TyId,
+    },
+}
+
 /// One declared generic parameter and its bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenericParamDef {
     /// The definition created for this parameter.
     pub def: DefId,
-    /// The interned parameter type standing for this declaration.
-    pub param: ParamTyId,
+    /// Whether this parameter is a type or a const.
+    pub kind: GenericParamKind,
     /// The source-level name.
     pub name: Symbol,
     /// The syntax context the name was written in.
@@ -52,11 +82,11 @@ pub struct GenericParamDef {
     pub index: u32,
     /// Bounds that every instantiation must satisfy.
     pub bounds: Vec<Bound>,
-    /// The default type argument, lowered in the declaration's generic scope.
+    /// The default argument, lowered in the declaration's generic scope.
     ///
     /// A use site substitutes the arguments resolved for earlier parameters
     /// into this type. `None` means the parameter has no default.
-    pub default: Option<TyId>,
+    pub default: Option<GenericArg>,
     /// Whether this is a trait's implicit `Self` parameter.
     pub is_self: bool,
 }
@@ -69,11 +99,11 @@ impl GenericParamDef {
         self
     }
 
-    /// Creates a parameter definition with no bounds.
+    /// Creates a type parameter definition with no bounds.
     pub fn new(def: DefId, param: ParamTyId, name: Symbol, index: u32) -> Self {
         Self {
             def,
-            param,
+            kind: GenericParamKind::Type(param),
             name,
             ctx: SyntaxContextId::ROOT,
             index,
@@ -81,6 +111,41 @@ impl GenericParamDef {
             default: None,
             is_self: false,
         }
+    }
+
+    /// Creates a const parameter definition with no default.
+    pub fn new_const(def: DefId, param: ConstParamId, ty: TyId, name: Symbol, index: u32) -> Self {
+        Self {
+            def,
+            kind: GenericParamKind::Const { param, ty },
+            name,
+            ctx: SyntaxContextId::ROOT,
+            index,
+            bounds: Vec::new(),
+            default: None,
+            is_self: false,
+        }
+    }
+
+    /// Returns the interned type parameter identity for a type parameter.
+    pub fn ty_param(&self) -> Option<ParamTyId> {
+        match self.kind {
+            GenericParamKind::Type(param) => Some(param),
+            GenericParamKind::Const { .. } => None,
+        }
+    }
+
+    /// Returns the interned const parameter identity for a const parameter.
+    pub fn const_param(&self) -> Option<ConstParamId> {
+        match self.kind {
+            GenericParamKind::Const { param, .. } => Some(param),
+            GenericParamKind::Type(_) => None,
+        }
+    }
+
+    /// Returns whether this parameter is a const parameter.
+    pub fn is_const(&self) -> bool {
+        matches!(self.kind, GenericParamKind::Const { .. })
     }
 
     /// Marks this parameter as the implicit `Self` of a trait.
@@ -97,6 +162,12 @@ impl GenericParamDef {
 
     /// Records the declared default type argument.
     pub fn with_default(mut self, default: TyId) -> Self {
+        self.default = Some(GenericArg::Type(default));
+        self
+    }
+
+    /// Records the declared default argument.
+    pub fn with_default_arg(mut self, default: GenericArg) -> Self {
         self.default = Some(default);
         self
     }
@@ -188,9 +259,19 @@ impl Generics {
         }
     }
 
-    /// Returns the parameter with the given interned type, if it belongs here.
+    /// Returns the type parameter with the given interned type, if it belongs here.
     pub fn param(&self, param: ParamTyId) -> Option<&GenericParamDef> {
-        self.params.iter().find(|data| data.param == param)
+        self.params
+            .iter()
+            .find(|data| data.kind == GenericParamKind::Type(param))
+    }
+
+    /// Returns the const parameter with the given interned identity, if it
+    /// belongs here.
+    pub fn const_param(&self, param: ConstParamId) -> Option<&GenericParamDef> {
+        self.params
+            .iter()
+            .find(|data| data.const_param() == Some(param))
     }
 
     /// Returns the parameter with the given name, if it belongs here.
@@ -224,6 +305,8 @@ pub enum Bound {
     Trait(TraitRef),
 }
 
+#[cfg(test)]
+mod const_tests;
 #[cfg(test)]
 mod tests;
 

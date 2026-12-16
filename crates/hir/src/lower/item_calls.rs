@@ -58,6 +58,7 @@ impl Lowering<'_> {
         // definition phase. The generated declarations are not here yet; the
         // passes below run again for them.
         self.lower_host_declarations();
+        self.lower_pending_const_types();
         self.lower_pending_defaults();
         self.lower_pending_bounds();
         self.lower_signatures_for_expansion();
@@ -87,8 +88,10 @@ impl Lowering<'_> {
         }
         self.deferred_item_calls = true;
         self.finish_generated_reexports();
+        self.lower_pending_const_types();
         self.lower_pending_defaults();
         self.collect_impls();
+        self.lower_pending_const_types();
         self.lower_pending_defaults();
         self.lower_pending_bounds();
         self.lower_type_aliases();

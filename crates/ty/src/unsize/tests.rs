@@ -161,6 +161,16 @@ impl Fixture {
     }
 }
 
+fn array_length(fixture: &Fixture, terminal: UnsizeTerminal) -> u64 {
+    match terminal {
+        UnsizeTerminal::ArrayToSlice { length } => fixture
+            .ctxt
+            .const_to_u64(length)
+            .expect("the array length is concrete"),
+        other => panic!("expected an array-to-slice terminal, got {other:?}"),
+    }
+}
+
 #[test]
 fn a_direct_pointer_wrapper_has_one_changed_field() {
     let fixture = Fixture::new();
@@ -173,7 +183,7 @@ fn a_direct_pointer_wrapper_has_one_changed_field() {
         .coerce_unsized_plan(source, target)
         .expect("the same pointer wrapper unsizes");
     assert_eq!(plan.path, vec![0]);
-    assert_eq!(plan.terminal, UnsizeTerminal::ArrayToSlice { length: 3 });
+    assert_eq!(array_length(&fixture, plan.terminal), 3);
 }
 
 #[test]
@@ -189,7 +199,7 @@ fn a_two_level_wrapper_reports_the_full_field_path() {
         .coerce_unsized_plan(source, target)
         .expect("a nested wrapper unsizes");
     assert_eq!(plan.path, vec![0, 0]);
-    assert_eq!(plan.terminal, UnsizeTerminal::ArrayToSlice { length: 3 });
+    assert_eq!(array_length(&fixture, plan.terminal), 3);
 }
 
 #[test]
@@ -206,7 +216,7 @@ fn a_nested_custom_dst_terminal_reports_the_tail_path() {
         .coerce_unsized_plan(source, target)
         .expect("the nested custom DST unsizes through its tail");
     assert_eq!(plan.path, vec![0, 0, 1]);
-    assert_eq!(plan.terminal, UnsizeTerminal::ArrayToSlice { length: 3 });
+    assert_eq!(array_length(&fixture, plan.terminal), 3);
 }
 
 #[test]

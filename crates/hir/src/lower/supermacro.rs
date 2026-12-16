@@ -249,7 +249,7 @@ impl Lowering<'_> {
         if !args.bindings.is_empty() {
             return None;
         }
-        let [mode] = args.args.as_slice() else {
+        let [seal_ast::GenericArg::Type(mode)] = args.args.as_slice() else {
             return None;
         };
         let mode = written_path(ast, *mode)?;

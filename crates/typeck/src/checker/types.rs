@@ -3,7 +3,7 @@
 use seal_ast::PrimitiveType;
 use seal_hir::primitive_kind;
 use seal_layout::{LayoutCtxt, LayoutError};
-use seal_ty::{RefKind, SubstsId, TyId, TyKind};
+use seal_ty::{ConstArg, GenericArg, RefKind, SubstsId, TyId, TyKind};
 
 use super::Checker;
 
@@ -70,7 +70,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn array_parts(&self, ty: TyId) -> Option<(TyId, u64)> {
-        self.hir.ty_ctxt().array_parts(ty)
+        self.hir.ty_ctxt().concrete_array_parts(ty)
     }
 
     pub(super) fn slice_ty(&self, element: TyId) -> TyId {
@@ -113,21 +113,27 @@ impl Checker<'_> {
         match self.hir.ty_ctxt().kind(ty) {
             TyKind::Infer(_) => true,
             TyKind::Ref { pointee, .. } => self.contains_infer(pointee),
-            TyKind::Array { element, .. } | TyKind::Slice { element } => {
-                self.contains_infer(element)
+            TyKind::Array { element, length } => {
+                self.contains_infer(element) || matches!(length, ConstArg::Infer(_))
             }
+            TyKind::Slice { element } => self.contains_infer(element),
             TyKind::Tuple(tuple) => self
                 .hir
                 .ty_ctxt()
                 .tuple_elements(tuple)
                 .into_iter()
                 .any(|element| self.contains_infer(element)),
-            TyKind::Adt { args, .. } => self
-                .hir
-                .ty_ctxt()
-                .substs_args(args)
-                .into_iter()
-                .any(|argument| self.contains_infer(argument)),
+            TyKind::Adt { args, .. } => {
+                self.hir
+                    .ty_ctxt()
+                    .substs_args(args)
+                    .into_iter()
+                    .any(|argument| match argument {
+                        GenericArg::Type(ty) => self.contains_infer(ty),
+                        GenericArg::Const(ConstArg::Infer(_)) => true,
+                        GenericArg::Const(_) => false,
+                    })
+            }
             _ => false,
         }
     }

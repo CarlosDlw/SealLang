@@ -33,10 +33,13 @@ impl Collector<'_> {
         match &ty.kind {
             TypeKind::Pointer { pointee, .. }
             | TypeKind::RawPointer { pointee, .. }
-            | TypeKind::Slice { element: pointee }
-            | TypeKind::Array {
-                element: pointee, ..
-            } => self.walk_type(*pointee),
+            | TypeKind::Slice { element: pointee } => self.walk_type(*pointee),
+            TypeKind::Array {
+                element, length, ..
+            } => {
+                self.walk_type(*element);
+                self.walk_expr(*length);
+            }
             TypeKind::Path(path) => {
                 if let Some(args) = &path.args {
                     self.walk_generic_args(args);

@@ -15,7 +15,7 @@ use seal_hir::{ExternFunction, Hir, HostFunction};
 use seal_mir::{Body, Mir};
 use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{AdtId, TraitDef, TraitImplDef, TraitRef, TyCtxt, TyId, TypeView, VariantIdx};
+use seal_ty::{AdtId, GenericArg, TraitDef, TraitImplDef, TraitRef, TyCtxt, TypeView, VariantIdx};
 
 /// What a run can say about a definition without the table that holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +101,7 @@ pub trait Env {
     }
 
     /// Selects the unique implementation whose header unifies with `trait_ref`.
-    fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
+    fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<GenericArg>)> {
         self.types().select_trait_impl(trait_ref)
     }
 }

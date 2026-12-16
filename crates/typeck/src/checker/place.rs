@@ -289,7 +289,7 @@ impl Checker<'_> {
             // A closure body may write a captured value; whether the enclosing
             // binding is mutable is decided when the closure borrows it.
             PlaceRoot::Capture { .. } => true,
-            PlaceRoot::Const(_) => false,
+            PlaceRoot::Const(_) | PlaceRoot::ConstParam { .. } => false,
         }
     }
 

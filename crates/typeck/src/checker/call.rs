@@ -15,7 +15,7 @@ struct TraitFunctionCall<'a> {
     function: DefId,
     trait_ref: Option<TraitRef>,
     args: &'a [HirExprId],
-    explicit: Option<&'a [TyId]>,
+    explicit: Option<&'a [seal_ty::GenericArg]>,
     expected: Option<TyId>,
     span: Span,
 }
@@ -121,7 +121,7 @@ impl Checker<'_> {
             );
         }
         let from_impl = self.impl_of_function(function).is_some();
-        let seed = if from_impl {
+        let (seed, const_seed) = if from_impl {
             match self.associated_seed(function, explicit.as_deref(), expected, span) {
                 Some(seed) => seed,
                 None => {
@@ -137,7 +137,13 @@ impl Checker<'_> {
         let explicit_own = explicit_function
             .as_deref()
             .or_else(|| (!from_impl).then_some(explicit.as_deref()).flatten());
-        let instantiated = self.instantiate_function(function, &seed, explicit_own, expected);
+        let instantiated = self.instantiate_function_with_consts(
+            function,
+            &seed,
+            &const_seed,
+            explicit_own,
+            expected,
+        );
 
         let variadic = self
             .hir
@@ -431,7 +437,10 @@ impl Checker<'_> {
         let owner = self.owner?;
         let mut found: Vec<TraitRef> = Vec::new();
         for parameter in self.hir.flattened_generics(owner) {
-            for trait_ref in self.visible_traits(parameter.param) {
+            let Some(param) = parameter.ty_param() else {
+                continue;
+            };
+            for trait_ref in self.visible_traits(param) {
                 if trait_ref.trait_def == trait_def && !found.contains(&trait_ref) {
                     found.push(trait_ref);
                 }
@@ -505,7 +514,7 @@ impl Checker<'_> {
             }
         }
         let args_ty = self.finish_arguments(&instantiated.generics, &instantiated.args, span)?;
-        let substs = self.hir.ty_ctxt().substs(&args_ty);
+        let substs = self.hir.ty_ctxt().generic_substs(&args_ty);
         let params: Vec<TyId> = method
             .signature
             .params

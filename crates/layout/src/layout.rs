@@ -111,6 +111,8 @@ pub enum LayoutError {
     Projection(TyId),
     /// A pointer's metadata depends on a relaxed parameter's concrete argument.
     Dependent(TyId),
+    /// An array length depends on a const parameter that was not instantiated.
+    DependentConst(TyId),
     /// The field index does not belong to the aggregate.
     UnknownField(AdtId, usize),
     /// The type's size does not fit in `u64`.
@@ -157,6 +159,12 @@ impl fmt::Display for LayoutError {
                 write!(
                     f,
                     "the pointer type {ty:?} has no layout before its pointee is instantiated"
+                )
+            }
+            Self::DependentConst(ty) => {
+                write!(
+                    f,
+                    "array type {ty:?} has no layout before its const length is instantiated"
                 )
             }
             Self::UnknownField(adt, index) => {
@@ -434,6 +442,10 @@ impl<'a> LayoutCtxt<'a> {
             TyKind::FnPtr(_) => Layout::new(pointer, pointer),
             TyKind::Unit | TyKind::Never | TyKind::Error => Layout::new(0, 1),
             TyKind::Array { element, length } => {
+                let length = self
+                    .tcx
+                    .const_to_u64(length)
+                    .ok_or(LayoutError::DependentConst(ty))?;
                 let element_layout = self.layout_inner(element, stack)?;
                 let size = element_layout
                     .size
@@ -912,7 +924,7 @@ mod tests {
         let int = ctxt.int_ty(IntTy::I32);
         assert_eq!(
             ctxt.generics(owner).expect("generics").params[1].default,
-            Some(int),
+            Some(seal_ty::GenericArg::Type(int)),
             "the declaration carries the default"
         );
         let first_instance = ctxt.adt_ty_with(adt, ctxt.substs(&[ctxt.bool_ty(), int]));
@@ -1984,5 +1996,26 @@ mod tests {
         assert_eq!(dst.tail_field, 1);
         assert_eq!(dst.tail, ctxt.adt_ty_with(inner_adt, inner_args));
         assert_eq!(layouts.layout_of(outer), Err(LayoutError::Unsized(outer)));
+    }
+
+    #[test]
+    fn array_layouts_require_a_concrete_const_length() {
+        let ctxt = TyCtxt::new();
+        let interner = Interner::new();
+        let layouts = LayoutCtxt::new(&ctxt, 64);
+        let u16_ty = ctxt.uint_ty(seal_ty::UintTy::U16);
+        let u8_ty = ctxt.uint_ty(seal_ty::UintTy::U8);
+        let three = ctxt.array_ty(u16_ty, 3);
+        assert_eq!(layouts.layout_of(three), Ok(Layout::new(6, 2)));
+        let zero = ctxt.array_ty(u8_ty, 0);
+        assert_eq!(layouts.layout_of(zero), Ok(Layout::new(0, 1)));
+
+        let usize_ty = ctxt.uint_ty(seal_ty::UintTy::Usize);
+        let param = ctxt.push_const_param(def(60), def(61), 0, interner.intern("N"), usize_ty);
+        let symbolic = ctxt.array_ty_with(u8_ty, seal_ty::ConstArg::Param(param));
+        assert_eq!(
+            layouts.layout_of(symbolic),
+            Err(LayoutError::DependentConst(symbolic))
+        );
     }
 }

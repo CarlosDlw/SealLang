@@ -50,7 +50,10 @@ fn substituting_a_definition_reference_rewrites_its_arguments() {
         panic!("a definition reference stays a definition reference");
     };
     assert_eq!(owner, def(7));
-    assert_eq!(ctxt.substs_args(substs), vec![concretely]);
+    assert_eq!(
+        ctxt.substs_args(substs),
+        vec![crate::GenericArg::Type(concretely)]
+    );
 }
 
 #[test]
@@ -74,7 +77,10 @@ fn substituting_a_projection_reference_rewrites_the_trait_reference() {
     };
     assert_eq!(constant, def(9));
     assert_eq!(trait_ref.self_ty, concretely);
-    assert_eq!(ctxt.substs_args(trait_ref.args), vec![concretely]);
+    assert_eq!(
+        ctxt.substs_args(trait_ref.args),
+        vec![crate::GenericArg::Type(concretely)]
+    );
 }
 
 #[test]

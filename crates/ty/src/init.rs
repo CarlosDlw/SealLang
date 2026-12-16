@@ -486,6 +486,11 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
             }
             TyKind::Array { element, length } => {
                 let recorded = self.entries.get(&root).map_or(0, |paths| paths.len());
+                // A symbolic length has no finite walk here; only a concrete
+                // length can prove every element initialized.
+                let Some(length) = tcx.const_to_u64(length) else {
+                    return false;
+                };
                 // Do not walk a huge length: a whole-array assignment was
                 // already found by `nearest`, so per-index entries can only
                 // cover as many elements as there are recorded paths.
@@ -526,7 +531,9 @@ pub fn place_type(tcx: &dyn crate::TypeView, root_ty: TyId, path: &[PathElem]) -
                 ty = tcx.tuple_element(tuple, *index as usize)?;
             }
             (TyKind::Array { element, length }, PathElem::Index(index)) => {
-                if *index >= length {
+                if let Some(length) = tcx.const_to_u64(length)
+                    && *index >= length
+                {
                     return None;
                 }
                 ty = element;

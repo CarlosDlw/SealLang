@@ -376,11 +376,21 @@ impl Collector<'_> {
             false,
         );
         self.annotate(Some(param.name_span), None, None, None);
-        for bound in &param.bounds {
-            self.walk_bound(*bound);
-        }
-        if let Some(default) = param.default {
-            self.walk_type(default);
+        match &param.kind {
+            seal_ast::GenericParamKind::Type { bounds, default } => {
+                for bound in bounds {
+                    self.walk_bound(*bound);
+                }
+                if let Some(default) = *default {
+                    self.walk_type(default);
+                }
+            }
+            seal_ast::GenericParamKind::Const { ty, default } => {
+                self.walk_type(*ty);
+                if let Some(default) = *default {
+                    self.walk_expr(default);
+                }
+            }
         }
     }
 
@@ -431,7 +441,10 @@ impl Collector<'_> {
     // covers them.
     fn walk_generic_args(&mut self, args: &GenericArgs) {
         for arg in &args.args {
-            self.walk_type(*arg);
+            match arg {
+                seal_ast::GenericArg::Type(ty) => self.walk_type(*ty),
+                seal_ast::GenericArg::Const(expr) => self.walk_expr(*expr),
+            }
         }
         for binding in &args.bindings {
             self.walk_type(binding.ty);

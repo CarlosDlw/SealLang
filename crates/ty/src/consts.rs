@@ -9,7 +9,7 @@
 
 use seal_def::DefId;
 
-use crate::{SubstsId, TraitDef, TraitRef, TyCtxt, TyId};
+use crate::{SubstsId, TraitDef, TraitRef, TyCtxt};
 
 /// A constant read, identified well enough to produce its value.
 ///
@@ -63,9 +63,9 @@ impl ConstRef {
 /// not supply keeps its own parameter type, which is the template form a
 /// partially applied reference still stands for.
 pub fn trait_ref_substs(tcx: &TyCtxt, declaration: &TraitDef, trait_ref: TraitRef) -> SubstsId {
-    let mut arguments = vec![trait_ref.self_ty];
+    let mut arguments = vec![crate::GenericArg::Type(trait_ref.self_ty)];
     arguments.extend(tcx.substs_args(trait_ref.args));
-    let substituted: Vec<TyId> = declaration
+    let substituted: Vec<crate::GenericArg> = declaration
         .generics
         .params
         .iter()
@@ -74,10 +74,17 @@ pub fn trait_ref_substs(tcx: &TyCtxt, declaration: &TraitDef, trait_ref: TraitRe
             arguments
                 .get(index)
                 .copied()
-                .unwrap_or_else(|| tcx.param_ty(parameter.param))
+                .unwrap_or_else(|| match parameter.kind {
+                    crate::GenericParamKind::Type(param) => {
+                        crate::GenericArg::Type(tcx.param_ty(param))
+                    }
+                    crate::GenericParamKind::Const { param, .. } => {
+                        crate::GenericArg::Const(crate::ConstArg::Param(param))
+                    }
+                })
         })
         .collect();
-    tcx.substs(&substituted)
+    tcx.generic_substs(&substituted)
 }
 
 /// Rewrites the type arguments of a constant reference.
@@ -109,9 +116,9 @@ fn substitute_substs(tcx: &TyCtxt, substs: SubstsId, own: SubstsId) -> SubstsId 
     let substituted: Vec<_> = tcx
         .substs_args(own)
         .into_iter()
-        .map(|argument| tcx.substitute(argument, substs))
+        .map(|argument| tcx.substitute_generic_arg(argument, substs))
         .collect();
-    tcx.substs(&substituted)
+    tcx.generic_substs(&substituted)
 }
 
 fn substitute_trait_ref(tcx: &TyCtxt, substs: SubstsId, trait_ref: TraitRef) -> TraitRef {
@@ -122,9 +129,9 @@ fn substitute_trait_ref(tcx: &TyCtxt, substs: SubstsId, trait_ref: TraitRef) -> 
     let args: Vec<_> = tcx
         .substs_args(trait_ref.args)
         .into_iter()
-        .map(|argument| tcx.substitute(argument, substs))
+        .map(|argument| tcx.substitute_generic_arg(argument, substs))
         .collect();
-    TraitRef::new(trait_ref.trait_def, self_ty, tcx.substs(&args))
+    TraitRef::new(trait_ref.trait_def, self_ty, tcx.generic_substs(&args))
 }
 
 #[cfg(test)]

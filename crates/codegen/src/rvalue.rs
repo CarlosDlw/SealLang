@@ -239,11 +239,18 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
         let base_ty = self.place_type(base)?;
         let (element, data, length) = match self.tcx.kind(base_ty) {
-            TyKind::Array { element, length } => (
-                element,
-                self.place_ptr(base)?,
-                self.mapper.usize_type()?.const_int(length, false),
-            ),
+            TyKind::Array { element, length } => {
+                let Some(length) = self.tcx.const_to_u64(length) else {
+                    return Err(CodegenError::internal(format!(
+                        "array length {length:?} is not concrete"
+                    )));
+                };
+                (
+                    element,
+                    self.place_ptr(base)?,
+                    self.mapper.usize_type()?.const_int(length, false),
+                )
+            }
             TyKind::Slice { element } => {
                 let parts = self.place_parts(base)?;
                 let length = parts.metadata.ok_or_else(|| {
@@ -255,6 +262,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             }
             TyKind::Ref { pointee, .. } => match self.tcx.kind(pointee) {
                 TyKind::Array { element, length } => {
+                    let Some(length) = self.tcx.const_to_u64(length) else {
+                        return Err(CodegenError::internal(format!(
+                            "array length {length:?} is not concrete"
+                        )));
+                    };
                     let pointer = self
                         .load_operand(&seal_mir::Operand::Copy(base.clone()))?
                         .into_pointer_value();
@@ -460,6 +472,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 )));
             }
         };
+        let Some(length) = self.tcx.const_to_u64(length) else {
+            return Err(CodegenError::internal(format!(
+                "array length {length:?} is not concrete"
+            )));
+        };
         if elements.len() as u64 != length {
             return Err(CodegenError::internal(format!(
                 "array construction has {} elements for a length of {length}",
@@ -531,10 +548,20 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     /// Returns the element type of a repeated array and checks its length.
     fn repeat_element(&self, count: u64, ty: seal_ty::TyId) -> Result<seal_ty::TyId, CodegenError> {
         match self.tcx.kind(ty) {
-            TyKind::Array { element, length } if length == count => Ok(element),
-            TyKind::Array { length, .. } => Err(CodegenError::internal(format!(
-                "array repeat has count {count} for a length of {length}"
-            ))),
+            TyKind::Array { element, length } => {
+                let Some(length) = self.tcx.const_to_u64(length) else {
+                    return Err(CodegenError::internal(format!(
+                        "array length {length:?} is not concrete"
+                    )));
+                };
+                if length == count {
+                    Ok(element)
+                } else {
+                    Err(CodegenError::internal(format!(
+                        "array repeat has count {count} for a length of {length}"
+                    )))
+                }
+            }
             other => Err(CodegenError::internal(format!(
                 "array repeat has non-array type `{other:?}`"
             ))),

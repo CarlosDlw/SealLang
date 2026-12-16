@@ -19,7 +19,9 @@ fn method<'a>(fixture: &Fixture, definition: &'a TraitDef, name: &str) -> &'a Tr
 }
 
 fn assert_param(hir: &Hir, definition: &TraitDef, ty: seal_ty::TyId, index: usize) {
-    let expected = definition.generics.params[index].param;
+    let expected = definition.generics.params[index]
+        .ty_param()
+        .expect("type parameter");
     match hir.ty_ctxt().kind(ty) {
         TyKind::Param(param) => assert_eq!(param, expected),
         other => panic!("expected parameter at index {index}, got {other:?}"),
@@ -185,7 +187,11 @@ fn into_iterator_signatures_take_self_by_value_and_name_their_associated_types()
     assert_eq!(bound.trait_def, hir.protocol_trait(Protocol::Iterator));
     let item_projection = hir.ty_ctxt().projection_ty(
         item.def,
-        hir.ty_ctxt().param_ty(definition.generics.params[0].param),
+        hir.ty_ctxt().param_ty(
+            definition.generics.params[0]
+                .ty_param()
+                .expect("type parameter"),
+        ),
         hir.ty_ctxt().empty_substs(),
     );
     assert_eq!(
@@ -258,7 +264,7 @@ fn index_signatures_return_references_to_the_output_projection() {
         };
         assert_eq!(assoc, output.def);
         assert_param(&hir, &definition, self_ty, 0);
-        let arguments = hir.ty_ctxt().substs_args(args);
+        let arguments = hir.ty_ctxt().type_args(args);
         assert_eq!(arguments.len(), 1);
         assert_param(&hir, &definition, arguments[0], 1);
     }

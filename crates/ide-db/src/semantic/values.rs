@@ -387,7 +387,7 @@ fn render_trait_ref(hir: &Hir, interner: &Interner, reference: &TraitRef) -> Str
     let mut arguments: Vec<String> = ctxt
         .substs_args(reference.args)
         .into_iter()
-        .map(|ty| display(hir, interner, ty))
+        .map(|argument| ctxt.display_generic_arg_with(argument, interner))
         .collect();
     for (assoc, ty) in ctxt.bindings_entries(reference.bindings) {
         let assoc = hir_display_name(interner, hir.definitions().get(assoc).name);

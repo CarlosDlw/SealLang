@@ -432,7 +432,7 @@ impl<S: MemberSink> Collector<'_, S> {
                     if self.db.symbol_name(parameter.name) != name {
                         continue;
                     }
-                    for id in &parameter.bounds {
+                    for id in parameter.bounds() {
                         if let BoundKind::Trait(reference) = &ast.bound(*id).kind {
                             bounds.push(self.trait_reference_name(reference));
                         }

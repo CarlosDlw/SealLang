@@ -1,9 +1,11 @@
 //! Generic parameter registration, scopes, bounds, and impl records.
 
 use seal_def::{DefId, DefKind};
-use seal_ty::{Bound, ParamTyId, TraitRef, TyId, TyKind};
+use seal_ty::{
+    Bound, ConstArg, ConstParamId, ConstScalar, GenericArg, ParamTyId, TraitRef, TyId, TyKind,
+};
 
-use crate::{ExprKind, ReceiverKind};
+use crate::{ExprKind, ReceiverKind, Res};
 
 use super::support::{
     Fixture, PackageSpec, assert_invariants, function, lower_clean, path_res, tail,
@@ -21,8 +23,23 @@ fn named_type(fixture: &Fixture, hir: &crate::Hir, name: &str, kind: DefKind) ->
 fn param(fixture: &Fixture, hir: &crate::Hir, owner: DefId, name: &str) -> ParamTyId {
     let symbol = fixture.interner.intern(name);
     hir.generics(owner)
-        .and_then(|generics| generics.param_by_name(symbol).map(|param| param.param))
+        .and_then(|generics| {
+            generics
+                .param_by_name(symbol)
+                .and_then(|param| param.ty_param())
+        })
         .unwrap_or_else(|| panic!("owner has no parameter `{name}`"))
+}
+
+fn const_param(fixture: &Fixture, hir: &crate::Hir, owner: DefId, name: &str) -> ConstParamId {
+    let symbol = fixture.interner.intern(name);
+    hir.generics(owner)
+        .and_then(|generics| {
+            generics
+                .param_by_name(symbol)
+                .and_then(|param| param.const_param())
+        })
+        .unwrap_or_else(|| panic!("owner has no const parameter `{name}`"))
 }
 
 fn method<'a>(
@@ -53,7 +70,7 @@ fn adt_args(hir: &crate::Hir, ty: TyId) -> Vec<TyId> {
             hir.ty_ctxt().kind(ty)
         );
     };
-    hir.ty_ctxt().substs_args(args)
+    hir.ty_ctxt().type_args(args)
 }
 
 #[test]
@@ -237,7 +254,10 @@ fn trait_self_and_parameters_shape_method_signatures() {
     assert_eq!(method.signature.params[0], param_ty(&hir, t));
     assert_eq!(
         method.signature.ret,
-        param_ty(&hir, self_param.param),
+        param_ty(
+            &hir,
+            self_param.ty_param().expect("Self is a type parameter")
+        ),
         "the return type keeps Self as a parameter"
     );
     assert_invariants(&fixture, &hir);
@@ -291,7 +311,10 @@ fn impl_methods_see_impl_parameters_and_self() {
         .into_iter()
         .find(|param| fixture.symbol(param.name) == "T")
         .expect("impl T");
-    assert_eq!(u_impl.param, param(&fixture, &hir, impl_def, "T"));
+    assert_eq!(
+        u_impl.ty_param().expect("impl T is a type parameter"),
+        param(&fixture, &hir, impl_def, "T")
+    );
     assert_eq!(hir.receiver(method), Some(ReceiverKind::Shared));
     assert_invariants(&fixture, &hir);
 }
@@ -403,7 +426,10 @@ fn copy_and_trait_bounds_merge_and_deduplicate() {
         "Copy and Show<i32>, without a duplicate Copy"
     );
     assert!(matches!(bounds[1], Bound::Trait(TraitRef { .. })));
-    assert!(hir.param_env(definition).has_copy(generics.params[0].param));
+    assert!(
+        hir.param_env(definition)
+            .has_copy(generics.params[0].ty_param().expect("type parameter"))
+    );
     assert_invariants(&fixture, &hir);
 }
 
@@ -473,7 +499,12 @@ fn every_generic_owner_has_generics_and_every_parameter_has_an_owner() {
     }
     let pair = named_type(&fixture, &hir, "Pair", DefKind::Struct);
     for parameter in hir.flattened_generics(pair) {
-        assert_eq!(hir.ty_ctxt().param_data(parameter.param).owner, pair);
+        assert_eq!(
+            hir.ty_ctxt()
+                .param_data(parameter.ty_param().expect("type parameter"))
+                .owner,
+            pair
+        );
     }
 }
 
@@ -590,7 +621,7 @@ fn self_in_impl_trait_arguments_is_the_impl_self_type() {
         "struct Pair<T> { value: T } trait Convert<T> {} impl<T> Convert<Self> for Pair<T> {}",
     );
     let trait_impl = &hir.trait_impls()[0];
-    let argument = hir.ty_ctxt().substs_args(trait_impl.trait_ref.args)[0];
+    let argument = hir.ty_ctxt().type_args(trait_impl.trait_ref.args)[0];
     assert_eq!(argument, trait_impl.trait_ref.self_ty);
     assert_invariants(&fixture, &hir);
 }
@@ -606,7 +637,8 @@ fn impl_bounds_are_visible_in_method_environments() {
         .into_iter()
         .find(|parameter| fixture.symbol(parameter.name) == "T")
         .expect("impl T")
-        .param;
+        .ty_param()
+        .expect("impl T is a type parameter");
     assert!(hir.param_env(method).has_copy(parameter));
     assert_invariants(&fixture, &hir);
 }
@@ -623,7 +655,8 @@ fn a_method_where_clause_can_constrain_an_impl_parameter() {
         .into_iter()
         .find(|parameter| fixture.symbol(parameter.name) == "T")
         .expect("impl T")
-        .param;
+        .ty_param()
+        .expect("impl T is a type parameter");
     assert!(hir.param_env(method).has_copy(parameter));
     assert_invariants(&fixture, &hir);
 }
@@ -662,7 +695,7 @@ fn supertrait_arguments_and_duplicates_are_normalized() {
     assert_eq!(declaration.supertraits.len(), 1);
     assert_eq!(
         hir.ty_ctxt()
-            .substs_args(declaration.supertraits[0].args)
+            .type_args(declaration.supertraits[0].args)
             .len(),
         1
     );
@@ -853,36 +886,52 @@ fn defaults_lower_for_every_allowed_owner_and_fill_trailing_arguments() {
     let pair = named_type(&fixture, &hir, "Pair", DefKind::Struct);
     let pair_generics = hir.generics(pair).expect("Pair generics");
     assert!(matches!(
-        hir.ty_ctxt()
-            .kind(pair_generics.params[1].default.expect("Pair default")),
+        hir.ty_ctxt().kind(
+            pair_generics.params[1]
+                .default
+                .expect("Pair default")
+                .ty()
+                .expect("type default")
+        ),
         TyKind::Int(_)
     ));
 
     let maybe = named_type(&fixture, &hir, "Maybe", DefKind::Enum);
     let maybe_default = hir.generics(maybe).expect("Maybe generics").params[0]
         .default
-        .expect("Maybe default");
+        .expect("Maybe default")
+        .ty()
+        .expect("type default");
     assert!(matches!(hir.ty_ctxt().kind(maybe_default), TyKind::Bool));
 
     let bits = named_type(&fixture, &hir, "Bits", DefKind::Union);
     let bits_default = hir.generics(bits).expect("Bits generics").params[0]
         .default
-        .expect("Bits default");
+        .expect("Bits default")
+        .ty()
+        .expect("type default");
     assert!(matches!(hir.ty_ctxt().kind(bits_default), TyKind::Uint(_)));
 
     let convert = named_type(&fixture, &hir, "Convert", DefKind::Trait);
     let convert_generics = hir.generics(convert).expect("Convert generics");
     assert!(convert_generics.params[0].is_self);
     assert!(matches!(
-        hir.ty_ctxt()
-            .kind(convert_generics.params[1].default.expect("Convert default")),
+        hir.ty_ctxt().kind(
+            convert_generics.params[1]
+                .default
+                .expect("Convert default")
+                .ty()
+                .expect("type default")
+        ),
         TyKind::Int(_)
     ));
 
     let alias = named_type(&fixture, &hir, "Alias", DefKind::TypeAlias);
     let alias_default = hir.generics(alias).expect("Alias generics").params[0]
         .default
-        .expect("Alias default");
+        .expect("Alias default")
+        .ty()
+        .expect("type default");
     assert!(matches!(hir.ty_ctxt().kind(alias_default), TyKind::Uint(_)));
 
     let (_, body) = function(&fixture, &hir, "use_pair");
@@ -968,7 +1017,9 @@ fn self_is_legal_in_a_trait_default_but_not_in_a_struct_default() {
     assert!(self_param.is_self);
     assert_eq!(
         generics.params[1].default,
-        Some(hir.ty_ctxt().param_ty(self_param.param))
+        Some(seal_ty::GenericArg::Type(hir.ty_ctxt().param_ty(
+            self_param.ty_param().expect("Self is a type parameter")
+        )))
     );
 
     let fixture = Fixture::new("struct Bad<T = Self> { value: T }");
@@ -1017,7 +1068,7 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
     };
     let args = hir
         .ty_ctxt()
-        .substs_args(args.expect("the written turbofish is completed"));
+        .type_args(args.expect("the written turbofish is completed"));
     assert_eq!(args.len(), 2);
     assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
 
@@ -1030,7 +1081,7 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
     };
     let args = hir
         .ty_ctxt()
-        .substs_args(args.expect("the written turbofish is completed"));
+        .type_args(args.expect("the written turbofish is completed"));
     assert_eq!(args.len(), 2);
     assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
 
@@ -1040,7 +1091,7 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
     };
     let args = hir
         .ty_ctxt()
-        .substs_args(args.expect("the written turbofish is completed"));
+        .type_args(args.expect("the written turbofish is completed"));
     assert_eq!(args.len(), 2);
     assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Unit));
 
@@ -1050,7 +1101,7 @@ fn expression_turbofish_fills_defaults_and_a_bare_path_stays_inferred() {
     };
     let args = hir
         .ty_ctxt()
-        .substs_args(args.expect("the alias constructor completes"));
+        .type_args(args.expect("the alias constructor completes"));
     assert_eq!(args.len(), 2);
     assert!(matches!(hir.ty_ctxt().kind(args[0]), TyKind::Bool));
     assert!(matches!(hir.ty_ctxt().kind(args[1]), TyKind::Int(_)));
@@ -1154,4 +1205,129 @@ fn a_substs_id_is_shared_by_equal_argument_lists() {
     assert_eq!(first, second);
     assert!(hir.ty_ctxt().substs_len_total() >= 1);
     assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn const_parameters_drive_array_lengths_defaults_and_runtime_reads() {
+    let (fixture, hir) = lower_clean(
+        "struct Buffer<const N: usize> { data: [u8; N] } \
+         struct Pair<const A: usize, const B: usize = A> { data: [u8; B] } \
+         func count<const N: usize>() -> usize { N } \
+         func take<const N: usize>(buffer: Buffer<N>) {} \
+         func pair(pair: Pair<2>) {}",
+    );
+
+    let buffer = named_type(&fixture, &hir, "Buffer", DefKind::Struct);
+    let n = const_param(&fixture, &hir, buffer, "N");
+    let adt = hir.adt(buffer).expect("Buffer has an aggregate");
+    let TyKind::Array { length, .. } = hir.ty_ctxt().kind(hir.ty_ctxt().adt(adt).fields[0].ty)
+    else {
+        panic!("expected [u8; N]");
+    };
+    assert_eq!(length, ConstArg::Param(n));
+
+    let take = named_type(&fixture, &hir, "take", DefKind::Function);
+    let take_n = const_param(&fixture, &hir, take, "N");
+    let (_, body) = function(&fixture, &hir, "take");
+    let TyKind::Adt { args, .. } = hir.ty_ctxt().kind(body.params[0].ty) else {
+        panic!("expected Buffer<N>");
+    };
+    assert_eq!(
+        hir.ty_ctxt().substs_args(args),
+        vec![GenericArg::Const(ConstArg::Param(take_n))]
+    );
+
+    let (_, pair_body) = function(&fixture, &hir, "pair");
+    let TyKind::Adt { args, .. } = hir.ty_ctxt().kind(pair_body.params[0].ty) else {
+        panic!("expected Pair<2>");
+    };
+    let arguments = hir.ty_ctxt().substs_args(args);
+    let expected_two = GenericArg::Const(ConstArg::Value {
+        ty: hir.ty_ctxt().uint_ty(seal_ty::UintTy::Usize),
+        value: ConstScalar::Int(2),
+    });
+    assert_eq!(arguments, vec![expected_two, expected_two]);
+
+    let count = named_type(&fixture, &hir, "count", DefKind::Function);
+    let count_n = const_param(&fixture, &hir, count, "N");
+    let (_, count_body) = function(&fixture, &hir, "count");
+    assert!(matches!(
+        path_res(count_body, tail(count_body)),
+        Res::ConstParam { param, .. } if param == count_n
+    ));
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn const_parameter_types_and_kinds_are_checked_at_declaration_and_use() {
+    let fixture = Fixture::new("struct Bad<const N: [u8; 2]> { value: i32 }");
+    let _ = fixture.lower();
+    fixture.expect("E3154", "not a concrete scalar");
+
+    let fixture = Fixture::new("struct Duplicate<T, const T: usize> { value: T }");
+    let _ = fixture.lower();
+    fixture.expect("E2051", "declared twice");
+
+    let fixture = Fixture::new(
+        "struct Buffer<const N: usize> { data: [u8; N] } \
+         func take(value: Buffer<u8>) {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3157", "const argument");
+
+    let fixture = Fixture::new(
+        "struct Boxed<T> { value: T } \
+         func take(value: Boxed<4>) {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3157", "const argument was supplied");
+
+    let fixture = Fixture::new(
+        "struct Buffer<const N: usize> { data: [u8; N] } \
+         func take(value: Buffer) {}",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E3156", "missing const argument");
+}
+
+#[test]
+fn scalar_aliases_are_accepted_as_const_parameter_types() {
+    let (fixture, hir) = lower_clean(
+        "type Length = usize; \
+         struct Buffer<const N: Length> { data: [u8; N] } \
+         func take(value: Buffer<4>) {}",
+    );
+    let buffer = named_type(&fixture, &hir, "Buffer", DefKind::Struct);
+    let n = const_param(&fixture, &hir, buffer, "N");
+    assert_eq!(
+        hir.ty_ctxt().const_param_data(n).ty,
+        hir.ty_ctxt().uint_ty(seal_ty::UintTy::Usize)
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn const_defaults_are_ordered_and_may_reference_earlier_parameters() {
+    let (fixture, hir) = lower_clean(
+        "struct Pair<const A: usize, const B: usize = A> { first: [u8; A], second: [u8; B] }",
+    );
+    let pair = named_type(&fixture, &hir, "Pair", DefKind::Struct);
+    let a = const_param(&fixture, &hir, pair, "A");
+    let b = const_param(&fixture, &hir, pair, "B");
+    let adt = hir.adt(pair).expect("Pair has an aggregate");
+    let fields = &hir.ty_ctxt().adt(adt).fields;
+    let TyKind::Array { length, .. } = hir.ty_ctxt().kind(fields[1].ty) else {
+        panic!("expected an array field");
+    };
+    assert_eq!(length, ConstArg::Param(b));
+    assert_ne!(a, b);
+    assert_invariants(&fixture, &hir);
+
+    let fixture = Fixture::new("struct Bad<const A: usize = B, const B: usize = 1> { value: u8 }");
+    let _ = fixture.lower();
+    fixture.expect("E3119", "mentions `B`");
+
+    let fixture = Fixture::new("struct Bad<const N: usize = 1, T> { value: T }");
+    let _ = fixture.lower();
+    fixture.expect("E3119", "`T` does not");
 }

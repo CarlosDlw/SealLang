@@ -505,6 +505,32 @@ impl Checker<'_> {
                 }
                 ty
             }
+            Res::ConstParam { param, def, ty } => {
+                if matches!(mode, PlaceMode::Write | PlaceMode::BorrowExclusive) {
+                    self.error(
+                        seal_error_codes::E3005,
+                        span,
+                        format!(
+                            "cannot assign to the const parameter `{}`",
+                            self.def_name(def)
+                        ),
+                    )
+                    .help("a const parameter is a value, not storage; assign to a `mut` binding instead")
+                    .emit();
+                }
+                self.record_place(
+                    expr,
+                    ResolvedPlace {
+                        root: PlaceRoot::ConstParam { param, def },
+                        root_ty: ty,
+                        projections: Vec::new(),
+                        ty,
+                        deref: None,
+                        raw_deref: None,
+                    },
+                );
+                ty
+            }
             Res::Const(def) | Res::Static(def) => {
                 let external = self.hir.extern_static(def).cloned();
                 let ty = match &external {
@@ -755,7 +781,7 @@ impl Checker<'_> {
         }
 
         let from_impl = self.impl_of_function(function).is_some();
-        let seed = if from_impl {
+        let (seed, const_seed) = if from_impl {
             match self.associated_seed(function, explicit.as_deref(), None, span) {
                 Some(seed) => seed,
                 None => return self.error_ty(),
@@ -766,7 +792,8 @@ impl Checker<'_> {
         let explicit_own = explicit_function
             .as_deref()
             .or_else(|| (!from_impl).then_some(explicit.as_deref()).flatten());
-        let instantiated = self.instantiate_function(function, &seed, explicit_own, None);
+        let instantiated =
+            self.instantiate_function_with_consts(function, &seed, &const_seed, explicit_own, None);
         let Some((params, ret, substs)) =
             self.finish_function_instantiation(expr, function, instantiated, span)
         else {
@@ -1408,8 +1435,8 @@ impl Checker<'_> {
         }
 
         let (element, length, dynamic_length) = match self.hir.ty_ctxt().kind(base_ty) {
-            TyKind::Array { element, length } => (element, length, false),
-            TyKind::Slice { element } => (element, 0, true),
+            TyKind::Array { element, length } => (element, Some(length), false),
+            TyKind::Slice { element } => (element, None, true),
             _ => {
                 if let Some(ty) = self.resolve_index(
                     IndexAccess {
@@ -1447,7 +1474,8 @@ impl Checker<'_> {
         let constant = if dynamic_length {
             None
         } else {
-            self.constant_index(index, length)
+            let concrete = length.and_then(|length| self.hir.ty_ctxt().const_to_u64(length));
+            concrete.and_then(|length| self.constant_index(index, length))
         };
 
         if mode == PlaceMode::Read
@@ -1464,6 +1492,7 @@ impl Checker<'_> {
                 place.projections.push(PlaceProjection::Deref);
                 place.deref = Some(kind);
             }
+            let length = length.unwrap_or_else(|| self.hir.ty_ctxt().usize_const(0));
             place.projections.push(PlaceProjection::Index {
                 index,
                 constant,
@@ -1525,7 +1554,7 @@ impl Checker<'_> {
         };
         let generics = self.aggregate_generics(definition);
         let args = self.aggregate_arguments(adt, &generics, explicit, expected);
-        let substs = self.hir.ty_ctxt().substs(&args);
+        let substs = self.hir.ty_ctxt().generic_substs(&args);
         // Name resolution already enforces exactly one initializer; repeating
         // the check here keeps a malformed tree from reaching MIR.
         if self.hir.ty_ctxt().adt(adt).is_union() && fields.len() != 1 {
@@ -1566,9 +1595,11 @@ impl Checker<'_> {
         else {
             return self.error_ty();
         };
-        self.hir
-            .ty_ctxt()
-            .adt_ty_with_regions(adt, self.hir.ty_ctxt().substs(&args), regions)
+        self.hir.ty_ctxt().adt_ty_with_regions(
+            adt,
+            self.hir.ty_ctxt().generic_substs(&args),
+            regions,
+        )
     }
 
     /// Checks a constructed enum variant against its declared fields.
@@ -1597,7 +1628,7 @@ impl Checker<'_> {
         };
         let generics = self.aggregate_generics(definition);
         let args = self.aggregate_arguments(adt, &generics, explicit, expected);
-        let substs = self.hir.ty_ctxt().substs(&args);
+        let substs = self.hir.ty_ctxt().generic_substs(&args);
         for (field, value) in fields {
             let field_ty = match variant_def.field(*field) {
                 Some(field) => self.substitute(field.ty, substs),
@@ -1623,9 +1654,11 @@ impl Checker<'_> {
         else {
             return self.error_ty();
         };
-        self.hir
-            .ty_ctxt()
-            .adt_ty_with_regions(adt, self.hir.ty_ctxt().substs(&args), regions)
+        self.hir.ty_ctxt().adt_ty_with_regions(
+            adt,
+            self.hir.ty_ctxt().generic_substs(&args),
+            regions,
+        )
     }
 
     /// Checks that `condition` has type `bool`.

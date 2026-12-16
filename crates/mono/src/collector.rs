@@ -641,6 +641,9 @@ impl Collector<'_> {
                 TerminatorKind::PanicValue { message } => {
                     self.scan_operand(message, block.terminator.span);
                 }
+                TerminatorKind::IndexOutOfBounds { length } => {
+                    self.scan_operand(length, block.terminator.span);
+                }
                 TerminatorKind::Exit { code } => {
                     self.scan_operand(code, block.terminator.span);
                 }

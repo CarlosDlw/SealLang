@@ -2271,7 +2271,7 @@ fn render_trait_ref(hir: &Hir, reference: &TraitRef, interner: &Interner) -> Opt
     let mut arguments: Vec<String> = ctxt
         .substs_args(reference.args)
         .into_iter()
-        .map(|ty| display(interner, ctxt, ty))
+        .map(|argument| ctxt.display_generic_arg_with(argument, interner))
         .collect();
     for (assoc, ty) in ctxt.bindings_entries(reference.bindings) {
         let assoc = hir_display_name(interner, hir.definitions().get(assoc).name);
@@ -2568,7 +2568,9 @@ fn build_file(
                                 hir.ty_ctxt()
                                     .substs_args(instance.args)
                                     .into_iter()
-                                    .map(|ty| display(interner, hir.ty_ctxt(), ty))
+                                    .map(|argument| {
+                                        hir.ty_ctxt().display_generic_arg_with(argument, interner)
+                                    })
                                     .collect()
                             })
                             .unwrap_or_default(),
@@ -2925,6 +2927,18 @@ fn dispatch_of(hir: &Hir, method: &ResolvedMethod, receiver: Option<TyId>) -> Di
     }
 }
 
+/// Returns whether one generic argument contains no parameter or inference
+/// variable.
+fn is_concrete_generic(hir: &Hir, argument: seal_ty::GenericArg) -> bool {
+    match argument {
+        seal_ty::GenericArg::Type(ty) => is_concrete(hir, ty),
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Value { .. }) => true,
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_))
+        | seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => false,
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Error) => true,
+    }
+}
+
 /// Returns whether a receiver type contains no type parameter or inference
 /// variable, so a missing impl function can only be the trait's default body.
 fn is_concrete(hir: &Hir, ty: TyId) -> bool {
@@ -2932,11 +2946,17 @@ fn is_concrete(hir: &Hir, ty: TyId) -> bool {
     match ctxt.kind(ty) {
         TyKind::Param(_) | TyKind::Infer(_) => false,
         TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => is_concrete(hir, pointee),
-        TyKind::Array { element, .. } => is_concrete(hir, element),
+        TyKind::Array { element, length } => {
+            is_concrete(hir, element)
+                && !matches!(
+                    length,
+                    seal_ty::ConstArg::Param(_) | seal_ty::ConstArg::Infer(_)
+                )
+        }
         TyKind::Adt { args, .. } => ctxt
             .substs_args(args)
             .into_iter()
-            .all(|argument| is_concrete(hir, argument)),
+            .all(|argument| is_concrete_generic(hir, argument)),
         _ => true,
     }
 }
@@ -2995,16 +3015,13 @@ fn generic_arguments(
     }
     let start = arguments.len() - generics.params.len();
     let mut facts = Vec::new();
-    for (parameter, ty) in generics.params.iter().zip(&arguments[start..]) {
+    for (parameter, argument) in generics.params.iter().zip(&arguments[start..]) {
         if parameter.is_self {
             continue;
         }
-        let Some(ty) = display_ty(interner, ctxt, *ty) else {
-            return Vec::new();
-        };
         facts.push(GenericArgumentFacts {
             parameter: hir_display_name(interner, parameter.name),
-            ty,
+            ty: ctxt.display_generic_arg_with(*argument, interner),
         });
     }
     facts
@@ -3016,7 +3033,7 @@ fn instance_arguments(hir: &Hir, interner: &Interner, instance: Option<Instance>
             hir.ty_ctxt()
                 .substs_args(instance.args)
                 .into_iter()
-                .map(|ty| display(interner, hir.ty_ctxt(), ty))
+                .map(|argument| hir.ty_ctxt().display_generic_arg_with(argument, interner))
                 .collect()
         })
         .unwrap_or_default()

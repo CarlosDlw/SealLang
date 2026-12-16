@@ -51,7 +51,7 @@ fn a_generic_body_keeps_its_parameter_type_and_has_no_inference_variable() {
         .ty_ctxt()
         .substs_args(instance.args)
         .iter()
-        .map(|argument| fixture.ty_text(&hir, *argument))
+        .map(|argument| fixture.arg_text(&hir, *argument))
         .collect();
     assert_eq!(arguments, ["i32"], "the concrete call is instantiated");
     assert!(args.is_empty() || args.len() == 1);
@@ -74,7 +74,7 @@ fn a_generic_struct_literal_carries_instantiated_arguments() {
         .ty_ctxt()
         .substs_args(args)
         .iter()
-        .map(|argument| fixture.ty_text(&hir, *argument))
+        .map(|argument| fixture.arg_text(&hir, *argument))
         .collect();
     assert_eq!(arguments, ["T"]);
 }
@@ -118,7 +118,7 @@ fn a_generic_variant_carries_instantiated_arguments() {
         hir.ty_ctxt()
             .substs_args(args)
             .iter()
-            .map(|argument| fixture.ty_text(&hir, *argument))
+            .map(|argument| fixture.arg_text(&hir, *argument))
             .collect::<Vec<_>>(),
         ["T"]
     );
@@ -182,7 +182,7 @@ fn a_generic_method_call_carries_its_instantiation() {
         hir.ty_ctxt()
             .substs_args(target.instance().args)
             .iter()
-            .map(|argument| fixture.ty_text(&hir, *argument))
+            .map(|argument| fixture.arg_text(&hir, *argument))
             .collect::<Vec<_>>(),
         ["i32"]
     );
@@ -319,7 +319,9 @@ fn annotate(tcx: &TyCtxt, ty: TyId, region: RegionKind) -> TyId {
         TyKind::RawPtr { kind, pointee } => {
             tcx.raw_ptr_ty_with(kind, annotate(tcx, pointee, region))
         }
-        TyKind::Array { element, length } => tcx.array_ty(annotate(tcx, element, region), length),
+        TyKind::Array { element, length } => {
+            tcx.array_ty_with(annotate(tcx, element, region), length)
+        }
         TyKind::Slice { element } => tcx.slice_ty(annotate(tcx, element, region)),
         _ => ty,
     }

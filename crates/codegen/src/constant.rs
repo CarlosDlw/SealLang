@@ -139,6 +139,11 @@ impl<'a, 'ctx> Constants<'a, 'ctx> {
                 ));
             }
             Constant::Unit => self.mapper.empty_type().const_zero().into(),
+            Constant::ConstParam { .. } => {
+                return Err(CodegenError::internal(
+                    "a const parameter reached code generation unspecialized",
+                ));
+            }
         })
     }
 }

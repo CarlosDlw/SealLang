@@ -2,9 +2,9 @@
 
 use seal_ast::{
     AssocConstDecl, AssocTypeDecl, Ast, AstBuilder, Attribute, CaptureKind, ConstDecl, EnumDecl,
-    ExprId, ExprKind, FieldDeclId, FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Modifiers,
-    ParamId, StaticDecl, TraitDecl, TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl, TypeId,
-    TypeKind, UnionDecl, VariantDeclId, VariantFieldList,
+    ExprId, ExprKind, FieldDeclId, FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Literal,
+    Modifiers, ParamId, StaticDecl, TraitDecl, TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl,
+    TypeId, TypeKind, UnaryOp, UnionDecl, VariantDeclId, VariantFieldList,
 };
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -2086,6 +2086,107 @@ impl<'a> Parser<'a> {
     pub(crate) fn depth_error_type(&mut self, span: Span) -> TypeId {
         self.report_depth(span);
         self.builder.push_type(seal_ast::TypeKind::Error, span)
+    }
+
+    /// Parses the restricted const expression accepted in a type argument,
+    /// generic argument, or array length in the current slice: a scalar
+    /// literal, a negated integer literal, or a bare path.
+    pub(crate) fn parse_const_expr(&mut self, context: &str, code: ErrorCode) -> (ExprId, Span) {
+        let token = self.current();
+        match token.kind {
+            TokenKind::Int {
+                value,
+                base,
+                suffix,
+            } => {
+                self.bump();
+                let suffix = self.suffix(suffix);
+                let expr = self.builder.push_expr(
+                    ExprKind::Lit(Literal::Int {
+                        value,
+                        base: base.radix(),
+                        suffix,
+                    }),
+                    token.span,
+                );
+                (expr, token.span)
+            }
+            TokenKind::Char(character) => {
+                self.bump();
+                let expr = self
+                    .builder
+                    .push_expr(ExprKind::Lit(Literal::Char(character)), token.span);
+                (expr, token.span)
+            }
+            TokenKind::True => {
+                self.bump();
+                let expr = self
+                    .builder
+                    .push_expr(ExprKind::Lit(Literal::Bool(true)), token.span);
+                (expr, token.span)
+            }
+            TokenKind::False => {
+                self.bump();
+                let expr = self
+                    .builder
+                    .push_expr(ExprKind::Lit(Literal::Bool(false)), token.span);
+                (expr, token.span)
+            }
+            TokenKind::Minus => {
+                self.bump();
+                let (operand, operand_span) = self.parse_const_expr(context, code);
+                let span = token.span.cover(operand_span);
+                let expr = self.builder.push_expr(
+                    ExprKind::Unary {
+                        op: UnaryOp::Neg,
+                        operand,
+                    },
+                    span,
+                );
+                (expr, span)
+            }
+            TokenKind::Ident(symbol) => {
+                let _ = self.check_hole(symbol, token.span, &[CaptureKind::Literal]);
+                self.bump();
+                let expr = self.builder.push_expr(
+                    ExprKind::Path {
+                        name: symbol,
+                        name_span: token.span,
+                        ctx: token.ctx,
+                        args: None,
+                    },
+                    token.span,
+                );
+                (expr, token.span)
+            }
+            _ => {
+                let found = self.describe(token.kind);
+                let article = if context.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                    "an"
+                } else {
+                    "a"
+                };
+                self.error(
+                    code,
+                    token.span,
+                    format!("expected {article} {context}, found {found}"),
+                )
+                .help(format!(
+                    "write the {context} as a scalar literal, a const parameter name, or a const value path"
+                ))
+                .emit();
+                let expr = self.builder.push_expr(ExprKind::Error, token.span);
+                (expr, token.span)
+            }
+        }
+    }
+
+    /// Parses an array type length as a restricted const expression.
+    ///
+    /// Scalar typing, suffix spelling, and range are checked after lowering, so
+    /// the parser only reports syntax it cannot recognize.
+    pub(crate) fn parse_type_array_length(&mut self) -> (ExprId, Span) {
+        self.parse_const_expr("array length", codes::E1009)
     }
 
     /// Parses a fixed array length, written as an integer literal whose type

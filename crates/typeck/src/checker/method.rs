@@ -14,7 +14,7 @@ use seal_methods::{
 };
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{FloatTy, RefKind, TyId, TyKind, UintTy};
+use seal_ty::{ConstArg, ConstParamId, FloatTy, RefKind, TyId, TyKind, UintTy};
 
 use super::Checker;
 use super::PlaceMode;
@@ -23,7 +23,6 @@ use super::dynamic::DynamicCall;
 use super::flow::Flow;
 use super::projection;
 use super::raw_contract;
-use super::trait_solver::match_type;
 use crate::results::{
     DerefStep, MethodKind, ReceiverAdjust, ReceiverForm, ResolvedMethod, ResolvedPlace,
 };
@@ -786,6 +785,7 @@ impl Checker<'_> {
             source: MethodSource::Inherent,
             self_ty: base,
             seed: FxHashMap::default(),
+            const_seed: FxHashMap::default(),
         })
     }
 
@@ -877,7 +877,14 @@ impl Checker<'_> {
         }
         let pattern = implementation.trait_ref.self_ty;
         let mut seed = FxHashMap::default();
-        if !match_type(self.hir, pattern, self_ty, &mut seed) {
+        let mut const_seed = FxHashMap::default();
+        if !seal_ty::match_template_with_consts(
+            self.hir.ty_ctxt(),
+            pattern,
+            self_ty,
+            &mut seed,
+            &mut const_seed,
+        ) {
             return None;
         }
         let kind = if let Some(function) = implementation.method(name) {
@@ -891,7 +898,7 @@ impl Checker<'_> {
                 .filter(|method| self.hir.body_of(method.def).is_some())?;
             method.receiver?;
             TraitCandidateKind::Default {
-                trait_ref: self.instantiate_trait_ref(&implementation, self_ty, &seed),
+                trait_ref: self.instantiate_trait_ref(&implementation, self_ty, &seed, &const_seed),
                 method,
             }
         };
@@ -904,6 +911,7 @@ impl Checker<'_> {
             trait_def: implementation.trait_ref.trait_def,
             kind,
             seed,
+            const_seed,
             self_ty,
         })
     }
@@ -916,28 +924,37 @@ impl Checker<'_> {
         implementation: &seal_ty::TraitImplDef,
         self_ty: TyId,
         seed: &FxHashMap<seal_ty::ParamTyId, TyId>,
+        const_seed: &FxHashMap<ConstParamId, ConstArg>,
     ) -> seal_ty::TraitRef {
         let tcx = self.hir.ty_ctxt();
-        let impl_arguments: Vec<TyId> = implementation
+        let impl_arguments: Vec<seal_ty::GenericArg> = implementation
             .generics
             .params
             .iter()
-            .map(|parameter| {
-                seed.get(&parameter.param)
-                    .copied()
-                    .unwrap_or_else(|| tcx.param_ty(parameter.param))
+            .map(|parameter| match parameter.kind {
+                seal_ty::GenericParamKind::Type(param) => seal_ty::GenericArg::Type(
+                    seed.get(&param)
+                        .copied()
+                        .unwrap_or_else(|| tcx.param_ty(param)),
+                ),
+                seal_ty::GenericParamKind::Const { param, .. } => seal_ty::GenericArg::Const(
+                    const_seed
+                        .get(&param)
+                        .copied()
+                        .unwrap_or(ConstArg::Param(param)),
+                ),
             })
             .collect();
-        let substs = tcx.substs(&impl_arguments);
-        let trait_arguments: Vec<TyId> = tcx
+        let substs = tcx.generic_substs(&impl_arguments);
+        let trait_arguments: Vec<seal_ty::GenericArg> = tcx
             .substs_args(implementation.trait_ref.args)
-            .iter()
-            .map(|argument| tcx.substitute(*argument, substs))
+            .into_iter()
+            .map(|argument| tcx.substitute_generic_arg(argument, substs))
             .collect();
         seal_ty::TraitRef::new(
             implementation.trait_ref.trait_def,
             self_ty,
-            tcx.substs(&trait_arguments),
+            tcx.generic_substs(&trait_arguments),
         )
     }
 
@@ -964,8 +981,15 @@ impl Checker<'_> {
                 continue;
             };
             let mut seed = FxHashMap::default();
-            if match_type(self.hir, implementation.self_ty, base, &mut seed) {
-                inherent.push((function, seed));
+            let mut const_seed = FxHashMap::default();
+            if seal_ty::match_template_with_consts(
+                self.hir.ty_ctxt(),
+                implementation.self_ty,
+                base,
+                &mut seed,
+                &mut const_seed,
+            ) {
+                inherent.push((function, seed, const_seed));
             }
         }
         if inherent.len() > 1 {
@@ -982,7 +1006,7 @@ impl Checker<'_> {
             .emit();
             return Some(UserLookup::Rejected);
         }
-        let (function, seed) = inherent.pop()?;
+        let (function, seed, const_seed) = inherent.pop()?;
         Some(match self.hir.receiver(function) {
             Some(receiver) => UserLookup::Method(UserMethod::Concrete {
                 function,
@@ -990,6 +1014,7 @@ impl Checker<'_> {
                 source: MethodSource::Inherent,
                 self_ty: base,
                 seed,
+                const_seed,
             }),
             None => {
                 self.report_associated_as_method(base, name, name_span);
@@ -1316,6 +1341,7 @@ impl Checker<'_> {
                 source,
                 self_ty,
                 seed,
+                const_seed,
             } => self.check_concrete_method(
                 ConcreteCall {
                     expr,
@@ -1328,6 +1354,7 @@ impl Checker<'_> {
                     source,
                     self_ty,
                     seed,
+                    const_seed,
                     name,
                     generic_args,
                     args,
@@ -1375,6 +1402,7 @@ impl Checker<'_> {
             source,
             self_ty,
             seed,
+            const_seed,
             name,
             generic_args,
             args,
@@ -1387,9 +1415,25 @@ impl Checker<'_> {
             .generics(function)
             .map(|generics| generics.params.len())
             .unwrap_or(0);
-        let explicit = self.method_type_arguments(generic_args, own_count, span);
-        let instantiated =
-            self.instantiate_function(function, &seed, explicit.as_deref(), expected);
+        let const_count = self
+            .hir
+            .generics(function)
+            .map(|generics| {
+                generics
+                    .params
+                    .iter()
+                    .filter(|parameter| parameter.is_const())
+                    .count()
+            })
+            .unwrap_or(0);
+        let explicit = self.method_type_arguments(generic_args, own_count, const_count, span);
+        let instantiated = self.instantiate_function_with_consts(
+            function,
+            &seed,
+            &const_seed,
+            explicit.as_deref(),
+            expected,
+        );
         let Some(expected_receiver) = instantiated.params.first().copied() else {
             self.report_missing_method(receiver_ty, name, self.body().expr(receiver).span);
             return self.error_ty();
@@ -1497,7 +1541,13 @@ impl Checker<'_> {
         let receiver_kind =
             trait_receiver_kind(method.receiver.expect("bound methods require a receiver"));
         let own_count = method.generics.params.len();
-        let explicit = self.method_type_arguments(generic_args, own_count, span);
+        let const_count = method
+            .generics
+            .params
+            .iter()
+            .filter(|parameter| parameter.is_const())
+            .count();
+        let explicit = self.method_type_arguments(generic_args, own_count, const_count, span);
         let Some(instantiated) =
             self.instantiate_trait_method(trait_ref, &method, explicit.as_deref(), expected)
         else {
@@ -1565,22 +1615,33 @@ impl Checker<'_> {
         &mut self,
         generic_args: Option<seal_ty::SubstsId>,
         expected: usize,
+        const_count: usize,
         span: Span,
-    ) -> Option<Vec<TyId>> {
+    ) -> Option<Vec<seal_ty::GenericArg>> {
         let generic_args = generic_args?;
         let arguments = self.hir.ty_ctxt().substs_args(generic_args);
         if arguments.len() == expected {
             Some(arguments)
         } else {
+            let noun = if const_count == 0 {
+                "type "
+            } else {
+                "generic "
+            };
+            let help = if const_count == 0 {
+                "supply exactly one type argument per method parameter, or omit the list"
+            } else {
+                "supply exactly one type or const argument per method parameter, or omit the list"
+            };
             self.error(
                 codes::E3044,
                 span,
                 format!(
-                    "this method takes {expected} type argument(s), but {} were supplied",
+                    "this method takes {expected} {noun}argument(s), but {} were supplied",
                     arguments.len()
                 ),
             )
-            .help("supply exactly one type argument per method parameter, or omit the list")
+            .help(help)
             .emit();
             None
         }
@@ -2056,6 +2117,7 @@ struct TraitCandidate {
     trait_def: DefId,
     kind: TraitCandidateKind,
     seed: FxHashMap<seal_ty::ParamTyId, TyId>,
+    const_seed: FxHashMap<ConstParamId, ConstArg>,
     /// The self type matched against the receiver, used for receiver checks.
     self_ty: TyId,
 }
@@ -2070,6 +2132,7 @@ impl TraitCandidate {
                 source: MethodSource::Trait(self.trait_def),
                 self_ty: self.self_ty,
                 seed: self.seed,
+                const_seed: self.const_seed,
             },
             TraitCandidateKind::Default { trait_ref, method } => UserMethod::Bound {
                 trait_ref,
@@ -2103,6 +2166,7 @@ enum UserMethod {
         source: MethodSource,
         self_ty: TyId,
         seed: FxHashMap<seal_ty::ParamTyId, TyId>,
+        const_seed: FxHashMap<ConstParamId, ConstArg>,
     },
     /// A method reached through a bound on a type parameter.
     Bound {
@@ -2191,6 +2255,7 @@ struct ConcreteCall<'a> {
     source: MethodSource,
     self_ty: TyId,
     seed: FxHashMap<seal_ty::ParamTyId, TyId>,
+    const_seed: FxHashMap<ConstParamId, ConstArg>,
     name: Symbol,
     generic_args: Option<seal_ty::SubstsId>,
     args: &'a [HirExprId],

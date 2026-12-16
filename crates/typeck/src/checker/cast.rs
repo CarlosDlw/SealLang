@@ -398,7 +398,7 @@ impl Checker<'_> {
         }
 
         let from_impl = self.impl_of_function(function).is_some();
-        let seed = if from_impl {
+        let (seed, const_seed) = if from_impl {
             match self.associated_seed(function, explicit.as_deref(), None, as_span) {
                 Some(seed) => seed,
                 None => return self.error_ty(),
@@ -409,7 +409,8 @@ impl Checker<'_> {
         let explicit_own = explicit_function
             .as_deref()
             .or_else(|| (!from_impl).then_some(explicit.as_deref()).flatten());
-        let instantiated = self.instantiate_function(function, &seed, explicit_own, None);
+        let instantiated =
+            self.instantiate_function_with_consts(function, &seed, &const_seed, explicit_own, None);
         let Some((params, ret, substs)) =
             self.finish_function_instantiation(expr, function, instantiated, as_span)
         else {

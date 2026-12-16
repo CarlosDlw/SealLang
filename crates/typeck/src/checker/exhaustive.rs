@@ -378,6 +378,9 @@ impl Checker<'_> {
                 let Some((element, length)) = shape else {
                     return vec![Cover::Wildcard];
                 };
+                let Some(length) = self.hir.ty_ctxt().const_to_u64(length) else {
+                    return vec![Cover::Wildcard];
+                };
                 let fixed = prefix.len() + suffix.len();
                 if fixed as u64 > length || (!*has_rest && fixed as u64 != length) {
                     // Type checking already reported the length mismatch; a
@@ -683,7 +686,9 @@ fn constructors(tcx: &TyCtxt, ty: TyId, covers: &[&Cover], pointer_width: u8) ->
         }
         TyKind::Tuple(tuple) => Some(vec![Ctor::Tuple { tuple: Some(tuple) }]),
         TyKind::Unit => Some(vec![Ctor::Tuple { tuple: None }]),
-        TyKind::Array { element, length } => Some(vec![Ctor::Array { element, length }]),
+        TyKind::Array { element, length } => tcx
+            .const_to_u64(length)
+            .map(|length| vec![Ctor::Array { element, length }]),
         TyKind::Ref { pointee, .. } => {
             // Patterns match through references, but a bare wildcard already
             // covers every pointer. Expanding the pointee there would recurse
@@ -698,7 +703,9 @@ fn constructors(tcx: &TyCtxt, ty: TyId, covers: &[&Cover], pointer_width: u8) ->
             }
             match tcx.kind(pointee) {
                 TyKind::Slice { element } => Some(slice_constructors(element, covers)),
-                TyKind::Array { element, length } => Some(vec![Ctor::Array { element, length }]),
+                TyKind::Array { element, length } => tcx
+                    .const_to_u64(length)
+                    .map(|length| vec![Ctor::Array { element, length }]),
                 TyKind::Adt { adt, .. } => {
                     if tcx.adt(adt).is_union() {
                         None
@@ -1103,7 +1110,9 @@ fn cover_ctor(cover: &Cover, mut ty: TyId, tcx: &TyCtxt) -> Option<Ctor> {
                 base = pointee;
             }
             match tcx.kind(base) {
-                TyKind::Array { element, length } => Some(Ctor::Array { element, length }),
+                TyKind::Array { element, length } => tcx
+                    .const_to_u64(length)
+                    .map(|length| Ctor::Array { element, length }),
                 _ => None,
             }
         }

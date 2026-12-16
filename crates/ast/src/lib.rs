@@ -50,8 +50,8 @@ pub use expr::{
 pub use extent::{ExtentKey, Extents, TokenRange};
 pub use extern_item::{ExternBlockDecl, ExternFnDecl, ExternStaticDecl, LinkDirective, LinkName};
 pub use generics::{
-    AssocBinding, Bound, BoundKind, GenericArgs, GenericParamDecl, GenericParams, PathSegment,
-    RegionParamDecl, TraitPath, TypePath, WhereClause, WherePredicate,
+    AssocBinding, Bound, BoundKind, GenericArg, GenericArgs, GenericParamDecl, GenericParamKind,
+    GenericParams, PathSegment, RegionParamDecl, TraitPath, TypePath, WhereClause, WherePredicate,
 };
 pub use id::{
     BlockId, BoundId, CfgExprId, ExprId, FieldDeclId, GenericParamId, ItemId, ParamId, PatternId,

@@ -644,6 +644,10 @@ impl BodyLowering<'_> {
         for (index, child) in parts.prefix.iter().enumerate() {
             self.lower_array_element(child, place.clone(), element, index as u64, fail, bindings);
         }
+        let Some(length) = self.hir.ty_ctxt().const_to_u64(length) else {
+            self.current = Some(fail);
+            return;
+        };
         let offset = length.saturating_sub(parts.suffix.len() as u64);
         for (position, child) in parts.suffix.iter().enumerate() {
             self.lower_array_element(

@@ -16,7 +16,10 @@ use seal_hir::{
 use seal_index::{Idx, IndexVec};
 use seal_methods::{IntrinsicOp, MethodId, MethodOwner};
 use seal_span::Span;
-use seal_ty::{ClosureKind, Instance, ParamEnv, RefKind, SubstsId, TyId, TyKind};
+use seal_ty::{
+    ClosureKind, ConstArg, ConstScalar, GenericArg, GenericParamKind, Instance, ParamEnv, RefKind,
+    SubstsId, TyId, TyKind,
+};
 use seal_typeck::{
     CaptureStorage, Coercion, DerefCoercion, DerefStep, IndexProtocol, MethodKind, PlaceProjection,
     ProtocolCall, ReceiverAdjust, ResolvedCall, ResolvedMethod, ResolvedPlace, Signature,
@@ -50,12 +53,17 @@ fn body_kind(kind: seal_hir::BodyKind) -> BodyKind {
 /// the enclosing item's parameters, exactly as type checking does when it
 /// builds the closure's value type.
 fn closure_args(hir: &Hir, closure: DefId) -> SubstsId {
-    let arguments: Vec<TyId> = hir
+    let arguments: Vec<GenericArg> = hir
         .flattened_generics(closure)
         .iter()
-        .map(|parameter| hir.ty_ctxt().intern(TyKind::Param(parameter.param)))
+        .map(|parameter| match parameter.kind {
+            GenericParamKind::Type(param) => {
+                GenericArg::Type(hir.ty_ctxt().intern(TyKind::Param(param)))
+            }
+            GenericParamKind::Const { param, .. } => GenericArg::Const(ConstArg::Param(param)),
+        })
         .collect();
-    hir.ty_ctxt().substs(&arguments)
+    hir.ty_ctxt().generic_substs(&arguments)
 }
 
 /// Returns the type of a closure's environment local.
@@ -1183,6 +1191,14 @@ impl<'a> BodyLowering<'a> {
                         substs: self.hir.ty_ctxt().empty_substs(),
                     };
                     self.assign_operand(dest, Operand::Const(reference), span);
+                }
+            }
+            ExprKind::Path {
+                res: Res::ConstParam { param, ty, .. },
+                ..
+            } => {
+                if let Some(dest) = dest {
+                    self.assign_constant(dest, Constant::ConstParam { param, ty }, span);
                 }
             }
             // A read of an associated constant carries the reference type
@@ -3584,6 +3600,20 @@ impl<'a> BodyLowering<'a> {
                     place.root_ty,
                 )
             }
+            seal_typeck::PlaceRoot::ConstParam { param, def } => {
+                let span = self.hir.definitions().get(def).span;
+                let temp = self.new_temp(place.root_ty, span);
+                let constant = Constant::ConstParam {
+                    param,
+                    ty: place.root_ty,
+                };
+                self.assign_constant(temp.clone(), constant, span);
+                (
+                    temp.root,
+                    Vec::with_capacity(place.projections.len()),
+                    place.root_ty,
+                )
+            }
         };
         let mut slice_reference: Option<Place> = None;
         for projection in &place.projections {
@@ -3667,6 +3697,11 @@ impl<'a> BodyLowering<'a> {
                     let temp = self.new_temp(index_ty, span);
                     self.lower_expr_into(*index, Some(temp.clone()));
                     if constant.is_none() {
+                        let concrete = if *dynamic_length {
+                            None
+                        } else {
+                            self.hir.ty_ctxt().const_to_u64(*length)
+                        };
                         let length_operand = if *dynamic_length {
                             // A bare `[T]` place, such as a custom DST tail,
                             // carries its own length metadata. A dereference
@@ -3693,22 +3728,28 @@ impl<'a> BodyLowering<'a> {
                             );
                             Operand::Copy(len)
                         } else {
-                            Operand::Constant(Constant::Int {
-                                value: u128::from(*length),
-                                ty: self.usize_ty(),
-                            })
+                            self.const_arg_operand(*length)
                         };
-                        let message = if *dynamic_length {
-                            "index out of bounds".to_owned()
+                        if *dynamic_length || concrete.is_some() {
+                            let message = match concrete {
+                                Some(length) => {
+                                    format!("index out of bounds: the length is {length}")
+                                }
+                                None => "index out of bounds".to_owned(),
+                            };
+                            self.emit_bounds_check_operand(
+                                Operand::Copy(temp.clone()),
+                                length_operand,
+                                span,
+                                &message,
+                            );
                         } else {
-                            format!("index out of bounds: the length is {length}")
-                        };
-                        self.emit_bounds_check_operand(
-                            Operand::Copy(temp.clone()),
-                            length_operand,
-                            span,
-                            &message,
-                        );
+                            self.emit_symbolic_bounds_check(
+                                Operand::Copy(temp.clone()),
+                                length_operand,
+                                span,
+                            );
+                        }
                     }
                     ty = match self.hir.ty_ctxt().kind(ty) {
                         TyKind::Array { element, .. } | TyKind::Slice { element } => element,
@@ -3751,9 +3792,9 @@ impl<'a> BodyLowering<'a> {
         }
         let base_ty = self.expr_ty(base);
         let length = match self.hir.ty_ctxt().kind(base_ty) {
-            TyKind::Array { length, .. } => self.constant_length(length),
+            TyKind::Array { length, .. } => self.const_arg_operand(length),
             TyKind::Ref { pointee, .. } => match self.hir.ty_ctxt().kind(pointee) {
-                TyKind::Array { length, .. } => self.constant_length(length),
+                TyKind::Array { length, .. } => self.const_arg_operand(length),
                 TyKind::Slice { .. } => {
                     let length_ty = self.usize_ty();
                     let length = self.new_temp(length_ty, span);
@@ -3824,6 +3865,29 @@ impl<'a> BodyLowering<'a> {
         })
     }
 
+    /// Lowers a const generic argument into a constant operand.
+    fn const_arg_operand(&self, argument: ConstArg) -> Operand {
+        match argument {
+            ConstArg::Value { ty, value } => Operand::Constant(self.scalar_constant(ty, value)),
+            ConstArg::Param(param) => {
+                let ty = self.hir.ty_ctxt().const_param_data(param).ty;
+                Operand::Constant(Constant::ConstParam { param, ty })
+            }
+            ConstArg::Infer(_) | ConstArg::Error => Operand::Constant(Constant::Int {
+                value: 0,
+                ty: self.usize_ty(),
+            }),
+        }
+    }
+
+    fn scalar_constant(&self, ty: TyId, value: ConstScalar) -> Constant {
+        match value {
+            ConstScalar::Bool(value) => Constant::Bool(value),
+            ConstScalar::Char(value) => Constant::Char(value),
+            ConstScalar::Int(value) => Constant::Int { value, ty },
+        }
+    }
+
     fn usize_ty(&self) -> TyId {
         self.hir
             .ty_ctxt()
@@ -3839,6 +3903,26 @@ impl<'a> BodyLowering<'a> {
         message: &str,
     ) {
         self.emit_compare_check(BinOp::Lt, index, length, span, message);
+    }
+
+    fn emit_symbolic_bounds_check(&mut self, index: Operand, length: Operand, span: Span) {
+        let bool_ty = self
+            .hir
+            .ty_ctxt()
+            .lookup(TyKind::Bool)
+            .expect("HIR lowering interns every primitive type");
+        let condition = self.new_temp(bool_ty, span);
+        self.assign_rvalue(
+            condition.clone(),
+            Rvalue::Binary {
+                op: BinOp::Lt,
+                lhs: index,
+                rhs: length.clone(),
+                span,
+            },
+            span,
+        );
+        self.emit_condition_check_with(condition, span, ConditionPanic::IndexOutOfBounds(length));
     }
 
     fn emit_le_check(&mut self, lhs: Operand, rhs: Operand, span: Span, message: &str) {
@@ -3888,6 +3972,19 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn emit_condition_check(&mut self, condition: Place, span: Span, message: &str) {
+        self.emit_condition_check_with(
+            condition,
+            span,
+            ConditionPanic::Message(message.to_owned()),
+        );
+    }
+
+    fn emit_condition_check_with(
+        &mut self,
+        condition: Place,
+        span: Span,
+        panic_kind: ConditionPanic,
+    ) {
         let success = self.new_block();
         let panic = self.new_block();
         self.terminate(
@@ -3902,12 +3999,11 @@ impl<'a> BodyLowering<'a> {
             span,
         );
         self.current = Some(panic);
-        self.terminate(
-            TerminatorKind::Panic {
-                message: message.to_owned(),
-            },
-            span,
-        );
+        let terminator = match panic_kind {
+            ConditionPanic::Message(message) => TerminatorKind::Panic { message },
+            ConditionPanic::IndexOutOfBounds(length) => TerminatorKind::IndexOutOfBounds { length },
+        };
+        self.terminate(terminator, span);
         self.current = Some(success);
     }
 
@@ -3929,6 +4025,11 @@ impl<'a> BodyLowering<'a> {
             .local_ty(local)
             .unwrap_or_else(|| panic!("local {local:?} has no type; this is a compiler bug"))
     }
+}
+
+enum ConditionPanic {
+    Message(String),
+    IndexOutOfBounds(Operand),
 }
 
 #[derive(Clone, Copy)]

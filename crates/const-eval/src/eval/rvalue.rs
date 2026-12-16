@@ -511,7 +511,10 @@ impl<'a> Interpreter<'a> {
             return Ok(length);
         }
         match self.tcx.kind(resolved.ty) {
-            TyKind::Array { length, .. } => Ok(length),
+            TyKind::Array { length, .. } => self
+                .tcx
+                .const_to_u64(length)
+                .ok_or_else(|| self.error(EvalErrorKind::NonConcreteArguments, span)),
             _ => self.internal("slice source is not an array or slice", span),
         }
     }

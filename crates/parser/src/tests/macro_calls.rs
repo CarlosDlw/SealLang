@@ -172,7 +172,10 @@ fn a_call_in_a_generic_argument() {
     };
     let args = path.args.as_ref().expect("the path has arguments");
     assert!(
-        matches!(ast.ty(args.args[0]).kind, TypeKind::MacroCall(_)),
+        matches!(
+            ast.ty(super::support::type_arg(&args.args[0])).kind,
+            TypeKind::MacroCall(_)
+        ),
         "the generic argument keeps the call"
     );
 }

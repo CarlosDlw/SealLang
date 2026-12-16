@@ -54,7 +54,10 @@ fn a_generic_union_aggregate_is_instantiated() {
     let args: Vec<_> = tcx
         .substs_args(*args)
         .iter()
-        .map(|arg| tcx.kind(*arg))
+        .filter_map(|arg| match *arg {
+            seal_ty::GenericArg::Type(ty) => Some(tcx.kind(ty)),
+            seal_ty::GenericArg::Const(_) => None,
+        })
         .collect();
     assert!(
         matches!(args.as_slice(), [TyKind::Uint(_)]),

@@ -104,7 +104,7 @@ fn the_sugar_lowers_to_a_tuple_and_result_argument() {
         hir.fn_trait_kind(trait_ref.trait_def),
         Some(ClosureKind::Fn)
     );
-    let args = hir.ty_ctxt().substs_args(trait_ref.args);
+    let args = hir.ty_ctxt().type_args(trait_ref.args);
     assert_eq!(args.len(), 2);
     assert!(matches!(
         hir.ty_ctxt().kind(args[0]),
@@ -121,7 +121,7 @@ fn the_sugar_lowers_to_a_tuple_and_result_argument() {
     let seal_ty::Bound::Trait(trait_ref) = bound else {
         panic!("the bound is a trait");
     };
-    let args = hir.ty_ctxt().substs_args(trait_ref.args);
+    let args = hir.ty_ctxt().type_args(trait_ref.args);
     assert!(matches!(hir.ty_ctxt().kind(args[0]), seal_ty::TyKind::Unit));
 }
 
@@ -191,7 +191,11 @@ fn no_synthetic_implementation_is_created() {
 fn assert_param(hir: &Hir, definition: &seal_ty::TraitDef, ty: seal_ty::TyId, index: usize) {
     assert_eq!(
         hir.ty_ctxt().kind(ty),
-        seal_ty::TyKind::Param(definition.generics.params[index].param),
+        seal_ty::TyKind::Param(
+            definition.generics.params[index]
+                .ty_param()
+                .expect("type parameter")
+        ),
         "the type is parameter {index}"
     );
 }

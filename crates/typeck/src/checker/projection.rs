@@ -8,7 +8,7 @@
 //! before the bounds can answer anything.
 
 use seal_hir::Hir;
-use seal_ty::{Bound, TraitRef, TyId};
+use seal_ty::{Bound, GenericArg, TraitRef, TyId};
 
 /// Returns the bounds `projection` promises, instantiated for its use site.
 ///
@@ -36,9 +36,9 @@ pub(super) fn projection_bounds(hir: &Hir, projection: TyId) -> Vec<Bound> {
         return Vec::new();
     };
     let mut arguments = Vec::with_capacity(1 + ctxt.substs_args(args).len());
-    arguments.push(self_ty);
+    arguments.push(GenericArg::Type(self_ty));
     arguments.extend(ctxt.substs_args(args));
-    let substs = ctxt.substs(&arguments);
+    let substs = ctxt.generic_substs(&arguments);
     declaration
         .bounds
         .iter()
@@ -46,11 +46,11 @@ pub(super) fn projection_bounds(hir: &Hir, projection: TyId) -> Vec<Bound> {
             Bound::Trait(trait_ref) => Bound::Trait(TraitRef::new(
                 trait_ref.trait_def,
                 ctxt.substitute(trait_ref.self_ty, substs),
-                ctxt.substs(
+                ctxt.generic_substs(
                     &ctxt
                         .substs_args(trait_ref.args)
                         .into_iter()
-                        .map(|argument| ctxt.substitute(argument, substs))
+                        .map(|argument| ctxt.substitute_generic_arg(argument, substs))
                         .collect::<Vec<_>>(),
                 ),
             )),

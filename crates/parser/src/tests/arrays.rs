@@ -4,6 +4,13 @@ use seal_ast::{ExprKind, StmtKind, TypeKind};
 
 use super::support::{Fixture, body, parse_clean, sole_function, tail};
 
+fn length_value(ast: &seal_ast::Ast, length: seal_ast::ExprId) -> u128 {
+    match &ast.expr(length).kind {
+        ExprKind::Lit(seal_ast::Literal::Int { value, .. }) => *value,
+        other => panic!("expected an integer length, got {other:?}"),
+    }
+}
+
 #[test]
 fn array_types_carry_the_element_and_length() {
     let (fixture, ast) = parse_clean("func f(a: [i32; 4]) -> [[u8; 2]; 3] { a }");
@@ -17,7 +24,7 @@ fn array_types_carry_the_element_and_length() {
     else {
         panic!("expected an array parameter type");
     };
-    assert_eq!(length, 4);
+    assert_eq!(length_value(&ast, length), 4);
     assert_eq!(fixture.text(length_span), "4");
     assert!(matches!(
         ast.ty(element).kind,
@@ -30,14 +37,14 @@ fn array_types_carry_the_element_and_length() {
     else {
         panic!("expected an array return type");
     };
-    assert_eq!(length, 3);
+    assert_eq!(length_value(&ast, length), 3);
     let TypeKind::Array {
         element, length, ..
     } = ast.ty(element).kind
     else {
         panic!("expected a nested array element");
     };
-    assert_eq!(length, 2);
+    assert_eq!(length_value(&ast, length), 2);
     assert!(matches!(
         ast.ty(element).kind,
         TypeKind::Primitive(seal_ast::PrimitiveType::U8)
@@ -125,7 +132,11 @@ fn array_indices_are_assignable_targets() {
 
 #[test]
 fn malformed_array_lengths_report_e1009() {
-    let fixture = Fixture::new("func f(a: [i32; n]) {}");
+    let fixture = Fixture::new("func f(a: [i32; +]) {}");
+    let _ = fixture.parse();
+    fixture.expect("E1009", "expected an array length");
+
+    let fixture = Fixture::new("func f(a: [i32; *]) {}");
     let _ = fixture.parse();
     fixture.expect("E1009", "expected an array length");
 
@@ -135,7 +146,7 @@ fn malformed_array_lengths_report_e1009() {
 
     let fixture = Fixture::new("func f(a: [i32; 4294967296]) {}");
     let _ = fixture.parse();
-    fixture.expect("E1009", "too large");
+    fixture.assert_clean();
 }
 
 #[test]

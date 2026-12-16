@@ -169,6 +169,9 @@ impl Lowering<'_> {
             let Some(default) = parameter.default else {
                 continue;
             };
+            let seal_ty::GenericArg::Type(default) = default else {
+                continue;
+            };
             if matches!(self.hir.ty_ctxt().kind(default), TyKind::Error) {
                 continue;
             }
@@ -287,7 +290,7 @@ impl Lowering<'_> {
                     codes::E3102,
                     "this public associated type",
                 );
-                for argument in self.hir.ty_ctxt().substs_args(trait_ref.args) {
+                for argument in self.hir.ty_ctxt().type_args(trait_ref.args) {
                     self.require_api_type(
                         argument,
                         span,
@@ -415,7 +418,7 @@ impl Lowering<'_> {
                     return Some(trait_def);
                 }
                 self.non_public_type(self_ty).or_else(|| {
-                    tcx.substs_args(args)
+                    tcx.type_args(args)
                         .into_iter()
                         .find_map(|argument| self.non_public_type(argument))
                 })

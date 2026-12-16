@@ -14,7 +14,8 @@ fn trait_definition(hir: &Hir, protocol: Protocol) -> seal_ty::TraitDef {
 }
 
 fn parameter(hir: &Hir, generics: &seal_ty::Generics, index: usize) -> seal_ty::TyId {
-    hir.ty_ctxt().param_ty(generics.params[index].param)
+    hir.ty_ctxt()
+        .param_ty(generics.params[index].ty_param().expect("type parameter"))
 }
 
 #[test]
@@ -72,7 +73,7 @@ fn control_flow_has_break_and_continue_payloads() {
     };
     assert_eq!(adt, defs.adt());
     assert_eq!(
-        hir.ty_ctxt().substs_args(args),
+        hir.ty_ctxt().type_args(args),
         vec![parameter(&hir, &generics, 0), parameter(&hir, &generics, 1)]
     );
 }
@@ -102,7 +103,7 @@ fn try_and_from_residual_have_the_locked_signatures() {
         TyKind::Adt { adt, args, .. } => {
             assert_eq!(adt, hir.control_flow_adt());
             assert_eq!(
-                hir.ty_ctxt().substs_args(args),
+                hir.ty_ctxt().type_args(args),
                 vec![
                     parameter(&hir, &try_definition.generics, 2),
                     parameter(&hir, &try_definition.generics, 1)
@@ -146,10 +147,10 @@ fn try_trait_references_use_the_installed_declarations() {
     let unit = hir.ty_ctxt().unit_ty();
     let try_ref = hir.ty_ctxt().try_trait_ref(unit, unit, unit);
     assert_eq!(try_ref.trait_def, hir.try_trait());
-    assert_eq!(hir.ty_ctxt().substs_args(try_ref.args), vec![unit, unit]);
+    assert_eq!(hir.ty_ctxt().type_args(try_ref.args), vec![unit, unit]);
     let from_ref = hir.ty_ctxt().from_residual_trait_ref(unit, unit);
     assert_eq!(from_ref.trait_def, hir.from_residual_trait());
-    assert_eq!(hir.ty_ctxt().substs_args(from_ref.args), vec![unit]);
+    assert_eq!(hir.ty_ctxt().type_args(from_ref.args), vec![unit]);
 }
 
 #[test]

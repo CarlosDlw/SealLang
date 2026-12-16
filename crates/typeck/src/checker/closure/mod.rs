@@ -216,13 +216,20 @@ impl Checker<'_> {
         let Some(definition) = self.hir.closure(closure) else {
             return self.error_ty();
         };
-        let args: Vec<TyId> = self
+        let args: Vec<seal_ty::GenericArg> = self
             .hir
             .flattened_generics(closure)
             .iter()
-            .map(|param| self.interned(TyKind::Param(param.param)))
+            .map(|param| match param.kind {
+                seal_ty::GenericParamKind::Type(param) => {
+                    seal_ty::GenericArg::Type(self.interned(TyKind::Param(param)))
+                }
+                seal_ty::GenericParamKind::Const { param, .. } => {
+                    seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(param))
+                }
+            })
             .collect();
-        let args = self.hir.ty_ctxt().substs(&args);
+        let args = self.hir.ty_ctxt().generic_substs(&args);
         self.hir.ty_ctxt().adt_ty_with(definition.adt, args)
     }
 

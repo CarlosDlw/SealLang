@@ -1676,10 +1676,10 @@ impl Hir {
                 // and matching an implementation against a parameter would
                 // answer with an arbitrary implementation of the trait.
                 if tcx.contains_param(trait_ref.self_ty)
-                    || tcx
-                        .substs_args(trait_ref.args)
-                        .into_iter()
-                        .any(|argument| tcx.contains_param(argument))
+                    || tcx.substs_args(trait_ref.args).into_iter().any(|argument| {
+                        matches!(argument, seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_)))
+                            || matches!(argument, seal_ty::GenericArg::Type(ty) if tcx.contains_param(ty))
+                    })
                 {
                     return None;
                 }
@@ -1687,7 +1687,7 @@ impl Hir {
                 let (implementation, impl_arguments) = self.select_trait_impl(trait_ref)?;
                 match implementation.assoc_const(constant) {
                     Some(value) if value != constant => {
-                        Some(Instance::new(value, tcx.substs(&impl_arguments)))
+                        Some(Instance::new(value, tcx.generic_substs(&impl_arguments)))
                     }
                     // The impl repeats the declaration when it inherits the
                     // default, so the default body answers with the trait's own
@@ -1708,7 +1708,10 @@ impl Hir {
     /// answers `[u8]`. Returns `None` when nothing matches, when more than one
     /// implementation matches, or when a parameter is not determined by the
     /// header; coherence rejects the middle case before any phase asks.
-    pub fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
+    pub fn select_trait_impl(
+        &self,
+        trait_ref: TraitRef,
+    ) -> Option<(TraitImplDef, Vec<seal_ty::GenericArg>)> {
         self.ty_ctxt().select_trait_impl(trait_ref)
     }
 

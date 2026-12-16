@@ -6,8 +6,8 @@ use seal_hir::{Body, BodyId, HirExprId, ReceiverKind};
 use seal_layout::VtableSlot;
 use seal_methods::MethodId;
 use seal_ty::{
-    AdtId, CastKind, ClosureKind, ConstRef, GenericParamDef, Instance, PathElem, RawPtrKind,
-    RefKind, SubstsId, TraitRef, TyId,
+    AdtId, CastKind, ClosureKind, ConstArg, ConstParamId, ConstRef, GenericArg, GenericParamDef,
+    Instance, PathElem, RawPtrKind, RefKind, SubstsId, TraitRef, TyId,
 };
 
 /// One step from a place to a sub-place, with the field resolved.
@@ -35,8 +35,8 @@ pub enum PlaceProjection {
         index: HirExprId,
         /// The constant value when the index is a literal in range.
         constant: Option<u64>,
-        /// The array length, or zero when the length is only known at run time.
-        length: u64,
+        /// The array length, symbolic when it names a const parameter.
+        length: ConstArg,
         /// Whether the length comes from a slice reference at run time.
         dynamic_length: bool,
     },
@@ -94,6 +94,13 @@ pub enum PlaceRoot {
     Local(DefId),
     /// A constant item. It is a value, not storage: reads produce it afresh.
     Const(DefId),
+    /// A const generic parameter. It is a value, not storage.
+    ConstParam {
+        /// The parameter identity.
+        param: ConstParamId,
+        /// The parameter's declaration.
+        def: DefId,
+    },
     /// A static item, whose single allocation has program lifetime.
     Static(DefId),
     /// A value captured by the closure whose body is being checked.
@@ -111,7 +118,10 @@ impl PlaceRoot {
     /// Returns the definition that roots the place.
     pub const fn def(self) -> DefId {
         match self {
-            Self::Local(def) | Self::Const(def) | Self::Static(def) => def,
+            Self::Local(def)
+            | Self::Const(def)
+            | Self::ConstParam { def, .. }
+            | Self::Static(def) => def,
             Self::Capture { binding, .. } => binding,
         }
     }
@@ -542,8 +552,8 @@ pub struct TryCall {
     pub instance: Option<DefId>,
     /// The trait reference that supplies the method.
     pub symbolic: Option<TraitRef>,
-    /// The complete flattened type arguments for the call.
-    pub parameters: Vec<TyId>,
+    /// The complete flattened generic arguments for the call.
+    pub parameters: Vec<GenericArg>,
     /// The result type of the call.
     pub ret_ty: TyId,
 }

@@ -1,8 +1,9 @@
 //! Generic parameter lists, type arguments, bounds, and where clauses.
 
 use seal_ast::{
-    BoundKind, GenericArgs, GenericParamId, GenericParams, PathSegment, Region, RegionOutlives,
-    RegionParamDecl, TraitPath, TypeKind, TypePath, WhereClause, WherePredicate,
+    BoundKind, GenericArg, GenericArgs, GenericParamId, GenericParamKind, GenericParams,
+    PathSegment, Region, RegionOutlives, RegionParamDecl, TraitPath, TypeKind, TypePath,
+    WhereClause, WherePredicate,
 };
 use seal_error_codes as codes;
 use seal_lexer::{Token, TokenKind};
@@ -182,8 +183,33 @@ impl Parser<'_> {
         }
     }
 
-    /// Parses one generic parameter: its name, inline bounds, and default.
+    /// Parses one generic parameter: a type parameter or a `const` parameter.
     pub(crate) fn parse_generic_param(&mut self) -> GenericParamId {
+        if self.at(TokenKind::Const) {
+            self.bump();
+            let (name, name_span, name_ctx) = self.expect_name("a const parameter name");
+            let _ = self.expect(
+                TokenKind::Colon,
+                "`:` and a scalar type after the const parameter name",
+            );
+            let ty = self.parse_type();
+            let span = name_span.cover(self.previous_span());
+            let default = if self.eat(TokenKind::Eq) {
+                Some(
+                    self.parse_const_expr("const parameter default", codes::E1002)
+                        .0,
+                )
+            } else {
+                None
+            };
+            return self.builder.push_generic_param(
+                name,
+                name_span,
+                name_ctx,
+                GenericParamKind::Const { ty, default },
+                span,
+            );
+        }
         let (name, name_span, name_ctx) = self.expect_name("a generic parameter name");
         let bounds = if self.eat(TokenKind::Colon) {
             self.parse_bounds()
@@ -198,8 +224,13 @@ impl Parser<'_> {
         } else {
             None
         };
-        self.builder
-            .push_generic_param(name, name_span, name_ctx, bounds, default, span)
+        self.builder.push_generic_param(
+            name,
+            name_span,
+            name_ctx,
+            GenericParamKind::Type { bounds, default },
+            span,
+        )
     }
 
     /// Parses an angle-bracketed type argument list when one follows.
@@ -281,7 +312,19 @@ impl Parser<'_> {
                     .help("move the type argument before the first `Name = Type` binding")
                     .emit();
                 }
-                args.push(self.parse_type());
+                if matches!(
+                    self.current_kind(),
+                    TokenKind::Int { .. }
+                        | TokenKind::Char(_)
+                        | TokenKind::True
+                        | TokenKind::False
+                        | TokenKind::Minus
+                ) {
+                    let (expr, _) = self.parse_const_expr("const generic argument", codes::E1002);
+                    args.push(GenericArg::Const(expr));
+                } else {
+                    args.push(GenericArg::Type(self.parse_type()));
+                }
             }
 
             if self.eat(TokenKind::Comma) {

@@ -79,6 +79,9 @@ impl<'a> Interpreter<'a> {
                     self.project_deref(&mut resolved, span)?;
                 }
                 if let TyKind::Array { element, length } = self.tcx.kind(resolved.ty) {
+                    let Some(length) = self.tcx.const_to_u64(length) else {
+                        return self.internal("array length is not concrete", span);
+                    };
                     return Ok(Sequence {
                         alloc: resolved.alloc,
                         base: resolved.offset,

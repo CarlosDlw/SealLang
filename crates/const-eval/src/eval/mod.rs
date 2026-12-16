@@ -612,7 +612,7 @@ impl<'a> Interpreter<'a> {
         }
         let rendered: Vec<String> = arguments
             .iter()
-            .map(|argument| self.tcx.display_with(*argument, self.interner).to_string())
+            .map(|argument| self.tcx.display_generic_arg_with(*argument, self.interner))
             .collect();
         format!("{}<{}>", self.def_name(instance.def), rendered.join(", "))
     }

@@ -33,7 +33,7 @@ use seal_hash::{FxHashMap, FxHashSet};
 use seal_hygiene::ScopeSet;
 use seal_span::{FileId, Span};
 use seal_symbol::{Interner, Symbol, SyntaxContextId};
-use seal_ty::{CAbiProperties, TraitRef, TyCtxt, TyId};
+use seal_ty::{CAbiProperties, ConstParamId, TraitRef, TyCtxt, TyId};
 
 use crate::body::Body;
 use crate::closure::ClosureEnv;
@@ -579,6 +579,9 @@ pub(crate) struct Lowering<'a> {
     impl_trait_of_member: FxHashMap<DefId, TraitRef>,
     pending_trait_impls: Vec<items::PendingTraitImpl>,
     pending_bounds: Vec<PendingBounds>,
+    /// Const parameters whose declared scalar types are lowered once module
+    /// type names are complete, because a scalar alias may be collected later.
+    pending_const_param_types: Vec<PendingConstParamType>,
     /// Owners whose declared defaults still need their semantic type.
     pending_defaults: Vec<PendingDefault>,
     /// One AST default per owner and source position, available while another
@@ -697,6 +700,16 @@ struct PendingBounds {
     self_ty: Option<TyId>,
 }
 
+/// One const parameter waiting for its scalar type to be lowered.
+struct PendingConstParamType {
+    /// The unit that owns the parameter's type syntax.
+    unit: usize,
+    /// The declared parameter whose type is filled in.
+    param: ConstParamId,
+    /// The AST type written for the parameter.
+    ast_ty: seal_ast::TypeId,
+}
+
 /// One owner's generic list waiting for its defaults to be lowered.
 struct PendingDefault {
     owner: DefId,
@@ -752,7 +765,28 @@ struct ItemExpansion {
 #[derive(Clone, Copy)]
 struct DefaultDecl {
     unit: usize,
-    ty: AstTypeId,
+    value: DefaultValue,
+}
+
+/// The syntax of one declared default argument.
+#[derive(Clone, Copy)]
+enum DefaultValue {
+    Type(AstTypeId),
+    Const(seal_ast::ExprId),
+}
+
+/// Returns the span of one generic parameter's default, when it has one.
+fn default_span(ast: &Ast, declaration_id: seal_ast::GenericParamId) -> Option<Span> {
+    match &ast.generic_param(declaration_id).kind {
+        seal_ast::GenericParamKind::Type {
+            default: Some(ty), ..
+        } => Some(ast.ty(*ty).span),
+        seal_ast::GenericParamKind::Const {
+            default: Some(expr),
+            ..
+        } => Some(ast.expr(*expr).span),
+        _ => None,
+    }
 }
 
 /// Where the pass stood before it entered a unit it does not own.
@@ -911,6 +945,7 @@ impl<'a> Lowering<'a> {
             impl_trait_of_member: FxHashMap::default(),
             pending_trait_impls: Vec::new(),
             pending_bounds: Vec::new(),
+            pending_const_param_types: Vec::new(),
             pending_defaults: Vec::new(),
             default_decls: FxHashMap::default(),
             default_stack: Vec::new(),
@@ -977,6 +1012,7 @@ impl<'a> Lowering<'a> {
         if self.has_extern_items {
             self.collect_extern_items();
         }
+        self.lower_pending_const_types();
         self.lower_pending_defaults();
         if self.has_impls {
             self.collect_impls();
@@ -984,6 +1020,7 @@ impl<'a> Lowering<'a> {
         // Impl and method parameters are registered after the first defaults
         // pass. They cannot declare defaults, but their syntax still has to be
         // reported, so the pass runs once more for the newly queued owners.
+        self.lower_pending_const_types();
         self.lower_pending_defaults();
         self.lower_pending_bounds();
         self.lower_type_aliases();
@@ -1341,6 +1378,14 @@ impl<'a> Lowering<'a> {
             };
             return Some(res);
         }
+        if let Some(param) = self.generic_scopes.lookup_const(name, ctx) {
+            let data = self.hir.ty_ctxt().const_param_data(param);
+            return Some(Res::ConstParam {
+                param,
+                def: data.def,
+                ty: data.ty,
+            });
+        }
         let site = self.resolve_site(ctx);
         self.with_resolve_site(site, |this| this.resolve_module_name(name, ctx, span))
     }
@@ -1513,6 +1558,15 @@ impl<'a> Lowering<'a> {
     }
 
     /// Returns whether the body being lowered belongs to a deprecated item.
+    /// Returns the definition whose body is being lowered.
+    ///
+    /// Every expression body is lowered while its owner is installed, so this
+    /// is the generic scope a declaration-relative argument list belongs to.
+    pub(super) fn expression_owner(&self) -> DefId {
+        self.function
+            .expect("invariant: expressions lower with an owner installed")
+    }
+
     fn current_owner_is_deprecated(&self) -> bool {
         let mut owner = self.function;
         while let Some(definition) = owner {

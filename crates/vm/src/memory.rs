@@ -80,6 +80,9 @@ impl Machine<'_> {
                 Ok(ConstValue::Tuple(elements))
             }
             TyKind::Array { element, length } => {
+                let Some(length) = self.env.types().const_to_u64(length) else {
+                    return Err(self.unsupported("array length is not concrete", span));
+                };
                 let stride = self.size_of_ty(element, span)?;
                 let mut elements = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
                 for index in 0..length {
@@ -185,6 +188,9 @@ impl Machine<'_> {
                 Ok(())
             }
             (TyKind::Array { element, length }, ConstValue::Array(elements)) => {
+                let Some(length) = self.env.types().const_to_u64(length) else {
+                    return Err(self.unsupported("array length is not concrete", span));
+                };
                 if elements.len() as u64 != length {
                     return Err(self.shape_fault("array", shape(value), span));
                 }

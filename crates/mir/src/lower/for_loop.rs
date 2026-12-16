@@ -445,7 +445,7 @@ impl BodyLowering<'_> {
                     subject: element,
                     reference: None,
                     base: pointer.deref(),
-                    length: self.constant_length(length),
+                    length: self.const_arg_operand(length),
                 }
             }
             TyKind::Ref { kind, pointee, .. } => match self.hir.ty_ctxt().kind(pointee) {
@@ -453,7 +453,7 @@ impl BodyLowering<'_> {
                     subject: self.hir.ty_ctxt().ref_ty_with(kind, element),
                     reference: Some(kind),
                     base: collection.deref(),
-                    length: self.constant_length(length),
+                    length: self.const_arg_operand(length),
                 },
                 TyKind::Slice { element } => {
                     let length = self.new_temp(self.usize_ty(), span);

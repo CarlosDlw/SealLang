@@ -236,6 +236,11 @@ impl<'a, 'ctx> ConstValues<'a, 'ctx> {
                 let TyKind::Array { element, length } = self.tcx().kind(ty) else {
                     return Err(self.mismatch("array", ty));
                 };
+                let Some(length) = self.tcx().const_to_u64(length) else {
+                    return Err(CodegenError::internal(format!(
+                        "array length {length:?} is not concrete"
+                    )));
+                };
                 if elements.len() as u64 != length {
                     return Err(CodegenError::internal(format!(
                         "array constant has {} elements for a length of {length}",

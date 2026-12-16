@@ -183,11 +183,16 @@ rejects the unsized tail (`E3122`); `size_of` and `align_of` reject a custom DST
 part of the language, not the host C ABI, except for `extern struct`.
 
 **S21. Generic declarations.** A generic declaration introduces type parameters
-checked once against rigid parameters. Every use instantiates with concrete
-arguments and emits one instance per reachable `(definition, arguments)` pair.
-A parameter MAY declare a default type argument with `= Type`. Only struct,
-enum, union, trait, and type alias declarations MAY declare one; a function,
-method, or impl default is `E3119`.
+and const parameters checked once against rigid parameters. Every use
+instantiates with concrete arguments and emits one instance per reachable
+`(definition, arguments)` pair. A parameter MAY declare a default type argument
+with `= Type` or, for a const parameter, a default const argument with
+`= literal-or-earlier-const-parameter`. Only struct, enum, union, trait, and
+type alias declarations MAY declare one; a function, method, or impl default is
+`E3119`. A const parameter type MUST be a concrete scalar (`E3154`), const
+arguments and array lengths MUST match their declared scalar type (`E3155`),
+and a missing const argument is `E3156`; leaving the type input list is
+`E3157`.
 
 Defaults MUST form a suffix: once a parameter has a default, every later
 parameter MUST also have one. A default MAY name only earlier parameters of its
@@ -201,21 +206,24 @@ argument; a default is never used as an inference fallback.
 A default is lowered once in the declaration's generic scope. An expansion
 cycle is `E3119` and leaves the parameter with the error type, so its uses do
 not repeat the diagnostic. It MUST satisfy the parameter's bounds under the
-owner's parameter environment, reported as `E3120` at the declaration. A trait
-default that mentions `Self` defers only its `Sized` obligation to the use, and a
-trait object cannot expand such a default (`E3119`). When the declaration is
-public, every type named by a default MUST be nameable outside the package;
-otherwise the declaration is `E3121`. Private declarations are unaffected.
+owner's parameter environment, reported as `E3120` at the declaration. A const
+default is checked for scalar type and range in the same scope and may mention
+only an earlier const parameter. A trait default that mentions `Self` defers
+only its `Sized` obligation to the use, and a trait object cannot expand such a
+default (`E3119`). When the declaration is public, every type named by a
+default MUST be nameable outside the package; otherwise the declaration is
+`E3121`. Private declarations are unaffected.
 
 Bounds are `Sized`, `?Sized`, `Copy`, or trait bounds. A parameter with a `Copy`
 bound is sized even when `?Sized` is also written, and an explicit `Sized` bound
 wins over `?Sized`. A relaxed parameter's pointer shape and layout are fixed only
 in each instance; the generic body is checked against the rigid parameter and
-never selects a shape. There is no specialization, const
-generic default, `_` placeholder, or post-inference defaulting. An associated
-type is declared by a trait and chosen per implementation (S79–S86); it is a
-type, not a parameter, so it is never written in a declaration's parameter
-list. See
+never selects a shape. A runtime body MAY read a const parameter as a scalar
+value of its declared type. There is no specialization, `_` const placeholder,
+or post-inference defaulting; a computed const expression is part of the
+const-expression feature. An associated type is declared by a trait and chosen
+per implementation (S79–S86); it is a type, not a parameter, so it is never
+written in a declaration's parameter list. See
 [`../types.md`](../types.md#inference-and-explicit-arguments).
 
 **S22. `Self`.** `Self` is the implementing type in a trait or impl. It is
@@ -327,9 +335,13 @@ the corresponding literal/call form.
 
 **S36. Arrays, slices, and indexing.** An array literal's elements unify to one
 element type. `[value; N]` requires `value: Copy`, checked even when `N == 0`;
-`[]` needs an expected array type (`E3019`). Built-in indexing requires `usize`,
-checks constant bounds at compile time (`E3022`), and runtime bounds before the
-access. A runtime out-of-bounds index panics with status 101. A custom
+`[]` needs an expected array type (`E3019`). An array type length is a `usize`
+literal or const parameter (`E3155`, `E3158`); a symbolic length resolves at
+each concrete instantiation and must fit the target address space (`E3023`).
+Built-in indexing requires `usize`, checks constant bounds at compile time
+(`E3022`), and runtime bounds before the access. A runtime out-of-bounds index
+panics with status 101 and reports the concrete array length for an array
+type. A custom
 `Index`/`IndexMut` implementation is selected when the base is not an array or
 slice. `Index<Key>` fixes the element through its associated type `Output`;
 `IndexMut<Key>` extends `Index<Key>` and must be implemented together with it. A
@@ -557,10 +569,11 @@ their ordinary meaning (S6, S56, S78). `@test` and `@bench` are `E2120`, while
 `bench`, `export`, and `unsafe` do not apply (`E1001`/`E3071`). The declaration
 requires `=` and `;` (`E1002`).
 
-**S63. Expansion and generics.** An alias may declare type parameters and is
-used with one type argument per parameter unless the parameter has a default; a
-trailing default is filled, a missing non-default argument and an extra argument
-are `E2052`/`E2053`. Lowering substitutes the arguments into the target with the
+**S63. Expansion and generics.** An alias may declare type and const
+parameters and is used with one argument of the matching kind per parameter
+unless the parameter has a default; a trailing default is filled, a missing
+non-default argument and an extra argument are `E2052`/`E2053`. Lowering
+substitutes the arguments into the target with the
 same operation used for every generic declaration. An alias default follows
 S21: it is part of the declaration, not a later inference step, and a bound on
 the alias parameter is still `E2096`. An alias constructor with a written

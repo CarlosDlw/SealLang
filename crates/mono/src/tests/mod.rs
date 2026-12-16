@@ -4,6 +4,7 @@ mod associated_consts;
 mod closures;
 mod coerce_unsized_dyn;
 mod collector;
+mod const_generics;
 mod defaults;
 mod drop_glue;
 mod globals;

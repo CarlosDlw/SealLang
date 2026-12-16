@@ -49,7 +49,7 @@ impl Lowering<'_> {
             let TyKind::Param(field_parameter) = self.hir.ty_ctxt().kind(field.ty) else {
                 continue;
             };
-            if field_parameter != parameter.param {
+            if parameter.ty_param() != Some(field_parameter) {
                 continue;
             }
             self.hir.ty_ctxt().mark_adt_dropless(adt);

@@ -119,11 +119,16 @@ impl Machine<'_> {
                     return self.slice_value(value, span);
                 }
                 match self.kind(resolved.ty()) {
-                    TyKind::Array { element, length } => Ok(Sequence::Array {
-                        place: resolved,
-                        element,
-                        length,
-                    }),
+                    TyKind::Array { element, length } => {
+                        let Some(length) = self.env.types().const_to_u64(length) else {
+                            return Err(self.unsupported("array length is not concrete", span));
+                        };
+                        Ok(Sequence::Array {
+                            place: resolved,
+                            element,
+                            length,
+                        })
+                    }
                     // A slice value in a local is still a fat pointer.
                     _ => {
                         let value = self.read_resolved(&resolved, span)?;

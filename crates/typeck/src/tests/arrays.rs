@@ -20,7 +20,10 @@ fn array_literals_have_the_annotation_and_constant_indices_are_places() {
         place.projections.as_slice(),
         [PlaceProjection::Index {
             constant: Some(1),
-            length: 3,
+            length: seal_ty::ConstArg::Value {
+                value: seal_ty::ConstScalar::Int(3),
+                ..
+            },
             ..
         }]
     ));

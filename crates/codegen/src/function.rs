@@ -284,6 +284,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         if !self.tcx.needs_drop(element) {
             return Ok(());
         }
+        let Some(length) = self.tcx.const_to_u64(length) else {
+            return Err(CodegenError::internal(format!(
+                "array length {length:?} is not concrete"
+            )));
+        };
         let glue = self.drop_glue(element)?;
         let address = self.place_ptr(place)?;
         let start = self.load_operand(from)?.into_int_value();
@@ -449,6 +454,20 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             }
             TerminatorKind::Panic { message } => {
                 self.panic_at(terminator.span, message)?;
+            }
+            TerminatorKind::IndexOutOfBounds { length } => {
+                let value = match length {
+                    seal_mir::Operand::Constant(seal_mir::Constant::Int { value, .. }) => *value,
+                    _ => {
+                        return Err(CodegenError::internal(
+                            "a symbolic index bounds check survived monomorphization",
+                        ));
+                    }
+                };
+                self.panic_at(
+                    terminator.span,
+                    &format!("index out of bounds: the length is {value}"),
+                )?;
             }
             TerminatorKind::PanicValue { message } => {
                 self.panic_value_at(terminator.span, message)?;

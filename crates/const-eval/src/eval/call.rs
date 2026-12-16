@@ -59,13 +59,22 @@ impl<'a> Interpreter<'a> {
         // Monomorphization normalizes every type in an instance, so a projection
         // here means a caller was evaluated before its types were concrete. Reading
         // it as a value would guess a layout, so it is an internal invariant.
-        if self.tcx.substs_args(instance.args).iter().any(|ty| {
-            self.tcx.contains_param(*ty)
-                || matches!(
-                    self.tcx.kind(*ty),
-                    TyKind::Infer(_) | TyKind::Projection { .. }
-                )
-        }) {
+        if self
+            .tcx
+            .substs_args(instance.args)
+            .iter()
+            .any(|argument| match *argument {
+                seal_ty::GenericArg::Type(ty) => {
+                    self.tcx.contains_param(ty)
+                        || matches!(
+                            self.tcx.kind(ty),
+                            TyKind::Infer(_) | TyKind::Projection { .. }
+                        )
+                }
+                seal_ty::GenericArg::Const(seal_ty::ConstArg::Value { .. }) => false,
+                seal_ty::GenericArg::Const(_) => true,
+            })
+        {
             return Err(self.error(EvalErrorKind::NonConcreteArguments, span));
         }
         let mut values = Vec::with_capacity(args.len());

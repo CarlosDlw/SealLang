@@ -161,6 +161,12 @@ impl Fixture {
         hir.ty_ctxt().display_with(ty, &self.interner).to_string()
     }
 
+    /// Displays one generic argument with the test interner.
+    pub(crate) fn arg_text(&self, hir: &Hir, argument: seal_ty::GenericArg) -> String {
+        hir.ty_ctxt()
+            .display_generic_arg_with(argument, &self.interner)
+    }
+
     pub(crate) fn diagnostics(&self) -> Vec<Diagnostic> {
         self.recording.diagnostics()
     }

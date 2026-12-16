@@ -187,7 +187,7 @@ impl TyCtxt {
                 if erased == element {
                     ty
                 } else {
-                    self.array_ty(erased, length)
+                    self.array_ty_with(erased, length)
                 }
             }
             TyKind::Slice { element } => {
@@ -212,14 +212,19 @@ impl TyCtxt {
             }
             TyKind::Adt { adt, args, regions } => {
                 let arguments = self.substs_args(args);
-                let erased_arguments: Vec<TyId> = arguments
+                let erased_arguments: Vec<crate::GenericArg> = arguments
                     .iter()
-                    .map(|argument| self.erase_regions(*argument))
+                    .map(|argument| match *argument {
+                        crate::GenericArg::Type(ty) => {
+                            crate::GenericArg::Type(self.erase_regions(ty))
+                        }
+                        crate::GenericArg::Const(value) => crate::GenericArg::Const(value),
+                    })
                     .collect();
                 let erased_args = if erased_arguments == arguments {
                     args
                 } else {
-                    self.substs(&erased_arguments)
+                    self.generic_substs(&erased_arguments)
                 };
                 if erased_args == args && regions == RegionList::EMPTY {
                     ty
@@ -235,14 +240,19 @@ impl TyCtxt {
                 region,
             } => {
                 let arguments = self.substs_args(args);
-                let erased_arguments: Vec<TyId> = arguments
+                let erased_arguments: Vec<crate::GenericArg> = arguments
                     .iter()
-                    .map(|argument| self.erase_regions(*argument))
+                    .map(|argument| match *argument {
+                        crate::GenericArg::Type(ty) => {
+                            crate::GenericArg::Type(self.erase_regions(ty))
+                        }
+                        crate::GenericArg::Const(value) => crate::GenericArg::Const(value),
+                    })
                     .collect();
                 let erased_args = if erased_arguments == arguments {
                     args
                 } else {
-                    self.substs(&erased_arguments)
+                    self.generic_substs(&erased_arguments)
                 };
                 let erased_bindings = self.erase_binding_types(bindings);
                 let erased_regions = self.erased_region_list(regions);
@@ -269,14 +279,19 @@ impl TyCtxt {
             } => {
                 let erased_self = self.erase_regions(self_ty);
                 let arguments = self.substs_args(args);
-                let erased_arguments: Vec<TyId> = arguments
+                let erased_arguments: Vec<crate::GenericArg> = arguments
                     .iter()
-                    .map(|argument| self.erase_regions(*argument))
+                    .map(|argument| match *argument {
+                        crate::GenericArg::Type(ty) => {
+                            crate::GenericArg::Type(self.erase_regions(ty))
+                        }
+                        crate::GenericArg::Const(value) => crate::GenericArg::Const(value),
+                    })
                     .collect();
                 let erased_args = if erased_arguments == arguments {
                     args
                 } else {
-                    self.substs(&erased_arguments)
+                    self.generic_substs(&erased_arguments)
                 };
                 if erased_self == self_ty && erased_args == args {
                     ty
@@ -407,7 +422,7 @@ impl TyCtxt {
                     .iter()
                     .all(|region| region.is_erased())
                     && self
-                        .substs_args(args)
+                        .type_args(args)
                         .into_iter()
                         .all(|argument| self.is_region_erased(argument))
             }
@@ -424,7 +439,7 @@ impl TyCtxt {
                         .into_iter()
                         .all(|entry| entry.is_erased())
                     && self
-                        .substs_args(args)
+                        .type_args(args)
                         .into_iter()
                         .all(|argument| self.is_region_erased(argument))
                     && self
@@ -435,7 +450,7 @@ impl TyCtxt {
             TyKind::Projection { self_ty, args, .. } => {
                 self.is_region_erased(self_ty)
                     && self
-                        .substs_args(args)
+                        .type_args(args)
                         .into_iter()
                         .all(|argument| self.is_region_erased(argument))
             }
@@ -538,7 +553,7 @@ impl TyCtxt {
                 for region in self.region_list_items(list) {
                     push(region, out);
                 }
-                for argument in self.substs_args(args) {
+                for argument in self.type_args(args) {
                     self.collect_regions(argument, out);
                 }
             }
@@ -553,7 +568,7 @@ impl TyCtxt {
                 for entry in self.region_list_items(list) {
                     push(entry, out);
                 }
-                for argument in self.substs_args(args) {
+                for argument in self.type_args(args) {
                     self.collect_regions(argument, out);
                 }
                 for (_, bound) in self.bindings_entries(bindings) {
@@ -562,7 +577,7 @@ impl TyCtxt {
             }
             TyKind::Projection { self_ty, args, .. } => {
                 self.collect_regions(self_ty, out);
-                for argument in self.substs_args(args) {
+                for argument in self.type_args(args) {
                     self.collect_regions(argument, out);
                 }
             }
@@ -643,7 +658,7 @@ impl TyCtxt {
                 if substituted == element {
                     ty
                 } else {
-                    self.array_ty(substituted, length)
+                    self.array_ty_with(substituted, length)
                 }
             }
             TyKind::Slice { element } => {
@@ -672,14 +687,19 @@ impl TyCtxt {
                 regions: list,
             } => {
                 let arguments = self.substs_args(args);
-                let substituted: Vec<TyId> = arguments
+                let substituted: Vec<crate::GenericArg> = arguments
                     .iter()
-                    .map(|argument| self.substitute_regions(owner, *argument, regions))
+                    .map(|argument| match *argument {
+                        crate::GenericArg::Type(ty) => {
+                            crate::GenericArg::Type(self.substitute_regions(owner, ty, regions))
+                        }
+                        crate::GenericArg::Const(value) => crate::GenericArg::Const(value),
+                    })
                     .collect();
                 let substituted_args = if substituted == arguments {
                     args
                 } else {
-                    self.substs(&substituted)
+                    self.generic_substs(&substituted)
                 };
                 let items = self.region_list_items(list);
                 let substituted_items: Vec<RegionKind> = items
@@ -705,14 +725,19 @@ impl TyCtxt {
                 region,
             } => {
                 let arguments = self.substs_args(args);
-                let substituted: Vec<TyId> = arguments
+                let substituted: Vec<crate::GenericArg> = arguments
                     .iter()
-                    .map(|argument| self.substitute_regions(owner, *argument, regions))
+                    .map(|argument| match *argument {
+                        crate::GenericArg::Type(ty) => {
+                            crate::GenericArg::Type(self.substitute_regions(owner, ty, regions))
+                        }
+                        crate::GenericArg::Const(value) => crate::GenericArg::Const(value),
+                    })
                     .collect();
                 let substituted_args = if substituted == arguments {
                     args
                 } else {
-                    self.substs(&substituted)
+                    self.generic_substs(&substituted)
                 };
                 let substituted_bindings =
                     self.substitute_region_bindings(owner, bindings, regions);
@@ -741,14 +766,19 @@ impl TyCtxt {
             } => {
                 let substituted_self = self.substitute_regions(owner, self_ty, regions);
                 let arguments = self.substs_args(args);
-                let substituted: Vec<TyId> = arguments
+                let substituted: Vec<crate::GenericArg> = arguments
                     .iter()
-                    .map(|argument| self.substitute_regions(owner, *argument, regions))
+                    .map(|argument| match *argument {
+                        crate::GenericArg::Type(ty) => {
+                            crate::GenericArg::Type(self.substitute_regions(owner, ty, regions))
+                        }
+                        crate::GenericArg::Const(value) => crate::GenericArg::Const(value),
+                    })
                     .collect();
                 let substituted_args = if substituted == arguments {
                     args
                 } else {
-                    self.substs(&substituted)
+                    self.generic_substs(&substituted)
                 };
                 if substituted_self == self_ty && substituted_args == args {
                     ty
@@ -1043,7 +1073,7 @@ mod tests {
         let TyKind::Adt { args, regions, .. } = ctxt.kind(substituted) else {
             panic!("the aggregate stays an aggregate");
         };
-        let TyKind::Ref { region, .. } = ctxt.kind(ctxt.substs_args(args)[0]) else {
+        let TyKind::Ref { region, .. } = ctxt.kind(ctxt.type_args(args)[0]) else {
             panic!("the argument stays a reference");
         };
         assert_eq!(region, RegionKind::Static);

@@ -228,6 +228,11 @@ impl<'ctx> TypeMapper<'ctx> {
             // checked before code generation and only shapes the call.
             TyKind::FnPtr(_) => BasicTypeEnum::PointerType(self.pointer()),
             TyKind::Array { element, length } => {
+                let Some(length) = self.tcx.const_to_u64(length) else {
+                    return Err(CodegenError::internal(format!(
+                        "array length {length:?} is not concrete"
+                    )));
+                };
                 let length = u32::try_from(length).map_err(|_| {
                     CodegenError::internal(format!(
                         "array length {length} does not fit an LLVM array type"

@@ -1,6 +1,6 @@
 //! Type lowering.
 
-use seal_ast::{PathSegment, TypeId, TypeKind};
+use seal_ast::{GenericArg as AstGenericArg, PathSegment, TypeId, TypeKind};
 use seal_def::DefId;
 use seal_error_codes as codes;
 use seal_hash::FxHashSet;
@@ -103,12 +103,16 @@ impl Lowering<'_> {
                 self.hir.ty_ctxt().raw_ptr_ty_with(kind, pointee)
             }
             TypeKind::Array {
-                element, length, ..
+                element,
+                length,
+                length_span,
             } => {
                 let span = self.ast.ty(element).span;
                 let element = self.lower_type_inner(element, unknown_parameter, false);
                 self.require_sized(element, span, "an array element");
-                self.hir.ty_ctxt().array_ty(element, length)
+                let length = self.lower_array_length(length, span);
+                let _ = length_span;
+                self.hir.ty_ctxt().array_ty_with(element, length)
             }
             TypeKind::QualifiedPath {
                 self_ty,
@@ -401,7 +405,9 @@ impl Lowering<'_> {
                     .help("remove the type argument list")
                     .emit();
                     for argument in &args.args {
-                        let _ = self.lower_type(*argument);
+                        if let AstGenericArg::Type(ty) = argument {
+                            let _ = self.lower_type(*ty);
+                        }
                     }
                 }
                 if let Some(param) = self.generic_self_param() {
@@ -451,7 +457,9 @@ impl Lowering<'_> {
                         .help("remove the type argument list")
                         .emit();
                         for argument in &args.args {
-                            let _ = self.lower_type(*argument);
+                            if let AstGenericArg::Type(ty) = argument {
+                                let _ = self.lower_type(*ty);
+                            }
                         }
                     }
                     return self.hir.ty_ctxt().param_ty(param);
@@ -474,7 +482,9 @@ impl Lowering<'_> {
                 if self.with_resolve_site(site, |this| this.trait_exists(symbol)) {
                     if let Some(args) = &path.args {
                         for argument in &args.args {
-                            let _ = self.lower_type(*argument);
+                            if let AstGenericArg::Type(ty) = argument {
+                                let _ = self.lower_type(*ty);
+                            }
                         }
                     }
                     let span = self.ast.ty(ty).span;
@@ -754,16 +764,23 @@ impl Lowering<'_> {
             return None;
         }
         let generics = self.hir.generics(owner)?;
-        let arguments: Vec<TyId> = generics
+        let arguments: Vec<seal_ty::GenericArg> = generics
             .params
             .iter()
             .filter(|parameter| !parameter.is_self)
-            .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param))
+            .map(|parameter| match parameter.kind {
+                seal_ty::GenericParamKind::Type(param) => {
+                    seal_ty::GenericArg::Type(self.hir.ty_ctxt().param_ty(param))
+                }
+                seal_ty::GenericParamKind::Const { param, .. } => {
+                    seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(param))
+                }
+            })
             .collect();
         Some(TraitRef::new(
             owner,
             self.hir.ty_ctxt().param_ty(self_param),
-            self.hir.ty_ctxt().substs(&arguments),
+            self.hir.ty_ctxt().generic_substs(&arguments),
         ))
     }
 
@@ -807,14 +824,16 @@ impl Lowering<'_> {
             } => {
                 self.syntax_contains_projection(*self_ty)
                     || trait_path.args.as_ref().is_some_and(|args| {
-                        args.args
-                            .iter()
-                            .any(|argument| self.syntax_contains_projection(*argument))
+                        args.args.iter().any(|argument| match argument {
+                            AstGenericArg::Type(ty) => self.syntax_contains_projection(*ty),
+                            AstGenericArg::Const(_) => false,
+                        })
                     })
                     || args.as_ref().is_some_and(|args| {
-                        args.args
-                            .iter()
-                            .any(|argument| self.syntax_contains_projection(*argument))
+                        args.args.iter().any(|argument| match argument {
+                            AstGenericArg::Type(ty) => self.syntax_contains_projection(*ty),
+                            AstGenericArg::Const(_) => false,
+                        })
                     })
             }
             TypeKind::PathMulti {
@@ -834,9 +853,10 @@ impl Lowering<'_> {
                 (single_segment && base_is_type)
                     || segments.iter().any(|segment| {
                         segment.args.as_ref().is_some_and(|args| {
-                            args.args
-                                .iter()
-                                .any(|argument| self.syntax_contains_projection(*argument))
+                            args.args.iter().any(|argument| match argument {
+                                AstGenericArg::Type(ty) => self.syntax_contains_projection(*ty),
+                                AstGenericArg::Const(_) => false,
+                            })
                         })
                     })
             }
@@ -850,18 +870,19 @@ impl Lowering<'_> {
                 .iter()
                 .any(|element| self.syntax_contains_projection(*element)),
             TypeKind::Path(path) => path.args.as_ref().is_some_and(|args| {
-                args.args
-                    .iter()
-                    .any(|argument| self.syntax_contains_projection(*argument))
+                args.args.iter().any(|argument| match argument {
+                    AstGenericArg::Type(ty) => self.syntax_contains_projection(*ty),
+                    AstGenericArg::Const(_) => false,
+                })
             }),
             TypeKind::Dyn(path) => path.args.as_ref().is_some_and(|args| {
-                args.args
+                args.args.iter().any(|argument| match argument {
+                    AstGenericArg::Type(ty) => self.syntax_contains_projection(*ty),
+                    AstGenericArg::Const(_) => false,
+                }) || args
+                    .bindings
                     .iter()
-                    .any(|argument| self.syntax_contains_projection(*argument))
-                    || args
-                        .bindings
-                        .iter()
-                        .any(|binding| self.syntax_contains_projection(binding.ty))
+                    .any(|binding| self.syntax_contains_projection(binding.ty))
             }),
             TypeKind::FnPtr { params, ret, .. } | TypeKind::FnSig { params, ret, .. } => {
                 params
@@ -895,7 +916,7 @@ impl Lowering<'_> {
                 .into_iter()
                 .any(|element| self.type_contains_projection(element)),
             TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => tcx
-                .substs_args(args)
+                .type_args(args)
                 .into_iter()
                 .any(|argument| self.type_contains_projection(argument)),
             TyKind::FnPtr(id) => {

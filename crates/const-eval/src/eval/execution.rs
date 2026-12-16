@@ -153,6 +153,16 @@ impl<'a> Interpreter<'a> {
                         self.error(EvalErrorKind::Panic(message.clone()), basic.terminator.span)
                     );
                 }
+                TerminatorKind::IndexOutOfBounds { length } => {
+                    let length = self.read_operand(length, basic.terminator.span)?;
+                    let length = self.as_u128(&length, basic.terminator.span)?;
+                    return Err(self.error(
+                        EvalErrorKind::Panic(format!(
+                            "index out of bounds: the length is {length}"
+                        )),
+                        basic.terminator.span,
+                    ));
+                }
                 TerminatorKind::PanicValue { message } => {
                     let message = self.read_operand(message, basic.terminator.span)?;
                     let text = match message {
@@ -311,6 +321,9 @@ impl<'a> Interpreter<'a> {
                 Err(self.error(EvalErrorKind::FunctionAddress, span))
             }
             Constant::Unit => Ok(ConstValue::Unit),
+            Constant::ConstParam { .. } => {
+                Err(self.error(EvalErrorKind::NonConcreteArguments, span))
+            }
         }
     }
 

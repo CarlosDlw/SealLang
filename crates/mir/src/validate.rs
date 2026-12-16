@@ -893,6 +893,9 @@ pub(crate) fn validate_body(body: &Body, hir: Option<&Hir>) -> Result<(), Valida
                 check_target(body, block, *otherwise)?;
             }
             TerminatorKind::PanicValue { message } => check_operand(body, block, message, hir)?,
+            TerminatorKind::IndexOutOfBounds { length } => {
+                check_operand(body, block, length, hir)?;
+            }
             TerminatorKind::Exit { code } => check_operand(body, block, code, hir)?,
             TerminatorKind::Return | TerminatorKind::Panic { .. } | TerminatorKind::Unreachable => {
             }
@@ -1317,9 +1320,9 @@ fn check_dynamic_call(
     {
         return Err(ValidationError::DynamicSignatureMismatch { block });
     }
-    let mut parameters = vec![declaring_trait.self_ty];
+    let mut parameters = vec![seal_ty::GenericArg::Type(declaring_trait.self_ty)];
     parameters.extend(tcx.substs_args(declaring_trait.args));
-    let substs = tcx.substs(&parameters);
+    let substs = tcx.generic_substs(&parameters);
     let expected_params = &method_def.signature.params;
     if expected_params.len() != arg_tys.len() {
         return Err(ValidationError::DynamicSignatureMismatch { block });
@@ -1443,7 +1446,8 @@ fn constant_ty(tcx: &seal_ty::TyCtxt, operand: &Operand) -> Option<seal_ty::TyId
             | crate::operand::Constant::Str { ty, .. }
             | crate::operand::Constant::CStr { ty, .. }
             | crate::operand::Constant::FunctionAddr { ty, .. }
-            | crate::operand::Constant::ClosureFnPtr { ty, .. },
+            | crate::operand::Constant::ClosureFnPtr { ty, .. }
+            | crate::operand::Constant::ConstParam { ty, .. },
         ) => Some(*ty),
         Operand::Constant(crate::operand::Constant::Bool(_)) => Some(tcx.bool_ty()),
         Operand::Constant(crate::operand::Constant::Char(_)) => Some(tcx.char_ty()),
@@ -1920,7 +1924,7 @@ fn check_rvalue(
                         if hir.fn_trait_kind(trait_ref.trait_def) != Some(kind) {
                             return Err(ValidationError::FnTraitTargetMismatch { block });
                         }
-                        let parameters = hir.ty_ctxt().substs_args(parameters);
+                        let parameters = hir.ty_ctxt().type_args(parameters);
                         if args.len() != parameters.len() + 1 {
                             return Err(ValidationError::FnTraitTargetMismatch { block });
                         }
@@ -1929,7 +1933,7 @@ fn check_rvalue(
                                 .ty_ctxt()
                                 .substs_args(trait_ref.args)
                                 .iter()
-                                .any(|argument| contains_infer(hir, *argument))
+                                .any(|argument| contains_infer_generic(hir, *argument))
                             || parameters
                                 .iter()
                                 .any(|parameter| contains_infer(hir, *parameter))
@@ -2094,13 +2098,25 @@ fn check_rvalue(
     }
 }
 
+/// Returns `true` when `argument` is, or contains, an inference variable.
+fn contains_infer_generic(hir: &Hir, argument: seal_ty::GenericArg) -> bool {
+    match argument {
+        seal_ty::GenericArg::Type(ty) => contains_infer(hir, ty),
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => true,
+        seal_ty::GenericArg::Const(_) => false,
+    }
+}
+
 /// Returns `true` when `ty` is, or contains, an inference variable.
 fn contains_infer(hir: &Hir, ty: seal_ty::TyId) -> bool {
     let tcx = hir.ty_ctxt();
     match tcx.kind(ty) {
         TyKind::Infer(_) => true,
         TyKind::Ref { pointee, .. } => contains_infer(hir, pointee),
-        TyKind::Slice { element } | TyKind::Array { element, .. } => contains_infer(hir, element),
+        TyKind::Slice { element } => contains_infer(hir, element),
+        TyKind::Array { element, length } => {
+            contains_infer(hir, element) || matches!(length, seal_ty::ConstArg::Infer(_))
+        }
         TyKind::Tuple(tuple) => tcx
             .tuple_elements(tuple)
             .iter()
@@ -2108,7 +2124,7 @@ fn contains_infer(hir: &Hir, ty: seal_ty::TyId) -> bool {
         TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => tcx
             .substs_args(args)
             .iter()
-            .any(|argument| contains_infer(hir, *argument)),
+            .any(|argument| contains_infer_generic(hir, *argument)),
         TyKind::FnSig(id) => {
             let signature = tcx.fn_sig(id);
             signature

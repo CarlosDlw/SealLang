@@ -13,7 +13,10 @@
 use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_hir::Hir;
-use seal_ty::{Bound, GenericParamDef, ParamEnv, ParamTyId, TraitRef, TyId, TyKind};
+use seal_ty::{
+    Bound, ConstArg, ConstParamId, GenericArg, GenericParamDef, GenericParamKind, ParamEnv,
+    ParamTyId, TraitRef, TyId, TyKind,
+};
 
 use super::projection;
 
@@ -210,15 +213,19 @@ impl<'a> Solver<'a> {
             .ty_ctxt()
             .trait_impls_for(goal.trait_def, goal.self_ty)
         {
-            let Some(mapping) = self.match_impl(&implementation.trait_ref, goal) else {
-                continue;
-            };
-            let Some(mapping) =
-                self.implementation_provides_bindings(&implementation, goal, &mapping)
+            let Some((mapping, const_mapping)) = self.match_impl(&implementation.trait_ref, goal)
             else {
                 continue;
             };
-            match self.check_impl_bounds(implementation.def, &mapping, depth) {
+            let Some(mapping) = self.implementation_provides_bindings(
+                &implementation,
+                goal,
+                &mapping,
+                &const_mapping,
+            ) else {
+                continue;
+            };
+            match self.check_impl_bounds(implementation.def, &mapping, &const_mapping, depth) {
                 Proof::Proven => proven += 1,
                 Proof::Recursive => return Proof::Recursive,
                 Proof::Ambiguous => ambiguous = true,
@@ -235,22 +242,53 @@ impl<'a> Solver<'a> {
     }
 
     /// Matches an impl header against a goal, returning its parameter mapping.
-    fn match_impl(&self, header: &TraitRef, goal: TraitRef) -> Option<FxHashMap<ParamTyId, TyId>> {
+    fn match_impl(
+        &self,
+        header: &TraitRef,
+        goal: TraitRef,
+    ) -> Option<(
+        FxHashMap<ParamTyId, TyId>,
+        FxHashMap<ConstParamId, ConstArg>,
+    )> {
         let mut mapping = FxHashMap::default();
-        if !match_type(self.hir, header.self_ty, goal.self_ty, &mut mapping) {
+        let mut const_mapping = FxHashMap::default();
+        let tcx = self.hir.ty_ctxt();
+        if !seal_ty::match_template_with_consts(
+            tcx,
+            header.self_ty,
+            goal.self_ty,
+            &mut mapping,
+            &mut const_mapping,
+        ) {
             return None;
         }
-        let header_args = self.hir.ty_ctxt().substs_args(header.args);
-        let goal_args = self.hir.ty_ctxt().substs_args(goal.args);
+        let header_args = tcx.substs_args(header.args);
+        let goal_args = tcx.substs_args(goal.args);
         if header_args.len() != goal_args.len() {
             return None;
         }
         for (pattern, actual) in header_args.into_iter().zip(goal_args) {
-            if !match_type(self.hir, pattern, actual, &mut mapping) {
-                return None;
+            match (pattern, actual) {
+                (GenericArg::Type(pattern), GenericArg::Type(actual)) => {
+                    if !seal_ty::match_template_with_consts(
+                        tcx,
+                        pattern,
+                        actual,
+                        &mut mapping,
+                        &mut const_mapping,
+                    ) {
+                        return None;
+                    }
+                }
+                (GenericArg::Const(pattern), GenericArg::Const(actual)) => {
+                    if !seal_ty::match_const_arg(pattern, actual, &mut const_mapping) {
+                        return None;
+                    }
+                }
+                _ => return None,
             }
         }
-        Some(mapping)
+        Some((mapping, const_mapping))
     }
 
     /// Returns the implementation's mapping when it chooses the goal's bindings.
@@ -270,22 +308,31 @@ impl<'a> Solver<'a> {
         implementation: &seal_ty::TraitImplDef,
         goal: TraitRef,
         mapping: &FxHashMap<ParamTyId, TyId>,
+        const_mapping: &FxHashMap<ConstParamId, ConstArg>,
     ) -> Option<FxHashMap<ParamTyId, TyId>> {
         let tcx = self.hir.ty_ctxt();
         let mut mapping = mapping.clone();
         for (assoc, expected) in tcx.bindings_entries(goal.bindings) {
             let definition = implementation.assoc_ty(assoc)?;
             let params = self.hir.flattened_generics(implementation.def);
-            let arguments: Vec<TyId> = params
+            let arguments: Vec<GenericArg> = params
                 .iter()
-                .map(|parameter| {
-                    mapping
-                        .get(&parameter.param)
-                        .copied()
-                        .unwrap_or_else(|| tcx.param_ty(parameter.param))
+                .map(|parameter| match parameter.kind {
+                    GenericParamKind::Type(param) => GenericArg::Type(
+                        mapping
+                            .get(&param)
+                            .copied()
+                            .unwrap_or_else(|| tcx.param_ty(param)),
+                    ),
+                    GenericParamKind::Const { param, .. } => GenericArg::Const(
+                        const_mapping
+                            .get(&param)
+                            .copied()
+                            .unwrap_or(ConstArg::Param(param)),
+                    ),
                 })
                 .collect();
-            let substituted = tcx.substitute(definition, tcx.substs(&arguments));
+            let substituted = tcx.substitute(definition, tcx.generic_substs(&arguments));
             let normalized = tcx.normalize(substituted, self.env).ty;
             let expected = tcx.normalize(expected, self.env).ty;
             // The definition and the goal may name independent generic
@@ -303,20 +350,34 @@ impl<'a> Solver<'a> {
         &mut self,
         impl_def: DefId,
         mapping: &FxHashMap<ParamTyId, TyId>,
+        const_mapping: &FxHashMap<ConstParamId, ConstArg>,
         depth: usize,
     ) -> Proof {
         let params = self.hir.flattened_generics(impl_def);
         let mut arguments = Vec::with_capacity(params.len());
         for parameter in &params {
-            match mapping.get(&parameter.param).copied() {
-                Some(argument) => arguments.push(argument),
-                None => return Proof::Missing,
+            match parameter.kind {
+                GenericParamKind::Type(param) => {
+                    let Some(argument) = mapping.get(&param).copied() else {
+                        return Proof::Missing;
+                    };
+                    arguments.push(GenericArg::Type(argument));
+                }
+                GenericParamKind::Const { param, .. } => {
+                    let Some(argument) = const_mapping.get(&param).copied() else {
+                        return Proof::Missing;
+                    };
+                    arguments.push(GenericArg::Const(argument));
+                }
             }
         }
-        let substs = self.hir.ty_ctxt().substs(&arguments);
+        let substs = self.hir.ty_ctxt().generic_substs(&arguments);
         let mut result = Proof::Proven;
         for parameter in &params {
-            let Some(argument) = mapping.get(&parameter.param).copied() else {
+            let GenericParamKind::Type(param) = parameter.kind else {
+                continue;
+            };
+            let Some(argument) = mapping.get(&param).copied() else {
                 return Proof::Missing;
             };
             match self.check_bounds(parameter, argument, substs, depth) {
@@ -352,17 +413,17 @@ impl<'a> Solver<'a> {
                 }
                 Bound::Trait(trait_ref) => {
                     let self_ty = self.hir.ty_ctxt().substitute(trait_ref.self_ty, substs);
-                    let args: Vec<TyId> = self
+                    let args: Vec<GenericArg> = self
                         .hir
                         .ty_ctxt()
                         .substs_args(trait_ref.args)
                         .into_iter()
-                        .map(|argument| self.hir.ty_ctxt().substitute(argument, substs))
+                        .map(|argument| self.hir.ty_ctxt().substitute_generic_arg(argument, substs))
                         .collect();
                     let goal = TraitRef::new(
                         trait_ref.trait_def,
                         self_ty,
-                        self.hir.ty_ctxt().substs(&args),
+                        self.hir.ty_ctxt().generic_substs(&args),
                     );
                     match self.prove(goal, depth + 1) {
                         Proof::Proven => {}

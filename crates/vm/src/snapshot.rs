@@ -209,8 +209,20 @@ impl TypeView for Snapshot {
         self.ty().substs(args)
     }
 
-    fn substs_args(&self, substs: SubstsId) -> Vec<TyId> {
+    fn generic_substs(&self, args: &[seal_ty::GenericArg]) -> SubstsId {
+        self.ty().generic_substs(args)
+    }
+
+    fn substs_args(&self, substs: SubstsId) -> Vec<seal_ty::GenericArg> {
         self.ty().substs_args(substs)
+    }
+
+    fn const_to_u64(&self, argument: seal_ty::ConstArg) -> Option<u64> {
+        self.ty().const_to_u64(argument)
+    }
+
+    fn substitute_const(&self, argument: seal_ty::ConstArg, substs: SubstsId) -> seal_ty::ConstArg {
+        self.ty().substitute_const(argument, substs)
     }
 
     fn empty_substs(&self) -> SubstsId {
@@ -249,7 +261,10 @@ impl TypeView for Snapshot {
         self.ty().is_copy_with(ty, env)
     }
 
-    fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
+    fn select_trait_impl(
+        &self,
+        trait_ref: TraitRef,
+    ) -> Option<(TraitImplDef, Vec<seal_ty::GenericArg>)> {
         self.ty().select_trait_impl(trait_ref)
     }
 

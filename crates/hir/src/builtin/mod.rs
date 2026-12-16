@@ -286,5 +286,9 @@ pub(super) fn param_ty(hir: &Hir, trait_def: DefId, index: usize) -> TyId {
         .ty_ctxt()
         .generics(trait_def)
         .expect("builtin trait has generics");
-    hir.ty_ctxt().param_ty(generics.params[index].param)
+    hir.ty_ctxt().param_ty(
+        generics.params[index]
+            .ty_param()
+            .expect("builtin trait parameter is a type parameter"),
+    )
 }

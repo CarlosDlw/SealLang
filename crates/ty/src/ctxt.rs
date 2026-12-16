@@ -10,16 +10,18 @@ use seal_target::CAbiProperties;
 
 use crate::TemplateUnifier;
 use crate::adt::{AdtDef, AdtKind, FieldDef, VariantDef};
+use crate::const_arg::{ConstArg, GenericArg};
 use crate::copy::CopyImpls;
 use crate::drop::DropImpls;
 use crate::fn_ptr::FnPtrDef;
 use crate::fn_sig::FnSigDef;
 use crate::generics::{
-    AssocConstDef, AssocTypeDef, GenericParamDef, Generics, ParamEnv, ParamTy, Sizedness, TraitDef,
-    TraitImplDef, TraitRef,
+    AssocConstDef, AssocTypeDef, ConstParam, GenericParamDef, Generics, ParamEnv, ParamTy,
+    Sizedness, TraitDef, TraitImplDef, TraitRef,
 };
 use crate::id::{
-    AdtId, BindingsId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId, VariantIdx,
+    AdtId, BindingsId, ConstParamId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId,
+    TyId, VariantIdx,
 };
 use crate::kind::{FloatTy, IntTy, RawPtrKind, RefKind, TyKind, UintTy};
 use crate::metadata::PointerMetadata;
@@ -172,13 +174,15 @@ pub struct TyCtxt {
     fn_ptr_interner: RefCell<FxHashMap<FnPtrDef, FnPtrId>>,
     params: RefCell<IndexVec<ParamTyId, ParamTy>>,
     param_interner: RefCell<FxHashMap<ParamTy, ParamTyId>>,
+    const_params: RefCell<IndexVec<ConstParamId, ConstParam>>,
+    const_param_interner: RefCell<FxHashMap<ConstParam, ConstParamId>>,
     /// The final `Sized` state of each declared parameter.
     ///
     /// A parameter absent from this map is `Sized`, preserving the behavior of
     /// every caller that creates a parameter directly in a unit test.
     param_sizedness: RefCell<FxHashMap<ParamTyId, Sizedness>>,
-    substs_arena: RefCell<IndexVec<SubstsId, Vec<TyId>>>,
-    substs_interner: RefCell<FxHashMap<Vec<TyId>, SubstsId>>,
+    substs_arena: RefCell<IndexVec<SubstsId, Vec<GenericArg>>>,
+    substs_interner: RefCell<FxHashMap<Vec<GenericArg>, SubstsId>>,
     /// Canonical region lists, one per written aggregate or object instance.
     ///
     /// Entry zero is reserved for [`RegionList::EMPTY`], so every type with no
@@ -303,7 +307,10 @@ impl TyCtxt {
     /// The selection is a property of the type context alone, so the interpreter
     /// can ask it of a frozen copy of the tables it was handed, without the HIR
     /// that built them.
-    pub fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
+    pub fn select_trait_impl(
+        &self,
+        trait_ref: TraitRef,
+    ) -> Option<(TraitImplDef, Vec<GenericArg>)> {
         let arguments = self.substs_args(trait_ref.args);
         let implementations = self.trait_impls.borrow();
         let mut selected = None;
@@ -320,7 +327,15 @@ impl TyCtxt {
                 || !pattern
                     .into_iter()
                     .zip(arguments.iter().copied())
-                    .all(|(pattern, argument)| unifier.unify(pattern, argument))
+                    .all(|(pattern, argument)| match (pattern, argument) {
+                        (GenericArg::Type(pattern), GenericArg::Type(argument)) => {
+                            unifier.unify(pattern, argument)
+                        }
+                        (GenericArg::Const(pattern), GenericArg::Const(argument)) => {
+                            self.unify_const_public(&mut unifier, pattern, argument)
+                        }
+                        _ => false,
+                    })
             {
                 continue;
             }
@@ -328,11 +343,24 @@ impl TyCtxt {
             let mut impl_arguments = Vec::with_capacity(implementation.generics.params.len());
             let mut complete = true;
             for parameter in &implementation.generics.params {
-                match matched.left().get(&parameter.param).copied() {
-                    Some(argument) => impl_arguments.push(argument),
-                    None => {
-                        complete = false;
-                        break;
+                match parameter.kind {
+                    crate::GenericParamKind::Type(param) => {
+                        match matched.left().get(&param).copied() {
+                            Some(argument) => impl_arguments.push(GenericArg::Type(argument)),
+                            None => {
+                                complete = false;
+                                break;
+                            }
+                        }
+                    }
+                    crate::GenericParamKind::Const { param, .. } => {
+                        match matched.left_consts().get(&param).copied() {
+                            Some(argument) => impl_arguments.push(GenericArg::Const(argument)),
+                            None => {
+                                complete = false;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -342,6 +370,16 @@ impl TyCtxt {
             selected = Some((implementation.clone(), impl_arguments));
         }
         selected
+    }
+
+    fn unify_const_public(
+        &self,
+        unifier: &mut TemplateUnifier<'_>,
+        left: ConstArg,
+        right: ConstArg,
+    ) -> bool {
+        let _ = self;
+        unifier.unify_const_args(left, right)
     }
 
     /// Returns the kind of `ty`.
@@ -405,6 +443,82 @@ impl TyCtxt {
     /// Returns the declaration data of a type parameter.
     pub fn param_data(&self, param: ParamTyId) -> ParamTy {
         self.params.borrow()[param]
+    }
+
+    /// Interns a declared const parameter and returns its canonical ID.
+    pub fn push_const_param(
+        &self,
+        def: DefId,
+        owner: DefId,
+        index: u32,
+        name: Symbol,
+        ty: TyId,
+    ) -> ConstParamId {
+        let data = ConstParam {
+            def,
+            owner,
+            index,
+            name,
+            ty,
+        };
+        if let Some(&id) = self.const_param_interner.borrow().get(&data) {
+            return id;
+        }
+        let id = self.const_params.borrow_mut().push(data);
+        self.const_param_interner.borrow_mut().insert(data, id);
+        id
+    }
+
+    /// Returns the declaration data of a const parameter.
+    pub fn const_param_data(&self, param: ConstParamId) -> ConstParam {
+        self.const_params.borrow()[param]
+    }
+
+    /// Replaces the declared scalar type of a const parameter.
+    ///
+    /// Lowering registers every generic parameter before module type names are
+    /// complete, because declarations are collected by item kind. A const
+    /// parameter's scalar type may name a type alias collected later, so it is
+    /// lowered once module scopes are filled and patched here. Both the
+    /// parameter data and the generic declaration that names it are updated,
+    /// keeping their identities and interning keys consistent.
+    pub fn set_const_param_type(&self, param: ConstParamId, ty: TyId) {
+        let previous = self.const_params.borrow()[param];
+        if previous.ty == ty {
+            return;
+        }
+        {
+            let mut params = self.const_params.borrow_mut();
+            let mut interner = self.const_param_interner.borrow_mut();
+            let mut updated = previous;
+            interner.remove(&previous);
+            updated.ty = ty;
+            params[param] = updated;
+            interner.insert(updated, param);
+        }
+        let mut generics = self.generics.borrow_mut();
+        for declaration in generics.values_mut() {
+            for parameter in &mut declaration.params {
+                if let crate::generics::GenericParamKind::Const {
+                    param: declared,
+                    ty: declared_ty,
+                } = &mut parameter.kind
+                    && *declared == param
+                {
+                    *declared_ty = ty;
+                }
+            }
+        }
+    }
+
+    /// Returns the scalar argument for a concrete unsigned length.
+    pub fn usize_const(&self, length: u64) -> ConstArg {
+        ConstArg::int(self.uint_ty(UintTy::Usize), length as u128)
+    }
+
+    /// Resolves a const argument to a runtime length, when it is concrete.
+    pub fn const_to_u64(&self, argument: ConstArg) -> Option<u64> {
+        argument.as_u64()
     }
 
     /// Returns how a pointer to `pointee` carries its metadata.
@@ -545,10 +659,16 @@ impl TyCtxt {
         self.params.borrow().len()
     }
 
-    /// Interns an ordered list of type arguments.
+    /// Interns an ordered list of type arguments as a type-only substitution.
     ///
     /// The empty list is canonical and is shared by every non-generic use.
     pub fn substs(&self, args: &[TyId]) -> SubstsId {
+        let generic: Vec<GenericArg> = args.iter().copied().map(GenericArg::Type).collect();
+        self.generic_substs(&generic)
+    }
+
+    /// Interns an ordered list of mixed type and const arguments.
+    pub fn generic_substs(&self, args: &[GenericArg]) -> SubstsId {
         if let Some(&id) = self.substs_interner.borrow().get(args) {
             return id;
         }
@@ -575,9 +695,28 @@ impl TyCtxt {
         self.substs(&[])
     }
 
-    /// Returns the type arguments in `substs`, in declaration order.
-    pub fn substs_args(&self, substs: SubstsId) -> Vec<TyId> {
+    /// Returns the mixed generic arguments in `substs`, in declaration order.
+    pub fn substs_args(&self, substs: SubstsId) -> Vec<GenericArg> {
         self.substs_arena.borrow()[substs].clone()
+    }
+
+    /// Returns only the type arguments in `substs`, in declaration order.
+    pub fn type_args(&self, substs: SubstsId) -> Vec<TyId> {
+        self.substs_args(substs)
+            .into_iter()
+            .filter_map(GenericArg::ty)
+            .collect()
+    }
+
+    /// Returns only the const arguments in `substs`, in declaration order.
+    pub fn const_args(&self, substs: SubstsId) -> Vec<ConstArg> {
+        self.substs_args(substs)
+            .into_iter()
+            .filter_map(|argument| match argument {
+                GenericArg::Const(value) => Some(value),
+                GenericArg::Type(_) => None,
+            })
+            .collect()
     }
 
     /// Returns the number of type arguments in `substs`.
@@ -715,7 +854,7 @@ impl TyCtxt {
     /// `position` is the index in `Generics::params`, so a trait's implicit
     /// `Self` occupies position zero. A missing owner or position is an
     /// internal invariant violation and leaves the table unchanged.
-    pub fn set_generic_default(&self, owner: DefId, position: usize, ty: TyId) {
+    pub fn set_generic_default(&self, owner: DefId, position: usize, default: GenericArg) {
         let Some(mut generics) = self.generics(owner) else {
             debug_assert!(false, "owner {owner:?} has no generic parameters");
             return;
@@ -724,7 +863,7 @@ impl TyCtxt {
             debug_assert!(false, "owner {owner:?} has no parameter at {position}");
             return;
         };
-        parameter.default = Some(ty);
+        parameter.default = Some(default);
         self.insert_generics(generics);
     }
 
@@ -961,10 +1100,26 @@ impl TyCtxt {
         crate::substs::substitute(self, ty, substs)
     }
 
-    /// Returns the declared parameters that occur in `ty`, first occurrence
-    /// first. Duplicate occurrences are removed.
+    /// Replaces every declared parameter in one generic argument.
+    pub fn substitute_generic_arg(&self, argument: GenericArg, substs: SubstsId) -> GenericArg {
+        crate::substs::substitute_generic_arg(self, argument, substs)
+    }
+
+    /// Replaces every declared parameter in one const argument.
+    pub fn substitute_const(&self, argument: ConstArg, substs: SubstsId) -> ConstArg {
+        crate::substs::substitute_const(self, argument, substs)
+    }
+
+    /// Returns the declared type parameters that occur in `ty`, first
+    /// occurrence first. Duplicate occurrences are removed.
     pub fn free_params(&self, ty: TyId) -> Vec<ParamTyId> {
         crate::substs::free_params(self, ty)
+    }
+
+    /// Returns the declared const parameters that occur in `ty`, first
+    /// occurrence first. Duplicate occurrences are removed.
+    pub fn free_const_params(&self, ty: TyId) -> Vec<ConstParamId> {
+        crate::substs::free_const_params(self, ty)
     }
 
     /// Returns `true` if `ty` mentions a declared parameter.
@@ -1088,17 +1243,30 @@ impl TyCtxt {
         self.adts.borrow().len()
     }
 
-    /// Returns the fixed-size array type `[element; length]`.
+    /// Returns the fixed-size array type `[element; length]` with a concrete
+    /// length.
     pub fn array_ty(&self, element: TyId, length: u64) -> TyId {
+        self.array_ty_with(element, self.usize_const(length))
+    }
+
+    /// Returns the fixed-size array type `[element; length]` with a type-level
+    /// length argument.
+    pub fn array_ty_with(&self, element: TyId, length: ConstArg) -> TyId {
         self.intern(TyKind::Array { element, length })
     }
 
     /// Returns the element type and length of `ty` when it is an array.
-    pub fn array_parts(&self, ty: TyId) -> Option<(TyId, u64)> {
+    pub fn array_parts(&self, ty: TyId) -> Option<(TyId, ConstArg)> {
         match self.kind(ty) {
             TyKind::Array { element, length } => Some((element, length)),
             _ => None,
         }
+    }
+
+    /// Returns `ty` when it is an array with a concrete length.
+    pub fn concrete_array_parts(&self, ty: TyId) -> Option<(TyId, u64)> {
+        let (element, length) = self.array_parts(ty)?;
+        Some((element, self.const_to_u64(length)?))
     }
 
     /// Returns the slice type `[element]`.
@@ -1297,17 +1465,17 @@ impl TyCtxt {
     pub fn instantiate_supertrait(&self, supertrait: TraitRef, base: TraitRef) -> Option<TraitRef> {
         let definition = self.trait_def(base.trait_def)?;
         let mut arguments = Vec::with_capacity(definition.generics.params.len());
-        arguments.push(base.self_ty);
+        arguments.push(GenericArg::Type(base.self_ty));
         arguments.extend(self.substs_args(base.args));
         if arguments.len() != definition.generics.params.len() {
             return None;
         }
-        let substs = self.substs(&arguments);
+        let substs = self.generic_substs(&arguments);
         let self_ty = self.substitute(supertrait.self_ty, substs);
-        let args: Vec<TyId> = self
+        let args: Vec<GenericArg> = self
             .substs_args(supertrait.args)
             .into_iter()
-            .map(|argument| self.substitute(argument, substs))
+            .map(|argument| self.substitute_generic_arg(argument, substs))
             .collect();
         let mut entries: Vec<(DefId, TyId)> = self
             .bindings_entries(supertrait.bindings)
@@ -1334,7 +1502,7 @@ impl TyCtxt {
             self.bindings(&entries)
         };
         Some(
-            TraitRef::new(supertrait.trait_def, self_ty, self.substs(&args))
+            TraitRef::new(supertrait.trait_def, self_ty, self.generic_substs(&args))
                 .with_bindings(bindings),
         )
     }
@@ -2129,7 +2297,7 @@ impl TyCtxt {
                 .iter()
                 .any(|element| self.contains_reference_inner(*element, visiting)),
             TyKind::Dyn { args, .. } => self
-                .substs_args(args)
+                .type_args(args)
                 .into_iter()
                 .any(|argument| self.contains_reference_inner(argument, visiting)),
             // The signature is part of the value's type, so a function pointer
@@ -2189,7 +2357,7 @@ impl TyCtxt {
                 .iter()
                 .any(|element| self.contains_exclusive_reference_inner(*element, visiting)),
             TyKind::Dyn { args, .. } => self
-                .substs_args(args)
+                .type_args(args)
                 .into_iter()
                 .any(|argument| self.contains_exclusive_reference_inner(argument, visiting)),
             TyKind::FnPtr(id) => {
@@ -2249,7 +2417,7 @@ impl TyCtxt {
                 .iter()
                 .any(|element| self.contains_raw_pointer_inner(*element, visiting)),
             TyKind::Dyn { args, .. } => self
-                .substs_args(args)
+                .type_args(args)
                 .into_iter()
                 .any(|argument| self.contains_raw_pointer_inner(argument, visiting)),
             TyKind::Adt { adt, args, .. } => {
@@ -2594,14 +2762,18 @@ mod tests {
         let ctxt = TyCtxt::new();
         let int = ctxt.int_ty(IntTy::I32);
         let array = ctxt.array_ty(int, 4);
+        let length = crate::ConstArg::Value {
+            ty: ctxt.uint_ty(crate::UintTy::Usize),
+            value: crate::ConstScalar::Int(4),
+        };
         assert_eq!(
             ctxt.kind(array),
             TyKind::Array {
                 element: int,
-                length: 4
+                length
             }
         );
-        assert_eq!(ctxt.array_parts(array), Some((int, 4)));
+        assert_eq!(ctxt.array_parts(array), Some((int, length)));
         assert!(ctxt.is_copy(array));
         assert!(ctxt.is_sized(array));
         assert!(!ctxt.needs_drop(array));
@@ -3017,10 +3189,10 @@ mod tests {
         let target = ctxt.adt_ty_with(adt, ctxt.substs(&[slice]));
         let plan = ctxt.unsize_plan(source, target).expect("array unsizing");
         assert_eq!(plan.path, vec![1]);
-        assert_eq!(
-            plan.terminal,
-            crate::UnsizeTerminal::ArrayToSlice { length: 3 }
-        );
+        let crate::UnsizeTerminal::ArrayToSlice { length } = plan.terminal else {
+            panic!("expected an array-to-slice terminal");
+        };
+        assert_eq!(ctxt.const_to_u64(length), Some(3));
         assert!(ctxt.unsize_plan(target, source).is_none());
         assert!(ctxt.unsize_plan(source, target).is_some());
 

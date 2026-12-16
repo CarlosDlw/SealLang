@@ -158,7 +158,7 @@ impl Lowering<'_> {
             return None;
         }
         for (left_arg, right_arg) in left_args.into_iter().zip(right_args) {
-            if !unifier.unify(left_arg, right_arg) {
+            if !unifier.unify_generic_args(left_arg, right_arg) {
                 return None;
             }
         }
@@ -195,7 +195,11 @@ impl Lowering<'_> {
             .ty_ctxt()
             .substs_args(header.trait_ref.args)
             .into_iter()
-            .all(|argument| !self.hir.ty_ctxt().contains_param(argument))
+            .all(|argument| match argument {
+                seal_ty::GenericArg::Type(ty) => !self.hir.ty_ctxt().contains_param(ty),
+                seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_)) => false,
+                seal_ty::GenericArg::Const(_) => true,
+            })
     }
 
     fn report_overlap(&mut self, left: &Header, right: &Header, witness: Option<String>) {

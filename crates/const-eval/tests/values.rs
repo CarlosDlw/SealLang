@@ -562,7 +562,13 @@ fn a_promoted_array_slice_names_its_elements() {
     assert!(matches!(allocation.value, ConstValue::Array(ref values) if values.len() == 3));
     assert!(matches!(
         fixture.hir.ty_ctxt().kind(allocation.ty),
-        seal_ty::TyKind::Array { length: 3, .. }
+        seal_ty::TyKind::Array {
+            length: seal_ty::ConstArg::Value {
+                value: seal_ty::ConstScalar::Int(3),
+                ..
+            },
+            ..
+        }
     ));
 }
 

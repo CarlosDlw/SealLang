@@ -101,10 +101,10 @@ the `@cfg`/`@deprecated` attribute spellings, but not `@test` or `@bench`
 
 ## Generic types
 
-A generic declaration introduces type parameters and is checked once, against
-those parameters treated as rigid types. Every use then instantiates it with
-concrete arguments, and code generation emits one instance per reachable
-`(definition, type arguments)` pair.
+A generic declaration introduces type parameters, const parameters, or both,
+and is checked once against those parameters treated as rigid values or types.
+Every use instantiates it with concrete arguments, and code generation emits
+one instance per reachable `(definition, arguments)` pair.
 
 ### Declarations and bounds
 
@@ -131,13 +131,23 @@ impl<T: Copy> Convert<T> for Labeled<T> {
 
 - Parameters are declared as `<T, U: Bound>` after an item, impl, or method
   name. A `where` clause after the header declares the same bounds.
+- A const parameter is written `const N: usize` in the same ordered list.
+  Its type must be a concrete scalar: an integer type, `usize`, `bool`, or
+  `char`. A const argument is a scalar literal (an integer, a signed literal
+  such as `-3`, `true`/`false`, or a character) or a bare const parameter name.
+  Type and const parameters mix in declaration order, and a duplicate name
+  across either kind is `E2051`.
 - A struct, enum, union, trait, or type alias may give a trailing parameter a
-  default: `struct Pair<T, U = i32>`. Defaults must form a suffix (`T, U = i32`
-  is legal; `T = i32, U` is not), may name only earlier parameters, and may use
-  `Self` in a trait. Functions, methods, and impls cannot declare one (`E3119`).
-  A default is lowered in the declaration's scope and must satisfy the
-  parameter's bounds there (`E3120`); a cyclic expansion is `E3119`. A default
-  on a public declaration must name a type consumers can name (`E3121`).
+  default: `struct Pair<T, U = i32>` or `struct Buffer<const N: usize = 3>`.
+  Defaults must form a suffix across the whole list (`T, U = i32` is legal;
+  `T = i32, U` is not), may name only earlier parameters (including earlier
+  const parameters), and may use `Self` in a trait. Functions, methods, and
+  impls cannot declare one (`E3119`). A default is lowered in the declaration's
+  scope and must satisfy the parameter's bounds or scalar type there (`E3120`);
+  a cyclic expansion is `E3119`. A default on a public declaration must name a
+  type consumers can name (`E3121`). A missing const argument is `E3156`, a
+  supplied argument of the wrong kind is `E3157`, and a const argument of the
+  wrong scalar type is `E3155`.
 - Bounds are `Sized`/`?Sized`, `Copy` (structural, checked against the concrete
   type), or a trait reference such as `Convert<U>` (closed-world: the program
   must contain one matching impl). `?Sized` lets a parameter accept `str`, slices,
@@ -150,9 +160,9 @@ impl<T: Copy> Convert<T> for Labeled<T> {
 - A method inside an impl or trait inherits its parent's parameters; it may
   declare its own after them.
 - Type parameters are `Sized` by default. `?Sized` relaxes that requirement;
-  an explicit `Sized` bound or a `Copy` bound makes it sized again. There is no
-  specialization or const generic in this version. A trait may declare an
-  associated type, however: it is a type chosen per implementation, not a
+  an explicit `Sized` bound or a `Copy` bound makes it sized again. Const
+  parameters have no bounds. There is no specialization. A trait may declare
+  an associated type, however: it is a type chosen per implementation, not a
   parameter, and it is named as `T::Item` or `<T as Trait>::Item` (see
   [`language/associated-types.md`](language/associated-types.md)).
 
@@ -782,12 +792,12 @@ with that implementation's arguments, so each concrete argument list owns its
 value. A cycle that runs through those instances reports `E4038`, and a read
 with no implementation to evaluate reports `E7009`.
 
-Two boundaries keep this section from growing into a type-system feature of its
-own. Array lengths stay integer literals, so a constant is never read during
-parsing or layout. And a `const` item is not a type-level constant:
-`const N: usize = 4` cannot appear where a type argument is expected. Const
-generics and value-level array lengths are separate features with their own
-design.
+A `const` item is still a value, not a type-level constant:
+`const N: usize = 4` cannot appear where a generic const argument or an array
+length is expected. Const parameters (`const N: usize`) are the type-level
+value mechanism; an array length and a const argument accept a scalar literal
+or a const parameter in scope. Computed constant expressions in those
+positions belong to the const-expression feature, not to plain `const` items.
 
 A `const` or `static` may name a trait object, a slice, or a string through a
 reference, because those pointees are `Sized` behind the pointer. A trait-object
@@ -838,10 +848,10 @@ from an item still being evaluated is a value cycle and reports `E4007` with the
 chain of item names. Limits and step counting are deterministic, so the same
 program always produces the same diagnostics and the same allocation order.
 
-Array lengths remain integer literals. `const N: usize = 4; [i32; N]` is not part
-of this feature; const generics and type-level constants are a separate gap.
-Associated constants (`Type::VALUE`) and `extern` statics are also outside this
-feature.
+Array lengths accept a scalar literal or a const generic parameter in scope;
+`const N: usize = 4; [i32; N]` still reads a value item and is rejected as an
+array length. Associated constants (`Type::VALUE`) and `extern` statics are
+likewise outside this type-level mechanism.
 
 ## Structs
 
@@ -1179,11 +1189,19 @@ decide whether a future destructor is needed.
 ## Arrays
 
 A fixed-size array is written `[T; N]`: one element type and one non-negative
-length. The length is an integer literal, unsuffixed or suffixed `usize`, and
-cannot exceed `u32::MAX` (LLVM's array length limit). The length is part of the
-type: `[i32; 2]` and `[i32; 3]` never unify.
+length. The length is an integer literal, unsuffixed or suffixed `usize`, or a
+const generic parameter in scope, and cannot exceed `u32::MAX` (LLVM's array
+length limit). The length is part of the type: `[i32; 2]` and `[i32; 3]` never
+unify. In `struct Buffer<const N: usize> { data: [u8; N] }`, the length stays
+symbolic in the declaration and every field type is computed for each concrete
+`Buffer<k>` instance. A negative length or one above the limit is `E3158`; a
+symbolic length of a non-`usize` parameter is `E3155`.
 
 ```seal
+struct Buffer<const N: usize> {
+  data: [u8; N],
+}
+
 let mut values: [i32; 4] = [1, 2, 3, 4];
 values[1] = 20;
 let zeros = [0; 8];

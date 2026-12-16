@@ -111,7 +111,9 @@ impl Lowering<'_> {
             }
             if let Some(args) = &path.args {
                 for argument in &args.args {
-                    let _ = self.lower_type_inner(*argument, true, false);
+                    if let seal_ast::GenericArg::Type(ty) = argument {
+                        let _ = self.lower_type_inner(*ty, true, false);
+                    }
                 }
             }
             return None;
@@ -126,6 +128,9 @@ impl Lowering<'_> {
         let mut reported = false;
         if let Some(args) = &path.args {
             for argument in &args.args {
+                let seal_ast::GenericArg::Type(argument) = argument else {
+                    continue;
+                };
                 if !self.syntax_contains_projection(*argument) {
                     continue;
                 }

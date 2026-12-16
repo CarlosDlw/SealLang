@@ -103,6 +103,10 @@ tour: a required constant, a default the implementation inherits, a default that
 names an earlier declaration through `Self`, an inherent constant, the `T::`,
 `Type::` and qualified `<Type as Trait>::` spellings, and values evaluated per
 implementation. It exits `42`.
+[`084_const_generics.sl`](084_const_generics.sl) is the const-generics tour: a
+`Buffer<const N: usize>` struct, an array field `[u8; N]`, const arguments as
+literals and bare paths, a defaulted const parameter, inference, method and
+function reads of `N`, and `bool`/`i32` const parameters. It exits `42`.
 [`083_env.sl`](083_env.sl) is the process-environment tour: the arguments after
 the program path, one variable through `var`, the full table through `vars`, and
 the `set_var`/`remove_var` round trip. It exits `0`.

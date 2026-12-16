@@ -1183,12 +1183,21 @@ impl Collector<'_> {
         }
         for id in &generics.params {
             let parameter = ast.generic_param(*id);
-            let bounds = parameter.bounds.clone();
-            for bound in bounds {
-                self.bound(ast, bound, &scope);
-            }
-            if let Some(default) = parameter.default {
-                self.ty(ast, default, &scope);
+            match &parameter.kind {
+                seal_ast::GenericParamKind::Type { bounds, default } => {
+                    for bound in bounds {
+                        self.bound(ast, *bound, &scope);
+                    }
+                    if let Some(default) = default {
+                        self.ty(ast, *default, &scope);
+                    }
+                }
+                seal_ast::GenericParamKind::Const { ty, default } => {
+                    self.ty(ast, *ty, &scope);
+                    if let Some(default) = default {
+                        self.expr(ast, *default, &scope);
+                    }
+                }
             }
         }
         scope
@@ -1340,9 +1349,13 @@ impl Collector<'_> {
                     self.ty(ast, *element, scope);
                 }
             }
-            seal_ast::TypeKind::Array { element, .. } | seal_ast::TypeKind::Slice { element } => {
-                self.ty(ast, *element, scope)
+            seal_ast::TypeKind::Array {
+                element, length, ..
+            } => {
+                self.ty(ast, *element, scope);
+                self.expr(ast, *length, scope);
             }
+            seal_ast::TypeKind::Slice { element } => self.ty(ast, *element, scope),
             seal_ast::TypeKind::FnPtr { params, ret, .. }
             | seal_ast::TypeKind::FnSig { params, ret, .. } => {
                 for parameter in params {
@@ -1386,7 +1399,10 @@ impl Collector<'_> {
             self.roles.generic_spans.push(range);
         }
         for argument in &args.args {
-            self.ty(ast, *argument, scope);
+            match argument {
+                seal_ast::GenericArg::Type(ty) => self.ty(ast, *ty, scope),
+                seal_ast::GenericArg::Const(expr) => self.expr(ast, *expr, scope),
+            }
         }
         for binding in &args.bindings {
             self.insert(

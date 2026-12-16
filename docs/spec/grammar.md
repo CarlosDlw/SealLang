@@ -186,29 +186,42 @@ each at most once. `unsafe` without `func` is `E3071`. `static func` is
 
 ```text
 generic-params = [ "<" generic-param { "," generic-param } [ "," ] ">" ]
-generic-param  = IDENT [ ":" bounds ] [ default-type ]
+generic-param  = type-param | const-param
+type-param     = IDENT [ ":" bounds ] [ default-type ]
+const-param    = "const" IDENT ":" type [ default-const ]
 default-type   = "=" type
+default-const  = "=" const-expr
 bounds         = bound { "+" bound }
 bound          = "?Sized" | "Sized" | "Copy" | trait-path
 trait-path     = IDENT [ generic-args ]
 generic-args   = "<" generic-argument { "," generic-argument } [ "," ] ">"
                | "::" "<" generic-argument { "," generic-argument } [ "," ] ">"
-generic-argument = type | generic-arg-binding
+generic-argument = type | const-expr | generic-arg-binding
 generic-arg-binding = IDENT "=" type
+const-expr     = const-literal | "-" INT | IDENT
+const-literal  = INT | CHAR | "true" | "false"
 where-clause   = [ "where" where-predicate { "," where-predicate } [ "," ] ]
 where-predicate = type ":" bounds
 ```
 
-**G15.** A generic parameter list is never empty (`E1002`). A type argument list
-is never empty (`E1002`). A nested closing `>>` is split into two `>` tokens
-when it closes two lists. A parameter may declare a default after its inline
-bounds (`T: Copy = i32`). Defaulted parameters form a suffix: once a parameter
-declares a default, every later parameter in the same list MUST declare one. The
-default syntax is accepted by every generic list; HIR rejects it on functions,
-methods, impls, and a non-suffix position with `E3119`. A default may name only
-earlier parameters, plus `Self` in a trait. The parameter's own span ends at the
-last bound, so a default does not widen bound diagnostics. A trailing comma
-after a default is accepted.
+**G15.** A generic parameter list is never empty (`E1002`). A generic argument
+list is never empty (`E1002`). A nested closing `>>` is split into two `>`
+tokens when it closes two lists. A parameter is either a type parameter
+(`T: Bound = Type`) or a const parameter (`const N: usize = 3`); both kinds
+share one ordered list and one name namespace, so a repeated name is `E2051`.
+A const parameter's type is resolved by HIR and must canonicalize to an integer,
+`usize`, `bool`, or `char`; anything else is `E3154`. A const argument is a
+scalar literal, a negative integer literal, or a bare name that resolves to a
+const parameter; a bare name that resolves to a type in a const position is
+`E3157`, and a missing const argument is `E3156`. A parameter may declare a
+default after its type or inline bounds (`T: Copy = i32`, `const N: usize = 3`).
+Defaulted parameters form a suffix across both kinds: once a parameter declares
+a default, every later parameter MUST declare one. The default syntax is
+accepted by every generic list; HIR rejects it on functions, methods, impls,
+and a non-suffix position with `E3119`. A default may name only earlier
+parameters (including earlier const parameters), plus `Self` in a trait. The
+parameter's own span ends at the last bound or type, so a default does not widen
+diagnostics. A trailing comma after a default is accepted.
 
 **G16.** `Sized` is a compiler-owned bound on a generic type parameter, written
 in the inline bound list or in a `where` predicate. `?Sized` relaxes the
@@ -233,7 +246,7 @@ type          = pointer-type | tuple-type | array-type | slice-type
 
 pointer-type  = "*" [ "raw" ] [ "mut" ] ( type | c-fn-type )
 tuple-type    = "(" ")" | "(" type ")" | "(" type "," [ type { "," type } [ "," ] ] ")"
-array-type    = "[" type ";" INT "]"
+array-type    = "[" type ";" const-expr "]"
 slice-type    = "[" type "]"
 dyn-type      = "dyn" trait-path
 fn-type       = [ "unsafe" ] "func" "(" [ type { "," type } [ "," ] ] ")"
@@ -250,9 +263,11 @@ contextual and only recognized immediately after `*`; it remains an identifier
 elsewhere.
 
 **G19.** `(T)` is a parenthesized type, not a one-element tuple. A one-element
-tuple is `(T,)`. `()` is the unit type. `[T; N]` requires a non-negative integer
-literal whose type is `usize`; `N` must fit in a target-sized length (`E1009`,
-`E3023`).
+tuple is `(T,)`. `()` is the unit type. An array length is a scalar literal or a
+const parameter in scope; its type must be `usize` (`E3155`), it cannot be
+negative, and it cannot exceed `u32::MAX` (`E3158`). A symbolic length `[T; N]`
+is legal inside a const generic declaration and resolves at each concrete
+instantiation; its total size must fit the target address space (`E3023`).
 
 **G20.** A C function signature is written only as the pointee of a raw pointer:
 `*raw extern "c" func(...)`. It is not a value type (`E3099`). A C function

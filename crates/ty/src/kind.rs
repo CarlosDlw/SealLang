@@ -5,6 +5,7 @@ use std::fmt;
 use seal_def::DefId;
 use seal_symbol::Symbol;
 
+use crate::const_arg::ConstArg;
 use crate::id::{
     AdtId, BindingsId, FnPtrId, FnSigId, InferTyId, ParamTyId, SubstsId, TupleId, TyId,
 };
@@ -292,8 +293,8 @@ pub enum TyKind {
     Array {
         /// The type of every element.
         element: TyId,
-        /// The number of elements.
-        length: u64,
+        /// The number of elements as a type-level constant argument.
+        length: ConstArg,
     },
     /// An opaque type with no size, alignment, fields, or destructor.
     ///

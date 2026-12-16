@@ -10,8 +10,9 @@
 
 use seal_hash::FxHashMap;
 
+use crate::const_arg::{ConstArg, GenericArg};
 use crate::ctxt::TyCtxt;
-use crate::id::{BindingsId, ParamTyId, TyId};
+use crate::id::{BindingsId, ConstParamId, ParamTyId, TyId};
 use crate::kind::TyKind;
 
 /// The substitutions that make two templates equal.
@@ -23,17 +24,33 @@ use crate::kind::TyKind;
 pub struct TemplateMatch {
     left: FxHashMap<ParamTyId, TyId>,
     right: FxHashMap<ParamTyId, TyId>,
+    left_consts: FxHashMap<ConstParamId, ConstArg>,
+    right_consts: FxHashMap<ConstParamId, ConstArg>,
 }
 
 impl TemplateMatch {
-    /// Returns the substitution discovered for the left template's parameters.
+    /// Returns the substitution discovered for the left template's type
+    /// parameters.
     pub fn left(&self) -> &FxHashMap<ParamTyId, TyId> {
         &self.left
     }
 
-    /// Returns the substitution discovered for the right template's parameters.
+    /// Returns the substitution discovered for the right template's type
+    /// parameters.
     pub fn right(&self) -> &FxHashMap<ParamTyId, TyId> {
         &self.right
+    }
+
+    /// Returns the substitution discovered for the left template's const
+    /// parameters.
+    pub fn left_consts(&self) -> &FxHashMap<ConstParamId, ConstArg> {
+        &self.left_consts
+    }
+
+    /// Returns the substitution discovered for the right template's const
+    /// parameters.
+    pub fn right_consts(&self) -> &FxHashMap<ConstParamId, ConstArg> {
+        &self.right_consts
     }
 }
 
@@ -51,6 +68,22 @@ pub fn match_template(
     pattern: TyId,
     actual: TyId,
     mapping: &mut FxHashMap<ParamTyId, TyId>,
+) -> bool {
+    let mut const_mapping = FxHashMap::default();
+    match_template_with_consts(ctxt, pattern, actual, mapping, &mut const_mapping)
+}
+
+/// Matches `pattern` against the rigid `actual`, binding both type and const
+/// parameters.
+///
+/// Const parameters bind like type parameters: every occurrence must receive the
+/// same argument. Concrete arguments compare by scalar type and value.
+pub fn match_template_with_consts(
+    ctxt: &TyCtxt,
+    pattern: TyId,
+    actual: TyId,
+    mapping: &mut FxHashMap<ParamTyId, TyId>,
+    const_mapping: &mut FxHashMap<ConstParamId, ConstArg>,
 ) -> bool {
     if pattern == actual && !ctxt.contains_param(pattern) {
         return true;
@@ -78,9 +111,13 @@ pub fn match_template(
                 pointee: actual_pointee,
                 ..
             },
-        ) if pattern_kind == actual_kind => {
-            match_template(ctxt, pattern_pointee, actual_pointee, mapping)
-        }
+        ) if pattern_kind == actual_kind => match_template_with_consts(
+            ctxt,
+            pattern_pointee,
+            actual_pointee,
+            mapping,
+            const_mapping,
+        ),
         (
             TyKind::RawPtr {
                 kind: pattern_kind,
@@ -90,9 +127,13 @@ pub fn match_template(
                 kind: actual_kind,
                 pointee: actual_pointee,
             },
-        ) if pattern_kind == actual_kind => {
-            match_template(ctxt, pattern_pointee, actual_pointee, mapping)
-        }
+        ) if pattern_kind == actual_kind => match_template_with_consts(
+            ctxt,
+            pattern_pointee,
+            actual_pointee,
+            mapping,
+            const_mapping,
+        ),
         (
             TyKind::Array {
                 element: pattern_element,
@@ -102,8 +143,14 @@ pub fn match_template(
                 element: actual_element,
                 length: actual_length,
             },
-        ) if pattern_length == actual_length => {
-            match_template(ctxt, pattern_element, actual_element, mapping)
+        ) if match_const_arg(pattern_length, actual_length, const_mapping) => {
+            match_template_with_consts(
+                ctxt,
+                pattern_element,
+                actual_element,
+                mapping,
+                const_mapping,
+            )
         }
         (
             TyKind::Slice {
@@ -112,15 +159,20 @@ pub fn match_template(
             TyKind::Slice {
                 element: actual_element,
             },
-        ) => match_template(ctxt, pattern_element, actual_element, mapping),
+        ) => match_template_with_consts(
+            ctxt,
+            pattern_element,
+            actual_element,
+            mapping,
+            const_mapping,
+        ),
         (TyKind::Tuple(pattern_tuple), TyKind::Tuple(actual_tuple)) => {
             let patterns = ctxt.tuple_elements(pattern_tuple);
             let actuals = ctxt.tuple_elements(actual_tuple);
             patterns.len() == actuals.len()
-                && patterns
-                    .into_iter()
-                    .zip(actuals)
-                    .all(|(pattern, actual)| match_template(ctxt, pattern, actual, mapping))
+                && patterns.into_iter().zip(actuals).all(|(pattern, actual)| {
+                    match_template_with_consts(ctxt, pattern, actual, mapping, const_mapping)
+                })
         }
         (
             TyKind::Adt {
@@ -137,10 +189,9 @@ pub fn match_template(
             let patterns = ctxt.substs_args(pattern_args);
             let actuals = ctxt.substs_args(actual_args);
             patterns.len() == actuals.len()
-                && patterns
-                    .into_iter()
-                    .zip(actuals)
-                    .all(|(pattern, actual)| match_template(ctxt, pattern, actual, mapping))
+                && patterns.into_iter().zip(actuals).all(|(pattern, actual)| {
+                    match_generic_arg_with_consts(ctxt, pattern, actual, mapping, const_mapping)
+                })
         }
         (
             TyKind::Dyn {
@@ -159,11 +210,16 @@ pub fn match_template(
             let patterns = ctxt.substs_args(pattern_args);
             let actuals = ctxt.substs_args(actual_args);
             patterns.len() == actuals.len()
-                && patterns
-                    .into_iter()
-                    .zip(actuals)
-                    .all(|(pattern, actual)| match_template(ctxt, pattern, actual, mapping))
-                && match_bindings(ctxt, pattern_bindings, actual_bindings, mapping)
+                && patterns.into_iter().zip(actuals).all(|(pattern, actual)| {
+                    match_generic_arg_with_consts(ctxt, pattern, actual, mapping, const_mapping)
+                })
+                && match_bindings_with_consts(
+                    ctxt,
+                    pattern_bindings,
+                    actual_bindings,
+                    mapping,
+                    const_mapping,
+                )
         }
         (
             TyKind::Projection {
@@ -180,12 +236,72 @@ pub fn match_template(
             let patterns = ctxt.substs_args(pattern_args);
             let actuals = ctxt.substs_args(actual_args);
             patterns.len() == actuals.len()
-                && match_template(ctxt, pattern_self, actual_self, mapping)
-                && patterns
-                    .into_iter()
-                    .zip(actuals)
-                    .all(|(pattern, actual)| match_template(ctxt, pattern, actual, mapping))
+                && match_template_with_consts(
+                    ctxt,
+                    pattern_self,
+                    actual_self,
+                    mapping,
+                    const_mapping,
+                )
+                && patterns.into_iter().zip(actuals).all(|(pattern, actual)| {
+                    match_generic_arg_with_consts(ctxt, pattern, actual, mapping, const_mapping)
+                })
         }
+        _ => false,
+    }
+}
+
+/// Matches one positional generic argument, binding type and const parameters.
+pub fn match_generic_arg_with_consts(
+    ctxt: &TyCtxt,
+    pattern: GenericArg,
+    actual: GenericArg,
+    mapping: &mut FxHashMap<ParamTyId, TyId>,
+    const_mapping: &mut FxHashMap<ConstParamId, ConstArg>,
+) -> bool {
+    match (pattern, actual) {
+        (GenericArg::Type(pattern), GenericArg::Type(actual)) => {
+            match_template_with_consts(ctxt, pattern, actual, mapping, const_mapping)
+        }
+        (GenericArg::Const(pattern), GenericArg::Const(actual)) => {
+            match_const_arg(pattern, actual, const_mapping)
+        }
+        _ => false,
+    }
+}
+
+/// Matches one const argument, binding pattern const parameters.
+///
+/// A pattern parameter repeated in several positions must receive the same
+/// argument, and a concrete mismatch rejects the match.
+pub fn match_const_arg(
+    pattern: ConstArg,
+    actual: ConstArg,
+    const_mapping: &mut FxHashMap<ConstParamId, ConstArg>,
+) -> bool {
+    if pattern == actual {
+        return true;
+    }
+    match (pattern, actual) {
+        (ConstArg::Error, _) | (_, ConstArg::Error) => true,
+        (ConstArg::Infer(_), _) | (_, ConstArg::Infer(_)) => false,
+        (ConstArg::Param(param), actual) => match const_mapping.get(&param).copied() {
+            Some(previous) => previous == actual,
+            None => {
+                const_mapping.insert(param, actual);
+                true
+            }
+        },
+        (
+            ConstArg::Value {
+                ty: pattern_ty,
+                value: pattern_value,
+            },
+            ConstArg::Value {
+                ty: actual_ty,
+                value: actual_value,
+            },
+        ) => pattern_ty == actual_ty && pattern_value == actual_value,
         _ => false,
     }
 }
@@ -195,11 +311,12 @@ pub fn match_template(
 /// Both lists are sorted by definition, so entries line up only when the keys
 /// agree. A binding the pattern constrains is matched like any other type, which
 /// lets an implementation header parameter appear in it.
-fn match_bindings(
+fn match_bindings_with_consts(
     ctxt: &TyCtxt,
     pattern: BindingsId,
     actual: BindingsId,
     mapping: &mut FxHashMap<ParamTyId, TyId>,
+    const_mapping: &mut FxHashMap<ConstParamId, ConstArg>,
 ) -> bool {
     let patterns = ctxt.bindings_entries(pattern);
     let actuals = ctxt.bindings_entries(actual);
@@ -207,7 +324,13 @@ fn match_bindings(
         && patterns.into_iter().zip(actuals).all(
             |((pattern_assoc, pattern_ty), (actual_assoc, actual_ty))| {
                 pattern_assoc == actual_assoc
-                    && match_template(ctxt, pattern_ty, actual_ty, mapping)
+                    && match_template_with_consts(
+                        ctxt,
+                        pattern_ty,
+                        actual_ty,
+                        mapping,
+                        const_mapping,
+                    )
             },
         )
 }
@@ -245,6 +368,16 @@ impl<'a> TemplateUnifier<'a> {
         self.unify_inner(left, right)
     }
 
+    /// Adds one const equality constraint.
+    pub fn unify_const_args(&mut self, left: ConstArg, right: ConstArg) -> bool {
+        self.unify_const(left, right)
+    }
+
+    /// Adds one generic equality constraint.
+    pub fn unify_generic_args(&mut self, left: GenericArg, right: GenericArg) -> bool {
+        self.unify_arg(left, right)
+    }
+
     /// Returns the accumulated substitutions.
     pub fn into_match(self) -> TemplateMatch {
         self.matched
@@ -279,6 +412,64 @@ impl TemplateUnifier<'_> {
         match self.ctxt.kind(ty) {
             TyKind::Param(_) => true,
             _ => self.ctxt.is_sized(ty),
+        }
+    }
+
+    fn resolve_const(&self, value: ConstArg, left: bool) -> ConstArg {
+        let map = if left {
+            &self.matched.left_consts
+        } else {
+            &self.matched.right_consts
+        };
+        let mut current = value;
+        let mut steps = 0usize;
+        while let ConstArg::Param(param) = current {
+            let Some(next) = map.get(&param).copied() else {
+                break;
+            };
+            if next == current || steps > 64 {
+                break;
+            }
+            current = next;
+            steps += 1;
+        }
+        current
+    }
+
+    /// Unifies two const arguments, binding parameters on the matching side.
+    fn unify_const(&mut self, left: ConstArg, right: ConstArg) -> bool {
+        let left = self.resolve_const(left, true);
+        let right = self.resolve_const(right, false);
+        if left == right {
+            return true;
+        }
+        match (left, right) {
+            (ConstArg::Error, _) | (_, ConstArg::Error) => true,
+            (ConstArg::Infer(_), _) | (_, ConstArg::Infer(_)) => false,
+            (ConstArg::Param(param), actual) => {
+                self.matched.left_consts.insert(param, actual);
+                true
+            }
+            (actual, ConstArg::Param(param)) => {
+                self.matched.right_consts.insert(param, actual);
+                true
+            }
+            (
+                ConstArg::Value {
+                    value: left_value, ..
+                },
+                ConstArg::Value {
+                    value: right_value, ..
+                },
+            ) => left_value == right_value,
+        }
+    }
+
+    fn unify_arg(&mut self, left: GenericArg, right: GenericArg) -> bool {
+        match (left, right) {
+            (GenericArg::Type(left), GenericArg::Type(right)) => self.unify(left, right),
+            (GenericArg::Const(left), GenericArg::Const(right)) => self.unify_const(left, right),
+            _ => false,
         }
     }
 
@@ -350,7 +541,9 @@ impl TemplateUnifier<'_> {
                     element: right_element,
                     length: right_length,
                 },
-            ) if left_length == right_length => self.unify(left_element, right_element),
+            ) if self.unify_const(left_length, right_length) => {
+                self.unify(left_element, right_element)
+            }
             (
                 TyKind::Slice {
                     element: left_element,
@@ -386,7 +579,7 @@ impl TemplateUnifier<'_> {
                     && lefts
                         .into_iter()
                         .zip(rights)
-                        .all(|(left, right)| self.unify(left, right))
+                        .all(|(left, right)| self.unify_arg(left, right))
             }
             (
                 TyKind::Dyn {
@@ -408,7 +601,7 @@ impl TemplateUnifier<'_> {
                     && lefts
                         .into_iter()
                         .zip(rights)
-                        .all(|(left, right)| self.unify(left, right))
+                        .all(|(left, right)| self.unify_arg(left, right))
                     && self.unify_bindings(left_bindings, right_bindings)
             }
             (
@@ -430,7 +623,7 @@ impl TemplateUnifier<'_> {
                     && lefts
                         .into_iter()
                         .zip(rights)
-                        .all(|(left, right)| self.unify(left, right))
+                        .all(|(left, right)| self.unify_arg(left, right))
             }
             _ => false,
         }

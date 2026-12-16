@@ -11,6 +11,7 @@ mod closures;
 mod coerce_unsized;
 mod coerce_unsized_dyn;
 mod coerce_unsized_nested;
+mod const_generics;
 mod copy_optin;
 mod custom_dst;
 mod deprecated;

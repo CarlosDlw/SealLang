@@ -200,7 +200,13 @@ impl Checker<'_> {
         };
 
         let own_count = method.generics.params.len();
-        let explicit = self.method_type_arguments(generic_args, own_count, span);
+        let const_count = method
+            .generics
+            .params
+            .iter()
+            .filter(|parameter| parameter.is_const())
+            .count();
+        let explicit = self.method_type_arguments(generic_args, own_count, const_count, span);
         let Some(instantiated) =
             self.instantiate_trait_method(declaring_trait, &method, explicit.as_deref(), expected)
         else {
@@ -235,7 +241,7 @@ impl Checker<'_> {
         else {
             return self.error_ty();
         };
-        let _substs = self.hir.ty_ctxt().substs(&args_ty);
+        let _substs = self.hir.ty_ctxt().generic_substs(&args_ty);
         // The instantiated signature is already normalized against the object's
         // bindings, so a method declared as `-> Self::Name` records the type the
         // object promises. Re-substituting the raw declaration here would record

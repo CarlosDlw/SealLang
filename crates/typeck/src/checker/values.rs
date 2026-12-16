@@ -12,7 +12,10 @@ use seal_def::DefId;
 use seal_hash::FxHashMap;
 use seal_hir::HirExprId;
 use seal_span::Span;
-use seal_ty::{AssocConstDef, ConstRef, SubstsId, TraitDef, TraitImplDef, TraitRef, TyId, TyKind};
+use seal_ty::{
+    AssocConstDef, ConstArg, ConstRef, GenericArg, GenericParamKind, SubstsId, TraitDef,
+    TraitImplDef, TraitRef, TyId, TyKind,
+};
 
 use super::Checker;
 
@@ -120,35 +123,29 @@ impl Checker<'_> {
         let Some(generics) = self.hir.generics(impl_def) else {
             return tcx.empty_substs();
         };
-        let args: Vec<TyId> = match self.impl_self_ty(impl_def) {
+        let mut mapping = FxHashMap::default();
+        let matched = match self.impl_self_ty(impl_def) {
             Some(pattern) => {
-                let mut mapping = FxHashMap::default();
-                if super::trait_solver::match_type(self.hir, pattern, self_ty, &mut mapping) {
-                    generics
-                        .params
-                        .iter()
-                        .map(|parameter| {
-                            mapping
-                                .get(&parameter.param)
-                                .copied()
-                                .unwrap_or_else(|| tcx.param_ty(parameter.param))
-                        })
-                        .collect()
-                } else {
-                    generics
-                        .params
-                        .iter()
-                        .map(|parameter| tcx.param_ty(parameter.param))
-                        .collect()
-                }
+                super::trait_solver::match_type(self.hir, pattern, self_ty, &mut mapping)
             }
-            None => generics
-                .params
-                .iter()
-                .map(|parameter| tcx.param_ty(parameter.param))
-                .collect(),
+            None => false,
         };
-        tcx.substs(&args)
+        let args: Vec<GenericArg> = generics
+            .params
+            .iter()
+            .map(|parameter| match parameter.kind {
+                GenericParamKind::Type(param) => GenericArg::Type(if matched {
+                    mapping
+                        .get(&param)
+                        .copied()
+                        .unwrap_or_else(|| tcx.param_ty(param))
+                } else {
+                    tcx.param_ty(param)
+                }),
+                GenericParamKind::Const { param, .. } => GenericArg::Const(ConstArg::Param(param)),
+            })
+            .collect();
+        tcx.generic_substs(&args)
     }
 
     /// Compares every implemented associated constant with its declaration.
@@ -194,9 +191,9 @@ impl Checker<'_> {
         declaration: &TraitDef,
     ) -> SubstsId {
         let tcx = self.hir.ty_ctxt();
-        let mut arguments = vec![implementation.trait_ref.self_ty];
+        let mut arguments = vec![GenericArg::Type(implementation.trait_ref.self_ty)];
         arguments.extend(tcx.substs_args(implementation.trait_ref.args));
-        let substituted: Vec<TyId> = declaration
+        let substituted: Vec<GenericArg> = declaration
             .generics
             .params
             .iter()
@@ -205,10 +202,15 @@ impl Checker<'_> {
                 arguments
                     .get(index)
                     .copied()
-                    .unwrap_or_else(|| tcx.param_ty(parameter.param))
+                    .unwrap_or_else(|| match parameter.kind {
+                        GenericParamKind::Type(param) => GenericArg::Type(tcx.param_ty(param)),
+                        GenericParamKind::Const { param, .. } => {
+                            GenericArg::Const(ConstArg::Param(param))
+                        }
+                    })
             })
             .collect();
-        tcx.substs(&substituted)
+        tcx.generic_substs(&substituted)
     }
 
     /// Reports a definition whose type differs from its declaration.

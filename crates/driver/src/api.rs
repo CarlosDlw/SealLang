@@ -306,7 +306,7 @@ fn trait_ref_text(session: &Session, hir: &Hir, trait_ref: TraitRef) -> String {
     let mut arguments: Vec<String> = ty_ctxt
         .substs_args(trait_ref.args)
         .into_iter()
-        .map(|ty| display(session, hir, ty))
+        .map(|argument| ty_ctxt.display_generic_arg_with(argument, session.interner()))
         .collect();
     arguments.extend(
         ty_ctxt
@@ -338,9 +338,10 @@ fn generics(session: &Session, hir: &Hir, def: DefId) -> Vec<ApiGenericParam> {
         .iter()
         .map(|parameter| ApiGenericParam {
             name: session.interner().resolve(parameter.name).to_owned(),
-            default: parameter
-                .default
-                .map(|default| display(session, hir, default)),
+            default: parameter.default.map(|default| {
+                hir.ty_ctxt()
+                    .display_generic_arg_with(default, session.interner())
+            }),
         })
         .collect()
 }

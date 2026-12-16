@@ -67,6 +67,11 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             })?;
         match plan.terminal {
             UnsizeTerminal::ArrayToSlice { length } => {
+                let Some(length) = self.tcx.const_to_u64(length) else {
+                    return Err(CodegenError::internal(format!(
+                        "array length {length:?} is not concrete"
+                    )));
+                };
                 let length = self.mapper.usize_type()?.const_int(length, false);
                 self.build_fat_pointer(
                     target_ty,

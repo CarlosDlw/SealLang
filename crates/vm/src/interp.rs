@@ -891,7 +891,7 @@ impl<'a> Machine<'a> {
             );
         };
         let arguments = self.env.types().substs_args(instance.args);
-        let Some((self_ty, rest)) = arguments.split_first() else {
+        let Some((seal_ty::GenericArg::Type(self_ty), rest)) = arguments.split_first() else {
             return Err(self.unsupported("trait method instantiated without `Self`", span));
         };
         // The trait's own arguments are its parameters other than `Self`, which is
@@ -933,8 +933,8 @@ impl<'a> Machine<'a> {
         &self,
         trait_def: DefId,
         concrete: TyId,
-        trait_arguments: &[TyId],
-        method_arguments: &[TyId],
+        trait_arguments: &[seal_ty::GenericArg],
+        method_arguments: &[seal_ty::GenericArg],
         method: DefId,
         span: Span,
     ) -> Result<Instance, VmError> {
@@ -948,7 +948,7 @@ impl<'a> Machine<'a> {
         let selection = TraitRef::new(
             trait_def,
             concrete,
-            self.env.types().substs(trait_arguments),
+            self.env.types().generic_substs(trait_arguments),
         );
         let Some((implementation, impl_arguments)) = self.env.select_trait_impl(selection) else {
             return Err(self.fault(FaultKind::VtableMismatch { method }, span));
@@ -956,7 +956,10 @@ impl<'a> Machine<'a> {
         if let Some(function) = implementation.method(name) {
             let mut arguments = impl_arguments;
             arguments.extend_from_slice(method_arguments);
-            return Ok(Instance::new(function, self.env.types().substs(&arguments)));
+            return Ok(Instance::new(
+                function,
+                self.env.types().generic_substs(&arguments),
+            ));
         }
         // The impl inherits the method, so the trait's own body runs with the
         // flattened arguments it was declared with: `[Self, trait args, method
@@ -969,10 +972,13 @@ impl<'a> Machine<'a> {
             return Err(self.fault(FaultKind::VtableMismatch { method }, span));
         }
         let mut arguments = Vec::with_capacity(trait_arguments.len() + method_arguments.len() + 1);
-        arguments.push(concrete);
+        arguments.push(seal_ty::GenericArg::Type(concrete));
         arguments.extend_from_slice(trait_arguments);
         arguments.extend_from_slice(method_arguments);
-        Ok(Instance::new(default, self.env.types().substs(&arguments)))
+        Ok(Instance::new(
+            default,
+            self.env.types().generic_substs(&arguments),
+        ))
     }
 
     /// Calls an instance reached through a code address.
@@ -1317,6 +1323,23 @@ impl<'a> Machine<'a> {
                 TerminatorKind::Panic { message } => {
                     return Err(self.panic(message.clone(), None, basic.terminator.span));
                 }
+                TerminatorKind::IndexOutOfBounds { length } => {
+                    let value = self.read_operand(length, basic.terminator.span)?;
+                    return match value {
+                        ConstValue::Int { bits, .. } => Err(self.panic(
+                            format!("index out of bounds: the length is {bits}"),
+                            None,
+                            basic.terminator.span,
+                        )),
+                        other => Err(self.fault(
+                            FaultKind::ValueShape {
+                                operation: "index out of bounds",
+                                found: shape(&other),
+                            },
+                            basic.terminator.span,
+                        )),
+                    };
+                }
                 TerminatorKind::PanicValue { message } => {
                     let value = self.read_operand(message, basic.terminator.span)?;
                     return match value {
@@ -1409,6 +1432,9 @@ impl<'a> Machine<'a> {
                         },
                         statement.span,
                     ));
+                };
+                let Some(length) = self.env.types().const_to_u64(length) else {
+                    return Err(self.unsupported("array length is not concrete", statement.span));
                 };
                 for index in start..length {
                     let child = self.element_place(&resolved, index, element, statement.span)?;
@@ -1809,12 +1835,12 @@ impl<'a> Machine<'a> {
                     .iter()
                     .find(|(declaration, _)| *declaration == constant)
                 {
-                    let substs = self.env.types().substs(&arguments);
+                    let substs = self.env.types().generic_substs(&arguments);
                     return self.call(Instance::new(*def, substs), &[], span);
                 }
-                let mut arguments = vec![trait_ref.self_ty];
+                let mut arguments = vec![seal_ty::GenericArg::Type(trait_ref.self_ty)];
                 arguments.extend(self.env.types().substs_args(trait_ref.args));
-                let substs = self.env.types().substs(&arguments);
+                let substs = self.env.types().generic_substs(&arguments);
                 self.call(Instance::new(constant, substs), &[], span)
             }
         }
@@ -1874,6 +1900,9 @@ impl<'a> Machine<'a> {
                 })
             }
             Constant::Unit => Ok(ConstValue::Unit),
+            Constant::ConstParam { .. } => {
+                Err(self.unsupported("const parameter was not specialized", span))
+            }
         }
     }
 

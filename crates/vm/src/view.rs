@@ -54,6 +54,9 @@ impl Machine<'_> {
         let resolved = self.resolve_place(base, span)?;
         let (target, base_offset, length, element) = match self.kind(resolved.ty()) {
             TyKind::Array { element, length } => {
+                let Some(length) = self.env.types().const_to_u64(length) else {
+                    return Err(self.unsupported("array length is not concrete", span));
+                };
                 let (target, offset) = resolved.address().ok_or_else(|| {
                     self.unsupported(
                         "slice of a projection inside a frame slot (it has no byte address)",

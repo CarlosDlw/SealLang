@@ -341,27 +341,32 @@ impl Checker<'_> {
                         return;
                     }
                 };
+                let length = self.hir.ty_ctxt().const_to_u64(length);
                 let fixed = prefix.len() + suffix.len();
-                if has_rest {
-                    if fixed as u64 > length {
+                if let Some(length) = length {
+                    if has_rest {
+                        if fixed as u64 > length {
+                            self.error(
+                                codes::E2049,
+                                span,
+                                format!(
+                                    "this pattern needs at least {fixed} element(s), but the array has {length}"
+                                ),
+                            )
+                            .help("remove patterns until they fit, or use `..` for the middle")
+                            .emit();
+                        }
+                    } else if fixed as u64 != length {
                         self.error(
                             codes::E2049,
                             span,
                             format!(
-                                "this pattern needs at least {fixed} element(s), but the array has {length}"
+                                "this pattern has {fixed} element(s), but the array has {length}"
                             ),
                         )
-                        .help("remove patterns until they fit, or use `..` for the middle")
+                        .help("write one pattern per element, or `..` for a run you ignore")
                         .emit();
                     }
-                } else if fixed as u64 != length {
-                    self.error(
-                        codes::E2049,
-                        span,
-                        format!("this pattern has {fixed} element(s), but the array has {length}"),
-                    )
-                    .help("write one pattern per element, or `..` for a run you ignore")
-                    .emit();
                 }
                 for element in prefix.iter().chain(suffix.iter()) {
                     self.check_pattern_with_mode(*element, element_ty, flow, None, child_mode);
@@ -387,10 +392,21 @@ impl Checker<'_> {
         if count == 0 {
             return self.hir.ty_ctxt().adt_ty(adt);
         }
-        let args: Vec<TyId> = (0..count)
-            .map(|_| self.infer.fresh_ty_var(self.hir.ty_ctxt()))
+        let definition = self.hir.ty_ctxt().adt(adt).def;
+        let params = self.hir.flattened_generics(definition);
+        let args: Vec<seal_ty::GenericArg> = params
+            .iter()
+            .take(count as usize)
+            .map(|parameter| match parameter.kind {
+                seal_ty::GenericParamKind::Type(_) => {
+                    seal_ty::GenericArg::Type(self.infer.fresh_ty_var(self.hir.ty_ctxt()))
+                }
+                seal_ty::GenericParamKind::Const { .. } => {
+                    seal_ty::GenericArg::Const(self.infer.fresh_const_var())
+                }
+            })
             .collect();
-        let substs = self.hir.ty_ctxt().substs(&args);
+        let substs = self.hir.ty_ctxt().generic_substs(&args);
         self.hir.ty_ctxt().adt_ty_with(adt, substs)
     }
 

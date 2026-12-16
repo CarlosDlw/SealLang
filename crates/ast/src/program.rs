@@ -439,16 +439,14 @@ impl AstBuilder {
         name: Symbol,
         name_span: Span,
         ctx: seal_symbol::SyntaxContextId,
-        bounds: Vec<BoundId>,
-        default: Option<TypeId>,
+        kind: crate::generics::GenericParamKind,
         span: Span,
     ) -> GenericParamId {
         self.ast.generic_params.push(GenericParamDecl {
             name,
             name_span,
             ctx,
-            bounds,
-            default,
+            kind,
             span,
         })
     }

@@ -1075,9 +1075,11 @@ impl DefinitionHost<'_> {
             request.arguments
         };
         let arguments = crate::expansion::tokens_fingerprint(given);
+        let build = crate::expansion::build_facts(&request.hir, request.module);
         let identity = invocation_identity(&InvocationKey {
             definition: definition.fingerprint,
             policy: policy_fingerprint,
+            build,
             position: request.position,
             arguments: given,
             caller_ctx: request.caller_ctx,
@@ -1253,7 +1255,7 @@ impl DefinitionHost<'_> {
                         let hir = Rc::clone(&request.hir);
                         let plan = crate::expansion::Plan {
                             policy: &policy,
-                            build: crate::expansion::build_facts(&hir, request.module),
+                            build,
                             surface: crate::macro_input::surface(&hir, context.interner()),
                             signature: hir
                                 .supermacro_spec(request.owner)
@@ -1439,6 +1441,8 @@ struct InvocationKey<'a> {
     definition: Fingerprint,
     /// The fingerprint of the invoking package's policy.
     policy: Fingerprint,
+    /// The build facts the invocation may read.
+    build: seal_supermacro::BuildFacts,
     /// The position the call occupies.
     position: seal_hir::InvocationPosition,
     /// The tokens the invocation receives.
@@ -1480,8 +1484,16 @@ fn invocation_identity(key: &InvocationKey<'_>) -> Fingerprint {
         seal_hir::InvocationPosition::Stmt => 3,
         seal_hir::InvocationPosition::Item => 4,
     };
+    let build = (key.build.debug_assertions, key.build.test, key.build.bench);
     stable_hash_of(&(
-        stable_hash_of(&(key.definition, key.policy, position, arguments, contexts)),
+        stable_hash_of(&(
+            key.definition,
+            key.policy,
+            build,
+            position,
+            arguments,
+            contexts,
+        )),
         stable_hash_of(&(
             key.module.index(),
             key.call_path.lo().to_u32(),

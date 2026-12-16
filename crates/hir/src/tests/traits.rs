@@ -693,9 +693,10 @@ fn a_default_body_env_proves_self_implements_the_trait() {
         .into_iter()
         .find(|parameter| parameter.is_self)
         .expect("the trait method inherits Self");
-    let self_ty = hir.ty_ctxt().param_ty(self_param.param);
+    let self_param = self_param.ty_param().expect("Self is a type parameter");
+    let self_ty = hir.ty_ctxt().param_ty(self_param);
     assert!(
-        hir.param_env(area).bounds(self_param.param).iter().any(
+        hir.param_env(area).bounds(self_param).iter().any(
             |bound| matches!(bound, Bound::Trait(trait_ref) if trait_ref.trait_def == shape && trait_ref.self_ty == self_ty)
         ),
         "the default body must see the implicit Self: Trait bound"
@@ -758,7 +759,7 @@ fn defaults_expand_in_bounds_supertraits_impl_headers_and_objects() {
     );
 
     let implementation = &hir.trait_impls()[0];
-    let args = hir.ty_ctxt().substs_args(implementation.trait_ref.args);
+    let args = hir.ty_ctxt().type_args(implementation.trait_ref.args);
     assert_eq!(args.len(), 1);
     assert_eq!(args[0], implementation.trait_ref.self_ty);
 
@@ -768,12 +769,14 @@ fn defaults_expand_in_bounds_supertraits_impl_headers_and_objects() {
         .find(|(_, data)| data.kind == DefKind::Trait && fixture.symbol(data.name) == "Sum")
         .map(|(id, _)| id)
         .expect("Sum trait");
-    let sum_self = hir.generics(sum).expect("Sum generics").params[0].param;
+    let sum_self = hir.generics(sum).expect("Sum generics").params[0]
+        .ty_param()
+        .expect("type parameter");
     let supertrait = hir
         .trait_definition(sum)
         .expect("Sum definition")
         .supertraits[0];
-    let args = hir.ty_ctxt().substs_args(supertrait.args);
+    let args = hir.ty_ctxt().type_args(supertrait.args);
     assert_eq!(args, vec![hir.ty_ctxt().param_ty(sum_self)]);
 
     let (bounded, _) = function(&fixture, &hir, "bounded");
@@ -781,12 +784,15 @@ fn defaults_expand_in_bounds_supertraits_impl_headers_and_objects() {
     let Bound::Trait(bound) = bound else {
         panic!("expected a trait bound");
     };
-    let args = hir.ty_ctxt().substs_args(bound.args);
+    let args = hir.ty_ctxt().type_args(bound.args);
     assert_eq!(
         args,
         vec![
-            hir.ty_ctxt()
-                .param_ty(hir.generics(bounded).expect("bounded generics").params[0].param)
+            hir.ty_ctxt().param_ty(
+                hir.generics(bounded).expect("bounded generics").params[0]
+                    .ty_param()
+                    .expect("type parameter")
+            )
         ]
     );
 
@@ -797,7 +803,7 @@ fn defaults_expand_in_bounds_supertraits_impl_headers_and_objects() {
     let TyKind::Dyn { args, .. } = hir.ty_ctxt().kind(pointee) else {
         panic!("expected a trait object");
     };
-    let args = hir.ty_ctxt().substs_args(args);
+    let args = hir.ty_ctxt().type_args(args);
     assert!(matches!(
         hir.ty_ctxt().kind(args[0]),
         TyKind::Int(IntTy::I32)
@@ -1004,7 +1010,7 @@ fn a_qualified_projection_keeps_the_trait_arguments() {
     let TyKind::Projection { args, .. } = hir.ty_ctxt().kind(ret) else {
         panic!("expected a projection, got {:?}", hir.ty_ctxt().kind(ret));
     };
-    let arguments = hir.ty_ctxt().substs_args(args);
+    let arguments = hir.ty_ctxt().type_args(args);
     assert_eq!(arguments.len(), 1);
     assert_eq!(hir.ty_ctxt().kind(arguments[0]), TyKind::Int(IntTy::I32));
     assert_invariants(&fixture, &hir);

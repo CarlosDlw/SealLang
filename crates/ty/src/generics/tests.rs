@@ -138,7 +138,13 @@ fn substs_are_structural_and_order_sensitive() {
     assert_eq!(first, second);
     assert_ne!(first, reversed);
     assert_eq!(ctxt.substs_len(first), 2);
-    assert_eq!(ctxt.substs_args(first), vec![int, bool_ty]);
+    assert_eq!(
+        ctxt.substs_args(first),
+        vec![
+            crate::GenericArg::Type(int),
+            crate::GenericArg::Type(bool_ty)
+        ]
+    );
     assert_eq!(ctxt.substs_len_total(), 3);
 }
 

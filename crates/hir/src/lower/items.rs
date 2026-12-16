@@ -1037,6 +1037,7 @@ impl Lowering<'_> {
             false,
         ));
         self.register_generics(definition, &declaration.generics, None, false);
+        self.lower_pending_const_types();
         definition
     }
 
@@ -1359,7 +1360,11 @@ impl Lowering<'_> {
                     .ty_ctxt()
                     .substs_args(trait_ref.args)
                     .into_iter()
-                    .all(|argument| !self.hir.ty_ctxt().contains_param(argument));
+                    .all(|argument| match argument {
+                        seal_ty::GenericArg::Type(ty) => !self.hir.ty_ctxt().contains_param(ty),
+                        seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_)) => false,
+                        seal_ty::GenericArg::Const(_) => true,
+                    });
             let implementations = self.hir.trait_impls();
             if concrete
                 && let Some(first) = implementations
@@ -1958,7 +1963,7 @@ impl Lowering<'_> {
                     out.push(index);
                 }
                 self.collect_assoc_dependencies(self_ty, trait_ref, definitions, out);
-                for argument in tcx.substs_args(args) {
+                for argument in tcx.type_args(args) {
                     self.collect_assoc_dependencies(argument, trait_ref, definitions, out);
                 }
             }
@@ -1974,12 +1979,12 @@ impl Lowering<'_> {
                 }
             }
             TyKind::Adt { args, .. } => {
-                for argument in tcx.substs_args(args) {
+                for argument in tcx.type_args(args) {
                     self.collect_assoc_dependencies(argument, trait_ref, definitions, out);
                 }
             }
             TyKind::Dyn { args, bindings, .. } => {
-                for argument in tcx.substs_args(args) {
+                for argument in tcx.type_args(args) {
                     self.collect_assoc_dependencies(argument, trait_ref, definitions, out);
                 }
                 for (_, binding) in tcx.bindings_entries(bindings) {
@@ -2042,6 +2047,7 @@ impl Lowering<'_> {
         self.function_items.push((item, definition));
         self.impl_self_ty_of_member.insert(definition, self_ty);
         self.register_generics(definition, &generics, Some(impl_def), false);
+        self.lower_pending_const_types();
         self.queue_bounds(definition, &generics, &[], &where_clause, Some(self_ty));
 
         if self.is_str_ty(self_ty) {
@@ -2596,11 +2602,16 @@ impl Lowering<'_> {
                     && arguments
                         .iter()
                         .zip(&impl_params)
-                        .all(|(argument, parameter)| {
-                            matches!(
-                                tcx.kind(*argument),
-                                TyKind::Param(param) if param == parameter.param
-                            )
+                        .all(|(argument, parameter)| match (*argument, parameter.kind) {
+                            (
+                                seal_ty::GenericArg::Type(ty),
+                                seal_ty::GenericParamKind::Type(param),
+                            ) => matches!(tcx.kind(ty), TyKind::Param(found) if found == param),
+                            (
+                                seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(found)),
+                                seal_ty::GenericParamKind::Const { param, .. },
+                            ) => found == param,
+                            _ => false,
                         })
             };
             if !covers {
@@ -2887,8 +2898,8 @@ impl Lowering<'_> {
                 method.generics.params.len()
             ));
         }
-        let mut args = Vec::with_capacity(parameters.len());
-        args.push(trait_ref.self_ty);
+        let mut args: Vec<seal_ty::GenericArg> = Vec::with_capacity(parameters.len());
+        args.push(seal_ty::GenericArg::Type(trait_ref.self_ty));
         args.extend(self.hir.ty_ctxt().substs_args(trait_ref.args));
         if args.len() != trait_generics {
             return Err(format!(
@@ -2897,11 +2908,14 @@ impl Lowering<'_> {
                 trait_generics.saturating_sub(1)
             ));
         }
-        args.extend(
-            method_params
-                .iter()
-                .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param)),
-        );
+        args.extend(method_params.iter().map(|parameter| match parameter.kind {
+            seal_ty::GenericParamKind::Type(param) => {
+                seal_ty::GenericArg::Type(self.hir.ty_ctxt().param_ty(param))
+            }
+            seal_ty::GenericParamKind::Const { param, .. } => {
+                seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(param))
+            }
+        }));
         if args.len() != parameters.len() {
             return Err(format!(
                 "the trait method has {} generic parameter(s), but this implementation provides {}",
@@ -2909,7 +2923,7 @@ impl Lowering<'_> {
                 method_params.len()
             ));
         }
-        let substs = self.hir.ty_ctxt().substs(&args);
+        let substs = self.hir.ty_ctxt().generic_substs(&args);
         // The declared signature names the trait's own region parameters, so the
         // regions the implementation writes for the trait take their place. After
         // this, both sides name the same parameters and a region difference is
@@ -3410,7 +3424,7 @@ impl Lowering<'_> {
                 .iter()
                 .find_map(|param| {
                     let param = self.ast.generic_param(*param);
-                    (!param.bounds.is_empty()).then_some(param.span)
+                    (!param.bounds().is_empty()).then_some(param.span)
                 })
                 .or_else(|| {
                     (!declaration.where_clause.is_empty()).then_some(declaration.where_clause.span)

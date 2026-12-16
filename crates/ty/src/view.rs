@@ -16,8 +16,8 @@
 use seal_def::DefId;
 
 use crate::{
-    AdtDef, AdtId, IntTy, SubstsId, TraitImplDef, TraitRef, TupleId, TyCtxt, TyId, TyKind, UintTy,
-    VariantIdx,
+    AdtDef, AdtId, ConstArg, GenericArg, IntTy, SubstsId, TraitImplDef, TraitRef, TupleId, TyCtxt,
+    TyId, TyKind, UintTy, VariantIdx,
 };
 
 /// The type questions a run may ask.
@@ -43,11 +43,20 @@ pub trait TypeView {
     /// Every element of a tuple.
     fn tuple_elements(&self, tuple: TupleId) -> Vec<TyId>;
 
-    /// Interns a list of arguments as one substitution.
+    /// Interns a list of type arguments as one substitution.
     fn substs(&self, args: &[TyId]) -> SubstsId;
 
-    /// The arguments of one substitution.
-    fn substs_args(&self, substs: SubstsId) -> Vec<TyId>;
+    /// Interns a list of mixed generic arguments as one substitution.
+    fn generic_substs(&self, args: &[GenericArg]) -> SubstsId;
+
+    /// The mixed arguments of one substitution.
+    fn substs_args(&self, substs: SubstsId) -> Vec<GenericArg>;
+
+    /// Resolves a concrete const argument to an array length.
+    fn const_to_u64(&self, argument: ConstArg) -> Option<u64>;
+
+    /// Substitutes a const argument's parameter through `substs`.
+    fn substitute_const(&self, argument: ConstArg, substs: SubstsId) -> ConstArg;
 
     /// The empty substitution.
     fn empty_substs(&self) -> SubstsId;
@@ -77,7 +86,7 @@ pub trait TypeView {
     fn is_copy_with(&self, ty: TyId, env: &crate::ParamEnv) -> bool;
 
     /// Selects the unique implementation whose header unifies with `trait_ref`.
-    fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)>;
+    fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<GenericArg>)>;
 
     /// Substitutes a type's generic arguments.
     fn substitute(&self, ty: TyId, substs: SubstsId) -> TyId;
@@ -175,8 +184,20 @@ impl TypeView for TyCtxt {
         TyCtxt::substs(self, args)
     }
 
-    fn substs_args(&self, substs: SubstsId) -> Vec<TyId> {
+    fn generic_substs(&self, args: &[GenericArg]) -> SubstsId {
+        TyCtxt::generic_substs(self, args)
+    }
+
+    fn substs_args(&self, substs: SubstsId) -> Vec<GenericArg> {
         TyCtxt::substs_args(self, substs)
+    }
+
+    fn const_to_u64(&self, argument: ConstArg) -> Option<u64> {
+        TyCtxt::const_to_u64(self, argument)
+    }
+
+    fn substitute_const(&self, argument: ConstArg, substs: SubstsId) -> ConstArg {
+        TyCtxt::substitute_const(self, argument, substs)
     }
 
     fn empty_substs(&self) -> SubstsId {
@@ -215,7 +236,7 @@ impl TypeView for TyCtxt {
         TyCtxt::is_copy_with(self, ty, env)
     }
 
-    fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<TyId>)> {
+    fn select_trait_impl(&self, trait_ref: TraitRef) -> Option<(TraitImplDef, Vec<GenericArg>)> {
         TyCtxt::select_trait_impl(self, trait_ref)
     }
 

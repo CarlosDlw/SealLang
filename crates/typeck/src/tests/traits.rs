@@ -635,11 +635,13 @@ fn a_generic_qualified_default_uses_the_written_type_arguments() {
     let arguments = hir.ty_ctxt().substs_args(instance.args);
     assert_eq!(arguments.len(), 2);
     assert_eq!(
-        super::support::ty_text_with(&fixture, &hir, arguments[0]),
+        hir.ty_ctxt()
+            .display_generic_arg_with(arguments[0], fixture.interner()),
         "Wrapper<i32>"
     );
     assert_eq!(
-        super::support::ty_text_with(&fixture, &hir, arguments[1]),
+        hir.ty_ctxt()
+            .display_generic_arg_with(arguments[1], fixture.interner()),
         "i32"
     );
 }

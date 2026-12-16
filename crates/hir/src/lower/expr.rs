@@ -149,19 +149,20 @@ impl Lowering<'_> {
                 } else {
                     match self.resolve_in(name, ctx, span) {
                         Some(res) => {
-                            let expected = match res {
+                            let (expected, owner) = match res {
                                 crate::Res::Function(function)
                                 | crate::Res::TraitFunction { function, .. } => {
-                                    self.own_generic_count(function)
+                                    (self.own_generic_count(function), function)
                                 }
                                 crate::Res::Const(_)
+                                | crate::Res::ConstParam { .. }
                                 | crate::Res::AssocConst { .. }
                                 | crate::Res::Static(_)
                                 | crate::Res::Variant { .. }
                                 | crate::Res::Local(_)
-                                | crate::Res::Capture { .. } => 0,
+                                | crate::Res::Capture { .. } => (0, self.expression_owner()),
                             };
-                            let args = self.lower_expr_arguments(args.as_ref(), expected);
+                            let args = self.lower_expr_arguments(owner, args.as_ref(), expected);
                             match res {
                                 // A captured value is not a path into a scope: the
                                 // environment slot is the only way to reach it.
@@ -494,7 +495,8 @@ impl Lowering<'_> {
                 args,
             } => {
                 let count = generic_args.as_ref().map_or(0, |args| args.args.len());
-                let generic_args = self.lower_expr_arguments(generic_args.as_ref(), count);
+                let owner = self.expression_owner();
+                let generic_args = self.lower_expr_arguments(owner, generic_args.as_ref(), count);
                 ExprKind::MethodCall {
                     receiver: self.lower_expr(receiver),
                     name,
@@ -773,7 +775,7 @@ impl Lowering<'_> {
         let self_ty = match type_args {
             Some(args) => self.hir.ty_ctxt().adt_ty_with(adt, args),
             None => {
-                let params: Vec<seal_ty::TyId> = self
+                let params: Vec<seal_ty::GenericArg> = self
                     .hir
                     .generics(type_def)
                     .map(|generics| {
@@ -781,11 +783,18 @@ impl Lowering<'_> {
                             .params
                             .iter()
                             .filter(|parameter| !parameter.is_self)
-                            .map(|parameter| self.hir.ty_ctxt().param_ty(parameter.param))
+                            .map(|parameter| match parameter.kind {
+                                seal_ty::GenericParamKind::Type(param) => {
+                                    seal_ty::GenericArg::Type(self.hir.ty_ctxt().param_ty(param))
+                                }
+                                seal_ty::GenericParamKind::Const { param, .. } => {
+                                    seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(param))
+                                }
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
-                let args = self.hir.ty_ctxt().substs(&params);
+                let args = self.hir.ty_ctxt().generic_substs(&params);
                 self.hir.ty_ctxt().adt_ty_with(adt, args)
             }
         };
@@ -796,7 +805,7 @@ impl Lowering<'_> {
             InherentLookup::Found(function) => {
                 self.warn_deprecated(function, name_span);
                 let expected = self.own_generic_count(function);
-                let function_args = self.lower_expr_arguments(function_args, expected);
+                let function_args = self.lower_expr_arguments(function, function_args, expected);
                 return self.qualified_function(
                     function,
                     function,
@@ -845,7 +854,7 @@ impl Lowering<'_> {
                 self.warn_deprecated(function, name_span);
                 self.warn_deprecated(trait_def, name_span);
                 let expected = self.own_generic_count(function);
-                let function_args = self.lower_expr_arguments(function_args, expected);
+                let function_args = self.lower_expr_arguments(function, function_args, expected);
                 self.qualified_function(
                     function,
                     trait_def,
@@ -888,7 +897,7 @@ impl Lowering<'_> {
                 self.warn_deprecated(trait_ref.trait_def, name_span);
                 self.warn_deprecated(function, name_span);
                 let expected = self.own_generic_count(function);
-                let function_args = self.lower_expr_arguments(function_args, expected);
+                let function_args = self.lower_expr_arguments(function, function_args, expected);
                 ExprKind::Path {
                     res: crate::Res::TraitFunction {
                         function,
@@ -1192,7 +1201,8 @@ impl Lowering<'_> {
         // A primitive has no generic parameters of its own. Lower the written
         // arguments so their types are checked, then report the arity error.
         if let Some(args) = type_args {
-            let _ = self.lower_expr_arguments(Some(args), 0);
+            let owner = self.expression_owner();
+            let _ = self.lower_expr_arguments(owner, Some(args), 0);
         }
 
         let c_abi = self.hir.ty_ctxt().c_abi();
@@ -1235,7 +1245,7 @@ impl Lowering<'_> {
                         .hir
                         .generics(member)
                         .map_or(0, |generics| generics.params.len());
-                    let function_args = self.lower_expr_arguments(function_args, expected);
+                    let function_args = self.lower_expr_arguments(member, function_args, expected);
                     ExprKind::Path {
                         res: crate::Res::Function(member),
                         args: None,
@@ -1309,7 +1319,7 @@ impl Lowering<'_> {
                 self.warn_deprecated(trait_ref.trait_def, name_span);
                 self.warn_deprecated(method.def, name_span);
                 let expected = method.generics.params.len();
-                let function_args = self.lower_expr_arguments(function_args, expected);
+                let function_args = self.lower_expr_arguments(method.def, function_args, expected);
                 ExprKind::Path {
                     res: crate::Res::TraitFunction {
                         function: method.def,
@@ -1438,18 +1448,26 @@ impl Lowering<'_> {
         }
         let mut impl_arguments = Vec::with_capacity(implementation.generics.params.len());
         for parameter in &implementation.generics.params {
-            impl_arguments.push(*matched.get(&parameter.param)?);
+            let argument = match parameter.kind {
+                seal_ty::GenericParamKind::Type(param) => {
+                    seal_ty::GenericArg::Type(*matched.get(&param)?)
+                }
+                seal_ty::GenericParamKind::Const { param, .. } => {
+                    seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(param))
+                }
+            };
+            impl_arguments.push(argument);
         }
-        let substs = tcx.substs(&impl_arguments);
-        let trait_arguments: Vec<seal_ty::TyId> = tcx
+        let substs = tcx.generic_substs(&impl_arguments);
+        let trait_arguments: Vec<seal_ty::GenericArg> = tcx
             .substs_args(implementation.trait_ref.args)
-            .iter()
-            .map(|argument| tcx.substitute(*argument, substs))
+            .into_iter()
+            .map(|argument| tcx.substitute_generic_arg(argument, substs))
             .collect();
         Some(seal_ty::TraitRef::new(
             implementation.trait_ref.trait_def,
             self_ty,
-            tcx.substs(&trait_arguments),
+            tcx.generic_substs(&trait_arguments),
         ))
     }
 
@@ -1473,16 +1491,28 @@ impl Lowering<'_> {
             return None;
         }
         let generics = self.hir.generics(trait_def)?;
-        let self_param = generics.params.iter().find(|parameter| parameter.is_self)?;
+        let self_param = generics
+            .params
+            .iter()
+            .find(|parameter| parameter.is_self)?
+            .ty_param()?;
         let tcx = self.hir.ty_ctxt();
-        let self_ty = tcx.param_ty(self_param.param);
-        let trait_arguments: Vec<seal_ty::TyId> = generics
+        let self_ty = tcx.param_ty(self_param);
+        let trait_arguments: Vec<seal_ty::GenericArg> = generics
             .params
             .iter()
             .filter(|parameter| !parameter.is_self)
-            .map(|parameter| tcx.param_ty(parameter.param))
+            .map(|parameter| match parameter.kind {
+                seal_ty::GenericParamKind::Type(param) => {
+                    seal_ty::GenericArg::Type(tcx.param_ty(param))
+                }
+                seal_ty::GenericParamKind::Const { param, .. } => {
+                    seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(param))
+                }
+            })
             .collect();
-        let trait_ref = seal_ty::TraitRef::new(trait_def, self_ty, tcx.substs(&trait_arguments));
+        let trait_ref =
+            seal_ty::TraitRef::new(trait_def, self_ty, tcx.generic_substs(&trait_arguments));
         // A constant and an associated function share the value namespace, so
         // the constant is tried first and any function is the other member.
         if let Some(constant) = self.hir.trait_const(trait_def, name) {
@@ -1534,7 +1564,7 @@ impl Lowering<'_> {
             return Some(ExprKind::Error);
         }
         let expected = method.generics.params.len();
-        let function_args = self.lower_expr_arguments(function_args, expected);
+        let function_args = self.lower_expr_arguments(method.def, function_args, expected);
         Some(ExprKind::Path {
             res: crate::Res::TraitFunction {
                 function: method.def,
@@ -1568,28 +1598,37 @@ impl Lowering<'_> {
             .trait_impls()
             .into_iter()
             .find(|implementation| implementation.trait_ref == trait_ref)?;
-        let impl_arguments: Vec<seal_ty::TyId> = implementation
+        let impl_arguments: Vec<seal_ty::GenericArg> = implementation
             .generics
             .params
             .iter()
-            .map(|parameter| {
-                matched
-                    .left()
-                    .get(&parameter.param)
-                    .copied()
-                    .unwrap_or_else(|| tcx.param_ty(parameter.param))
+            .map(|parameter| match parameter.kind {
+                seal_ty::GenericParamKind::Type(param) => seal_ty::GenericArg::Type(
+                    matched
+                        .left()
+                        .get(&param)
+                        .copied()
+                        .unwrap_or_else(|| tcx.param_ty(param)),
+                ),
+                seal_ty::GenericParamKind::Const { param, .. } => seal_ty::GenericArg::Const(
+                    matched
+                        .left_consts()
+                        .get(&param)
+                        .copied()
+                        .unwrap_or(seal_ty::ConstArg::Param(param)),
+                ),
             })
             .collect();
-        let substs = tcx.substs(&impl_arguments);
-        let trait_arguments: Vec<seal_ty::TyId> = tcx
+        let substs = tcx.generic_substs(&impl_arguments);
+        let trait_arguments: Vec<seal_ty::GenericArg> = tcx
             .substs_args(trait_ref.args)
-            .iter()
-            .map(|argument| tcx.substitute(*argument, substs))
+            .into_iter()
+            .map(|argument| tcx.substitute_generic_arg(argument, substs))
             .collect();
         Some(seal_ty::TraitRef::new(
             trait_ref.trait_def,
             tcx.substitute(trait_ref.self_ty, substs),
-            tcx.substs(&trait_arguments),
+            tcx.generic_substs(&trait_arguments),
         ))
     }
 
@@ -1838,7 +1877,9 @@ impl Lowering<'_> {
             .help("annotate the binding instead, or use the qualified `Option::<T>::Variant` form")
             .emit();
             for argument in &type_args.args {
-                let _ = self.lower_type_inner(*argument, false, false);
+                if let seal_ast::GenericArg::Type(ty) = argument {
+                    let _ = self.lower_type_inner(*ty, false, false);
+                }
             }
             return Some(ExprKind::Error);
         }
@@ -2401,7 +2442,7 @@ impl Lowering<'_> {
         span: Span,
     ) -> Option<seal_ty::TyId> {
         self.lower_type_arguments(type_args, 1, false, span)
-            .map(|args| self.hir.ty_ctxt().substs_args(args)[0])
+            .and_then(|args| self.hir.ty_ctxt().type_args(args).first().copied())
     }
 
     /// Rejects explicit type arguments on a non-generic built-in.
@@ -2415,7 +2456,9 @@ impl Lowering<'_> {
             .help("remove the type argument list")
             .emit();
             for argument in &type_args.args {
-                let _ = self.lower_type_inner(*argument, false, false);
+                if let seal_ast::GenericArg::Type(ty) = argument {
+                    let _ = self.lower_type_inner(*ty, false, false);
+                }
             }
         }
     }
@@ -3203,12 +3246,12 @@ impl Lowering<'_> {
                 }
                 _ => crate::Res::Function(definition),
             };
-            let expected = match res {
-                crate::Res::Function(function) => self.own_generic_count(function),
-                _ => 0,
+            let (expected, owner) = match res {
+                crate::Res::Function(function) => (self.own_generic_count(function), function),
+                _ => (0, self.expression_owner()),
             };
             let generic = function_args.or(root_args);
-            let args = self.lower_expr_arguments(generic, expected);
+            let args = self.lower_expr_arguments(owner, generic, expected);
             return ExprKind::Path {
                 res,
                 args,
@@ -4016,7 +4059,7 @@ impl Lowering<'_> {
                     return ExprKind::Error;
                 }
                 let expected = method.generics.params.len();
-                let function_args = self.lower_expr_arguments(function_args, expected);
+                let function_args = self.lower_expr_arguments(method.def, function_args, expected);
                 // The bound, not an implementation, is what declares the
                 // function: the call is symbolic until monomorphization selects
                 // the instantiation, and naming the bound keeps that decision

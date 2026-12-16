@@ -486,6 +486,13 @@ impl<'a> Rendering<'a> {
                 self.ty(trait_ref.self_ty)
             ),
             Res::Const(def) => format!("Const({})", self.def(*def)),
+            Res::ConstParam { param, def, ty } => {
+                format!(
+                    "ConstParam({}, {param:?}, {})",
+                    self.def(*def),
+                    self.ty(*ty)
+                )
+            }
             Res::AssocConst {
                 constant,
                 self_ty,

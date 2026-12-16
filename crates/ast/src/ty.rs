@@ -334,9 +334,9 @@ pub enum TypeKind {
     Array {
         /// The type of each element.
         element: TypeId,
-        /// The number of elements.
-        length: u64,
-        /// The span of the length literal, for diagnostics.
+        /// The source expression of the length, a const generic argument.
+        length: crate::id::ExprId,
+        /// The span of the length expression, for diagnostics.
         length_span: Span,
     },
     /// An unsized slice, written `[T]`.

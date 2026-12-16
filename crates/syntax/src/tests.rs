@@ -387,6 +387,45 @@ mod syntax {
     }
 
     #[test]
+    fn const_parameters_and_arguments_are_walked_and_printed() {
+        let fixture = Fixture::new("struct Buffer<const N: usize> { data: [u8; N] }");
+        let tree = fixture.tree();
+        let root = tree.roots()[0];
+        let generics = tree
+            .children(root)
+            .iter()
+            .copied()
+            .find(|id| tree.kind(*id) == Some(NodeKind::Generics))
+            .expect("the declaration has a parameter list");
+        let params: Vec<_> = tree
+            .children(generics)
+            .iter()
+            .copied()
+            .filter(|id| tree.kind(*id) == Some(NodeKind::GenericParam))
+            .collect();
+        assert_eq!(params.len(), 1);
+        assert_eq!(fixture.print(&tree, params[0]), "N: usize");
+        assert!(
+            tree.children(params[0])
+                .iter()
+                .any(|id| tree.kind(*id) == Some(NodeKind::Type)),
+            "the declared scalar type is walked"
+        );
+
+        let fixture = Fixture::new("func take(value: Buffer<4>) {}");
+        let tree = fixture.tree();
+        let printed: Vec<String> = nodes(&tree)
+            .into_iter()
+            .filter(|id| tree.kind(*id) == Some(NodeKind::Type))
+            .map(|id| fixture.print(&tree, id))
+            .collect();
+        assert!(
+            printed.iter().any(|text| text == "Buffer<4>"),
+            "the const argument is part of the type extent: {printed:?}"
+        );
+    }
+
+    #[test]
     fn a_deep_tree_does_not_overflow_the_printer() {
         let source = format!("const A: i32 = {}1{};", "(".repeat(64), ")".repeat(64));
         let fixture = Fixture::new(&source);

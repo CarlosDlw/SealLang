@@ -356,13 +356,15 @@ pub const E1009: ErrorCode = ErrorCode {
     title: "invalid array length",
     explanation: "\
 A fixed-size array is written `[T; N]`, where `N` is the number of elements.
-Seal lengths are compile-time constants, so the grammar requires a non-negative
-integer literal; at this stage there are no `const` items or constant
-expressions to evaluate.
+The grammar accepts a scalar constant expression: in this version a
+non-negative integer literal or a const generic parameter in scope. A negative
+literal, a computed expression outside a const parameter, or malformed syntax
+is rejected before lowering.
 
-Write a literal such as `[i32; 4]` or `[0u8; 16]`. The literal may be unsuffixed
-or suffixed `usize`, and must fit in a 32-bit unsigned value because the backend
-represents array lengths with 32 bits.",
+Write a literal such as `[i32; 4]` or `[0u8; 16]`, or a const parameter such as
+`[u8; N]` inside a declaration with `const N: usize`. The literal may be
+unsuffixed or suffixed `usize`, and a concrete length must fit in a 32-bit
+unsigned value because the backend represents array lengths with 32 bits.",
 };
 
 /// A variant field list is malformed.
@@ -2825,6 +2827,61 @@ A trait can require another trait as a supertrait. Implementing the subtrait
 promises every supertrait for the same type, so a proof of the subtrait implies
 the supertrait too. An implementation without the supertrait would make that
 promise untrue.\n\nImplement the supertrait for the type, or remove the subtrait implementation.",
+};
+
+/// A const parameter type is not a concrete scalar.
+pub const E3154: ErrorCode = ErrorCode {
+    code: "E3154",
+    title: "unsupported const parameter type",
+    explanation: "\
+A const generic parameter stores a value known at compile time, so its type
+must be a concrete scalar: an integer type, `usize`, `bool`, or `char`.
+Floating-point types, pointers, references, aggregates, and generic types have
+no scalar constant representation in the type system.\n\nUse a supported scalar type, or take the value as a normal parameter.",
+};
+
+/// A const argument does not have the expected scalar type.
+pub const E3155: ErrorCode = ErrorCode {
+    code: "E3155",
+    title: "const argument type mismatch",
+    explanation: "\
+A const generic argument must have the scalar type declared for the parameter,
+and an array length must have type `usize`. A literal, a const parameter, or an
+evaluated expression whose type differs is rejected instead of being coerced.
+\nWrite a value of the expected scalar type, or change the parameter's declared
+type.",
+};
+
+/// A const generic argument is missing or unresolved.
+pub const E3156: ErrorCode = ErrorCode {
+    code: "E3156",
+    title: "missing or unresolved const argument",
+    explanation: "\
+A declaration with a const generic parameter needs a value for that parameter
+at every use site unless the parameter has a default. An inferred argument `_`
+must also be determined by the context before checking ends.\n\nSupply a concrete value or a const parameter name, give the parameter a
+default, or make the surrounding type provide the inferred value.",
+};
+
+/// A generic argument has the wrong kind for its parameter.
+pub const E3157: ErrorCode = ErrorCode {
+    code: "E3157",
+    title: "generic argument kind mismatch",
+    explanation: "\
+Generic parameters are ordered and each one is either a type parameter or a
+const parameter. A type argument cannot fill a const parameter, and a const
+argument cannot fill a type parameter.\n\nWrite an argument of the kind the parameter declares, in declaration order.",
+};
+
+/// An evaluated array length is outside the supported range.
+pub const E3158: ErrorCode = ErrorCode {
+    code: "E3158",
+    title: "array length out of range",
+    explanation: "\
+An array length must be a non-negative integer no larger than `u32::MAX` and
+must fit the target address space once multiplied by the element size.
+Negative evaluated lengths and lengths above the limit are rejected before
+layout and code generation.\n\nWrite a length in the supported range.",
 };
 
 /// Expression types do not match.
@@ -6891,20 +6948,21 @@ pub static ALL: &[ErrorCode] = &[
     E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
     E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136,
     E3137, E3138, E3139, E3140, E3141, E3142, E3143, E3144, E3145, E3146, E3147, E3148, E3149,
-    E3150, E3151, E3152, E3153, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009,
-    E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022,
-    E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036,
-    E4037, E4038, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011,
-    E5012, E5013, E5014, E5015, E5016, E5017, E5018, E5019, E5020, E5021, E5022, E6001, E6002,
-    E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E7009, E8001,
-    E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014,
-    E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032,
-    E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045,
-    E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086,
-    E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099,
-    E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112,
-    E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132,
-    E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E3150, E3151, E3152, E3153, E3154, E3155, E3156, E3157, E3158, E4001, E4002, E4003, E4004,
+    E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017,
+    E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031,
+    E4032, E4033, E4034, E4035, E4036, E4037, E4038, E5001, E5002, E5003, E5004, E5005, E5006,
+    E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E5017, E5018, E5019,
+    E5020, E5021, E5022, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005,
+    E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009,
+    E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027,
+    E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040,
+    E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081,
+    E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094,
+    E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107,
+    E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127,
+    E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140,
+    E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -7395,7 +7453,8 @@ mod tests {
                 "E3120", "E3121", "E3122", "E3123", "E3124", "E3125", "E3126", "E3127", "E3128",
                 "E3129", "E3130", "E3131", "E3132", "E3133", "E3134", "E3135", "E3136", "E3137",
                 "E3138", "E3139", "E3140", "E3141", "E3142", "E3143", "E3144", "E3145", "E3146",
-                "E3147", "E3148", "E3149", "E3150", "E3151", "E3152", "E3153",
+                "E3147", "E3148", "E3149", "E3150", "E3151", "E3152", "E3153", "E3154", "E3155",
+                "E3156", "E3157", "E3158",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

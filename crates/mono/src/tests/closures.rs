@@ -119,8 +119,7 @@ fn a_generic_parent_substitutes_a_closure_function_pointer() {
     assert_eq!(arguments.len(), 1);
     assert_eq!(
         hir.ty_ctxt()
-            .display_with(arguments[0], fixture.interner())
-            .to_string(),
+            .display_generic_arg_with(arguments[0], fixture.interner()),
         "bool"
     );
     let make = def_named(&fixture, &hir, DefKind::Function, "make");
@@ -268,8 +267,7 @@ fn a_generic_parent_substitutes_the_closure_instance_arguments() {
     );
     assert_eq!(
         hir.ty_ctxt()
-            .display_with(arguments[0], fixture.interner())
-            .to_string(),
+            .display_generic_arg_with(arguments[0], fixture.interner()),
         "i32"
     );
     let environment = closure.body.local(environment_local());
@@ -281,8 +279,7 @@ fn a_generic_parent_substitutes_the_closure_instance_arguments() {
     };
     assert_eq!(
         hir.ty_ctxt()
-            .display_with(hir.ty_ctxt().substs_args(args)[0], fixture.interner())
-            .to_string(),
+            .display_generic_arg_with(hir.ty_ctxt().substs_args(args)[0], fixture.interner()),
         "i32"
     );
     program

@@ -169,13 +169,13 @@ pub(crate) fn glue_shape(hir: &Hir, ty: TyId) -> Option<DropGlue> {
                 },
             })
         }
-        TyKind::Array { element, length } => Some(DropGlue {
-            destructor: None,
-            children: GlueChildren::Elements {
-                element,
-                count: length,
-            },
-        }),
+        TyKind::Array { element, length } => {
+            let count = tcx.const_to_u64(length)?;
+            Some(DropGlue {
+                destructor: None,
+                children: GlueChildren::Elements { element, count },
+            })
+        }
         TyKind::Slice { element } => {
             if !tcx.needs_drop(element) {
                 return None;

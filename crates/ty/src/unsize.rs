@@ -7,6 +7,7 @@
 //! outside this query; the plan only records which terminal step supplies the
 //! metadata word.
 
+use crate::const_arg::ConstArg;
 use crate::ctxt::TyCtxt;
 use crate::generics::TraitRef;
 use crate::id::{AdtId, SubstsId, TyId};
@@ -31,8 +32,8 @@ pub enum CoerceUnsizeError {
 pub enum UnsizeTerminal {
     /// An array is viewed as a slice of the same element type.
     ArrayToSlice {
-        /// The source array's length.
-        length: u64,
+        /// The source array's length as a type-level constant.
+        length: ConstArg,
     },
     /// A concrete value is viewed as a trait object.
     ConcreteToDyn {

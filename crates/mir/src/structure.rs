@@ -184,6 +184,11 @@ impl Hash for Constant {
                 ty.hash(state);
             }
             Constant::Unit => 8u8.hash(state),
+            Constant::ConstParam { param, ty } => {
+                9u8.hash(state);
+                param.hash(state);
+                ty.hash(state);
+            }
         }
     }
 }

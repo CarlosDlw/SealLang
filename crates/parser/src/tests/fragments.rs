@@ -719,8 +719,8 @@ fn a_generic_param_fragment_parses_bounds_and_defaults() {
     };
     let param = fragment.ast.generic_param(id);
     assert_eq!(fixture.symbol(param.name), "T");
-    assert_eq!(param.bounds.len(), 2);
-    assert!(param.default.is_some());
+    assert_eq!(param.bounds().len(), 2);
+    assert!(param.type_default().is_some());
 }
 
 #[test]

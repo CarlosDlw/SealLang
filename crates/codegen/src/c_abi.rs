@@ -254,6 +254,11 @@ fn mark_type(
             }
         }
         TyKind::Array { element, length } => {
+            let Some(length) = tcx.const_to_u64(length) else {
+                return Err(CodegenError::internal(format!(
+                    "array length {length:?} is not concrete"
+                )));
+            };
             let element_layout = layouts.layout_of(element).map_err(layout_error)?;
             for index in 0..length {
                 mark_type(

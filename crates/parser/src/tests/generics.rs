@@ -1,8 +1,8 @@
 //! Generic syntax: declarations, bounds, arguments, and recovery.
 
 use seal_ast::{
-    BoundKind, ExprKind, GenericArgs, ItemKind, PrimitiveType, StmtKind, TypeKind, TypePath,
-    VariantFieldList,
+    BoundKind, ExprKind, GenericArg, GenericArgs, GenericParamKind, ItemKind, Literal,
+    PrimitiveType, StmtKind, TypeKind, TypePath, VariantFieldList,
 };
 
 use crate::tests::support::{Fixture, assert_invariants, body, parse_clean, sole_function};
@@ -106,7 +106,9 @@ fn defaults_parse_on_every_declaration_form_and_keep_the_parameter_span() {
         };
         assert_eq!(params.len(), param_index);
         let declaration = ast.generic_param(params.params[0]);
-        let default = declaration.default.expect("the parameter has a default");
+        let default = declaration
+            .type_default()
+            .expect("the parameter has a default");
         assert_eq!(fixture.text(ast.ty(default).span), "i32");
     }
 
@@ -128,7 +130,7 @@ fn defaults_accept_bounds_a_trailing_comma_and_nested_closers() {
     let ItemKind::Struct(s) = &ast.item(ast.program().items()[1]).kind else {
         panic!("expected a struct");
     };
-    let default = ast.generic_param(s.generics.params[0]).default;
+    let default = ast.generic_param(s.generics.params[0]).type_default();
     assert!(default.is_some());
     assert_eq!(args(&ast, default.expect("default")).args.len(), 2);
 }
@@ -159,9 +161,9 @@ fn trailing_commas_are_accepted_in_every_generic_list() {
     assert_eq!(declaration.generics.len(), 2);
     assert_eq!(declaration.where_clause.len(), 2);
     let first = ast.generic_param(declaration.generics.params[0]);
-    assert!(first.bounds.is_empty());
+    assert!(first.bounds().is_empty());
     let second = ast.generic_param(declaration.generics.params[1]);
-    assert_eq!(second.bounds.len(), 2);
+    assert_eq!(second.bounds().len(), 2);
 }
 
 #[test]
@@ -173,9 +175,9 @@ fn inline_bounds_and_where_predicates_keep_their_kinds() {
     assert_invariants(&fixture, &ast);
     let declaration = sole_function(&ast);
     let first = ast.generic_param(declaration.generics.params[0]);
-    assert!(matches!(ast.bound(first.bounds[0]).kind, BoundKind::Copy));
+    assert!(matches!(ast.bound(first.bounds()[0]).kind, BoundKind::Copy));
     assert!(matches!(
-        &ast.bound(first.bounds[1]).kind,
+        &ast.bound(first.bounds()[1]).kind,
         BoundKind::Trait(trait_ref) if fixture.symbol(trait_ref.name) == "Trait"
     ));
 
@@ -208,14 +210,14 @@ fn sized_and_relaxed_sized_bounds_parse_in_every_order() {
         let parameter = ast.generic_param(declaration.generics.params[parameter_index]);
         assert!(
             matches!(
-                ast.bound(parameter.bounds[bound_index]).kind,
+                ast.bound(parameter.bounds()[bound_index]).kind,
                 BoundKind::Sized { relaxed: found } if found == relaxed
             ),
             "parameter {parameter_index}, bound {bound_index}"
         );
     }
     let y = ast.generic_param(declaration.generics.params[5]);
-    assert!(y.bounds.is_empty());
+    assert!(y.bounds().is_empty());
     let predicate = &declaration.where_clause.predicates[0];
     assert!(matches!(
         ast.bound(predicate.bounds[0]).kind,
@@ -255,7 +257,7 @@ fn duplicate_relaxed_sized_is_rejected_once() {
     let ast = fixture.parse();
     fixture.expect("E2098", "written more than once");
     let parameter = ast.generic_param(sole_function(&ast).generics.params[0]);
-    assert_eq!(parameter.bounds.len(), 1);
+    assert_eq!(parameter.bounds().len(), 1);
 }
 
 #[test]
@@ -269,11 +271,11 @@ fn nested_generic_types_split_shr_into_two_closers() {
     let parameter = ast.param(declaration.params[0]);
     let outer = args(&ast, parameter.ty);
     assert_eq!(outer.args.len(), 1);
-    let middle = args(&ast, outer.args[0]);
+    let middle = args(&ast, super::support::type_arg(&outer.args[0]));
     assert_eq!(middle.args.len(), 1);
-    let inner = args(&ast, middle.args[0]);
+    let inner = args(&ast, super::support::type_arg(&middle.args[0]));
     assert!(matches!(
-        ast.ty(inner.args[0]).kind,
+        ast.ty(super::support::type_arg(&inner.args[0])).kind,
         TypeKind::Primitive(seal_ast::PrimitiveType::I32)
     ));
 }
@@ -522,7 +524,10 @@ fn self_is_a_type_path_inside_traits_and_impls() {
     assert_eq!(method.generics.len(), 1);
     let value = ast.param(method.params[1]);
     let type_args = args(&ast, value.ty);
-    assert_eq!(fixture.symbol(path(&ast, type_args.args[0]).name), "Self");
+    assert_eq!(
+        fixture.symbol(path(&ast, super::support::type_arg(&type_args.args[0])).name),
+        "Self"
+    );
 
     let ItemKind::Impl(implementation) = &ast.item(ast.program().items()[2]).kind else {
         panic!("expected an impl");
@@ -563,14 +568,20 @@ fn generic_spans_cover_each_delimiter_and_name() {
     assert_eq!(fixture.text(declaration.generics.span), "<T: Copy>");
     let parameter = ast.generic_param(declaration.generics.params[0]);
     assert_eq!(fixture.text(parameter.name_span), "T");
-    assert_eq!(fixture.text(ast.bound(parameter.bounds[0]).span), "Copy");
+    assert_eq!(fixture.text(ast.bound(parameter.bounds()[0]).span), "Copy");
     assert_eq!(fixture.text(declaration.where_clause.span), "where T: Copy");
 
     let value = ast.param(declaration.params[0]);
     let type_args = args(&ast, value.ty);
     assert_eq!(fixture.text(type_args.span), "<i32, bool>");
-    assert_eq!(fixture.text(ast.ty(type_args.args[0]).span), "i32");
-    assert_eq!(fixture.text(ast.ty(type_args.args[1]).span), "bool");
+    assert_eq!(
+        fixture.text(ast.ty(super::support::type_arg(&type_args.args[0])).span),
+        "i32"
+    );
+    assert_eq!(
+        fixture.text(ast.ty(super::support::type_arg(&type_args.args[1])).span),
+        "bool"
+    );
     assert!(
         fixture
             .text(ast.item(ast.program().items()[0]).span)
@@ -597,12 +608,18 @@ fn region_arguments_precede_type_arguments_and_keep_their_spans() {
     assert_eq!(type_args.regions.len(), 1);
     assert_eq!(fixture.text(type_args.regions[0].span), "'a");
     assert_eq!(type_args.args.len(), 1);
-    assert_eq!(fixture.text(ast.ty(type_args.args[0]).span), "i32");
+    assert_eq!(
+        fixture.text(ast.ty(super::support::type_arg(&type_args.args[0])).span),
+        "i32"
+    );
 
     let ret = function.ret.expect("the function returns a type");
     let ret_args = args(&ast, ret);
     assert_eq!(fixture.text(ret_args.regions[0].span), "'static");
-    assert_eq!(fixture.text(ast.ty(ret_args.args[0]).span), "i32");
+    assert_eq!(
+        fixture.text(ast.ty(super::support::type_arg(&ret_args.args[0])).span),
+        "i32"
+    );
 }
 
 #[test]
@@ -688,7 +705,7 @@ fn a_bound_without_a_name_is_rejected_once() {
     fixture.expect("E1002", "expected a bound name");
     let declaration = sole_function(&ast);
     let parameter = ast.generic_param(declaration.generics.params[0]);
-    assert_eq!(parameter.bounds.len(), 1);
+    assert_eq!(parameter.bounds().len(), 1);
     assert_eq!(fixture.diagnostics().len(), 1);
 }
 
@@ -743,7 +760,7 @@ fn unknown_parameter_names_in_bounds_are_left_for_hir() {
     assert_invariants(&fixture, &ast);
     let declaration = sole_function(&ast);
     let parameter = ast.generic_param(declaration.generics.params[0]);
-    let BoundKind::Trait(trait_ref) = &ast.bound(parameter.bounds[0]).kind else {
+    let BoundKind::Trait(trait_ref) = &ast.bound(parameter.bounds()[0]).kind else {
         panic!("expected a trait bound");
     };
     assert_eq!(trait_ref.args.as_ref().expect("trait args").args.len(), 1);
@@ -842,7 +859,7 @@ fn function_trait_bounds_accept_the_call_sugar() {
 
     let declaration = sole_function(&ast);
     let parameter = ast.generic_param(declaration.generics.params[0]);
-    let BoundKind::Trait(trait_ref) = &ast.bound(parameter.bounds[0]).kind else {
+    let BoundKind::Trait(trait_ref) = &ast.bound(parameter.bounds()[0]).kind else {
         panic!("expected a trait bound");
     };
     assert_eq!(fixture.symbol(trait_ref.name), "Fn");
@@ -851,7 +868,7 @@ fn function_trait_bounds_accept_the_call_sugar() {
         .as_ref()
         .expect("the sugar produces explicit arguments");
     assert_eq!(args.args.len(), 2);
-    let TypeKind::Tuple(elements) = &ast.ty(args.args[0]).kind else {
+    let TypeKind::Tuple(elements) = &ast.ty(super::support::type_arg(&args.args[0])).kind else {
         panic!("the first argument is the parameter tuple");
     };
     assert_eq!(elements.len(), 2);
@@ -864,7 +881,7 @@ fn function_trait_bounds_accept_the_call_sugar() {
         TypeKind::Primitive(PrimitiveType::Bool)
     ));
     assert!(matches!(
-        ast.ty(args.args[1]).kind,
+        ast.ty(super::support::type_arg(&args.args[1])).kind,
         TypeKind::Primitive(PrimitiveType::U8)
     ));
     assert_eq!(fixture.text(trait_ref.span), "Fn(i32, bool) -> u8");
@@ -877,7 +894,7 @@ fn function_trait_bounds_default_to_unit_arguments_and_result() {
 
     let declaration = sole_function(&ast);
     let parameter = ast.generic_param(declaration.generics.params[0]);
-    let BoundKind::Trait(trait_ref) = &ast.bound(parameter.bounds[0]).kind else {
+    let BoundKind::Trait(trait_ref) = &ast.bound(parameter.bounds()[0]).kind else {
         panic!("expected a trait bound");
     };
     let args = trait_ref
@@ -886,7 +903,7 @@ fn function_trait_bounds_default_to_unit_arguments_and_result() {
         .expect("the sugar produces arguments");
     assert_eq!(args.args.len(), 2);
     for argument in &args.args {
-        let TypeKind::Tuple(elements) = &ast.ty(*argument).kind else {
+        let TypeKind::Tuple(elements) = &ast.ty(super::support::type_arg(argument)).kind else {
             panic!("both arguments are tuples");
         };
         assert!(elements.is_empty());
@@ -901,14 +918,17 @@ fn function_trait_bounds_still_accept_the_explicit_arguments() {
 
     let declaration = sole_function(&ast);
     let parameter = ast.generic_param(declaration.generics.params[0]);
-    let BoundKind::Trait(trait_ref) = &ast.bound(parameter.bounds[0]).kind else {
+    let BoundKind::Trait(trait_ref) = &ast.bound(parameter.bounds()[0]).kind else {
         panic!("expected a trait bound");
     };
     let args = trait_ref.args.as_ref().expect("explicit arguments");
     assert_eq!(args.args.len(), 2);
-    assert!(matches!(ast.ty(args.args[0]).kind, TypeKind::Tuple(_)));
     assert!(matches!(
-        ast.ty(args.args[1]).kind,
+        ast.ty(super::support::type_arg(&args.args[0])).kind,
+        TypeKind::Tuple(_)
+    ));
+    assert!(matches!(
+        ast.ty(super::support::type_arg(&args.args[1])).kind,
         TypeKind::Primitive(PrimitiveType::I32)
     ));
 }
@@ -1062,6 +1082,109 @@ fn a_region_before_mut_is_reported() {
     assert!(
         fixture.codes().iter().any(|code| code == "E1002"),
         "the misordered region is reported: {:?}",
+        fixture.codes()
+    );
+}
+
+#[test]
+fn const_parameters_const_arguments_and_array_lengths_parse() {
+    let (fixture, ast) = parse_clean(
+        "struct Buffer<const N: usize> { data: [u8; N] } \
+         struct Defaulted<const N: usize = 3> { data: [u8; N] } \
+         struct Flag<const B: bool> { marker: u8 } \
+         struct Signed<const V: i32> { marker: u8 } \
+         struct Letter<const C: char> { marker: u8 } \
+         struct Outer<T> { inner: T } \
+         func take<const N: usize>(a: Buffer<4>, b: Buffer<N>, c: Flag<true>, d: Signed<-7>, e: Letter<'A'>, f: Outer<Buffer<4>>) {}",
+    );
+    assert_invariants(&fixture, &ast);
+
+    let buffer = struct_decl(&ast, 0);
+    assert_eq!(buffer.generics.len(), 1);
+    let parameter = ast.generic_param(buffer.generics.params[0]);
+    assert_eq!(fixture.text(parameter.span), "N: usize");
+    let GenericParamKind::Const { ty, default } = &parameter.kind else {
+        panic!("expected a const parameter");
+    };
+    assert!(matches!(
+        ast.ty(*ty).kind,
+        TypeKind::Primitive(PrimitiveType::Usize)
+    ));
+    assert!(default.is_none());
+
+    let field = ast.field(buffer.fields[0]);
+    let TypeKind::Array { length, .. } = ast.ty(field.ty).kind else {
+        panic!("expected an array field");
+    };
+    assert!(matches!(
+        &ast.expr(length).kind,
+        ExprKind::Path { name, .. } if fixture.symbol(*name) == "N"
+    ));
+
+    let defaulted = struct_decl(&ast, 1);
+    let default_param = ast.generic_param(defaulted.generics.params[0]);
+    let GenericParamKind::Const {
+        default: Some(default),
+        ..
+    } = default_param.kind
+    else {
+        panic!("expected a const default");
+    };
+    assert!(matches!(
+        ast.expr(default).kind,
+        ExprKind::Lit(Literal::Int { value: 3, .. })
+    ));
+
+    let take = function(&ast, 6);
+    let GenericArg::Const(literal) = args(&ast, ast.param(take.params[0]).ty).args[0] else {
+        panic!("expected a literal const argument");
+    };
+    assert!(matches!(
+        ast.expr(literal).kind,
+        ExprKind::Lit(Literal::Int { value: 4, .. })
+    ));
+    // A bare path argument is syntactically ambiguous; the parser keeps it as
+    // a type path and lowering decides whether it names a type or a const
+    // parameter from the declaration.
+    let GenericArg::Type(bare) = args(&ast, ast.param(take.params[1]).ty).args[0] else {
+        panic!("expected a type path for the bare argument");
+    };
+    assert_eq!(fixture.symbol(path(&ast, bare).name), "N");
+    let GenericArg::Const(flag) = args(&ast, ast.param(take.params[2]).ty).args[0] else {
+        panic!("expected a bool const argument");
+    };
+    assert!(matches!(
+        ast.expr(flag).kind,
+        ExprKind::Lit(Literal::Bool(true))
+    ));
+    let GenericArg::Const(negative) = args(&ast, ast.param(take.params[3]).ty).args[0] else {
+        panic!("expected a signed const argument");
+    };
+    assert!(matches!(ast.expr(negative).kind, ExprKind::Unary { .. }));
+
+    let GenericArg::Const(letter) = args(&ast, ast.param(take.params[4]).ty).args[0] else {
+        panic!("expected a char const argument");
+    };
+    assert!(matches!(
+        ast.expr(letter).kind,
+        ExprKind::Lit(Literal::Char('A'))
+    ));
+
+    let nested = args(&ast, ast.param(take.params[5]).ty);
+    let GenericArg::Type(inner) = nested.args[0] else {
+        panic!("expected a nested type argument");
+    };
+    assert_eq!(args(&ast, inner).args.len(), 1);
+}
+
+#[test]
+fn malformed_const_parameter_lists_report_and_recover() {
+    let fixture = Fixture::new("struct Missing<const N> { value: i32 }");
+    let ast = fixture.parse();
+    assert_invariants(&fixture, &ast);
+    assert!(
+        fixture.codes().iter().any(|code| code == "E1002"),
+        "missing const type is reported: {:?}",
         fixture.codes()
     );
 }

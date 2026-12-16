@@ -13,9 +13,8 @@
 //! does not hold, so a projection is never silently treated as an opaque value.
 
 use seal_error_codes as codes;
-use seal_hash::FxHashMap;
 use seal_span::Span;
-use seal_ty::{ParamTyId, TraitRef, TyId, TyKind};
+use seal_ty::{ConstArg, GenericArg, GenericParamDef, GenericParamKind, TraitRef, TyId, TyKind};
 
 use super::Checker;
 use super::trait_solver::Proof;
@@ -191,7 +190,7 @@ impl Checker<'_> {
                     out.push((parent, assoc, self_ty, args, None));
                 }
                 self.collect_projections(self_ty, out);
-                for argument in tcx.substs_args(args) {
+                for argument in tcx.type_args(args) {
                     self.collect_projections(argument, out);
                 }
             }
@@ -207,12 +206,12 @@ impl Checker<'_> {
                 }
             }
             TyKind::Adt { args, .. } => {
-                for argument in tcx.substs_args(args) {
+                for argument in tcx.type_args(args) {
                     self.collect_projections(argument, out);
                 }
             }
             TyKind::Dyn { args, bindings, .. } => {
-                for argument in tcx.substs_args(args) {
+                for argument in tcx.type_args(args) {
                     self.collect_projections(argument, out);
                 }
                 for (_, binding) in tcx.bindings_entries(bindings) {
@@ -256,19 +255,8 @@ impl Checker<'_> {
                 continue;
             };
             self.env = self.hir.param_env(implementation.def);
-            let mapping = self.assoc_definition_mapping(&implementation, &declaration);
-            let substs: Vec<TyId> = declaration
-                .generics
-                .params
-                .iter()
-                .map(|parameter| {
-                    mapping
-                        .get(&parameter.param)
-                        .copied()
-                        .unwrap_or_else(|| self.hir.ty_ctxt().param_ty(parameter.param))
-                })
-                .collect();
-            let substs = self.hir.ty_ctxt().substs(&substs);
+            let arguments = self.assoc_definition_arguments(&implementation, &declaration);
+            let substs = self.hir.ty_ctxt().generic_substs(&arguments);
             for assoc in &declaration.assoc_types {
                 let Some(definition) = implementation.assoc_ty(assoc.def) else {
                     continue;
@@ -279,27 +267,26 @@ impl Checker<'_> {
         self.env = saved;
     }
 
-    /// Maps the trait's own parameters to the implementation's arguments.
-    ///
-    /// A bound is declared over `Self` and the trait's parameters, and the
-    /// implementation names a concrete type and its own arguments for them.
-    fn assoc_definition_mapping(
+    /// Builds the substitution that maps the trait's declared parameters to the
+    /// implementation's self type and arguments.
+    fn assoc_definition_arguments(
         &self,
         implementation: &seal_ty::TraitImplDef,
         declaration: &seal_ty::TraitDef,
-    ) -> FxHashMap<ParamTyId, TyId> {
-        let mut mapping = FxHashMap::default();
-        let mut arguments = Vec::new();
-        arguments.push(implementation.trait_ref.self_ty);
-        arguments.extend(
-            self.hir
-                .ty_ctxt()
-                .substs_args(implementation.trait_ref.args),
-        );
-        for (parameter, argument) in declaration.generics.params.iter().zip(arguments) {
-            mapping.insert(parameter.param, argument);
+    ) -> Vec<GenericArg> {
+        let tcx = self.hir.ty_ctxt();
+        let mut arguments = Vec::with_capacity(declaration.generics.params.len());
+        arguments.push(GenericArg::Type(implementation.trait_ref.self_ty));
+        arguments.extend(tcx.substs_args(implementation.trait_ref.args));
+        let mut complete = Vec::with_capacity(declaration.generics.params.len());
+        for (index, parameter) in declaration.generics.params.iter().enumerate() {
+            if let Some(argument) = arguments.get(index).copied() {
+                complete.push(argument);
+                continue;
+            }
+            complete.push(identity_argument(tcx, parameter));
         }
-        mapping
+        complete
     }
 
     /// Reports a definition that does not satisfy one declared bound.
@@ -350,12 +337,16 @@ impl Checker<'_> {
                     let self_ty = tcx
                         .normalize(tcx.substitute(bound_ref.self_ty, substs), &self.env)
                         .ty;
-                    let args: Vec<TyId> = tcx
+                    let args: Vec<GenericArg> = tcx
                         .substs_args(bound_ref.args)
                         .into_iter()
-                        .map(|argument| {
-                            tcx.normalize(tcx.substitute(argument, substs), &self.env)
-                                .ty
+                        .map(|argument| match argument {
+                            GenericArg::Type(ty) => GenericArg::Type(
+                                tcx.normalize(tcx.substitute(ty, substs), &self.env).ty,
+                            ),
+                            GenericArg::Const(value) => {
+                                GenericArg::Const(tcx.substitute_const(value, substs))
+                            }
                         })
                         .collect();
                     let bindings: Vec<(seal_def::DefId, TyId)> = tcx
@@ -368,8 +359,9 @@ impl Checker<'_> {
                             )
                         })
                         .collect();
-                    let goal = TraitRef::new(bound_ref.trait_def, self_ty, tcx.substs(&args))
-                        .with_bindings(tcx.bindings(&bindings));
+                    let goal =
+                        TraitRef::new(bound_ref.trait_def, self_ty, tcx.generic_substs(&args))
+                            .with_bindings(tcx.bindings(&bindings));
                     if self.prove_trait(goal) != Proof::Proven {
                         let bound_name = self.def_name(bound_ref.trait_def).to_owned();
                         self.report_assoc_bound(
@@ -404,5 +396,13 @@ impl Checker<'_> {
         )
         .help("choose a type that satisfies the declared bound, or relax the bound in the trait")
         .emit();
+    }
+}
+
+/// Returns the declared parameter's own identity argument.
+fn identity_argument(tcx: &seal_ty::TyCtxt, parameter: &GenericParamDef) -> GenericArg {
+    match parameter.kind {
+        GenericParamKind::Type(param) => GenericArg::Type(tcx.param_ty(param)),
+        GenericParamKind::Const { param, .. } => GenericArg::Const(ConstArg::Param(param)),
     }
 }
