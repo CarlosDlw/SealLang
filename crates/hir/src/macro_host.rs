@@ -568,6 +568,23 @@ pub trait MacroHost {
     }
 }
 
+/// The generated tokens an attribute or derive invocation reads.
+///
+/// A declaration an expansion produced carries template spans, so the source
+/// map cannot rebuild it. The front end records the item's token trees and the
+/// positions of the attributes the invocation consumes.
+#[derive(Clone, Debug)]
+pub struct GeneratedSource {
+    /// The item's raw token tree, attributes and members included.
+    pub trees: std::sync::Arc<[TokenTree]>,
+    /// The custom attribute's index among the item's leading attributes.
+    pub attribute_index: Option<usize>,
+    /// The derive group's index among the item's leading attributes.
+    pub derive_group_index: Option<usize>,
+    /// The derive name inside the group, for a derive invocation.
+    pub derive_name: Option<seal_symbol::Symbol>,
+}
+
 /// The source ranges one attribute invocation covers.
 #[derive(Clone, Debug)]
 pub struct AttributeInvocation {
@@ -598,6 +615,8 @@ pub struct AttributeInvocation {
     /// A helper is removed from the target before the macro reads it and is
     /// reachable only through `AttributeInput::helpers`.
     pub helpers: Vec<HelperMember>,
+    /// The generated item tokens, when an expansion produced the item.
+    pub generated: Option<GeneratedSource>,
 }
 
 /// The source ranges one derive invocation covers.
@@ -616,6 +635,8 @@ pub struct DeriveInvocation {
     pub name: Span,
     /// The helper attributes the group claims on the target, in source order.
     pub helpers: Vec<HelperMember>,
+    /// The generated item tokens, when an expansion produced the item.
+    pub generated: Option<GeneratedSource>,
 }
 
 /// One helper attribute and the position it decorates.

@@ -24,7 +24,9 @@ use std::sync::{Arc, Mutex};
 
 use seal_ast::{Delimiter, TokenTree};
 use seal_hash::FxHashMap;
-use seal_hir::{AttributeInvocation, DeriveInvocation, HelperMember, HelperMemberKind};
+use seal_hir::{
+    AttributeInvocation, DeriveInvocation, GeneratedSource, HelperMember, HelperMemberKind,
+};
 use seal_lexer::{Token, TokenKind};
 use seal_span::{FileId, Span};
 
@@ -122,6 +124,9 @@ pub fn attribute(
     invocation: AttributeInvocation,
     lexed: &Lexed,
 ) -> Option<InvocationSource> {
+    if let Some(generated) = invocation.generated.as_ref() {
+        return generated_attribute(generated, &invocation);
+    }
     let lexed = lexed.tokens(engine, invocation.target)?;
     let mut removed = vec![invocation.attribute];
     removed.extend(invocation.derive_group);
@@ -156,6 +161,9 @@ pub fn derive(
     invocation: DeriveInvocation,
     lexed: &Lexed,
 ) -> Option<InvocationSource> {
+    if let Some(generated) = invocation.generated.as_ref() {
+        return generated_derive(generated, &invocation);
+    }
     let lexed = lexed.tokens(engine, invocation.target)?;
     let removed: Vec<Span> = std::iter::once(invocation.group)
         .chain(invocation.helpers.iter().map(|helper| helper.span))
@@ -319,6 +327,291 @@ fn argument_contents(trees: Vec<TokenTree>) -> Option<Vec<TokenTree>> {
         return None;
     };
     Some(tokens.clone())
+}
+
+/// Rebuilds an attribute invocation from the tokens of a generated item.
+fn generated_attribute(
+    source: &GeneratedSource,
+    invocation: &AttributeInvocation,
+) -> Option<InvocationSource> {
+    let trees = source.trees.as_ref();
+    let leading = leading_attributes(trees);
+    let attribute_index = source.attribute_index?;
+    let arguments = leading
+        .get(attribute_index)
+        .map(|attribute| attribute.arguments.clone())
+        .unwrap_or_default();
+    let mut removed = vec![attribute_index];
+    if let Some(index) = source.derive_group_index {
+        removed.push(index);
+    }
+    let target = remove_leading_attributes(trees, &removed);
+    let symbols: Vec<seal_symbol::Symbol> = invocation
+        .helpers
+        .iter()
+        .map(|helper| helper.symbol)
+        .collect();
+    let mut found = Vec::new();
+    let target = strip_helpers(&target, &symbols, &mut found);
+    let helpers = helper_sources(&found, &invocation.helpers)?;
+    Some(InvocationSource {
+        target,
+        name: Vec::new(),
+        arguments,
+        helpers,
+        span: invocation.attribute,
+    })
+}
+
+/// Rebuilds a derive invocation from the tokens of a generated item.
+fn generated_derive(
+    source: &GeneratedSource,
+    invocation: &DeriveInvocation,
+) -> Option<InvocationSource> {
+    let trees = source.trees.as_ref();
+    let leading = leading_attributes(trees);
+    let (target, name) = match source.derive_group_index {
+        Some(group_index) => {
+            let group = leading.get(group_index)?;
+            let name = source
+                .derive_name
+                .and_then(|symbol| derive_name_tree(&group.arguments, symbol))
+                .or_else(|| {
+                    source
+                        .derive_name
+                        .map(|symbol| derive_name_token(symbol, invocation.name))
+                })
+                .unwrap_or_default();
+            (remove_leading_attributes(trees, &[group_index]), name)
+        }
+        None => {
+            let name = source
+                .derive_name
+                .map(|symbol| derive_name_token(symbol, invocation.name))
+                .unwrap_or_default();
+            (trees.to_vec(), name)
+        }
+    };
+    let symbols: Vec<seal_symbol::Symbol> = invocation
+        .helpers
+        .iter()
+        .map(|helper| helper.symbol)
+        .collect();
+    let mut found = Vec::new();
+    let target = strip_helpers(&target, &symbols, &mut found);
+    let helpers = helper_sources(&found, &invocation.helpers)?;
+    Some(InvocationSource {
+        target,
+        name,
+        arguments: Vec::new(),
+        helpers,
+        span: invocation.name,
+    })
+}
+
+/// One leading item attribute, with its tree range and argument contents.
+struct LeadingAttribute {
+    arguments: Vec<TokenTree>,
+}
+
+/// Returns the leading attributes of an item, in source order.
+fn leading_attributes(trees: &[TokenTree]) -> Vec<LeadingAttribute> {
+    let mut attributes = Vec::new();
+    let mut index = 0;
+    while let Some(attribute) = attribute_at(trees, index) {
+        index = attribute.end;
+        attributes.push(LeadingAttribute {
+            arguments: attribute.arguments,
+        });
+    }
+    attributes
+}
+
+/// Removes the leading attributes at the given indexes.
+fn remove_leading_attributes(trees: &[TokenTree], removed: &[usize]) -> Vec<TokenTree> {
+    let mut kept = Vec::with_capacity(trees.len());
+    let mut index = 0;
+    let mut attribute_index = 0;
+    while let Some(attribute) = attribute_at(trees, index) {
+        if !removed.contains(&attribute_index) {
+            kept.extend_from_slice(&trees[index..attribute.end]);
+        }
+        index = attribute.end;
+        attribute_index += 1;
+    }
+    kept.extend_from_slice(&trees[index..]);
+    kept
+}
+
+/// One parsed `@path(...)` attribute inside a tree list.
+struct AttributeTree {
+    end: usize,
+    name: Option<seal_symbol::Symbol>,
+    path: Vec<TokenTree>,
+    arguments: Vec<TokenTree>,
+}
+
+/// Parses one attribute starting at `start`, when one starts there.
+fn attribute_at(trees: &[TokenTree], start: usize) -> Option<AttributeTree> {
+    let TokenTree::Token(open) = trees.get(start)? else {
+        return None;
+    };
+    if open.kind != TokenKind::At {
+        return None;
+    }
+    let mut index = start + 1;
+    let path_start = index;
+    if matches!(trees.get(index), Some(TokenTree::Token(token)) if token.kind == TokenKind::ColonColon)
+    {
+        index += 1;
+    }
+    let mut name = match trees.get(index) {
+        Some(TokenTree::Token(token)) => match token.kind {
+            TokenKind::Ident(symbol) => {
+                index += 1;
+                Some(symbol)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    while matches!(trees.get(index), Some(TokenTree::Token(token)) if token.kind == TokenKind::ColonColon)
+    {
+        index += 1;
+        match trees.get(index) {
+            Some(TokenTree::Token(token)) => match token.kind {
+                TokenKind::Ident(symbol) => {
+                    name = Some(symbol);
+                    index += 1;
+                }
+                _ => break,
+            },
+            _ => break,
+        }
+    }
+    let path = trees[path_start..index].to_vec();
+    let mut arguments = Vec::new();
+    if let Some(TokenTree::Group {
+        delimiter: Delimiter::Paren,
+        tokens,
+        ..
+    }) = trees.get(index)
+    {
+        arguments = tokens.clone();
+        index += 1;
+    }
+    Some(AttributeTree {
+        end: index,
+        name,
+        path,
+        arguments,
+    })
+}
+
+/// One helper attribute found in a generated item.
+struct FoundHelper {
+    name: seal_symbol::Symbol,
+    path: Vec<TokenTree>,
+    arguments: Vec<TokenTree>,
+}
+
+/// Removes helper attributes anywhere in `trees`, collecting their sources.
+fn strip_helpers(
+    trees: &[TokenTree],
+    symbols: &[seal_symbol::Symbol],
+    found: &mut Vec<FoundHelper>,
+) -> Vec<TokenTree> {
+    let mut out = Vec::with_capacity(trees.len());
+    let mut index = 0;
+    while index < trees.len() {
+        if let Some(attribute) = attribute_at(trees, index) {
+            if let Some(name) = attribute.name
+                && symbols.contains(&name)
+            {
+                found.push(FoundHelper {
+                    name,
+                    path: attribute.path,
+                    arguments: attribute.arguments,
+                });
+                index = attribute.end;
+                continue;
+            }
+            out.extend_from_slice(&trees[index..attribute.end]);
+            index = attribute.end;
+            continue;
+        }
+        match &trees[index] {
+            TokenTree::Group {
+                delimiter,
+                open,
+                close,
+                tokens,
+            } => {
+                let tokens = strip_helpers(tokens, symbols, found);
+                out.push(TokenTree::Group {
+                    delimiter: *delimiter,
+                    open: *open,
+                    close: *close,
+                    tokens,
+                });
+            }
+            tree => out.push(tree.clone()),
+        }
+        index += 1;
+    }
+    out
+}
+
+/// Matches the helper sources the invocation declared with the attributes found.
+fn helper_sources(
+    found: &[FoundHelper],
+    helpers: &[HelperMember],
+) -> Option<Vec<(HelperMemberKind, HelperSource)>> {
+    let mut used = vec![false; found.len()];
+    let mut sources = Vec::with_capacity(helpers.len());
+    for helper in helpers {
+        let position = found.iter().enumerate().find_map(|(index, source)| {
+            (!used[index] && source.name == helper.symbol).then_some(index)
+        })?;
+        used[position] = true;
+        let source = &found[position];
+        sources.push((
+            helper.member,
+            HelperSource {
+                path: source.path.clone(),
+                arguments: source.arguments.clone(),
+                span: helper.span,
+            },
+        ));
+    }
+    Some(sources)
+}
+
+/// Returns the token of the derive name inside a derive group.
+fn derive_name_tree(trees: &[TokenTree], symbol: seal_symbol::Symbol) -> Option<Vec<TokenTree>> {
+    for tree in trees {
+        if let TokenTree::Token(token) = tree
+            && let TokenKind::Ident(name) = token.kind
+            && name == symbol
+        {
+            return Some(vec![TokenTree::Token(*token)]);
+        }
+    }
+    None
+}
+
+/// Builds the derive name token when the target no longer carries its group.
+///
+/// An attribute strips the derive group from the target it hands over, so the
+/// item an attribute produces has no `@derive` text for the group that the
+/// compiler still carries by span. The invocation keeps the name's span, which
+/// is all the macro reads.
+fn derive_name_token(symbol: seal_symbol::Symbol, span: Span) -> Vec<TokenTree> {
+    vec![TokenTree::Token(Token::new(
+        TokenKind::Ident(symbol),
+        span,
+        false,
+    ))]
 }
 
 #[cfg(test)]

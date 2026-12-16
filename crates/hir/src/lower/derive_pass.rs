@@ -11,6 +11,8 @@
 //! split by position, validates the target's attributes, removes the claimed
 //! ones from the macro's view, and exposes them by member through `DeriveInput`.
 
+use std::sync::Arc;
+
 use seal_ast::{AttributePath, ItemKind};
 use seal_attributes::{AttributeKind, HelperDeclaration, MacroForm};
 use seal_def::DefId;
@@ -164,18 +166,34 @@ impl Lowering<'_> {
         let target = self.attribute_target(item.id, ast);
         let caller_ctx = self.files[item.unit].ctx;
         let module = self.files[item.unit].module;
+        let generated_trees: Option<Arc<[seal_ast::TokenTree]>> =
+            self.generated_item_trees(item).map(Arc::from);
+        let derive_group_index = ast
+            .item(item.id)
+            .attributes
+            .iter()
+            .position(|attribute| self.interner.resolve(attribute.name) == "derive");
         let mut plans = Vec::with_capacity(derives.len());
         let mut jobs = Vec::with_capacity(derives.len());
         for (definition, path) in &derives {
             let Some(segment) = path.segments.last() else {
                 continue;
             };
+            let generated = generated_trees
+                .as_ref()
+                .map(|trees| crate::GeneratedSource {
+                    trees: Arc::clone(trees),
+                    attribute_index: None,
+                    derive_group_index,
+                    derive_name: Some(segment.name),
+                });
             let invocation = crate::DeriveInvocation {
                 target,
                 item: ast.item(item.id).span,
                 group: group_span,
                 name: segment.name_span,
                 helpers: helpers.clone(),
+                generated,
             };
             let Some((plan, job)) = self.describe_supermacro_item(
                 *definition,
@@ -226,6 +244,7 @@ impl Lowering<'_> {
             };
             self.expansion_stack.pop();
             let generated = expansion.fragment;
+            let tokens = expansion.tokens;
             if let Some(span) = self.generated_module(&generated.ast) {
                 self.error(codes::E2331, span, "a macro cannot generate a module")
                     .help("declare the module in source; emit items instead")
@@ -247,6 +266,7 @@ impl Lowering<'_> {
                 item,
                 GeneratedUnit {
                     ast: generated.ast,
+                    tokens,
                     definition,
                     arguments: Fingerprint::ZERO,
                     ctx: self.supermacro_ctx,

@@ -370,6 +370,7 @@ impl ExpansionHost<'_> {
             name: self.call_span,
             derive_group: None,
             helpers: Vec::new(),
+            generated: None,
         });
         let derive = (macro_def.form == Form::Derive).then(|| DeriveInvocation {
             target: self.call_span,
@@ -377,6 +378,7 @@ impl ExpansionHost<'_> {
             group: self.call_span,
             name: self.call_span,
             helpers: Vec::new(),
+            generated: None,
         });
         // A derive's input carries the name the group wrote for it. The
         // programmatic run has no group, so the name is the callee's own: a

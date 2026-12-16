@@ -79,8 +79,9 @@ pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
 pub use lower::{Job, PackageHeaders};
 pub use macro_host::{
     AttributeInvocation, ConstValue, ContextError, DefinitionOutcome, DeriveInvocation, EmptyHost,
-    Expansion, ExpansionRequest, HelperMember, HelperMemberKind, InvocationPosition, MacroDefId,
-    MacroDefinition, MacroHost, PreparedExpansion, TypeQueries, TypeQueryError, TypeQueryKind,
+    Expansion, ExpansionRequest, GeneratedSource, HelperMember, HelperMemberKind,
+    InvocationPosition, MacroDefId, MacroDefinition, MacroHost, PreparedExpansion, TypeQueries,
+    TypeQueryError, TypeQueryKind,
 };
 pub use macros::{ExpansionRecord, MacroCapture, MacroDef, MacroRuleText};
 pub use module::{

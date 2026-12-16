@@ -11,6 +11,8 @@
 //! is the source item. `top_level_items` then inserts the unit exactly where the
 //! item stood.
 
+use std::sync::Arc;
+
 use seal_ast::{ItemId, ItemKind};
 use seal_error_codes as codes;
 use seal_expand::Limits;
@@ -122,7 +124,7 @@ impl Lowering<'_> {
     fn expand_attribute_item(&mut self, item: ItemRef, ast: &super::ast_ref::AstRef<'_>) -> bool {
         let attributes = ast.item(item.id).attributes.clone();
         let mut custom = Vec::new();
-        for attribute in attributes {
+        for (attribute_index, attribute) in attributes.into_iter().enumerate() {
             if seal_attributes::lookup(self.interner.resolve(attribute.name)).is_some() {
                 continue;
             }
@@ -168,13 +170,13 @@ impl Lowering<'_> {
                 self.keep_original_item(item);
                 return false;
             }
-            custom.push((attribute, definition));
+            custom.push((attribute_index, attribute, definition));
         }
         if custom.is_empty() {
             return false;
         }
         if custom.len() > 1 {
-            let second = custom[1].0.span;
+            let second = custom[1].1.span;
             self.error(
                 codes::E2318,
                 second,
@@ -186,7 +188,7 @@ impl Lowering<'_> {
             self.keep_original_item(item);
             return false;
         }
-        let (attribute, definition) = &custom[0];
+        let (attribute_index, attribute, definition) = &custom[0];
         // The target is handed over as its tokens in the source file. A unit a
         // declarative macro produced mixes the definition's spans with the
         // captures', so those tokens have no single range to read back; the
@@ -215,14 +217,30 @@ impl Lowering<'_> {
             return false;
         };
         let target = self.attribute_target(item.id, ast);
+        let derive_group = self.derive_group_span(item);
+        let generated = self.generated_item_trees(item).map(|trees| {
+            let derive_group_index = derive_group.and_then(|_| {
+                ast.item(item.id)
+                    .attributes
+                    .iter()
+                    .position(|attribute| self.interner.resolve(attribute.name) == "derive")
+            });
+            crate::GeneratedSource {
+                trees: Arc::from(trees),
+                attribute_index: Some(*attribute_index),
+                derive_group_index,
+                derive_name: None,
+            }
+        });
         let invocation = crate::AttributeInvocation {
             target,
             item: ast.item(item.id).span,
             arguments: attribute.args.as_ref().map(|args| args.span),
             attribute: attribute.span,
             name: attribute.name_span,
-            derive_group: self.derive_group_span(item),
+            derive_group,
             helpers,
+            generated,
         };
         let caller_ctx = self.files[item.unit].ctx;
         let module = self.files[item.unit].module;
@@ -237,6 +255,7 @@ impl Lowering<'_> {
         };
         self.expansion_stack.pop();
         let mut generated = expansion.fragment;
+        let generated_tokens = expansion.tokens;
         // The documentation describes the declaration the user wrote, and the
         // replacement takes its place. A macro that writes its own docs wins;
         // otherwise the annotated item's doc range moves to the first emitted
@@ -266,6 +285,7 @@ impl Lowering<'_> {
             item,
             GeneratedUnit {
                 ast: generated.ast,
+                tokens: generated_tokens,
                 definition: *definition,
                 arguments: Fingerprint::ZERO,
                 ctx: self.supermacro_ctx,

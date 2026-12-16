@@ -1366,3 +1366,60 @@ func main() -> i32 {
 ";
     assert_eq!(runs("derive-prelude", source), 0);
 }
+
+#[test]
+fn a_data_macro_generates_a_struct_with_every_standard_derive() {
+    let source = r#"
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+use std::supermacro::Expansion;
+use std::supermacro::Ident;
+use std::supermacro::Items;
+use std::supermacro::Outcome;
+use std::supermacro::ok;
+use std::supermacro::quote::quote_join;
+use std::supermacro::quote::quote_text;
+
+@supermacro(capabilities(emit))
+func data(input: Ident) -> Outcome<Items> {
+  let head = quote_text(
+    "@derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash) public struct ",
+  );
+  let body = quote_text(" { value: i32, count: i32 }");
+  let mut stream = quote_join(head, input.to_stream());
+  stream = quote_join(stream, body);
+  ok(Expansion::of(stream))
+}
+
+data!(Pair);
+
+func digest<T: Hash>(value: *T) -> u64 {
+  let mut hasher = DefaultHasher::new();
+  value.hash(&mut hasher);
+  hasher.finish()
+}
+
+func main() -> i32 {
+  let first = Pair { value: 1, count: 2 };
+  let copied = first;
+  let cloned = first.clone();
+  let different = Pair { value: 2, count: 1 };
+  let smaller = Pair { value: 1, count: 1 };
+  let larger = Pair { value: 1, count: 3 };
+  if !first.eq(&copied) || !first.eq(&cloned) || !first.ne(&different) {
+    return 1;
+  }
+  if !first.cmp(&copied).is_eq() || !smaller.cmp(&first).is_lt() {
+    return 2;
+  }
+  if !first.lt(&larger) || !first.partial_cmp(&copied).unwrap().is_eq() {
+    return 3;
+  }
+  if digest(&first) != digest(&copied) || digest(&smaller) == digest(&larger) {
+    return 4;
+  }
+  0
+}
+"#;
+    assert_eq!(runs("supermacro-data-derive", source), 0);
+}

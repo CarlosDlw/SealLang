@@ -356,6 +356,10 @@ pub(crate) struct Lowering<'a> {
     /// The expansion each item call produced, keyed by its item. The parent
     /// chain of a nested call reads it to detect recursion.
     item_call_expansions: FxHashMap<(usize, ItemId), ItemExpansion>,
+    /// The original tokens of each item an expansion produced, including its
+    /// attributes. Attribute and derive invocations read these instead of
+    /// reconstructing the item from source spans, which generated tokens share.
+    generated_item_tokens: FxHashMap<(usize, ItemId), Vec<seal_lexer::Token>>,
     /// The module tree and item name table. Item expansion appends a unit's
     /// names here, so a later round resolves a generated item through the same
     /// lookups a source item uses.
@@ -837,6 +841,7 @@ impl<'a> Lowering<'a> {
             has_extern_items: false,
             has_impls: false,
             item_call_expansions: FxHashMap::default(),
+            generated_item_tokens: FxHashMap::default(),
             graph,
             ast,
             current_unit: 0,

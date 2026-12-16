@@ -380,6 +380,7 @@ impl<'a> Lowering<'a> {
         self.expansion_stack.push((definition, fingerprint));
         Some(ExpandedFragment {
             fragment,
+            tokens: expansion.tokens,
             trace: Some(expansion.trace),
             definition,
             caller_module: self.current_module,
@@ -537,6 +538,7 @@ impl<'a> Lowering<'a> {
         self.expansion_stack.push((definition, fingerprint));
         Some(ExpandedFragment {
             fragment,
+            tokens: tokens.to_vec(),
             trace: None,
             definition,
             caller_module: self.current_module,
@@ -727,6 +729,7 @@ impl<'a> Lowering<'a> {
             .push((definition, seal_hash::Fingerprint::ZERO));
         Some(ExpandedFragment {
             fragment,
+            tokens: tokens.to_vec(),
             trace: None,
             definition,
             caller_module: self.current_module,
@@ -806,6 +809,7 @@ impl<'a> Lowering<'a> {
             definition,
             caller_module,
             call_site,
+            tokens: _,
         } = expansion;
         let traced = trace.is_some();
         // The body is now inside `definition`: a call that spells its name is a
@@ -973,6 +977,8 @@ pub(super) struct ItemPlan {
 pub(super) struct ExpandedFragment {
     /// The parsed tokens, in the declared output grammar.
     pub(super) fragment: seal_parser::Fragment,
+    /// The flat tokens the expansion produced, before parsing.
+    pub(super) tokens: Vec<seal_lexer::Token>,
     /// The trace every call inside the body names as its parent.
     ///
     /// A declarative expansion records one; a supermacro run is recorded by the

@@ -33,6 +33,7 @@ enum Outcome {
 /// One generated unit, as the call that wrote it describes it.
 pub(super) struct GeneratedUnit {
     pub(super) ast: Ast,
+    pub(super) tokens: Vec<seal_lexer::Token>,
     pub(super) definition: DefId,
     pub(super) arguments: Fingerprint,
     pub(super) ctx: seal_symbol::SyntaxContextId,
@@ -319,6 +320,7 @@ impl Lowering<'_> {
             item,
             GeneratedUnit {
                 ast: fragment.ast,
+                tokens: expansion.tokens,
                 definition,
                 arguments: fingerprint,
                 ctx: expansion.ctx,
@@ -360,6 +362,7 @@ impl Lowering<'_> {
         };
         self.expansion_stack.pop();
         let fragment = expansion.fragment;
+        let tokens = expansion.tokens;
         if let Some(span) = self.generated_module(&fragment.ast) {
             self.error(codes::E2331, span, "a macro cannot generate a module")
                 .help(
@@ -387,6 +390,7 @@ impl Lowering<'_> {
             item,
             GeneratedUnit {
                 ast: fragment.ast,
+                tokens,
                 definition,
                 arguments: fingerprint,
                 ctx,
@@ -424,12 +428,15 @@ impl Lowering<'_> {
     pub(super) fn append_generated_unit(&mut self, item: ItemRef, generated: GeneratedUnit) {
         let GeneratedUnit {
             ast,
+            tokens,
             definition,
             arguments,
             ctx,
             trace,
             host,
         } = generated;
+        let item_ids = ast.program().items().to_vec();
+        let item_tokens = Self::item_token_ranges(&tokens, self.interner, item_ids.len());
         let def_site = self.expander.hygiene().def_site_of(ctx);
         let invocation = &self.files[item.unit];
         let (file_index, file, module, package, instance) = (
@@ -460,6 +467,10 @@ impl Lowering<'_> {
             def_site: Some(def_site),
             host,
         });
+        for (id, range) in item_ids.into_iter().zip(item_tokens) {
+            self.generated_item_tokens
+                .insert((unit, id), tokens[range].to_vec());
+        }
         self.item_call_expansions.insert(
             (item.unit, item.id),
             super::ItemExpansion {
@@ -648,6 +659,21 @@ impl Lowering<'_> {
         self.generated_reexports.extend(pending);
     }
 
+    /// Returns the token trees of an item an expansion produced.
+    ///
+    /// The item's tokens carry template spans, so rebuilding it from the
+    /// source map would read the macro definition instead of the declaration.
+    /// The generated unit stores the original token slice for exactly this
+    /// case.
+    pub(super) fn generated_item_trees(&self, item: ItemRef) -> Option<Vec<seal_ast::TokenTree>> {
+        let tokens = self.generated_item_tokens.get(&(item.unit, item.id))?;
+        let source: Vec<seal_lexer::Token> = tokens
+            .iter()
+            .map(|token| token.with_ctx(seal_symbol::SyntaxContextId::ROOT))
+            .collect();
+        seal_expand::build(&source).ok()
+    }
+
     /// Reports that the item-call ancestor chain reached the nesting limit.
     ///
     /// The logical chain of generated units is bounded like any other
@@ -661,6 +687,40 @@ impl Lowering<'_> {
         )
         .help("make the nested calls produce less code, or stop the chain with a `cfg` or a rule")
         .emit();
+    }
+
+    /// Splits flat expansion tokens into one range per parsed item.
+    ///
+    /// The parser accepted the whole expansion, so parsing one item at a time
+    /// yields exactly the item boundaries. A trailing EOF token is not part of any
+    /// item and ends the scan.
+    fn item_token_ranges(
+        tokens: &[seal_lexer::Token],
+        interner: &seal_symbol::Interner,
+        expected: usize,
+    ) -> Vec<std::ops::Range<usize>> {
+        let mut ranges = Vec::with_capacity(expected);
+        let mut start = 0;
+        while ranges.len() < expected && start < tokens.len() {
+            if tokens[start].kind == seal_lexer::TokenKind::Eof {
+                break;
+            }
+            let Ok(fragment) = seal_parser::try_parse_fragment(
+                seal_parser::FragmentKind::Item,
+                &tokens[start..],
+                seal_parser::StopSet::new(),
+                interner,
+            ) else {
+                break;
+            };
+            if fragment.consumed == 0 {
+                break;
+            }
+            let end = start + fragment.consumed;
+            ranges.push(start..end);
+            start = end;
+        }
+        ranges
     }
 
     /// Reports that the fixed point did not settle within the round limit.
