@@ -58,7 +58,7 @@ runs:
           packages+=(build-essential pkg-config clang-23 lld-23 llvm-23-dev libpolly-23-dev zlib1g-dev libzstd-dev libtinfo-dev)
         fi
         if [ "${{ inputs.protobuf }}" = "true" ]; then
-          packages+=(protobuf-compiler)
+          packages+=(protobuf-compiler libprotobuf-dev)
         fi
         if [ "${{ inputs.bubblewrap }}" = "true" ]; then
           packages+=(bubblewrap)
