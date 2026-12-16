@@ -23,7 +23,7 @@ use super::details::{method_owner, substitute_text, substitution_map, tuple_elem
 use super::pattern;
 use super::resolve::{
     TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_named_item_at,
-    resolve_type_key,
+    resolve_type_key, resolve_type_key_at,
 };
 use super::types::{
     item_generics, item_where_clause, primitive_or_intrinsic, simple_type_name, strip_references,
@@ -362,7 +362,7 @@ impl<S: MemberSink> Collector<'_, S> {
         };
         let names = bounds
             .split('+')
-            .map(|bound| simple_type_name(bound.trim()))
+            .map(|bound| clean_type_path_text(bound.trim()))
             .filter(|name| !name.is_empty())
             .collect();
         self.trait_members(names)
@@ -388,8 +388,7 @@ impl<S: MemberSink> Collector<'_, S> {
         let mut visited: Vec<DeclKey> = Vec::new();
         while let Some(name) = queue.pop() {
             self.cancel.check()?;
-            let name = simple_type_name(&name);
-            let Some(key) = resolve_named_item(self.db, self.file, &name, Namespace::Trait) else {
+            let Some(key) = self.resolve_trait_path(&name) else {
                 continue;
             };
             if visited.contains(&key) {
@@ -435,7 +434,7 @@ impl<S: MemberSink> Collector<'_, S> {
                     }
                     for id in &parameter.bounds {
                         if let BoundKind::Trait(reference) = &ast.bound(*id).kind {
-                            bounds.push(self.db.symbol_name(reference.name).to_owned());
+                            bounds.push(self.trait_reference_name(reference));
                         }
                     }
                 }
@@ -450,7 +449,7 @@ impl<S: MemberSink> Collector<'_, S> {
                 }
                 for id in &predicate.bounds {
                     if let BoundKind::Trait(reference) = &ast.bound(*id).kind {
-                        bounds.push(self.db.symbol_name(reference.name).to_owned());
+                        bounds.push(self.trait_reference_name(reference));
                     }
                 }
             }
@@ -475,6 +474,24 @@ impl<S: MemberSink> Collector<'_, S> {
         let name = name.trim();
         let qualified = crate::completion::paths::qualified_path(self.text, base);
         let Some(mut item) = self.associated_item(name, qualified.as_deref()) else {
+            let bounds = self.generic_bounds(name);
+            if !bounds.is_empty() {
+                let mut visited = Vec::new();
+                for bound in bounds {
+                    let Some(key) = self.resolve_trait_path(&bound) else {
+                        continue;
+                    };
+                    if visited.contains(&key) {
+                        continue;
+                    }
+                    visited.push(key);
+                    let Some(item) = item_facts(self.db, key) else {
+                        continue;
+                    };
+                    self.associated_members_of(&item, missing_separator, wanted);
+                }
+                return Ok(());
+            }
             // A primitive has no declaration to hold its impl blocks, so the
             // associated functions come from the package's primitive table.
             self.primitive_associated_members(name, missing_separator, wanted);
@@ -486,8 +503,18 @@ impl<S: MemberSink> Collector<'_, S> {
             };
             item = target;
         }
+        self.associated_members_of(&item, missing_separator, wanted);
+        Ok(())
+    }
+
+    /// Adds the associated items one type or trait declaration exposes.
+    fn associated_members_of(
+        &mut self,
+        item: &ItemFacts,
+        missing_separator: bool,
+        wanted: PathWanted,
+    ) {
         let map = Substitutions::new();
-        self.cancel.check()?;
         for member in &item.members {
             match member.kind {
                 MemberKind::Variant if wanted.values => {
@@ -510,7 +537,38 @@ impl<S: MemberSink> Collector<'_, S> {
                 _ => {}
             }
         }
-        Ok(())
+    }
+
+    /// Renders a bound trait reference with its module path segments.
+    fn trait_reference_name(&self, reference: &seal_ast::TraitPath) -> String {
+        let mut segments: Vec<String> = reference
+            .segments
+            .iter()
+            .map(|segment| self.db.symbol_name(segment.name).to_owned())
+            .collect();
+        segments.push(self.db.symbol_name(reference.name).to_owned());
+        segments.join("::")
+    }
+
+    /// Resolves a trait path, including a qualified path and a builtin trait.
+    fn resolve_trait_path(&self, path: &str) -> Option<DeclKey> {
+        let path = clean_type_path_text(path);
+        let segments: Vec<&str> = path.split("::").map(str::trim).collect();
+        if segments.len() > 1 {
+            if let Some(key) = crate::completion::paths::resolve_type_path(
+                self.db,
+                self.file,
+                Some(self.offset),
+                &segments,
+            ) {
+                if item_facts(self.db, key).is_some_and(|item| item.kind == DefKind::Trait) {
+                    return Some(key);
+                }
+            }
+        }
+        let last = *segments.last()?;
+        resolve_named_item_at(self.db, self.file, last, Namespace::Trait, self.offset)
+            .or_else(|| resolve_type_key_at(self.db, self.file, last, Some(self.offset)))
     }
 
     /// Returns the declaration a `::` base names, including `Self`.
@@ -560,12 +618,7 @@ impl<S: MemberSink> Collector<'_, S> {
                 ),
                 ItemKind::Impl(declaration) => {
                     let ty = &self.parse.ast.ty(declaration.self_ty);
-                    resolve_named_item(
-                        self.db,
-                        self.file,
-                        &simple_type_name(&self.slice(ty.span)),
-                        Namespace::Type,
-                    )
+                    resolve_type_key_at(self.db, self.file, &self.slice(ty.span), Some(self.offset))
                 }
                 _ => None,
             };
@@ -594,7 +647,11 @@ impl<S: MemberSink> Collector<'_, S> {
                 return Some(key);
             }
         }
-        resolve_named_item(self.db, self.file, last, Namespace::Type)
+        resolve_named_item_at(self.db, self.file, last, Namespace::Type, self.offset)
+            .or_else(|| {
+                resolve_named_item_at(self.db, self.file, last, Namespace::Trait, self.offset)
+            })
+            .or_else(|| resolve_type_key_at(self.db, self.file, last, Some(self.offset)))
     }
 
     /// Returns a span's source text.
@@ -670,4 +727,20 @@ impl<S: MemberSink> Collector<'_, S> {
     fn cancel_if_requested(&self) {
         let _ = self.cancel.check();
     }
+}
+
+/// Removes generic argument lists from a written type path.
+fn clean_type_path_text(ty: &str) -> String {
+    let mut out = String::with_capacity(ty.len());
+    let mut depth = 0usize;
+    for character in ty.chars() {
+        match character {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(character),
+            _ => {}
+        }
+    }
+    let out = out.trim().trim_end_matches("::").trim();
+    out.to_owned()
 }

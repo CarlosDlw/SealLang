@@ -1220,6 +1220,88 @@ fn stdlib_str_host(source: &str) -> (AnalysisHost, FileId, u32) {
     )
 }
 
+/// Opens a project whose core package parses text into a generic result.
+fn stdlib_parse_host(source: &str) -> (AnalysisHost, FileId, u32) {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let result = open(
+        &mut host,
+        "/core/result.sl",
+        "module result;\npublic enum Result<T, E> { Ok(T), Err(E) }\nimpl<T, E> Result<T, E> {\n  public func unwrap(self: Result<T, E>) -> T {\n    match self { Result::Ok(value) => value, Result::Err(_) => panic(\"unreachable\") }\n  }\n}\n",
+    );
+    let str = open(
+        &mut host,
+        "/core/str.sl",
+        "module str;\nuse result::Result;\npublic struct ParseError {}\nimpl str {\n  public func parse<T>(self: *str) -> Result<T, ParseError> { panic(\"unreachable\") }\n}\n",
+    );
+    let prelude = open(
+        &mut host,
+        "/core/prelude.sl",
+        "module prelude;\npublic use result::Result;\n",
+    );
+    let mut core = package("core", &[result, str, prelude]);
+    for module in ["result", "str", "prelude"] {
+        core.exposed.push(vec![module.to_owned()]);
+    }
+    core.stdlib = true;
+    let (text, offset) = split(source);
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let mut app = package("app", &[main]);
+    app.prelude = Some(Prelude {
+        package: 0,
+        module: vec!["prelude".to_owned()],
+    });
+    host.set_project(Project {
+        packages: vec![core, app],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    (host, main, offset)
+}
+
+/// Opens a facade package that re-exports core modules and items.
+fn stdlib_facade_host(source: &str) -> (AnalysisHost, FileId, u32) {
+    let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+    let cmp = open(
+        &mut host,
+        "/core/cmp.sl",
+        "module cmp;\npublic enum Ordering { Less, Equal, Greater }\n",
+    );
+    let io = open(
+        &mut host,
+        "/core/io.sl",
+        "module io;\npublic struct ErrorKind { public code: u16 }\nimpl ErrorKind {\n  const NOT_FOUND: ErrorKind = ErrorKind { code: 1 };\n}\n",
+    );
+    let mut core = package("core", &[cmp, io]);
+    for module in ["cmp", "io"] {
+        core.exposed.push(vec![module.to_owned()]);
+    }
+    core.stdlib = true;
+    let facade = open(
+        &mut host,
+        "/std/lib.sl",
+        "public use core::cmp as cmp;\npublic use core::io as io;\n",
+    );
+    let mut std = package("std", &[facade]);
+    std.dependencies = vec![Dependency {
+        alias: "core".to_owned(),
+        package: 0,
+    }];
+    std.stdlib = true;
+    let (text, offset) = split(source);
+    let main = open(&mut host, "/ws/main.sl", &text);
+    let mut app = package("app", &[main]);
+    app.dependencies = vec![Dependency {
+        alias: "std".to_owned(),
+        package: 1,
+    }];
+    host.set_project(Project {
+        packages: vec![core, std, app],
+        primary: 2,
+    })
+    .expect("the project is valid");
+    (host, main, offset)
+}
+
 /// Opens a project whose core package implements `Default` for primitives.
 fn stdlib_default_host(source: &str) -> (AnalysisHost, FileId, u32) {
     stdlib_core_host(
@@ -3604,6 +3686,118 @@ public func main() {{\n  let answer = 1;\n  show!(<|>)\n}}\n"
     let result = at(&source);
     let answer = find(&result, "answer");
     assert_eq!(answer.kind, CompletionKind::Variable);
+}
+
+#[test]
+fn a_facade_module_reexport_offers_its_items() {
+    let (host, file, offset) = stdlib_facade_host("use std::cmp::<|>");
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let names = labels(&result);
+    assert!(names.contains(&"Ordering"), "{names:?}");
+}
+
+#[test]
+fn a_facade_item_reexport_offers_its_items() {
+    let (host, file, offset) = stdlib_facade_host("std::io::<|>");
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let names = labels(&result);
+    assert!(names.contains(&"ErrorKind"), "{names:?}");
+}
+
+#[test]
+fn a_facade_associated_constant_keeps_its_type() {
+    let (host, file, offset) = stdlib_facade_host("std::io::ErrorKind::NOT_FOUND.<|>");
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    assert_eq!(find(&result, "code").kind, CompletionKind::Field);
+}
+
+#[test]
+fn an_associated_constant_path_keeps_its_type() {
+    let result = at(
+        "struct Kind { code: u16 }\nimpl Kind {\n  const NOT_FOUND: Kind = Kind { code: 1 };\n}\nfunc main() { Kind::NOT_FOUND.<|> }",
+    );
+    assert_eq!(find(&result, "code").kind, CompletionKind::Field);
+}
+
+#[test]
+fn a_method_return_keeps_its_declaration() {
+    let result = at(
+        "struct Inner { value: i32 }\nstruct Outer {}\nimpl Outer {\n  public func inner(self: *Outer) -> Inner { Inner { value: 1 } }\n}\nfunc main() {\n  let outer = Outer {};\n  outer.inner().<|>\n}",
+    );
+    assert_eq!(find(&result, "value").kind, CompletionKind::Field);
+}
+
+#[test]
+fn a_glob_import_offers_its_variants() {
+    let result = in_package(&[
+        "module app;\npublic enum Shape { Circle, Square }\n",
+        "use app::Shape::*;\nfunc main() {\n  let shape = <|>\n}\n",
+    ]);
+    let names = labels(&result);
+    assert!(names.contains(&"Circle"), "{names:?}");
+    assert!(names.contains(&"Square"), "{names:?}");
+}
+
+#[test]
+fn a_qualified_trait_path_offers_its_associated_types() {
+    let result = at(
+        "trait Container { type Item; func get(self: *Self) -> Self::Item; }\nfunc read<T: Container>(value: *T) -> <T as Container>::<|>",
+    );
+    assert!(labels(&result).contains(&"Item"), "{:?}", labels(&result));
+}
+
+#[test]
+fn a_qualified_generic_trait_path_offers_its_associated_types() {
+    let result = at(
+        "trait Container<T> { type Item; }\nfunc read<U: Container<i32>>(value: *U) -> <U as Container<i32>>::<|>",
+    );
+    assert!(labels(&result).contains(&"Item"), "{:?}", labels(&result));
+}
+
+#[test]
+fn a_literal_chain_keeps_its_result_type() {
+    let (host, file, offset) =
+        stdlib_parse_host("func main() { \"42\".parse::<u128>().unwrap().<|> }");
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let names = labels(&result);
+    assert!(names.contains(&"count_ones"), "{names:?}");
+    assert!(!names.contains(&"as_bytes"), "{names:?}");
 }
 
 #[test]

@@ -224,7 +224,6 @@ pub(crate) fn rank(
             candidate.label.clone(),
             candidate.kind,
             candidate.insert.text().to_owned(),
-            candidate.dedupe_scope.clone(),
         );
         if !seen.insert(key) {
             continue;
@@ -421,11 +420,11 @@ mod tests {
     }
 
     #[test]
-    fn duplicates_with_the_same_scope_are_collapsed() {
+    fn duplicates_with_the_same_label_and_kind_are_collapsed() {
         let mut first = candidate("same", Bucket::Local);
-        first.dedupe_scope = Some("scope".to_owned());
+        first.dedupe_scope = Some("first".to_owned());
         let mut second = candidate("same", Bucket::Local);
-        second.dedupe_scope = Some("scope".to_owned());
+        second.dedupe_scope = Some("second".to_owned());
         let (items, _) = rank(
             vec![first, second],
             "",

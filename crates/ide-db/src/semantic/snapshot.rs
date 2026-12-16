@@ -36,6 +36,8 @@ pub(super) const POINTER_WIDTH: u8 = 64;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PackageSemantics {
     items: BTreeMap<DeclKey, ItemFacts>,
+    builtin_traits: BTreeMap<String, ItemFacts>,
+    builtin_types: BTreeMap<String, ItemFacts>,
     primitive_impls: BTreeMap<String, Vec<MemberFacts>>,
     complete: bool,
 }
@@ -48,12 +50,37 @@ impl PackageSemantics {
 
     /// Returns the facts of one declaration.
     pub fn item(&self, key: &DeclKey) -> Option<&ItemFacts> {
-        self.items.get(key)
+        self.items.get(key).or_else(|| {
+            self.builtin_traits
+                .values()
+                .chain(self.builtin_types.values())
+                .find(|item| item.key == *key)
+        })
     }
 
     /// Returns every declaration in stable key order.
     pub fn items(&self) -> impl Iterator<Item = (&DeclKey, &ItemFacts)> {
         self.items.iter()
+    }
+
+    /// Returns the compiler-provided trait named `name`, when one exists.
+    pub fn builtin_trait(&self, name: &str) -> Option<&ItemFacts> {
+        self.builtin_traits.get(name)
+    }
+
+    /// Returns every compiler-provided trait, in name order.
+    pub fn builtin_traits(&self) -> impl Iterator<Item = (&String, &ItemFacts)> {
+        self.builtin_traits.iter()
+    }
+
+    /// Returns the compiler-provided type named `name`, when one exists.
+    pub fn builtin_type(&self, name: &str) -> Option<&ItemFacts> {
+        self.builtin_types.get(name)
+    }
+
+    /// Returns every compiler-provided type, in name order.
+    pub fn builtin_types(&self) -> impl Iterator<Item = (&String, &ItemFacts)> {
+        self.builtin_types.iter()
     }
 
     /// Returns the methods implemented directly on a primitive type.
@@ -82,6 +109,8 @@ impl PackageSemantics {
     pub fn member(&self, key: &DeclKey) -> Option<&MemberFacts> {
         self.items
             .values()
+            .chain(self.builtin_traits.values())
+            .chain(self.builtin_types.values())
             .flat_map(|item| item.members.iter())
             .find(|member| member.key == *key)
     }
@@ -239,6 +268,8 @@ pub struct MemberFacts {
     pub params: Vec<MemberParamFacts>,
     /// The rendered return type, when the member is a function.
     pub return_ty: Option<String>,
+    /// The nominal declaration the return type names, when it has one.
+    pub return_ty_key: Option<DeclKey>,
     /// The member's own generic parameter names, without bounds.
     pub generics: Vec<String>,
     /// The fields of a variant, in declaration order.
@@ -1022,9 +1053,43 @@ pub(super) fn declarations_keys(hir: &Hir, files: &SpanFiles) -> DeclarationKeys
     let mut member_ordinals: HashMap<(FileId, MemberKind, Symbol), u32> = HashMap::new();
     let mut external_ordinals: HashMap<(FileId, DefKind, Symbol), u32> = HashMap::new();
     for (def, data) in hir.definitions().iter_enumerated() {
-        let file = files.get(data.span.file());
+        let builtin = data.file.is_none();
+        let file = if builtin {
+            builtin_owner_file(hir, files, data.package)
+        } else {
+            files.get(data.span.file())
+        };
         if let Some(key) = item_keys.remove(&def) {
             keys.insert(def, DeclKey::from_item(key));
+            continue;
+        }
+        if builtin {
+            match data.kind {
+                DefKind::Trait | DefKind::Enum | DefKind::OpaqueType => {
+                    let ordinal = external_ordinals
+                        .entry((file, data.kind, data.name))
+                        .or_insert(0);
+                    keys.insert(
+                        def,
+                        DeclKey::from_item(super::declaration::ItemKey {
+                            file,
+                            kind: data.kind,
+                            name: data.name,
+                            ordinal: *ordinal,
+                        }),
+                    );
+                    *ordinal += 1;
+                }
+                _ => {
+                    if let Some(member) = member_kind(hir, &impl_methods, def) {
+                        let ordinal = member_ordinals
+                            .entry((file, member, data.name))
+                            .or_insert(0);
+                        keys.insert(def, DeclKey::member(file, member, data.name, *ordinal));
+                        *ordinal += 1;
+                    }
+                }
+            }
             continue;
         }
         if let Some(member) = member_kind(hir, &impl_methods, def) {
@@ -1054,6 +1119,21 @@ pub(super) fn declarations_keys(hir: &Hir, files: &SpanFiles) -> DeclarationKeys
     keys
 }
 
+/// Returns a source file that belongs to `package` for compiler-provided keys.
+///
+/// Built-in declarations have no source file. Their keys still need a file
+/// whose package is the package that owns them, so `package_of` and the
+/// semantic lookups find the synthetic facts in the same package.
+fn builtin_owner_file(hir: &Hir, files: &SpanFiles, package: PackageId) -> FileId {
+    hir.source_files()
+        .into_iter()
+        .find_map(|source| {
+            let module = hir.module_of_file(source)?;
+            (hir.module(module).package == package).then(|| files.get(source))
+        })
+        .unwrap_or_else(|| files.primary())
+}
+
 fn member_kind(
     hir: &Hir,
     impl_methods: &std::collections::HashSet<DefId>,
@@ -1081,6 +1161,8 @@ fn build_package(
 ) -> PackageSemantics {
     let package = PackageId::from_usize(package_index);
     let mut items = BTreeMap::new();
+    let mut builtin_traits = BTreeMap::new();
+    let mut builtin_types = BTreeMap::new();
     for (def, data) in hir.definitions().iter_enumerated() {
         if data.package != package || data.kind.is_local() || data.kind == DefKind::GenericParam {
             continue;
@@ -1088,12 +1170,31 @@ fn build_package(
         let Some(&key) = keys.get(&def) else {
             continue;
         };
+        if data.file.is_none() {
+            let is_builtin_item = matches!(
+                data.kind,
+                DefKind::Trait | DefKind::Enum | DefKind::OpaqueType
+            );
+            if !is_builtin_item {
+                continue;
+            }
+            let facts = build_item(hir, results, def, key, keys, files, interner);
+            let name = facts.name.clone();
+            if data.kind == DefKind::Trait {
+                builtin_traits.insert(name, facts);
+            } else {
+                builtin_types.insert(name, facts);
+            }
+            continue;
+        }
         let facts = build_item(hir, results, def, key, keys, files, interner);
         items.insert(key, facts);
     }
     let primitive_impls = build_primitive_impls(hir, results, package, keys, interner);
     PackageSemantics {
         items,
+        builtin_traits,
+        builtin_types,
         primitive_impls,
         complete: true,
     }
@@ -1708,6 +1809,9 @@ fn member_facts(
         return_ty: results
             .signature(def)
             .and_then(|signature| display_ty(interner, hir.ty_ctxt(), signature.ret)),
+        return_ty_key: results
+            .signature(def)
+            .and_then(|signature| nominal_ty_key(hir, keys, signature.ret)),
         generics: member_generics(hir, results, def, interner),
         fields: Vec::new(),
         has_receiver: member_has_receiver(hir, def, interner),

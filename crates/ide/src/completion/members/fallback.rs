@@ -26,7 +26,6 @@ use super::resolve::{
     TypeInfo, item_facts, resolve_named_item_at, resolve_type_key_at, resolved_item_facts,
     visible_bindings,
 };
-use super::types::simple_type_name;
 
 /// The largest receiver chain resolved before giving up.
 const MAX_DEPTH: usize = 32;
@@ -99,9 +98,29 @@ impl Resolver<'_> {
                 return self.field(&info, field, anchor);
             }
         }
+        if let Some((owner, name)) = raw.rsplit_once("::") {
+            let owner = owner.trim();
+            let name = name.trim();
+            if !owner.is_empty() && is_identifier(name) {
+                if let Some(info) = self.associated_value(anchor, owner, name) {
+                    return Some(info);
+                }
+            }
+        }
         if raw.chars().all(seal_unicode::is_ident_continue) {
             if let Some(info) = self.local(anchor, raw, depth) {
                 return Some(info);
+            }
+            if let Some(key) =
+                resolve_named_item_at(self.db, self.file, raw, Namespace::Value, anchor)
+                && let Some(item) = item_facts(self.db, key)
+                && item.kind == DefKind::Variant
+                && let Some(owner) = self.variant_owner(key)
+            {
+                return Some(TypeInfo {
+                    key: Some(owner.key),
+                    display: owner.name,
+                });
             }
         }
         TypeInfo::new_at(self.db, self.file, raw, Some(anchor))
@@ -157,7 +176,7 @@ impl Resolver<'_> {
     /// Resolves a call expression's result type.
     fn call(&self, anchor: u32, raw: &str, depth: usize) -> Option<TypeInfo> {
         let open = matching_open(raw)?;
-        let callee = raw[..open].trim();
+        let (callee, turbofish) = split_trailing_turbofish(raw[..open].trim());
         let arguments = raw[open + 1..raw.len() - 1].trim();
         if let Some((owner, name)) = callee.rsplit_once("::") {
             let owner = owner.trim();
@@ -166,21 +185,63 @@ impl Resolver<'_> {
                 if let Some(info) = self.variant_call(Some(owner), name, arguments, anchor, depth) {
                     return Some(info);
                 }
-                if let Some(info) = self.associated_return(owner, name, anchor) {
+                if let Some(info) = self.associated_return(owner, name, turbofish, anchor) {
                     return Some(info);
                 }
             }
         }
         if let Some((owner, name)) = callee.rsplit_once('.') {
             let info = self.at(anchor, owner, depth + 1)?;
-            return self.member_return(&info, name.trim(), anchor);
+            return self.member_return(&info, name.trim(), turbofish, anchor);
         }
-        let key = resolve_named_item_at(self.db, self.file, callee, Namespace::Value, anchor)?;
-        let item = item_facts(self.db, key)?;
+        let item = self.resolve_value(anchor, callee)?;
         if item.kind == DefKind::Variant {
             return self.variant_call(None, callee, arguments, anchor, depth);
         }
-        TypeInfo::new_at(self.db, self.file, item.return_ty.as_deref()?, Some(anchor))
+        let mut ret = item.return_ty.clone()?;
+        if let Some(inner) = turbofish {
+            let map = method_generic_map(&generic_names(&item.generics), Some(inner));
+            ret = substitute_text(&ret, &map, &[]);
+        }
+        TypeInfo::new_at(self.db, self.file, &ret, Some(anchor))
+    }
+
+    /// Resolves a free function by name or through a module path.
+    fn resolve_value(&self, anchor: u32, callee: &str) -> Option<ItemFacts> {
+        let key = if callee.contains("::") {
+            let segments: Vec<&str> = callee.split("::").map(str::trim).collect();
+            super::super::paths::resolve_value_path(self.db, self.file, Some(anchor), &segments)
+                .or_else(|| {
+                    resolve_named_item_at(self.db, self.file, callee, Namespace::Value, anchor)
+                })?
+        } else {
+            resolve_named_item_at(self.db, self.file, callee, Namespace::Value, anchor)?
+        };
+        item_facts(self.db, key)
+    }
+
+    /// Resolves an enum variant or an associated constant path.
+    fn associated_value(&self, anchor: u32, owner: &str, name: &str) -> Option<TypeInfo> {
+        let key = resolve_type_key_at(self.db, self.file, owner, Some(anchor))?;
+        let item = resolved_item_facts(self.db, key)?;
+        let member = item.members.iter().find(|member| {
+            member.name == name
+                && matches!(member.kind, MemberKind::Variant | MemberKind::AssocConst)
+        })?;
+        if member.kind == MemberKind::Variant {
+            return Some(TypeInfo {
+                key: Some(key),
+                display: item.name.clone(),
+            });
+        }
+        let display_owner = owner.replace("::<", "<");
+        let map = substitution_map(&item, &display_owner);
+        let ty = substitute_text(member.ty.as_deref()?, &map, &member.generics);
+        let mut info = TypeInfo::new_at(self.db, self.file, &ty, Some(anchor))?;
+        if info.key.is_none() && ty.trim() == item.name {
+            info.key = Some(key);
+        }
+        Some(info)
     }
 
     /// Resolves a tuple-variant constructor call to its enum type.
@@ -201,12 +262,7 @@ impl Resolver<'_> {
     ) -> Option<TypeInfo> {
         let (item, variant) = match owner {
             Some(owner) => {
-                let base = simple_type_name(owner);
-                let base = base.as_str();
-                let key = resolve_named_item_at(self.db, self.file, base, Namespace::Type, anchor)
-                    .or_else(|| {
-                        resolve_named_item_at(self.db, self.file, base, Namespace::Trait, anchor)
-                    })?;
+                let key = resolve_type_key_at(self.db, self.file, owner, Some(anchor))?;
                 let item = resolved_item_facts(self.db, key)?;
                 let variant = item
                     .members
@@ -278,10 +334,14 @@ impl Resolver<'_> {
     /// A type with a declaration owns its associated functions in its own
     /// facts. A declarationless type keeps them in the primitive table, where a
     /// key such as `*raw $T` matches the written owner.
-    fn associated_return(&self, owner: &str, name: &str, anchor: u32) -> Option<TypeInfo> {
-        let base = simple_type_name(owner);
-        if let Some(key) = resolve_named_item_at(self.db, self.file, &base, Namespace::Type, anchor)
-            .or_else(|| resolve_named_item_at(self.db, self.file, &base, Namespace::Trait, anchor))
+    fn associated_return(
+        &self,
+        owner: &str,
+        name: &str,
+        turbofish: Option<&str>,
+        anchor: u32,
+    ) -> Option<TypeInfo> {
+        if let Some(key) = resolve_type_key_at(self.db, self.file, owner, Some(anchor))
             && let Some(item) = resolved_item_facts(self.db, key)
         {
             let member = item.members.iter().find(|member| {
@@ -293,9 +353,19 @@ impl Resolver<'_> {
                     )
             });
             if let Some(member) = member {
-                let map = substitution_map(&item, owner);
-                let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
-                return TypeInfo::new_at(self.db, self.file, &ret, Some(anchor));
+                let display_owner = owner.replace("::<", "<");
+                let map = substitution_map(&item, &display_owner);
+                let mut ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
+                if let Some(inner) = turbofish {
+                    let method_map =
+                        method_generic_map(&generic_names(&member.generics), Some(inner));
+                    ret = substitute_text(&ret, &method_map, &[]);
+                }
+                let mut info = TypeInfo::new_at(self.db, self.file, &ret, Some(anchor))?;
+                if info.key.is_none() {
+                    info.key = member.return_ty_key;
+                }
+                return Some(info);
             }
         }
         for (key, members) in super::primitive_impl_entries(self.db, self.file) {
@@ -311,7 +381,11 @@ impl Resolver<'_> {
                     )
             })?;
             let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
-            return TypeInfo::new_at(self.db, self.file, &ret, Some(anchor));
+            let mut info = TypeInfo::new_at(self.db, self.file, &ret, Some(anchor))?;
+            if info.key.is_none() {
+                info.key = member.return_ty_key;
+            }
+            return Some(info);
         }
         None
     }
@@ -321,7 +395,13 @@ impl Resolver<'_> {
     /// The walk covers every member source the completion offers, so the result
     /// of a trait method, a `Deref` step, or a bounded type parameter keeps its
     /// type in a chain.
-    fn member_return(&self, info: &TypeInfo, name: &str, anchor: u32) -> Option<TypeInfo> {
+    fn member_return(
+        &self,
+        info: &TypeInfo,
+        name: &str,
+        turbofish: Option<&str>,
+        anchor: u32,
+    ) -> Option<TypeInfo> {
         self.cancel.check().ok()?;
         let parse = self.db.parse(self.file)?;
         let found = super::receiver_member_named(
@@ -336,8 +416,16 @@ impl Resolver<'_> {
         )
         .ok()?;
         if let Some((member, map)) = found {
-            let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
-            return TypeInfo::new_at(self.db, self.file, &ret, Some(anchor));
+            let mut ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
+            if let Some(inner) = turbofish {
+                let method_map = method_generic_map(&generic_names(&member.generics), Some(inner));
+                ret = substitute_text(&ret, &method_map, &[]);
+            }
+            let mut info = TypeInfo::new_at(self.db, self.file, &ret, Some(anchor))?;
+            if info.key.is_none() {
+                info.key = member.return_ty_key;
+            }
+            return Some(info);
         }
         // An intrinsic method belongs to the catalog, not to a declaration, so
         // the walk reports it to a catalog sink instead of a member.
@@ -524,15 +612,71 @@ fn unify_into(pattern: &str, actual: &str, generics: &[String], map: &mut HashMa
     }
 }
 
+/// Removes a trailing turbofish from a call callee and returns its arguments.
+fn split_trailing_turbofish(raw: &str) -> (&str, Option<&str>) {
+    let raw = raw.trim_end();
+    if !raw.ends_with('>') {
+        return (raw, None);
+    }
+    let close = raw.len() - 1;
+    let mut depth = 0usize;
+    let mut open = None;
+    for (index, character) in raw[..close].char_indices().rev() {
+        match character {
+            '>' => depth += 1,
+            '<' => {
+                if depth == 0 {
+                    open = Some(index);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let Some(open) = open else {
+        return (raw, None);
+    };
+    if open < 2 || &raw[open - 2..open] != "::" {
+        return (raw, None);
+    }
+    (
+        raw[..open - 2].trim_end(),
+        Some(raw[open + 1..close].trim()),
+    )
+}
+
+/// Maps a call's generic parameter names to explicit turbofish arguments.
+fn method_generic_map(generics: &[String], turbofish: Option<&str>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(inner) = turbofish else {
+        return map;
+    };
+    let Some(arguments) = split_top_level(inner) else {
+        return map;
+    };
+    for (parameter, argument) in generics.iter().zip(arguments) {
+        let name = parameter.split(':').next().unwrap_or(parameter).trim();
+        let argument = argument.trim();
+        if !name.is_empty() && !argument.is_empty() {
+            map.insert(name.to_owned(), argument.to_owned());
+        }
+    }
+    map
+}
+
 /// Splits `ty` into its head and the text inside its outermost `<...>`.
 fn split_generic(ty: &str) -> (&str, Option<&str>) {
+    let ty = ty.trim();
     let Some(open) = ty.find('<') else {
-        return (ty.trim(), None);
+        return (ty, None);
     };
     let Some(inner) = ty[open + 1..].strip_suffix('>') else {
-        return (ty.trim(), None);
+        return (ty, None);
     };
-    (ty[..open].trim(), Some(inner))
+    let head = ty[..open].trim();
+    let head = head.strip_suffix("::").unwrap_or(head).trim();
+    (head, Some(inner))
 }
 
 /// Returns the text inside a matching delimiter pair.
@@ -566,22 +710,45 @@ fn carried_output(ty: &str) -> Option<&str> {
 
 /// Returns the type of a written literal, when it has a concrete default.
 fn literal_type(raw: &str) -> Option<String> {
-    let raw = raw.strip_prefix('-').unwrap_or(raw).trim();
-    if raw.starts_with('"') {
+    let raw = raw.trim();
+    if raw == "true" || raw == "false" {
+        return Some("bool".to_owned());
+    }
+    if raw.starts_with('"')
+        && let Some(end) = quoted_end(raw, '"', 1)
+        && end == raw.len()
+    {
         return Some("*str".to_owned());
     }
-    if raw.starts_with("c\"") || raw.starts_with("cr\"") {
+    if (raw.starts_with("c\"") || raw.starts_with("cr\""))
+        && let Some(end) = quoted_end(raw, '"', 2).or_else(|| quoted_end(raw, '"', 3))
+        && end == raw.len()
+    {
         return Some("*raw u8".to_owned());
     }
-    if raw.starts_with('\'') {
+    if raw.starts_with('\'')
+        && let Some(end) = quoted_end(raw, '\'', 1)
+        && end == raw.len()
+    {
         return Some("char".to_owned());
     }
-    match raw {
-        "true" | "false" => return Some("bool".to_owned()),
-        _ => {}
-    }
+    let raw = raw.strip_prefix('-').unwrap_or(raw).trim();
     if !raw.starts_with(|character: char| character.is_ascii_digit()) {
         return None;
+    }
+    if raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let mut previous = '\0';
+    for character in raw.chars() {
+        if character == '+' || character == '-' {
+            if previous != 'e' && previous != 'E' {
+                return None;
+            }
+        } else if !(character.is_ascii_alphanumeric() || character == '_' || character == '.') {
+            return None;
+        }
+        previous = character;
     }
     const SUFFIXES: [&str; 14] = [
         "isize", "usize", "i128", "u128", "i64", "u64", "i32", "u32", "i16", "u16", "i8", "u8",
@@ -604,6 +771,26 @@ fn literal_type(raw: &str) -> Option<String> {
         return Some("f64".to_owned());
     }
     Some("i32".to_owned())
+}
+
+/// Returns the end of a quoted literal that starts after `prefix` bytes.
+fn quoted_end(raw: &str, quote: char, prefix: usize) -> Option<usize> {
+    let rest = raw.get(prefix..)?;
+    let mut escaped = false;
+    for (index, character) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if character == '\\' {
+            escaped = true;
+            continue;
+        }
+        if character == quote {
+            return Some(prefix + index + character.len_utf8());
+        }
+    }
+    None
 }
 
 /// Splits an expression on its top-level commas, ignoring nested and quoted

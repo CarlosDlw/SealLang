@@ -7,7 +7,7 @@ use crate::local_scopes::LocalScopes;
 use crate::scopes::{self, FileImportTarget};
 
 use super::fallback;
-use super::types::{primitive_or_intrinsic, simple_type_name, strip_references};
+use super::types::{primitive_or_intrinsic, strip_references, strip_regions};
 
 /// A resolved receiver type and its rendered source form.
 pub(crate) struct TypeInfo {
@@ -100,25 +100,41 @@ pub(super) fn resolve_type_key_at(
     offset: Option<u32>,
 ) -> Option<DeclKey> {
     let ty = ty.trim();
-    if let Some(name) = ty.strip_prefix("dyn ") {
-        return resolve_named_at(
-            db,
-            file,
-            simple_type_name(name).as_str(),
-            Namespace::Trait,
-            offset,
-        );
-    }
+    let (ty, namespace) = if let Some(name) = ty.strip_prefix("dyn ") {
+        (name, Namespace::Trait)
+    } else {
+        (ty, Namespace::Type)
+    };
+    let ty = match ty.split_once('+') {
+        Some((head, _)) if namespace == Namespace::Trait => head,
+        _ => ty,
+    };
+    let ty = strip_references(ty);
+    let ty = strip_regions(ty);
+    let ty = strip_references(ty);
     if ty.starts_with('[') || ty.starts_with('(') {
         return None;
     }
-    let ty = strip_references(ty);
-    let name = simple_type_name(ty);
-    if name.is_empty() || primitive_or_intrinsic(&name) {
+    let path = clean_type_path(ty);
+    let name = path.last()?;
+    if primitive_or_intrinsic(name) {
         return None;
     }
-    let key = resolve_named_at(db, file, &name, Namespace::Type, offset)
-        .or_else(|| resolve_named_at(db, file, &name, Namespace::Trait, offset))?;
+    let key = if path.len() > 1 {
+        let segments: Vec<&str> = path.iter().map(String::as_str).collect();
+        super::super::paths::resolve_type_path(db, file, offset, &segments)?
+    } else {
+        resolve_named_at(db, file, name, namespace, offset)
+            .or_else(|| resolve_named_at(db, file, name, Namespace::Type, offset))
+            .or_else(|| resolve_named_at(db, file, name, Namespace::Trait, offset))
+            .or_else(|| {
+                let semantics = db.package_semantics(0)?;
+                semantics
+                    .builtin_type(name)
+                    .map(|item| item.key)
+                    .or_else(|| semantics.builtin_trait(name).map(|item| item.key))
+            })?
+    };
     let mut current = key;
     for _ in 0..8 {
         let Some(item) = item_facts(db, current) else {
@@ -130,6 +146,29 @@ pub(super) fn resolve_type_key_at(
         current = item.type_target?;
     }
     Some(current)
+}
+
+/// Splits a written type path into clean attribute-free segments.
+///
+/// References, regions, generic argument lists, and trait bounds are dropped
+/// so `std::fmt::Spec` and `Option::<u8>` both resolve through their path.
+fn clean_type_path(ty: &str) -> Vec<String> {
+    let mut without_generics = String::with_capacity(ty.len());
+    let mut depth = 0usize;
+    for character in ty.chars() {
+        match character {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => without_generics.push(character),
+            _ => {}
+        }
+    }
+    without_generics
+        .split("::")
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 /// Resolves an item visible from `file` by name and namespace.
@@ -211,24 +250,67 @@ fn resolve_named_item_with(
             }
         }
     }
+    if let Some(imports) = scopes::file_glob_imports(db, file) {
+        let mut found: Option<DeclKey> = None;
+        let mut ambiguous = false;
+        for import in imports {
+            if import.name != name {
+                continue;
+            }
+            let candidate = match import.target {
+                FileImportTarget::Item {
+                    namespace: imported,
+                    key,
+                } if imported == namespace => Some(key),
+                FileImportTarget::Variant { enum_key, variant }
+                    if namespace == Namespace::Value && variant == name =>
+                {
+                    crate::hover::variant_key_in(db, &enum_key, name)
+                }
+                _ => None,
+            };
+            let Some(candidate) = candidate else {
+                continue;
+            };
+            if found.is_some_and(|existing| existing != candidate) {
+                ambiguous = true;
+            }
+            found = Some(found.unwrap_or(candidate));
+        }
+        if ambiguous {
+            return None;
+        }
+        if let Some(found) = found {
+            return Some(found);
+        }
+    }
     if macro_visible
         && let Some(prelude) = facts.macro_prelude()
         && let Some(key) = exported_name(db, prelude, symbol, name, namespace)
     {
         return Some(key);
     }
-    let prelude = project.packages.get(package)?.prelude.as_ref()?;
-    let prelude = ModuleRef {
-        package: prelude.package,
-        path: ModulePath::new(
-            prelude
-                .module
-                .iter()
-                .map(|segment| db.symbols().intern(segment))
-                .collect(),
-        ),
-    };
-    exported_name(db, &prelude, symbol, name, namespace)
+    if let Some(prelude) = project.packages.get(package)?.prelude.as_ref() {
+        let prelude = ModuleRef {
+            package: prelude.package,
+            path: ModulePath::new(
+                prelude
+                    .module
+                    .iter()
+                    .map(|segment| db.symbols().intern(segment))
+                    .collect(),
+            ),
+        };
+        if let Some(key) = exported_name(db, &prelude, symbol, name, namespace) {
+            return Some(key);
+        }
+    }
+    let semantics = db.package_semantics(0)?;
+    match namespace {
+        Namespace::Trait => semantics.builtin_trait(name).map(|item| item.key),
+        Namespace::Type => semantics.builtin_type(name).map(|item| item.key),
+        _ => None,
+    }
 }
 
 /// Looks one public alias up in a prelude's export table.

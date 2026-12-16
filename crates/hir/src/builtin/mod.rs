@@ -17,7 +17,7 @@ pub(crate) mod protocols;
 pub(crate) mod try_protocol;
 pub(crate) mod wrappers;
 
-use seal_def::{DefData, DefId, DefKind};
+use seal_def::{DefData, DefId, DefKind, Visibility};
 use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
 use seal_ty::{
@@ -71,14 +71,24 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> BuiltinTraits {
 /// only appears behind a raw pointer, exactly like a user `extern type`.
 fn install_c_void(hir: &mut Hir, interner: &Interner) -> DefId {
     let name = interner.intern("c_void");
-    hir.define(DefData::new(
+    hir.define(public(DefData::new(
         DefKind::OpaqueType,
         name,
         Span::default(),
         Span::default(),
         None,
         false,
-    ))
+    )))
+}
+
+/// Makes a compiler-provided declaration visible wherever it is in scope.
+///
+/// Built-ins live in the compiler's root package rather than a source module,
+/// so a private visibility would restrict them to that synthetic module. They
+/// are part of the language contract and every package may name them.
+pub(super) fn public(mut data: DefData) -> DefData {
+    data.visibility = Visibility::Public;
+    data
 }
 
 /// Creates a reserved trait, its implicit `Self`, and its declared parameters.
@@ -89,14 +99,14 @@ pub(super) fn create_trait(
     arguments: &[&str],
 ) -> (DefId, Generics) {
     let name = interner.intern(trait_name);
-    let trait_def = hir.define(DefData::new(
+    let trait_def = hir.define(public(DefData::new(
         DefKind::Trait,
         name,
         Span::default(),
         Span::default(),
         None,
         false,
-    ));
+    )));
 
     let mut params = Vec::with_capacity(arguments.len() + 1);
     params.push(define_param(hir, trait_def, interner.intern("Self"), 0).as_self());
@@ -167,14 +177,14 @@ pub(super) fn build_method(
     ret: TyId,
 ) -> (DefId, TraitMethodDef) {
     let name = interner.intern(name);
-    let method_def = hir.define(DefData::new(
+    let method_def = hir.define(public(DefData::new(
         DefKind::TraitMethod,
         name,
         Span::default(),
         Span::default(),
         Some(trait_def),
         false,
-    ));
+    )));
     let generics = Generics::new(method_def, Some(trait_def), Vec::new());
     hir.ty_ctxt_mut().insert_generics(generics.clone());
     let definition = TraitMethodDef::new(
@@ -201,14 +211,14 @@ pub(super) fn create_assoc_type(
     bounds: Vec<Bound>,
 ) -> AssocTypeDef {
     let name = interner.intern(name);
-    let definition = hir.define(DefData::new(
+    let definition = hir.define(public(DefData::new(
         DefKind::AssocType,
         name,
         Span::default(),
         Span::default(),
         Some(trait_def),
         false,
-    ));
+    )));
     let generics = Generics::new(definition, Some(trait_def), Vec::new());
     hir.ty_ctxt_mut().insert_generics(generics.clone());
     bounds.into_iter().fold(

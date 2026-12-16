@@ -1614,9 +1614,15 @@ impl Lowering<'_> {
                 }
                 // An inherent constant is reachable through the type, so it is
                 // registered with the same table methods use. The closure above
-                // already rejected a name another block took.
+                // already rejected a name another block took. Its visibility is
+                // the type's visibility: an associated constant has no
+                // visibility modifier of its own.
                 None => {
                     if let Some(type_def) = nominal {
+                        let visibility = self.hir.definitions().visibility(type_def);
+                        self.hir_mut()
+                            .definitions_mut()
+                            .set_visibility(definition, visibility);
                         self.hir_mut()
                             .insert_inherent_const(type_def, name, definition);
                     } else if self.is_primitive_ty(self_ty) && self.current_package_named("core") {

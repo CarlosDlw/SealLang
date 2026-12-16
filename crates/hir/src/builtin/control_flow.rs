@@ -11,7 +11,7 @@ use seal_span::Span;
 use seal_symbol::Interner;
 use seal_ty::{AdtId, AdtKind, FieldDef, Generics, VariantDef, VariantIdx};
 
-use super::define_param;
+use super::{define_param, public};
 use crate::Hir;
 
 /// One variant of the compiler-provided `ControlFlow` enum.
@@ -78,14 +78,14 @@ impl ControlFlowDefs {
 /// Installs `ControlFlow` into an empty HIR.
 pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> ControlFlowDefs {
     let name = interner.intern("ControlFlow");
-    let enum_def = hir.define(DefData::new(
+    let enum_def = hir.define(public(DefData::new(
         DefKind::Enum,
         name,
         Span::default(),
         Span::default(),
         None,
         false,
-    ));
+    )));
     let adt = hir.ty_ctxt().push_adt(enum_def, name, AdtKind::Enum);
     hir.insert_adt(enum_def, adt);
 
@@ -155,22 +155,22 @@ fn define_variant(
     variant: ControlFlowVariant,
 ) -> (DefId, DefId) {
     let name = interner.intern(variant.name());
-    let variant_def = hir.define(DefData::new(
+    let variant_def = hir.define(public(DefData::new(
         DefKind::Variant,
         name,
         Span::default(),
         Span::default(),
         Some(enum_def),
         false,
-    ));
+    )));
     let field_name = interner.intern(&format!("#{}", variant as usize));
-    let field_def = hir.define(DefData::new(
+    let field_def = hir.define(public(DefData::new(
         DefKind::Field,
         field_name,
         Span::default(),
         Span::default(),
         Some(variant_def),
         false,
-    ));
+    )));
     (variant_def, field_def)
 }

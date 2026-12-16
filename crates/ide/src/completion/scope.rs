@@ -44,7 +44,8 @@ pub(crate) fn collect(
             collect_locals(db, cache, file, parse, text, offset, push);
             cancel.check()?;
             if let Some(sources) = Sources::new(db, file, offset) {
-                sources.collect(db, &cursor.context, push);
+                let mut seen = Seen::default();
+                sources.collect(db, &cursor.context, &mut seen, push);
                 collect_generics(db, &parse.ast, offset, push);
             }
         }
@@ -53,13 +54,61 @@ pub(crate) fn collect(
             collect_generics(db, &parse.ast, offset, push);
             cancel.check()?;
             if let Some(sources) = Sources::new(db, file, offset) {
-                sources.collect(db, &cursor.context, push);
+                let mut seen = Seen::default();
+                sources.collect(db, &cursor.context, &mut seen, push);
+                collect_builtin_traits(db, &parse.ast, offset, &seen, push);
             }
         }
         _ => {}
     }
     cancel.check()?;
     Ok(())
+}
+
+/// Names already contributed per namespace, used to apply shadowing.
+#[derive(Default)]
+struct Seen {
+    values: HashSet<String>,
+    types: HashSet<String>,
+    modules: HashSet<String>,
+}
+
+impl Seen {
+    /// Marks a name that shadows later sources in the same namespace.
+    fn mark(&mut self, namespace: Namespace, name: &str) {
+        match namespace {
+            Namespace::Value => {
+                self.values.insert(name.to_owned());
+            }
+            Namespace::Type | Namespace::Trait => {
+                self.types.insert(name.to_owned());
+            }
+            Namespace::Macro => {}
+        }
+    }
+
+    /// Marks a module name and returns whether it is new.
+    fn insert_module(&mut self, name: &str) -> bool {
+        self.modules.insert(name.to_owned())
+    }
+
+    /// Marks a namespace name and returns whether it is new.
+    fn insert(&mut self, namespace: Namespace, name: &str) -> bool {
+        match namespace {
+            Namespace::Value => self.values.insert(name.to_owned()),
+            Namespace::Type | Namespace::Trait => self.types.insert(name.to_owned()),
+            Namespace::Macro => true,
+        }
+    }
+
+    /// Returns whether the namespace already has the name.
+    fn has(&self, namespace: Namespace, name: &str) -> bool {
+        match namespace {
+            Namespace::Value => self.values.contains(name),
+            Namespace::Type | Namespace::Trait => self.types.contains(name),
+            Namespace::Macro => false,
+        }
+    }
 }
 
 /// The package facts an expression or type source walks.
@@ -105,26 +154,53 @@ impl Sources {
         &self,
         db: &RootDatabase,
         context: &CursorContext,
+        seen: &mut Seen,
         push: &mut impl FnMut(Candidate),
     ) {
         let wanted = Wanted::for_context(context);
-        self.current_scope(db, wanted, push);
-        self.imports(db, wanted, push);
+        self.current_scope(db, wanted, seen, push);
+        self.root_modules(db, wanted, seen, push);
+        self.imports(db, wanted, seen, push);
+        self.glob_imports(db, wanted, seen, push);
         if let Some((package, facts, module)) = &self.macro_prelude {
-            prelude_scope(db, self.current, *package, facts, module, wanted, push);
+            prelude_scope(
+                db,
+                self.current,
+                *package,
+                (facts.as_ref(), module),
+                wanted,
+                seen,
+                push,
+            );
         }
         if let Some((package, facts, module)) = &self.prelude {
-            prelude_scope(db, self.current, *package, facts, module, wanted, push);
+            prelude_scope(
+                db,
+                self.current,
+                *package,
+                (facts.as_ref(), module),
+                wanted,
+                seen,
+                push,
+            );
         }
     }
 
     /// Adds the declarations of the module the file belongs to.
-    fn current_scope(&self, db: &RootDatabase, wanted: Wanted, push: &mut impl FnMut(Candidate)) {
+    fn current_scope(
+        &self,
+        db: &RootDatabase,
+        wanted: Wanted,
+        seen: &mut Seen,
+        push: &mut impl FnMut(Candidate),
+    ) {
         let Some(scope) = self.facts.scope(&self.module) else {
             return;
         };
         let description = module_display(db, &self.module);
         for (namespace, name, declaration) in scope.declarations() {
+            let label = db.symbol_name(name);
+            seen.mark(namespace, label);
             if !wanted.accepts(namespace, Some(declaration.kind)) {
                 continue;
             }
@@ -135,7 +211,7 @@ impl Sources {
             }
             push(
                 Candidate::new(
-                    db.symbol_name(name).to_owned(),
+                    label.to_owned(),
                     kind_of(declaration.kind),
                     Bucket::Module,
                     origin_of_file(db, self.file, declaration.key.file),
@@ -146,12 +222,97 @@ impl Sources {
         }
     }
 
+    /// Adds the package's root modules and its dependency aliases.
+    ///
+    /// These are path roots: `std`, `core`, a local top-level module, or a
+    /// module re-exported at the root. They are offered in expressions and in
+    /// type positions so a path can start without typing `use first`.
+    fn root_modules(
+        &self,
+        db: &RootDatabase,
+        _wanted: Wanted,
+        seen: &mut Seen,
+        push: &mut impl FnMut(Candidate),
+    ) {
+        let root = ModulePath::root();
+        for module in self.facts.modules() {
+            if module.path.segments().len() != 1 {
+                continue;
+            }
+            let Some(name) = module.path.segments().last() else {
+                continue;
+            };
+            let label = db.symbol_name(*name).to_owned();
+            if !seen.insert_module(&label) {
+                continue;
+            }
+            push(super::paths::module_candidate(
+                db,
+                self.current,
+                self.current,
+                &module.path,
+                label,
+            ));
+        }
+        for export in self.facts.exports(&root) {
+            if !export.visibility.is_public() && !self.module.starts_with(&root) {
+                continue;
+            }
+            let Imported::Module(module) = export.target else {
+                continue;
+            };
+            let label = db.symbol_name(export.name).to_owned();
+            if !seen.insert_module(&label) {
+                continue;
+            }
+            push(super::paths::module_candidate(
+                db,
+                self.current,
+                module.package,
+                &module.path,
+                label,
+            ));
+        }
+        let Some(project) = db.project() else {
+            return;
+        };
+        for dependency in &project.packages[self.current].dependencies {
+            if !seen.insert_module(&dependency.alias) {
+                continue;
+            }
+            push(super::paths::module_candidate(
+                db,
+                self.current,
+                dependency.package,
+                &root,
+                dependency.alias.clone(),
+            ));
+        }
+    }
+
     /// Adds the file's imports.
-    fn imports(&self, db: &RootDatabase, wanted: Wanted, push: &mut impl FnMut(Candidate)) {
+    fn imports(
+        &self,
+        db: &RootDatabase,
+        wanted: Wanted,
+        seen: &mut Seen,
+        push: &mut impl FnMut(Candidate),
+    ) {
         let Some(imports) = scopes::file_imports(db, self.file) else {
             return;
         };
         for import in imports {
+            match &import.target {
+                FileImportTarget::Module { .. } => {
+                    seen.insert_module(&import.name);
+                }
+                FileImportTarget::Item { namespace, .. } => {
+                    seen.mark(*namespace, &import.name);
+                }
+                FileImportTarget::Variant { .. } => {
+                    seen.mark(Namespace::Value, &import.name);
+                }
+            }
             match &import.target {
                 FileImportTarget::Module { package, path } => {
                     let description = path_display(path);
@@ -207,6 +368,92 @@ impl Sources {
                     )
                     .with_detail(format!("{}::{}", db.symbol_name(enum_key.name), variant))
                     .with_scope(format!("import:{description}"));
+                    if let Some(key) = crate::hover::variant_key_in(db, enum_key, variant) {
+                        candidate = candidate.with_key(key);
+                    }
+                    push(candidate);
+                }
+            }
+        }
+    }
+
+    /// Adds names brought into scope by a glob import.
+    ///
+    /// Explicit imports and declarations shadow globs, and a name reached by
+    /// two globs is offered once. Namespace rules match the compiler: a module
+    /// glob exports modules and items, and an enum variant glob exports values.
+    fn glob_imports(
+        &self,
+        db: &RootDatabase,
+        wanted: Wanted,
+        seen: &mut Seen,
+        push: &mut impl FnMut(Candidate),
+    ) {
+        let Some(imports) = scopes::file_glob_imports(db, self.file) else {
+            return;
+        };
+        for import in imports {
+            match &import.target {
+                FileImportTarget::Module { package, path } => {
+                    if !seen.insert_module(&import.name) {
+                        continue;
+                    }
+                    let description = path_display(path);
+                    push(
+                        Candidate::new(
+                            import.name,
+                            CompletionKind::Module,
+                            Bucket::Import,
+                            origin_of(db, self.current, *package),
+                        )
+                        .with_detail(description.clone())
+                        .with_label_detail(CompletionLabelDetail {
+                            detail: None,
+                            description: Some(description.clone()),
+                        })
+                        .with_scope(format!("glob:{description}")),
+                    );
+                }
+                FileImportTarget::Item { namespace, key } => {
+                    let Some(definition) = item_definition(key.kind) else {
+                        continue;
+                    };
+                    if !wanted.accepts(*namespace, Some(definition)) {
+                        continue;
+                    }
+                    if *namespace == Namespace::Value && is_bang_macro(db, *key) {
+                        continue;
+                    }
+                    if !seen.insert(*namespace, &import.name) {
+                        continue;
+                    }
+                    let description =
+                        file_scope(db, key.file).unwrap_or_else(|| "import".to_owned());
+                    push(
+                        Candidate::new(
+                            import.name,
+                            kind_of_decl(key.kind),
+                            Bucket::Import,
+                            origin_of_file(db, self.file, key.file),
+                        )
+                        .with_key(*key)
+                        .with_scope(format!("glob:{description}")),
+                    );
+                }
+                FileImportTarget::Variant { enum_key, variant } => {
+                    if !wanted.values || !seen.insert(Namespace::Value, &import.name) {
+                        continue;
+                    }
+                    let description =
+                        file_scope(db, enum_key.file).unwrap_or_else(|| "import".to_owned());
+                    let mut candidate = Candidate::new(
+                        import.name,
+                        CompletionKind::Variant,
+                        Bucket::Import,
+                        origin_of_file(db, self.file, enum_key.file),
+                    )
+                    .with_detail(format!("{}::{}", db.symbol_name(enum_key.name), variant))
+                    .with_scope(format!("glob:{description}"));
                     if let Some(key) = crate::hover::variant_key_in(db, enum_key, variant) {
                         candidate = candidate.with_key(key);
                     }
@@ -308,6 +555,80 @@ fn collect_primitives(push: &mut impl FnMut(Candidate)) {
             .with_scope("primitive"),
         );
     }
+}
+
+/// Adds the compiler-provided traits available in type positions.
+fn collect_builtin_traits(
+    db: &RootDatabase,
+    ast: &Ast,
+    offset: u32,
+    seen: &Seen,
+    push: &mut impl FnMut(Candidate),
+) {
+    let Some(semantics) = db.package_semantics(0) else {
+        return;
+    };
+    for (name, item) in semantics.builtin_traits() {
+        if seen.has(Namespace::Trait, name) || generic_param_in_scope(db, ast, offset, name) {
+            continue;
+        }
+        push(
+            Candidate::new(
+                name.clone(),
+                CompletionKind::Trait,
+                Bucket::Builtin,
+                CompletionOrigin::Intrinsic,
+            )
+            .with_detail("builtin trait")
+            .with_label_detail(CompletionLabelDetail {
+                detail: None,
+                description: Some("builtin trait".to_owned()),
+            })
+            .with_key(item.key)
+            .with_scope("builtin"),
+        );
+    }
+    if !seen.has(Namespace::Trait, "Sized") && !generic_param_in_scope(db, ast, offset, "Sized") {
+        push(
+            Candidate::new(
+                "Sized",
+                CompletionKind::Trait,
+                Bucket::Builtin,
+                CompletionOrigin::Intrinsic,
+            )
+            .with_detail("builtin trait")
+            .with_label_detail(CompletionLabelDetail {
+                detail: None,
+                description: Some("builtin trait".to_owned()),
+            })
+            .with_scope("builtin"),
+        );
+    }
+}
+
+/// Returns whether a generic parameter with `name` is visible at `offset`.
+pub(crate) fn generic_param_in_scope(
+    db: &RootDatabase,
+    ast: &Ast,
+    offset: u32,
+    wanted: &str,
+) -> bool {
+    for (_, item) in ast.item_arena().iter_enumerated() {
+        if item.span.lo().to_u32() > offset || offset > item.span.hi().to_u32() {
+            continue;
+        }
+        if let Some(generics) = generics_of(&item.kind) {
+            for id in &generics.params {
+                if db.symbol_name(ast.generic_param(*id).name) == wanted {
+                    return true;
+                }
+            }
+        }
+        if wanted == "Self" && matches!(&item.kind, ItemKind::Impl(_) | ItemKind::Trait(_)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Adds generic parameters and `Self` visible at the offset.
@@ -436,9 +757,9 @@ fn prelude_scope(
     db: &RootDatabase,
     current: usize,
     package: usize,
-    facts: &HeaderFacts,
-    module: &ModulePath,
+    (facts, module): (&HeaderFacts, &ModulePath),
     wanted: Wanted,
+    seen: &mut Seen,
     push: &mut impl FnMut(Candidate),
 ) {
     let description = module_display(db, module);
@@ -450,23 +771,27 @@ fn prelude_scope(
         let label = db.symbol_name(export.name).to_owned();
         match &export.target {
             Imported::Item { namespace, key } => {
-                let Some(declaration) = facts.declaration(*key) else {
+                let Some(kind) = crate::facts::declaration_kind(db, *key) else {
                     continue;
                 };
-                if !wanted.accepts(*namespace, Some(declaration.kind)) {
+                if seen.has(*namespace, &label) {
+                    continue;
+                }
+                if !wanted.accepts(*namespace, Some(kind)) {
                     continue;
                 }
                 if *namespace == Namespace::Value && is_bang_macro(db, DeclKey::from_item(*key)) {
                     continue;
                 }
+                seen.insert(*namespace, &label);
                 push(
-                    Candidate::new(label, kind_of(declaration.kind), Bucket::Prelude, origin)
+                    Candidate::new(label, kind_of(kind), Bucket::Prelude, origin)
                         .with_key(DeclKey::from_item(*key))
                         .with_scope(format!("prelude:{description}")),
                 );
             }
             Imported::Variant { enum_key, variant } => {
-                if !wanted.values {
+                if !wanted.values || !seen.insert(Namespace::Value, &label) {
                     continue;
                 }
                 let mut candidate =
@@ -486,6 +811,9 @@ fn prelude_scope(
                 push(candidate);
             }
             Imported::Module(module) => {
+                if !seen.insert_module(&label) {
+                    continue;
+                }
                 let description = module_display(db, &module.path);
                 push(
                     Candidate::new(

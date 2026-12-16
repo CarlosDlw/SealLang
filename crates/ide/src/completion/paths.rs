@@ -69,6 +69,11 @@ struct Resolved {
 }
 
 /// Resolves the written segments to a module, when every segment names one.
+///
+/// The first segment is a top-level module, a module re-exported at the
+/// package root, a file-imported module alias, a dependency alias, or a module
+/// of the macro prelude. Every later segment follows either a child module or
+/// a module re-export, so a facade such as `std::cmp` reaches `core::cmp`.
 fn resolve(
     db: &RootDatabase,
     file: FileId,
@@ -77,52 +82,160 @@ fn resolve(
 ) -> Option<Resolved> {
     let project = db.project()?;
     let current = db.package_of(file)?;
-    let mut index = 0;
-    let mut resolved = None;
-    match segments.first().map(String::as_str) {
-        None => return None,
-        Some("root") => {
-            index = 1;
-            resolved = Some((current, ModulePath::root()));
+    let current_module = db
+        .package_facts(current)
+        .and_then(|facts| facts.file_module(file).cloned());
+    let first = segments.first()?;
+    let (mut package, mut path, index) = if first == "root" {
+        (current, ModulePath::root(), 1)
+    } else if let Some(resolved) = module_named(
+        db,
+        current,
+        &ModulePath::root(),
+        first,
+        current,
+        current_module.as_ref(),
+    ) {
+        (resolved.package, resolved.path, 1)
+    } else if let Some(module) = imported_module(db, file, first, false) {
+        (module.package, module.path, 1)
+    } else if let Some(module) = imported_module(db, file, first, true) {
+        (module.package, module.path, 1)
+    } else if let Some(dependency) = project.packages[current]
+        .dependencies
+        .iter()
+        .find(|dependency| dependency.alias == *first)
+    {
+        (dependency.package, ModulePath::root(), 1)
+    } else if offset.is_some_and(|offset| crate::macros::context(db, file, offset).is_some())
+        && let Some(module) = macro_prelude_module(db, file, first)
+    {
+        (module.package, module.path, 1)
+    } else {
+        return None;
+    };
+    for segment in &segments[index..] {
+        let next = module_named(
+            db,
+            package,
+            &path,
+            segment,
+            current,
+            current_module.as_ref(),
+        )?;
+        package = next.package;
+        path = next.path;
+    }
+    Some(Resolved { package, path })
+}
+
+/// Returns a module imported by `file` under `name`.
+///
+/// Explicit module imports are checked before glob imports by the caller. The
+/// target must still be part of the package's module tree.
+fn imported_module(db: &RootDatabase, file: FileId, name: &str, glob: bool) -> Option<ModuleRef> {
+    let imports = if glob {
+        scopes::file_glob_imports(db, file)?
+    } else {
+        scopes::file_imports(db, file)?
+    };
+    for import in imports {
+        if import.name != name {
+            continue;
         }
-        Some(first) => {
-            if let Some(dependency) = project.packages[current]
-                .dependencies
-                .iter()
-                .find(|dependency| dependency.alias == first)
-            {
-                index = 1;
-                resolved = Some((dependency.package, ModulePath::root()));
-            } else if let Some(import) = scopes::file_imports(db, file)
-                .and_then(|imports| imports.into_iter().find(|import| import.name == first))
-            {
-                if let FileImportTarget::Module { package, path } = import.target {
-                    index = 1;
-                    resolved = Some((package, module_path(db, &path)));
-                }
-            } else if offset
-                .is_some_and(|offset| crate::macros::context(db, file, offset).is_some())
-                && let Some(module) = macro_prelude_module(db, file, first)
-            {
-                index = 1;
-                resolved = Some((module.package, module.path));
+        if let FileImportTarget::Module { package, path } = import.target {
+            let path = module_path(db, &path);
+            let module = db.package_facts(package)?;
+            if module.modules().iter().any(|entry| entry.path == path) {
+                return Some(ModuleRef { package, path });
             }
         }
     }
-    let (package, mut path) = resolved.unwrap_or((current, ModulePath::root()));
+    None
+}
+
+/// Resolves one child or re-exported module named `name` under `parent`.
+fn module_named(
+    db: &RootDatabase,
+    package: usize,
+    parent: &ModulePath,
+    name: &str,
+    current: usize,
+    current_module: Option<&ModulePath>,
+) -> Option<Resolved> {
     let facts = db.package_facts(package)?;
-    for segment in &segments[index..] {
-        let candidate = path.child(db.symbols().intern(segment));
-        let module = facts
-            .modules()
-            .iter()
-            .find(|module| module.path == candidate)?;
+    let symbol = db.symbols().intern(name);
+    let candidate = parent.child(symbol);
+    if let Some(module) = facts
+        .modules()
+        .iter()
+        .find(|module| module.path == candidate)
+    {
         if package != current && !module.exposed {
             return None;
         }
-        path = candidate;
+        return Some(Resolved {
+            package,
+            path: candidate,
+        });
     }
-    Some(Resolved { package, path })
+    if package != current && !module_exposed(&facts, parent) {
+        return None;
+    }
+    for export in facts.exports(parent) {
+        if export.name != symbol {
+            continue;
+        }
+        if !export_visible(export.visibility, package, parent, current, current_module) {
+            continue;
+        }
+        if let Imported::Module(module) = export.target {
+            let target_facts = db.package_facts(module.package)?;
+            let Some(target) = target_facts
+                .modules()
+                .iter()
+                .find(|entry| entry.path == module.path)
+            else {
+                continue;
+            };
+            if module.package != current && !target.exposed {
+                continue;
+            }
+            return Some(Resolved {
+                package: module.package,
+                path: module.path,
+            });
+        }
+    }
+    None
+}
+
+/// Returns whether `module` is part of its package's exposed API.
+fn module_exposed(facts: &seal_ide_db::HeaderFacts, module: &ModulePath) -> bool {
+    facts
+        .modules()
+        .iter()
+        .find(|entry| entry.path == *module)
+        .is_some_and(|entry| entry.exposed)
+}
+
+/// Returns whether an export declared in `owner` is visible from the file.
+fn export_visible(
+    visibility: Visibility,
+    owner_package: usize,
+    owner_module: &ModulePath,
+    current: usize,
+    current_module: Option<&ModulePath>,
+) -> bool {
+    if owner_package != current {
+        return visibility.is_public();
+    }
+    match visibility {
+        Visibility::Public | Visibility::Internal => true,
+        Visibility::Private => {
+            current_module.is_some_and(|module| module.starts_with(owner_module))
+        }
+    }
 }
 
 /// Returns the macro-prelude module named `name`, when the owner is a macro.
@@ -167,6 +280,9 @@ pub(crate) fn resolve_value_path(
     let current = db.package_of(file)?;
     let current_facts = db.package_facts(current)?;
     let current_module = current_facts.file_module(file);
+    if resolved.package != current && !module_exposed(&facts, &resolved.path) {
+        return None;
+    }
     let symbol = db.symbols().intern(last);
     for export in facts.exports(&resolved.path) {
         if export.name != symbol {
@@ -179,9 +295,13 @@ pub(crate) fn resolve_value_path(
         else {
             continue;
         };
-        let same_package = resolved.package == current;
-        let same_module = same_package && current_module == Some(&resolved.path);
-        if !visible(export.visibility, same_package, same_module) {
+        if !export_visible(
+            export.visibility,
+            resolved.package,
+            &resolved.path,
+            current,
+            current_module,
+        ) {
             continue;
         }
         return Some(DeclKey::from_item(key));
@@ -247,6 +367,9 @@ pub(crate) fn resolve_type_path(
     let current = db.package_of(file)?;
     let current_facts = db.package_facts(current)?;
     let current_module = current_facts.file_module(file);
+    if resolved.package != current && !module_exposed(&facts, &resolved.path) {
+        return None;
+    }
     let symbol = db.symbols().intern(last);
     for export in facts.exports(&resolved.path) {
         if export.name != symbol {
@@ -258,9 +381,13 @@ pub(crate) fn resolve_type_path(
         if !matches!(namespace, Namespace::Type | Namespace::Trait) {
             continue;
         }
-        let same_package = resolved.package == current;
-        let same_module = same_package && current_module == Some(&resolved.path);
-        if !visible(export.visibility, same_package, same_module) {
+        if !export_visible(
+            export.visibility,
+            resolved.package,
+            &resolved.path,
+            current,
+            current_module,
+        ) {
             continue;
         }
         return Some(DeclKey::from_item(key));
@@ -324,26 +451,126 @@ fn use_path_names(
                 path: root,
             };
             add_children(db, current, &resolved, push);
+            add_module_exports(db, file, current, &resolved, push);
         }
         UseContext::Segments { prefix } | UseContext::Group { prefix } => {
-            let Some(resolved) = resolve(db, file, None, prefix) else {
+            if let Some(resolved) = resolve(db, file, None, prefix) {
+                add_children(db, current, &resolved, push);
+                add_exports(db, file, current, &resolved, PathWanted::ALL, push);
+            } else if let Some(enum_key) = resolve_type_prefix(db, file, None, prefix)
+                && let Some(item) = crate::facts::item_facts(db, &enum_key)
+                && item.kind == seal_ide_db::DefKind::Enum
+            {
+                add_variants(db, file, &item, push);
+            } else {
                 return;
-            };
-            add_children(db, current, &resolved, push);
-            add_exports(db, file, current, &resolved, PathWanted::ALL, push);
+            }
             if matches!(context, UseContext::Group { .. }) {
                 push(
                     Candidate::new(
                         "*",
                         CompletionKind::Module,
                         Bucket::Import,
-                        origin_of(db, current, resolved.package),
+                        origin_of(db, current, current),
                     )
                     .with_detail("glob import")
                     .with_insert(CompletionInsert::Text("*".to_owned()))
                     .with_scope("use"),
                 );
             }
+        }
+    }
+}
+
+/// Resolves a written path to a type or trait declaration.
+///
+/// A single segment uses the file scope; a qualified path resolves its module
+/// prefix and reads the export table of the final module.
+fn resolve_type_prefix(
+    db: &RootDatabase,
+    file: FileId,
+    offset: Option<u32>,
+    segments: &[String],
+) -> Option<DeclKey> {
+    if segments.is_empty() {
+        return None;
+    }
+    let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+    if segments.len() > 1 {
+        if let Some(key) = resolve_type_path(db, file, offset, &segments) {
+            return Some(key);
+        }
+    }
+    let last = segments.last()?;
+    match offset {
+        Some(offset) => {
+            super::members::resolve_named_item_at(db, file, last, Namespace::Type, offset).or_else(
+                || super::members::resolve_named_item_at(db, file, last, Namespace::Trait, offset),
+            )
+        }
+        None => super::members::resolve_named_item(db, file, last, Namespace::Type)
+            .or_else(|| super::members::resolve_named_item(db, file, last, Namespace::Trait)),
+    }
+}
+
+/// Adds an enum's variants as importable names.
+fn add_variants(
+    db: &RootDatabase,
+    file: FileId,
+    item: &seal_ide_db::ItemFacts,
+    push: &mut impl FnMut(Candidate),
+) {
+    let origin = super::scope::origin_of_file(db, file, item.key.file);
+    for member in &item.members {
+        if member.kind != seal_ide_db::MemberKind::Variant {
+            continue;
+        }
+        push(
+            Candidate::new(
+                member.name.clone(),
+                CompletionKind::Variant,
+                Bucket::Variant,
+                origin,
+            )
+            .with_detail(format!("{}::{}", item.name, member.name))
+            .with_key(member.key)
+            .with_scope(format!("variants:{}", item.name)),
+        );
+    }
+}
+
+/// Adds the module names re-exported at a module's root.
+fn add_module_exports(
+    db: &RootDatabase,
+    file: FileId,
+    current: usize,
+    resolved: &Resolved,
+    push: &mut impl FnMut(Candidate),
+) {
+    let Some(facts) = db.package_facts(resolved.package) else {
+        return;
+    };
+    let current_module = db
+        .package_facts(current)
+        .and_then(|facts| facts.file_module(file).cloned());
+    for export in facts.exports(&resolved.path) {
+        if !export_visible(
+            export.visibility,
+            resolved.package,
+            &resolved.path,
+            current,
+            current_module.as_ref(),
+        ) {
+            continue;
+        }
+        if let Imported::Module(module) = export.target {
+            push(module_candidate(
+                db,
+                current,
+                module.package,
+                &module.path,
+                db.symbol_name(export.name).to_owned(),
+            ));
         }
     }
 }
@@ -390,6 +617,9 @@ fn add_exports(
     let current_module = db
         .package_facts(current)
         .and_then(|facts| facts.file_module(file).cloned());
+    if resolved.package != current && !module_exposed(&facts, &resolved.path) {
+        return;
+    }
     let description = module_display(db, &resolved.path);
     let origin = origin_of(db, current, resolved.package);
     let bucket = if resolved.package == current {
@@ -398,10 +628,12 @@ fn add_exports(
         Bucket::Import
     };
     for export in facts.exports(&resolved.path) {
-        if !visible(
+        if !export_visible(
             export.visibility,
-            resolved.package == current,
-            current_module.as_ref() == Some(&resolved.path),
+            resolved.package,
+            &resolved.path,
+            current,
+            current_module.as_ref(),
         ) {
             continue;
         }
@@ -420,11 +652,11 @@ fn add_exports(
                 if !accepts(wanted, *namespace, false) {
                     continue;
                 }
-                let Some(declaration) = facts.declaration(*key) else {
+                let Some(kind) = crate::facts::declaration_kind(db, *key) else {
                     continue;
                 };
                 push(
-                    Candidate::new(label, kind_of(declaration.kind), bucket, origin)
+                    Candidate::new(label, kind_of(kind), bucket, origin)
                         .with_key(DeclKey::from_item(*key))
                         .with_scope(format!("path:{description}")),
                 );
@@ -450,18 +682,6 @@ fn add_exports(
                 push(candidate);
             }
         }
-    }
-}
-
-/// Returns whether a name declared with `visibility` is reachable here.
-///
-/// A private declaration is only reachable from its own module, an internal one
-/// from its own package, and a public one from anywhere.
-fn visible(visibility: Visibility, same_package: bool, same_module: bool) -> bool {
-    match visibility {
-        Visibility::Public => true,
-        Visibility::Internal => same_package,
-        Visibility::Private => same_package && same_module,
     }
 }
 
@@ -531,8 +751,10 @@ fn macro_names(
         return;
     };
     let description = module_display(db, module);
+    let mut seen = std::collections::HashSet::new();
     if let Some(scope) = facts.scope(module) {
         for (namespace, name, declaration) in scope.declarations() {
+            seen.insert(db.symbol_name(name).to_owned());
             if namespace == Namespace::Macro {
                 if !macro_matches(declaration.macro_kind, position) {
                     continue;
@@ -574,6 +796,7 @@ fn macro_names(
             let FileImportTarget::Item { namespace, key } = import.target else {
                 continue;
             };
+            seen.insert(import.name.clone());
             if namespace == Namespace::Macro {
                 if macro_matches(macro_kind_of_import(db, key), position) {
                     push(macro_candidate(
@@ -609,6 +832,98 @@ fn macro_names(
             ));
         }
     }
+    if let Some(globs) = scopes::file_glob_imports(db, file) {
+        for import in globs {
+            let FileImportTarget::Item { namespace, key } = import.target else {
+                continue;
+            };
+            if !seen.insert(import.name.clone()) {
+                continue;
+            }
+            if namespace == Namespace::Macro {
+                if macro_matches(macro_kind_of_import(db, key), position) {
+                    push(macro_candidate(
+                        import.name,
+                        position,
+                        options,
+                        Bucket::Import,
+                        crate::completion::scope::origin_of_file(db, file, key.file),
+                        None,
+                        Some(key),
+                    ));
+                }
+                continue;
+            }
+            if namespace != Namespace::Value {
+                continue;
+            }
+            let Some(macro_facts) = bang_macro_facts(db, key) else {
+                continue;
+            };
+            if !supermacro_matches(&macro_facts, position) {
+                continue;
+            }
+            push(supermacro_candidate(
+                import.name,
+                &macro_facts,
+                position,
+                options,
+                Bucket::Import,
+                crate::completion::scope::origin_of_file(db, file, key.file),
+                None,
+                Some(key),
+            ));
+        }
+    }
+    if let Some(macro_prelude) = facts.macro_prelude() {
+        if let Some(prelude_facts) = db.package_facts(macro_prelude.package) {
+            for export in prelude_facts.exports(&macro_prelude.path) {
+                if !export.visibility.is_public() {
+                    continue;
+                }
+                let Imported::Item { namespace, key } = export.target else {
+                    continue;
+                };
+                let name = db.symbol_name(export.name).to_owned();
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                if namespace == Namespace::Macro {
+                    if macro_matches(macro_kind_of_item(db, key), position) {
+                        push(macro_candidate(
+                            name,
+                            position,
+                            options,
+                            Bucket::Prelude,
+                            origin_of(db, current, macro_prelude.package),
+                            Some("macro".to_owned()),
+                            Some(DeclKey::from_item(key)),
+                        ));
+                    }
+                    continue;
+                }
+                if namespace != Namespace::Value {
+                    continue;
+                }
+                let Some(macro_facts) = prelude_facts.macro_facts(key) else {
+                    continue;
+                };
+                if macro_facts.form != "bang" || !supermacro_matches(macro_facts, position) {
+                    continue;
+                }
+                push(supermacro_candidate(
+                    name,
+                    macro_facts,
+                    position,
+                    options,
+                    Bucket::Prelude,
+                    origin_of(db, current, macro_prelude.package),
+                    Some("macro".to_owned()),
+                    Some(DeclKey::from_item(key)),
+                ));
+            }
+        }
+    }
     let Some(prelude) = &project.packages[current].prelude else {
         return;
     };
@@ -623,10 +938,14 @@ fn macro_names(
         let Imported::Item { namespace, key } = export.target else {
             continue;
         };
+        let name = db.symbol_name(export.name).to_owned();
+        if !seen.insert(name.clone()) {
+            continue;
+        }
         if namespace == Namespace::Macro {
             if macro_matches(macro_kind_of_item(db, key), position) {
                 push(macro_candidate(
-                    db.symbol_name(export.name).to_owned(),
+                    name,
                     position,
                     options,
                     Bucket::Prelude,
@@ -647,7 +966,7 @@ fn macro_names(
             continue;
         }
         push(supermacro_candidate(
-            db.symbol_name(export.name).to_owned(),
+            name,
             macro_facts,
             position,
             options,
@@ -784,7 +1103,7 @@ fn macro_candidate(
 }
 
 /// Builds the candidate for a module.
-fn module_candidate(
+pub(crate) fn module_candidate(
     db: &RootDatabase,
     current: usize,
     package: usize,

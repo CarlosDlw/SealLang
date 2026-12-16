@@ -392,13 +392,27 @@ pub(crate) fn classify<'a>(
     if previous.is_some_and(|token| token.kind == TokenKind::ColonColon) {
         let index = previous_index.unwrap_or(0);
         let (segments, start) = path_segments(lexed, text, index);
-        let wanted = path_wanted(ast, lexed, previous_index, offset, start, previous, text);
         let base = path_base(lexed, index);
+        let wanted_start = base.map_or(start, |base| base.start);
+        let wanted = match qualified_trait_start(lexed, index) {
+            Some(open) if preceded_by_type_token(lexed, open) => PathWanted::TYPES,
+            Some(_) => PathWanted::VALUES,
+            None => path_wanted(
+                ast,
+                lexed,
+                previous_index,
+                offset,
+                wanted_start,
+                previous,
+                text,
+            ),
+        };
         let associated = base.is_some_and(|base| {
             let name = text
                 .get(base.start as usize..base.end as usize)
                 .unwrap_or_default();
             if name == "Self"
+                || super::scope::generic_param_in_scope(db, ast, offset, name)
                 // A primitive has no declaration, so `i32::default()` is an
                 // associated path even though the name resolves to nothing.
                 || super::members::primitive_or_intrinsic(name)
@@ -1209,7 +1223,7 @@ fn path_base(lexed: &Lexed, colon_index: usize) -> Option<TextRange> {
     let group = lexed
         .tokens
         .get(before)
-        .is_some_and(|token| token.kind == TokenKind::Gt)
+        .is_some_and(|token| matches!(token.kind, TokenKind::Gt | TokenKind::Shr))
         .then(|| angle_group_start(lexed, before))
         .flatten();
     let Some(group_start) = group else {
@@ -1218,7 +1232,17 @@ fn path_base(lexed: &Lexed, colon_index: usize) -> Option<TextRange> {
     let inside = &lexed.tokens[group_start + 1..before];
     let as_position = inside.iter().position(|token| token.kind == TokenKind::As);
     match as_position {
-        Some(position) => last_word(inside[position..].iter().rev()),
+        Some(position) => {
+            let mut base = None;
+            for token in &inside[position + 1..] {
+                match token.kind {
+                    TokenKind::Ident(_) => base = Some(range(token.span)),
+                    TokenKind::Lt => break,
+                    _ => {}
+                }
+            }
+            base
+        }
         None => last_word(lexed.tokens[..group_start].iter().rev()),
     }
 }
@@ -1229,8 +1253,15 @@ fn angle_group_start(lexed: &Lexed, close_index: usize) -> Option<usize> {
     for index in (0..=close_index).rev() {
         match lexed.tokens[index].kind {
             TokenKind::Gt => depth += 1,
+            TokenKind::Shr => depth += 2,
             TokenKind::Lt => {
-                depth -= 1;
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            TokenKind::Shl => {
+                depth = depth.checked_sub(2)?;
                 if depth == 0 {
                     return Some(index);
                 }
@@ -1259,22 +1290,30 @@ pub(crate) fn receiver_range(
     dot_index: usize,
     text: &str,
 ) -> Option<TextRange> {
-    ast.and_then(|ast| expression_ending_at(ast, lexed, dot_index, text))
-        .or_else(|| receiver_from_tokens(lexed, dot_index))
+    let token = receiver_from_tokens(lexed, dot_index, text);
+    let Some(parsed) = ast.and_then(|ast| expression_ending_at(ast, lexed, dot_index)) else {
+        return token;
+    };
+    // A broken access may be recovered as one expression spanning two lines
+    // (`text.` on one line, `values` on the next). When the token scan stops on
+    // that line, the recovered node belongs to the previous statement.
+    if let Some(token) = token {
+        let parsed_slice = text
+            .get(parsed.start as usize..parsed.end as usize)
+            .unwrap_or_default();
+        let token_slice = text
+            .get(token.start as usize..token.end as usize)
+            .unwrap_or_default();
+        if parsed_slice.contains('\n') && !token_slice.contains('\n') && token.start > parsed.start
+        {
+            return Some(token);
+        }
+    }
+    Some(parsed)
 }
 
 /// Returns the largest parsed expression that ends at the dot.
-fn expression_ending_at(
-    ast: &Ast,
-    lexed: &Lexed,
-    dot_index: usize,
-    text: &str,
-) -> Option<TextRange> {
-    // A broken access may be recovered as one expression spanning two lines
-    // (`text.` on one line, `values` on the next). That node ends at the token
-    // before the current dot, so taking it would answer for the wrong receiver;
-    // the token scan below recovers the receiver that was actually written.
-    let crosses_line = |range: TextRange| spans_line(text, range);
+fn expression_ending_at(ast: &Ast, lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
     let dot = lexed.tokens.get(dot_index)?;
     let dot_start = dot.span.lo().to_u32();
     let mut best: Option<TextRange> = None;
@@ -1288,7 +1327,7 @@ fn expression_ending_at(
                 && token.span.lo().to_u32() >= candidate.end
                 && token.span.hi().to_u32() <= dot_start
         });
-        if separated || crosses_line(candidate) {
+        if separated {
             continue;
         }
         if best.is_none_or(|best| {
@@ -1300,64 +1339,122 @@ fn expression_ending_at(
     best
 }
 
-/// Returns whether a range crosses a line break outside a balanced group.
+/// Returns a receiver range from tokens when the expression arena has none.
 ///
-/// A line break inside `(...)`, `[...]`, or `{...}` is part of one expression
-/// and never splits a receiver.
-fn spans_line(text: &str, range: TextRange) -> bool {
-    let Some(slice) = text.get(range.start as usize..range.end as usize) else {
-        return true;
-    };
-    let mut depth = 0i32;
-    for character in slice.chars() {
-        match character {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            '\n' if depth <= 0 => return true,
-            _ => {}
-        }
+/// The scan walks a whole postfix chain: calls, indexing, `?`, paths and
+/// turbofish. It follows a dot only when the dot is not separated from the
+/// following segment by a line break, so leading-dot multiline chains work and
+/// a broken trailing dot does not glue the next statement on.
+fn receiver_from_tokens(lexed: &Lexed, dot_index: usize, text: &str) -> Option<TextRange> {
+    let mut end = dot_index.checked_sub(1)?;
+    while lexed.tokens.get(end)?.kind == TokenKind::Eof {
+        end = end.checked_sub(1)?;
     }
-    false
+    let start = expression_start_at(lexed, end, text)?;
+    let last = &lexed.tokens[end];
+    Some(TextRange::new(
+        lexed.tokens[start].span.lo().to_u32(),
+        last.span.hi().to_u32(),
+    ))
 }
 
-/// Returns a receiver range from tokens when the expression arena has none.
-fn receiver_from_tokens(lexed: &Lexed, dot_index: usize) -> Option<TextRange> {
-    let mut index = dot_index.checked_sub(1)?;
-    while lexed.tokens.get(index)?.kind == TokenKind::Eof {
-        index = index.checked_sub(1)?;
-    }
-    let last = &lexed.tokens[index];
-    if matches!(
-        last.kind,
-        TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace
-    ) {
-        let open = matching_open(lexed, index)?;
-        let mut start = open;
-        if start > 0 && is_word(lexed.tokens[start - 1].kind) {
-            start = qualified_start(lexed, start - 1);
+/// Returns the first token index of the expression ending at `end`.
+fn expression_start_at(lexed: &Lexed, end: usize, text: &str) -> Option<usize> {
+    let token = lexed.tokens.get(end)?;
+    let start = match token.kind {
+        TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+            let open = matching_open(lexed, end)?;
+            let mut start = open;
+            if token.kind == TokenKind::RParen {
+                if let Some(callee) = callee_start_before(lexed, open, text) {
+                    start = callee;
+                }
+            } else if token.kind == TokenKind::RBracket
+                && open > 0
+                && !text
+                    .get(
+                        lexed.tokens[open - 1].span.hi().to_usize()
+                            ..lexed.tokens[open].span.lo().to_usize(),
+                    )
+                    .is_some_and(|gap| gap.contains('\n'))
+            {
+                let previous = &lexed.tokens[open - 1];
+                if matches!(previous.kind, TokenKind::Ident(_)) {
+                    start = qualified_start(lexed, open - 1);
+                } else if matches!(previous.kind, TokenKind::RParen | TokenKind::RBracket) {
+                    if let Some(previous_start) = expression_start_at(lexed, open - 1, text) {
+                        start = previous_start;
+                    }
+                }
+            }
+            start
         }
-        return Some(TextRange::new(
-            lexed.tokens[start].span.lo().to_u32(),
-            last.span.hi().to_u32(),
-        ));
-    }
-    if matches!(
-        last.kind,
         TokenKind::Float { .. }
-            | TokenKind::Int { .. }
-            | TokenKind::Str(_)
-            | TokenKind::CStr(_)
-            | TokenKind::Char(_)
-            | TokenKind::Byte(_)
-    ) {
-        return Some(range(last.span));
+        | TokenKind::Int { .. }
+        | TokenKind::Str(_)
+        | TokenKind::CStr(_)
+        | TokenKind::Char(_)
+        | TokenKind::Byte(_) => end,
+        TokenKind::Question => {
+            let mut previous = end.checked_sub(1)?;
+            while lexed.tokens.get(previous)?.kind == TokenKind::Eof {
+                previous = previous.checked_sub(1)?;
+            }
+            expression_start_at(lexed, previous, text)?
+        }
+        kind if is_word(kind) => qualified_start(lexed, end),
+        _ => return None,
+    };
+    if start > 0 && lexed.tokens[start - 1].kind == TokenKind::Dot {
+        let dot_index = start - 1;
+        let dot = &lexed.tokens[dot_index];
+        let gap = text.get(dot.span.hi().to_usize()..lexed.tokens[start].span.lo().to_usize());
+        if gap.is_some_and(|gap| !gap.contains('\n')) {
+            let mut previous = dot_index.checked_sub(1)?;
+            while lexed.tokens.get(previous)?.kind == TokenKind::Eof {
+                previous = previous.checked_sub(1)?;
+            }
+            if let Some(previous_start) = expression_start_at(lexed, previous, text) {
+                return Some(previous_start);
+            }
+        }
     }
-    if is_word(last.kind) {
-        let start = qualified_start(lexed, index);
-        return Some(TextRange::new(
-            lexed.tokens[start].span.lo().to_u32(),
-            last.span.hi().to_u32(),
-        ));
+    Some(start)
+}
+
+/// Returns the start of a call's callee written before its `(`.
+///
+/// A plain callee may be a qualified path; a turbofish callee ends in an angle
+/// group whose opening `<` is preceded by `::` and the callee name.
+fn callee_start_before(lexed: &Lexed, open: usize, text: &str) -> Option<usize> {
+    let before = open.checked_sub(1)?;
+    let token = &lexed.tokens[before];
+    if token.kind == TokenKind::Gt {
+        let group = angle_group_start(lexed, before)?;
+        if group >= 2
+            && lexed.tokens[group - 1].kind == TokenKind::ColonColon
+            && is_word(lexed.tokens[group - 2].kind)
+        {
+            return Some(qualified_start(lexed, group - 2));
+        }
+        return None;
+    }
+    if is_word(token.kind) {
+        if matches!(
+            token.kind,
+            TokenKind::If
+                | TokenKind::While
+                | TokenKind::Match
+                | TokenKind::For
+                | TokenKind::Return
+                | TokenKind::Let
+        ) {
+            return None;
+        }
+        return Some(qualified_start(lexed, before));
+    }
+    if matches!(token.kind, TokenKind::RParen | TokenKind::RBracket) {
+        return expression_start_at(lexed, before, text);
     }
     None
 }
@@ -1376,6 +1473,12 @@ fn qualified_start(lexed: &Lexed, word: usize) -> usize {
                 break;
             };
             before = open;
+        }
+        if before >= 2
+            && lexed.tokens[before - 1].kind == TokenKind::ColonColon
+            && is_word(lexed.tokens[before - 2].kind)
+        {
+            before -= 2;
         }
         if !is_word(lexed.tokens[before].kind) {
             break;
@@ -1619,6 +1722,23 @@ fn path_segments(lexed: &Lexed, text: &str, colon_index: usize) -> (Vec<String>,
     }
     segments.reverse();
     (segments, start)
+}
+
+/// Returns the `<` that opens a qualified trait path (`<T as Trait>::`).
+fn qualified_trait_start(lexed: &Lexed, colon_index: usize) -> Option<u32> {
+    let close = colon_index.checked_sub(1)?;
+    if !matches!(
+        lexed.tokens.get(close)?.kind,
+        TokenKind::Gt | TokenKind::Shr
+    ) {
+        return None;
+    }
+    let open = angle_group_start(lexed, close)?;
+    let inside = &lexed.tokens[open + 1..close];
+    if !inside.iter().any(|token| token.kind == TokenKind::As) {
+        return None;
+    }
+    Some(lexed.tokens.get(open)?.span.lo().to_u32())
 }
 
 /// Returns the namespaces a path starting at `start` accepts.

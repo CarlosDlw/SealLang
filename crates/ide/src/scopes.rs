@@ -128,48 +128,62 @@ pub(crate) fn module_scope(db: &RootDatabase, file: FileId) -> Option<ModuleScop
 pub(crate) fn file_imports(db: &RootDatabase, file: FileId) -> Option<Vec<FileImport>> {
     let package = db.package_of(file)?;
     let facts = db.package_facts(package)?;
-    let interner = db.symbols();
     let imports = facts.imports(file)?;
-    Some(
-        imports
-            .bindings()
-            .iter()
-            .map(|binding| {
-                let (kind, target) = match &binding.target {
-                    Imported::Module(module) => (
-                        FileImportKind::Module,
-                        FileImportTarget::Module {
-                            package: module.package,
-                            path: module
-                                .path
-                                .segments()
-                                .iter()
-                                .map(|segment| interner.resolve(*segment).to_owned())
-                                .collect(),
-                        },
-                    ),
-                    Imported::Item { namespace, key } => (
-                        FileImportKind::Item,
-                        FileImportTarget::Item {
-                            namespace: *namespace,
-                            key: DeclKey::from_item(*key),
-                        },
-                    ),
-                    Imported::Variant { enum_key, variant } => (
-                        FileImportKind::Variant,
-                        FileImportTarget::Variant {
-                            enum_key: DeclKey::from_item(*enum_key),
-                            variant: interner.resolve(*variant).to_owned(),
-                        },
-                    ),
-                };
-                FileImport {
-                    name: interner.resolve(binding.name).to_owned(),
-                    kind,
-                    target,
-                    visibility: binding.visibility,
-                }
-            })
-            .collect(),
-    )
+    Some(convert_imports(db, imports.bindings()))
+}
+
+/// Returns the names the file's glob imports contribute, in name order.
+///
+/// A glob binding is a candidate: explicit imports and declarations shadow it,
+/// and two globs can contribute the same name. Consumers apply those
+/// precedence rules; this function only translates the compiler facts.
+pub(crate) fn file_glob_imports(db: &RootDatabase, file: FileId) -> Option<Vec<FileImport>> {
+    let package = db.package_of(file)?;
+    let facts = db.package_facts(package)?;
+    let imports = facts.imports(file)?;
+    Some(convert_imports(db, imports.glob_bindings()))
+}
+
+/// Converts one binding slice into editor-facing imports.
+fn convert_imports(db: &RootDatabase, bindings: &[seal_ide_db::Import]) -> Vec<FileImport> {
+    let interner = db.symbols();
+    bindings
+        .iter()
+        .map(|binding| {
+            let (kind, target) = match &binding.target {
+                Imported::Module(module) => (
+                    FileImportKind::Module,
+                    FileImportTarget::Module {
+                        package: module.package,
+                        path: module
+                            .path
+                            .segments()
+                            .iter()
+                            .map(|segment| interner.resolve(*segment).to_owned())
+                            .collect(),
+                    },
+                ),
+                Imported::Item { namespace, key } => (
+                    FileImportKind::Item,
+                    FileImportTarget::Item {
+                        namespace: *namespace,
+                        key: DeclKey::from_item(*key),
+                    },
+                ),
+                Imported::Variant { enum_key, variant } => (
+                    FileImportKind::Variant,
+                    FileImportTarget::Variant {
+                        enum_key: DeclKey::from_item(*enum_key),
+                        variant: interner.resolve(*variant).to_owned(),
+                    },
+                ),
+            };
+            FileImport {
+                name: interner.resolve(binding.name).to_owned(),
+                kind,
+                target,
+                visibility: binding.visibility,
+            }
+        })
+        .collect()
 }
