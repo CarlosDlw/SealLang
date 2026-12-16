@@ -38,7 +38,7 @@ fn global_data_codes_explain_the_action() {
 #[test]
 fn default_type_parameter_codes_explain_the_action() {
     for (code, fragment) in [
-        ("E3119", "default type parameter"),
+        ("E3119", "default generic parameter"),
         ("E3120", "default type argument"),
         ("E3121", "public surface"),
     ] {
@@ -56,6 +56,43 @@ fn default_type_parameter_codes_explain_the_action() {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
+        assert!(
+            text.contains(fragment),
+            "{code} explanation is missing {fragment:?}: {text}"
+        );
+    }
+}
+
+#[test]
+fn const_generic_codes_explain_the_action() {
+    for (code, fragment) in [
+        ("E3154", "unsupported const parameter type"),
+        ("E3155", "const argument type mismatch"),
+        ("E3156", "missing or unresolved const argument"),
+        ("E3157", "generic argument kind mismatch"),
+        ("E3158", "array length out of range"),
+        ("E3159", "type-level const needs a concrete value"),
+        ("E3160", "const expression is not allowed here"),
+        ("E1009", "braced constant expression"),
+        ("E3119", "const default"),
+        ("E3123", "const NAME<T>: Type;"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("explain")
+            .arg(code)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            output.status.success(),
+            "{code} failed to explain: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.starts_with(&format!("{code}: ")),
+            "{code} did not explain itself: {text}"
+        );
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             text.contains(fragment),
             "{code} explanation is missing {fragment:?}: {text}"

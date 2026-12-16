@@ -8,7 +8,7 @@
 use seal_ide_db::{ExpressionCategory, ExpressionFacts, LocalFacts, LocalKind, RootDatabase};
 use seal_vfs::{FileId, TextRange};
 
-use super::{Hover, HoverFact, HoverKind, HoverSubject, LayoutFact, Mutability};
+use super::{Hover, HoverCode, HoverFact, HoverKind, HoverSubject, LayoutFact, Mutability};
 
 /// Builds hover for the local declaration or use covering `offset`.
 pub(crate) fn local_hover(
@@ -55,6 +55,7 @@ fn local_model(text: &str, local: &LocalFacts, range: TextRange) -> Hover {
         LocalKind::Binding => HoverKind::Local,
         LocalKind::Capture => HoverKind::Capture,
         LocalKind::Const => HoverKind::Const,
+        LocalKind::ConstParameter => HoverKind::ConstParameter,
         LocalKind::Static => HoverKind::Static,
     };
     let mut facts = vec![HoverFact::Kind(kind)];
@@ -77,7 +78,7 @@ fn local_model(text: &str, local: &LocalFacts, range: TextRange) -> Hover {
     }
     if matches!(
         local.kind,
-        LocalKind::Binding | LocalKind::Parameter | LocalKind::Static
+        LocalKind::Binding | LocalKind::Parameter | LocalKind::Static | LocalKind::ConstParameter
     ) {
         facts.push(HoverFact::Mutability(if local.mutable {
             Mutability::Mutable
@@ -92,12 +93,20 @@ fn local_model(text: &str, local: &LocalFacts, range: TextRange) -> Hover {
         Some(storage) => format!("{} (captured {})", local.name, storage.label()),
         None => local.name.clone(),
     };
+    let signature = (local.kind == LocalKind::ConstParameter).then(|| HoverCode {
+        language: "seal",
+        text: format!(
+            "const {}: {}",
+            local.name,
+            local.ty.as_deref().unwrap_or("_")
+        ),
+    });
     Hover {
         range,
         subject: HoverSubject::Local,
         kind,
         headline,
-        signature: None,
+        signature,
         docs: None,
         facts,
         sections: Vec::new(),

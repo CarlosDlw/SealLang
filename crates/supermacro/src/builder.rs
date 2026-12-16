@@ -438,7 +438,21 @@ impl BuilderState {
     fn validate_generics(&self) -> Result<(), BuildError> {
         let mut names = Vec::new();
         for generic in self.pieces_of(GENERIC_PARAM) {
-            if generic.is_empty() || !matches!(generic[0].kind, TokenKind::Ident(_)) {
+            // A generic parameter piece is either `Name` with optional bounds
+            // and a default, or `const Name: Type` with an optional default.
+            // The builder checks the declaration shape; the parser and type
+            // checker own bound, scalar-type, and default semantics.
+            let valid = match generic.first().map(|token| token.kind) {
+                Some(TokenKind::Ident(_)) => true,
+                Some(TokenKind::Const) => {
+                    matches!(
+                        generic.get(1).map(|token| token.kind),
+                        Some(TokenKind::Ident(_))
+                    ) && generic.iter().any(|token| token.kind == TokenKind::Colon)
+                }
+                _ => false,
+            };
+            if !valid {
                 return Err(self.error_at("generic", self.span_of(generic)));
             }
             let name = self

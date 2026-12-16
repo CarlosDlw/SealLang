@@ -182,7 +182,9 @@ fn decl_key_resolved(db: &RootDatabase, key: DeclKey, selection: TextRange) -> O
 /// Returns the editor kind of a local binding.
 fn symbol_kind(kind: seal_ide_db::LocalKind) -> SymbolKind {
     match kind {
-        seal_ide_db::LocalKind::Const | seal_ide_db::LocalKind::Static => SymbolKind::Constant,
+        seal_ide_db::LocalKind::Const
+        | seal_ide_db::LocalKind::ConstParameter
+        | seal_ide_db::LocalKind::Static => SymbolKind::Constant,
         seal_ide_db::LocalKind::Parameter
         | seal_ide_db::LocalKind::Binding
         | seal_ide_db::LocalKind::Capture => SymbolKind::Other,

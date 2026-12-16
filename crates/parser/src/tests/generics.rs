@@ -1102,7 +1102,7 @@ fn const_parameters_const_arguments_and_array_lengths_parse() {
     let buffer = struct_decl(&ast, 0);
     assert_eq!(buffer.generics.len(), 1);
     let parameter = ast.generic_param(buffer.generics.params[0]);
-    assert_eq!(fixture.text(parameter.span), "N: usize");
+    assert_eq!(fixture.text(parameter.span), "const N: usize");
     let GenericParamKind::Const { ty, default } = &parameter.kind else {
         panic!("expected a const parameter");
     };

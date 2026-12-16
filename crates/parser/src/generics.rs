@@ -186,6 +186,7 @@ impl Parser<'_> {
     /// Parses one generic parameter: a type parameter or a `const` parameter.
     pub(crate) fn parse_generic_param(&mut self) -> GenericParamId {
         if self.at(TokenKind::Const) {
+            let const_span = self.current_span();
             self.bump();
             let (name, name_span, name_ctx) = self.expect_name("a const parameter name");
             let _ = self.expect(
@@ -193,7 +194,10 @@ impl Parser<'_> {
                 "`:` and a scalar type after the const parameter name",
             );
             let ty = self.parse_type();
-            let span = name_span.cover(self.previous_span());
+            // The parameter span covers `const`, the name, and the scalar
+            // type, never the default, so syntax extents and diagnostics show
+            // the whole declaration prefix.
+            let span = const_span.cover(self.previous_span());
             let default = if self.eat(TokenKind::Eq) {
                 self.generic_close_stop += 1;
                 let default = self

@@ -2289,6 +2289,12 @@ impl Lowering<'_> {
             return ConstArg::Error;
         };
         let data = self.hir.ty_ctxt().const_param_data(param);
+        if self.query_dcx.is_none() {
+            self.hir_mut().insert_const_param_use(crate::ConstParamUse {
+                def: data.def,
+                span: name_span,
+            });
+        }
         if let Some(used) = self.const_expr_used_params.borrow_mut().as_mut() {
             used.insert(data.def);
         }
@@ -2314,7 +2320,6 @@ impl Lowering<'_> {
             .emit();
             return ConstArg::Error;
         }
-        let _ = name_span;
         ConstArg::Param(param)
     }
 

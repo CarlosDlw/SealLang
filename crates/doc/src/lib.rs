@@ -99,7 +99,12 @@ pub struct MacroRuleDoc {
 pub struct GenericDoc {
     /// The parameter name.
     pub name: String,
-    /// The default type, when declared.
+    /// The parameter kind: `type` or `const`.
+    pub kind: String,
+    /// The scalar type of a const parameter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+    /// The rendered default argument, when declared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
 }
@@ -289,6 +294,8 @@ fn item_doc(item: &seal_api::ApiItem) -> ItemDoc {
             .iter()
             .map(|generic| GenericDoc {
                 name: generic.name.clone(),
+                kind: generic.kind.clone(),
+                ty: generic.ty.clone(),
                 default: generic.default.clone(),
             })
             .collect(),
@@ -447,6 +454,8 @@ mod tests {
                 .iter()
                 .map(|(name, default)| ApiGenericParam {
                     name: (*name).to_owned(),
+                    kind: "type".to_owned(),
+                    ty: None,
                     default: default.map(str::to_owned),
                 })
                 .collect(),
@@ -466,6 +475,8 @@ mod tests {
         let mut snapshot = snapshot();
         snapshot.items[0].generics = vec![ApiGenericParam {
             name: "T".to_owned(),
+            kind: "type".to_owned(),
+            ty: None,
             default: Some("i32".to_owned()),
         }];
         snapshot
@@ -474,12 +485,31 @@ mod tests {
         let mut alias = generic_item("Alias", "type-alias", &[("T", Some("bool"))]);
         alias.module = "app".to_owned();
         snapshot.items.push(alias);
+        let mut buffer = generic_item("Buffer", "struct", &[]);
+        buffer.generics = vec![
+            ApiGenericParam {
+                name: "N".to_owned(),
+                kind: "const".to_owned(),
+                ty: Some("usize".to_owned()),
+                default: Some("4".to_owned()),
+            },
+            ApiGenericParam {
+                name: "T".to_owned(),
+                kind: "type".to_owned(),
+                ty: None,
+                default: None,
+            },
+        ];
+        snapshot.items.push(buffer);
 
         let documentation = Documentation::from_snapshot(&snapshot);
         let json = render_json(&documentation).expect("JSON");
         assert!(json.contains("\"default\": \"i32\""));
         assert!(json.contains("\"default\": \"Self\""));
         assert!(json.contains("\"default\": \"bool\""));
+        assert!(json.contains("\"kind\": \"const\""));
+        assert!(json.contains("\"ty\": \"usize\""));
+        assert!(json.contains("\"default\": \"4\""));
 
         let directory =
             std::env::temp_dir().join(format!("seal-doc-generics-{}", std::process::id()));
@@ -496,6 +526,9 @@ mod tests {
         );
         assert!(root.contains(
             "<pre class=\"signature generics\"><code>Add&lt;Rhs = Self&gt;</code></pre>"
+        ));
+        assert!(root.contains(
+            "<pre class=\"signature generics\"><code>Buffer&lt;const N: usize = 4, T&gt;</code></pre>"
         ));
         let app = paths
             .iter()

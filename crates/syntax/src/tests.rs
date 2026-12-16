@@ -404,7 +404,7 @@ mod syntax {
             .filter(|id| tree.kind(*id) == Some(NodeKind::GenericParam))
             .collect();
         assert_eq!(params.len(), 1);
-        assert_eq!(fixture.print(&tree, params[0]), "N: usize");
+        assert_eq!(fixture.print(&tree, params[0]), "const N: usize");
         assert!(
             tree.children(params[0])
                 .iter()

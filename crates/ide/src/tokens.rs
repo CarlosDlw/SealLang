@@ -36,6 +36,8 @@ pub enum SemanticTokenKind {
     Type,
     /// A generic type parameter.
     TypeParameter,
+    /// A const generic parameter.
+    ConstParameter,
     /// A function parameter.
     Parameter,
     /// A local binding, constant, or static.

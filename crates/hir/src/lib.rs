@@ -162,6 +162,19 @@ pub struct FnSigUse {
     pub span: Span,
 }
 
+/// One source-level use of a const generic parameter.
+///
+/// A const parameter written directly in a type-level const argument lowers to
+/// a [`seal_ty::ConstArg`] without an expression body, so the span is recorded
+/// during lowering for diagnostics and editor tooling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConstParamUse {
+    /// The const parameter definition the name resolves to.
+    pub def: DefId,
+    /// The source span of the name.
+    pub span: Span,
+}
+
 /// The lowered representation of one file.
 #[derive(Debug)]
 pub struct Hir {
@@ -219,6 +232,7 @@ pub struct Hir {
     inherent_impls: Vec<InherentImpl>,
     dyn_types: Vec<DynTypeUse>,
     fn_sigs: Vec<FnSigUse>,
+    const_param_uses: Vec<ConstParamUse>,
     extern_functions: FxHashMap<DefId, extern_decl::ExternFunction>,
     extern_function_order: Vec<DefId>,
     host_functions: FxHashMap<DefId, host::HostFunction>,
@@ -1139,6 +1153,12 @@ impl Hir {
         &self.fn_sigs
     }
 
+    /// Returns every direct type-level const-parameter use recorded during
+    /// lowering.
+    pub fn const_param_uses(&self) -> &[ConstParamUse] {
+        &self.const_param_uses
+    }
+
     /// Returns the compiled declaration for `def`, if it is a macro.
     pub fn macro_def(&self, def: DefId) -> Option<&macros::MacroDef> {
         self.macro_defs.get(&def)
@@ -1499,6 +1519,10 @@ impl Hir {
         self.fn_sigs.push(usage);
     }
 
+    pub(crate) fn insert_const_param_use(&mut self, usage: ConstParamUse) {
+        self.const_param_uses.push(usage);
+    }
+
     pub(crate) fn insert_closure(&mut self, closure: ClosureDef) {
         self.closure_adt.insert(closure.adt, closure.def);
         self.closures.insert(closure.def, closure);
@@ -1542,6 +1566,7 @@ impl Hir {
             inherent_impls: Vec::new(),
             dyn_types: Vec::new(),
             fn_sigs: Vec::new(),
+            const_param_uses: Vec::new(),
             extern_functions: FxHashMap::default(),
             extern_function_order: Vec::new(),
             host_functions: FxHashMap::default(),

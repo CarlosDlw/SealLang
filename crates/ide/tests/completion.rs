@@ -243,6 +243,28 @@ impl<U> Pair<U> {
 }
 
 #[test]
+fn const_parameters_are_values_but_not_types() {
+    let value = at(r#"struct Buffer<const N: usize> { data: [u8; N] }
+func read<const N: usize>(buffer: Buffer<N>) -> usize {
+  let local = N;
+  <|>
+}
+"#);
+    let parameter = find_kind(&value, "N", CompletionKind::Constant);
+    assert_eq!(parameter.detail.as_deref(), Some("const parameter: usize"));
+    assert!(labels(&value).contains(&"local"));
+
+    let ty = at(
+        "struct Buffer<const N: usize> { data: [u8; N] }\nfunc read<const N: usize>(buffer: <|>) -> usize { N }\n",
+    );
+    assert!(
+        !labels(&ty).contains(&"N"),
+        "a const parameter is not offered in type position: {:?}",
+        labels(&ty)
+    );
+}
+
+#[test]
 fn a_local_shadows_a_builtin_with_the_same_name() {
     let result = at(r#"func main() {
   let len = 1;

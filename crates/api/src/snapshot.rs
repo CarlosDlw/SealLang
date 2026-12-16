@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{ApiError, ApiResult};
 
 /// The only snapshot schema this crate understands.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// One public module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,18 +104,37 @@ pub struct ApiField {
 ///
 /// Parameters stay in declaration order because a default may refer to an
 /// earlier parameter and because every use site supplies them positionally.
+/// A type parameter has kind `type`; a const parameter has kind `const` and
+/// records the rendered scalar type it accepts. Both kinds may declare a
+/// default argument, rendered in source syntax.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ApiGenericParam {
     /// The source-level parameter name.
     pub name: String,
-    /// The rendered default type, when the parameter declares one.
+    /// The parameter kind: `type` or `const`.
+    #[serde(default = "default_generic_kind")]
+    pub kind: String,
+    /// The rendered scalar type of a const parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+    /// The rendered default argument, when the parameter declares one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+}
+
+/// Returns the default generic parameter kind for snapshots written before
+/// the kind field existed.
+fn default_generic_kind() -> String {
+    "type".to_owned()
 }
 
 impl ApiGenericParam {
     fn normalize(&mut self) {
         self.name = self.name.trim().to_owned();
+        self.kind = self.kind.trim().to_owned();
+        if let Some(ty) = &mut self.ty {
+            *ty = ty.trim().to_owned();
+        }
         if let Some(default) = &mut self.default {
             *default = default.trim().to_owned();
         }
@@ -131,6 +150,36 @@ impl ApiGenericParam {
             return Err(ApiError::snapshot(format!(
                 "`{owner}` has an empty or invalid generic parameter name"
             )));
+        }
+        match self.kind.as_str() {
+            "type" => {
+                if self.ty.is_some() {
+                    return Err(ApiError::snapshot(format!(
+                        "the type parameter `{}` of `{owner}` declares a const type",
+                        self.name
+                    )));
+                }
+            }
+            "const" => {
+                let Some(ty) = &self.ty else {
+                    return Err(ApiError::snapshot(format!(
+                        "the const parameter `{}` of `{owner}` has no scalar type",
+                        self.name
+                    )));
+                };
+                if ty.is_empty() || ty.chars().any(char::is_control) {
+                    return Err(ApiError::snapshot(format!(
+                        "the const parameter `{}` of `{owner}` has an empty or invalid scalar type",
+                        self.name
+                    )));
+                }
+            }
+            kind => {
+                return Err(ApiError::snapshot(format!(
+                    "the generic parameter `{}` of `{owner}` has the unknown kind `{kind}`",
+                    self.name
+                )));
+            }
         }
         if let Some(default) = &self.default {
             if default.is_empty() || default.chars().any(char::is_control) {
@@ -841,10 +890,14 @@ mod tests {
         duplicate.items[0].generics = vec![
             ApiGenericParam {
                 name: "T".to_owned(),
+                kind: "type".to_owned(),
+                ty: None,
                 default: None,
             },
             ApiGenericParam {
                 name: "T".to_owned(),
+                kind: "type".to_owned(),
+                ty: None,
                 default: None,
             },
         ];
@@ -854,10 +907,14 @@ mod tests {
         trailing_plain.items[0].generics = vec![
             ApiGenericParam {
                 name: "T".to_owned(),
+                kind: "type".to_owned(),
+                ty: None,
                 default: Some("i32".to_owned()),
             },
             ApiGenericParam {
                 name: "U".to_owned(),
+                kind: "type".to_owned(),
+                ty: None,
                 default: None,
             },
         ];
@@ -866,9 +923,78 @@ mod tests {
         let mut empty_default = snapshot();
         empty_default.items[0].generics = vec![ApiGenericParam {
             name: "T".to_owned(),
+            kind: "type".to_owned(),
+            ty: None,
             default: Some(String::new()),
         }];
         assert!(empty_default.validate().is_err());
+    }
+
+    #[test]
+    fn const_generic_parameters_round_trip_kind_type_and_default() {
+        let mut snapshot = snapshot();
+        snapshot.items[0].generics = vec![
+            ApiGenericParam {
+                name: "T".to_owned(),
+                kind: "type".to_owned(),
+                ty: None,
+                default: None,
+            },
+            ApiGenericParam {
+                name: "N".to_owned(),
+                kind: "const".to_owned(),
+                ty: Some("usize".to_owned()),
+                default: Some("4".to_owned()),
+            },
+            ApiGenericParam {
+                name: "Flag".to_owned(),
+                kind: "const".to_owned(),
+                ty: Some("bool".to_owned()),
+                default: Some("true".to_owned()),
+            },
+        ];
+        snapshot.normalize();
+        let bytes = snapshot.canonical_bytes().unwrap();
+        let parsed = ApiSnapshot::parse(&bytes).unwrap();
+        assert_eq!(parsed, snapshot);
+        assert_eq!(snapshot.hash().unwrap(), parsed.hash().unwrap());
+        let item = parsed.item_map();
+        let point = item.get("root::Point#struct").expect("the struct");
+        assert_eq!(point.generics[0].kind, "type");
+        assert_eq!(point.generics[0].ty, None);
+        assert_eq!(point.generics[1].kind, "const");
+        assert_eq!(point.generics[1].ty.as_deref(), Some("usize"));
+        assert_eq!(point.generics[1].default.as_deref(), Some("4"));
+        assert_eq!(point.generics[2].kind, "const");
+        assert_eq!(point.generics[2].ty.as_deref(), Some("bool"));
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("\"kind\":\"const\""), "{text}");
+        assert!(text.contains("\"ty\":\"usize\""), "{text}");
+        assert!(text.contains("\"default\":\"4\""), "{text}");
+
+        let mut invalid_kind = snapshot.clone();
+        invalid_kind.items[0].generics[0].kind = "lifetime".to_owned();
+        assert!(invalid_kind.validate().is_err());
+
+        let mut missing_type = snapshot.clone();
+        missing_type.items[0].generics[1].ty = None;
+        assert!(missing_type.validate().is_err());
+
+        let mut type_with_scalar = snapshot.clone();
+        type_with_scalar.items[0].generics[0].ty = Some("usize".to_owned());
+        assert!(type_with_scalar.validate().is_err());
+
+        let mut empty_type = snapshot;
+        empty_type.items[0].generics[1].ty = Some(String::new());
+        assert!(empty_type.validate().is_err());
+    }
+
+    #[test]
+    fn a_generic_without_a_kind_parses_as_a_type_parameter() {
+        let record = serde_json::from_str::<ApiGenericParam>("{\"name\":\"T\"}")
+            .expect("the name is enough for a type parameter");
+        assert_eq!(record.kind, "type");
+        assert_eq!(record.ty, None);
     }
 
     #[test]
@@ -901,14 +1027,14 @@ mod tests {
     }
 
     #[test]
-    fn version_two_is_rejected_with_regeneration_guidance() {
+    fn an_older_schema_is_rejected_with_regeneration_guidance() {
         let snapshot = snapshot();
         let mut value = serde_json::to_value(&snapshot).unwrap();
-        value["version"] = serde_json::json!(2);
+        value["version"] = serde_json::json!(3);
         let error = ApiSnapshot::parse(&serde_json::to_vec(&value).unwrap()).unwrap_err();
         assert_eq!(error.code(), "E8090");
-        assert!(error.message().contains("version 2"));
-        assert!(error.message().contains("understands 3"));
+        assert!(error.message().contains("version 3"));
+        assert!(error.message().contains("understands 4"));
         assert!(error.message().contains("seal api --json"));
     }
 
@@ -925,6 +1051,8 @@ mod tests {
                 .iter()
                 .map(|(name, default)| ApiGenericParam {
                     name: (*name).to_owned(),
+                    kind: "type".to_owned(),
+                    ty: None,
                     default: default.map(str::to_owned),
                 })
                 .collect(),
@@ -1076,7 +1204,7 @@ mod tests {
     #[test]
     fn a_snapshot_without_the_constant_field_still_parses() {
         let text = br#"{
-            "version": 3,
+            "version": 4,
             "package": "demo",
             "target": "x86_64-unknown-linux-gnu",
             "modules": [{"path": "root", "exposed": true, "package": 0}],

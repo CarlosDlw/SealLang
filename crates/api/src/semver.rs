@@ -373,6 +373,29 @@ fn compare_generics(
                 ),
             ));
         }
+        if previous.kind != next.kind {
+            diff.breaking.push(Change::new(
+                "generic-parameter-kind-changed",
+                target.clone(),
+                format!(
+                    "the generic parameter `{}` of `{key}` changed from a {} parameter to a {} parameter",
+                    previous.name, previous.kind, next.kind
+                ),
+            ));
+            continue;
+        }
+        if previous.ty != next.ty {
+            diff.breaking.push(Change::new(
+                "generic-parameter-type-changed",
+                target.clone(),
+                format!(
+                    "the scalar type of the const parameter `{}` of `{key}` changed from `{}` to `{}`",
+                    previous.name,
+                    previous.ty.as_deref().unwrap_or("none"),
+                    next.ty.as_deref().unwrap_or("none")
+                ),
+            ));
+        }
         match (&previous.default, &next.default) {
             (None, Some(default)) => diff.minor.push(Change::new(
                 "default-added",
@@ -925,6 +948,22 @@ mod tests {
             .iter()
             .map(|(name, default)| ApiGenericParam {
                 name: (*name).to_owned(),
+                kind: "type".to_owned(),
+                ty: None,
+                default: default.map(str::to_owned),
+            })
+            .collect();
+        snapshot
+    }
+
+    fn const_snapshot(params: &[(&str, &str, Option<&str>)]) -> ApiSnapshot {
+        let mut snapshot = snapshot("1.0.0");
+        snapshot.items[0].generics = params
+            .iter()
+            .map(|(name, ty, default)| ApiGenericParam {
+                name: (*name).to_owned(),
+                kind: "const".to_owned(),
+                ty: Some((*ty).to_owned()),
                 default: default.map(str::to_owned),
             })
             .collect();
@@ -956,6 +995,58 @@ mod tests {
         .unwrap();
         assert_eq!(removed.required_bump(), Bump::Major);
         assert_eq!(removed.breaking[0].kind, "default-removed");
+    }
+
+    #[test]
+    fn changing_a_parameter_kind_or_const_scalar_type_is_breaking() {
+        let kind_changed = check(
+            &generic_snapshot(&[("N", Some("4"))]),
+            &const_snapshot(&[("N", "usize", Some("4"))]),
+        )
+        .unwrap();
+        assert_eq!(kind_changed.required_bump(), Bump::Major);
+        assert_eq!(
+            kind_changed.breaking[0].kind,
+            "generic-parameter-kind-changed"
+        );
+        assert!(kind_changed.breaking[0].detail.contains("type"));
+        assert!(kind_changed.breaking[0].detail.contains("const"));
+
+        let scalar_changed = check(
+            &const_snapshot(&[("N", "usize", None)]),
+            &const_snapshot(&[("N", "u32", None)]),
+        )
+        .unwrap();
+        assert_eq!(scalar_changed.required_bump(), Bump::Major);
+        assert_eq!(
+            scalar_changed.breaking[0].kind,
+            "generic-parameter-type-changed"
+        );
+        assert!(scalar_changed.breaking[0].detail.contains("usize"));
+        assert!(scalar_changed.breaking[0].detail.contains("u32"));
+
+        let same = check(
+            &const_snapshot(&[("N", "usize", Some("4"))]),
+            &const_snapshot(&[("N", "usize", Some("4"))]),
+        )
+        .unwrap();
+        assert!(same.is_empty());
+
+        let default_added = check(
+            &const_snapshot(&[("N", "usize", None)]),
+            &const_snapshot(&[("N", "usize", Some("4"))]),
+        )
+        .unwrap();
+        assert_eq!(default_added.required_bump(), Bump::Minor);
+        assert_eq!(default_added.minor[0].kind, "default-added");
+
+        let default_changed = check(
+            &const_snapshot(&[("N", "usize", Some("4"))]),
+            &const_snapshot(&[("N", "usize", Some("8"))]),
+        )
+        .unwrap();
+        assert_eq!(default_changed.required_bump(), Bump::Major);
+        assert_eq!(default_changed.breaking[0].kind, "default-changed");
     }
 
     #[test]

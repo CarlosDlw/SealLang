@@ -159,6 +159,20 @@ func main() -> i32 {
 }
 
 #[test]
+fn inferred_const_generic_arguments_are_shown() {
+    let source = r#"struct Buffer<const N: usize> { data: [u8; N] }
+func length<const N: usize>(buffer: Buffer<N>) -> usize { N }
+func caller(buffer: Buffer<3>) -> usize { length(buffer) }
+"#;
+    let result = hints(source);
+    assert!(
+        has(&result.hints, InlayHintCategory::Generic, "::<3>"),
+        "the inferred const argument is shown: {:?}",
+        result.hints
+    );
+}
+
+#[test]
 fn redundant_arguments_and_misleading_names_are_filtered() {
     let source = r#"func echo(value: i32) -> i32 { value }
 func set_value(value: i32) -> i32 { value }

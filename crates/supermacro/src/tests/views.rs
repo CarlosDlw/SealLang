@@ -173,6 +173,15 @@ fn a_generics_list_reads_its_parameters() {
 }
 
 #[test]
+fn a_generics_list_reads_const_parameters() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+    let node = decl(&mut kernel, "struct Buffer<T, const N: usize> { first: T }");
+    let params = view_list(&mut kernel, node, "view.generics");
+    assert_eq!(names(&mut kernel, params), ["T", "N"]);
+}
+
+#[test]
 fn a_func_view_reads_params_and_return() {
     let fixture = Fixture::new();
     let mut kernel = fixture.kernel();

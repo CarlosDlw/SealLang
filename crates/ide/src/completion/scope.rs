@@ -46,12 +46,12 @@ pub(crate) fn collect(
             if let Some(sources) = Sources::new(db, file, offset) {
                 let mut seen = Seen::default();
                 sources.collect(db, &cursor.context, &mut seen, push);
-                collect_generics(db, &parse.ast, offset, push);
+                collect_generics(db, &parse.ast, text, offset, true, push);
             }
         }
         CursorContext::Type(_) => {
             collect_primitives(push);
-            collect_generics(db, &parse.ast, offset, push);
+            collect_generics(db, &parse.ast, text, offset, false, push);
             cancel.check()?;
             if let Some(sources) = Sources::new(db, file, offset) {
                 let mut seen = Seen::default();
@@ -632,7 +632,18 @@ pub(crate) fn generic_param_in_scope(
 }
 
 /// Adds generic parameters and `Self` visible at the offset.
-fn collect_generics(db: &RootDatabase, ast: &Ast, offset: u32, push: &mut impl FnMut(Candidate)) {
+///
+/// In expression context a const parameter is a value, labeled as a constant
+/// with its declared scalar type. In type context only type parameters are
+/// visible; a const parameter is not a type.
+fn collect_generics(
+    db: &RootDatabase,
+    ast: &Ast,
+    text: &str,
+    offset: u32,
+    expression: bool,
+    push: &mut impl FnMut(Candidate),
+) {
     let mut seen = HashSet::new();
     for (_, item) in ast.item_arena().iter_enumerated() {
         if item.span.lo().to_u32() > offset || offset > item.span.hi().to_u32() {
@@ -640,25 +651,53 @@ fn collect_generics(db: &RootDatabase, ast: &Ast, offset: u32, push: &mut impl F
         }
         if let Some(generics) = generics_of(&item.kind) {
             for id in &generics.params {
-                let name = ast.generic_param(*id).name;
-                let label = db.symbol_name(name).to_owned();
-                if !seen.insert(label.clone()) {
-                    continue;
+                let parameter = ast.generic_param(*id);
+                let label = db.symbol_name(parameter.name).to_owned();
+                match &parameter.kind {
+                    seal_ast::GenericParamKind::Type { .. } => {
+                        if !seen.insert(label.clone()) {
+                            continue;
+                        }
+                        push(
+                            Candidate::new(
+                                label,
+                                CompletionKind::TypeParameter,
+                                Bucket::Local,
+                                CompletionOrigin::CurrentFile,
+                            )
+                            .with_detail("type parameter")
+                            .with_label_detail(CompletionLabelDetail {
+                                detail: None,
+                                description: Some("type parameter".to_owned()),
+                            })
+                            .with_scope("generic"),
+                        );
+                    }
+                    seal_ast::GenericParamKind::Const { ty, .. } => {
+                        if !expression || !seen.insert(label.clone()) {
+                            continue;
+                        }
+                        let range = crate::resolve::span_range(ast.ty(*ty).span);
+                        let type_name = text
+                            .get(range.start as usize..range.end as usize)
+                            .unwrap_or("_")
+                            .trim();
+                        push(
+                            Candidate::new(
+                                label,
+                                CompletionKind::Constant,
+                                Bucket::Local,
+                                CompletionOrigin::CurrentFile,
+                            )
+                            .with_detail(format!("const parameter: {type_name}"))
+                            .with_label_detail(CompletionLabelDetail {
+                                detail: Some(type_name.to_owned()),
+                                description: Some("const parameter".to_owned()),
+                            })
+                            .with_scope("generic"),
+                        );
+                    }
                 }
-                push(
-                    Candidate::new(
-                        label,
-                        CompletionKind::TypeParameter,
-                        Bucket::Local,
-                        CompletionOrigin::CurrentFile,
-                    )
-                    .with_detail("type parameter")
-                    .with_label_detail(CompletionLabelDetail {
-                        detail: None,
-                        description: Some("type parameter".to_owned()),
-                    })
-                    .with_scope("generic"),
-                );
             }
         }
         if matches!(&item.kind, ItemKind::Impl(_) | ItemKind::Trait(_))

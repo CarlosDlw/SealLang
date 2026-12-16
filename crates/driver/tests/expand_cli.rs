@@ -163,6 +163,33 @@ fn prints_each_capture_extent() {
 }
 
 #[test]
+fn expands_const_generic_declarations_and_expressions() {
+    let source = Source::new(
+        "const-generics",
+        "macro buffer -> item { () => { struct Buffer<const N: usize> { data: [u8; { N + 1 }] } } }\n\
+         buffer!();\n\
+         func main() -> i32 { 0 }\n",
+    );
+    let document = source.json();
+    let record = document["records"]
+        .as_array()
+        .expect("a record list")
+        .iter()
+        .find(|record| record["macro"] == "buffer")
+        .unwrap_or_else(|| panic!("the const generic item expansion is recorded: {document}"));
+    let printed = record["printed"].as_str().expect("the printed tokens");
+    let compact: String = printed.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        compact.contains("struct Buffer < const N : usize >"),
+        "the const parameter keeps its tokens: {printed}"
+    );
+    assert!(
+        compact.contains("[ u8 ; { N + 1 } ]") || compact.contains("[u8; { N + 1 }]"),
+        "the const expression keeps its tokens: {printed}"
+    );
+}
+
+#[test]
 fn prints_nested_calls_with_parents() {
     let source = Source::new(
         "nested",

@@ -1884,12 +1884,15 @@ fn member_generics(
     interner: &Interner,
 ) -> Vec<String> {
     let _ = results;
-    render_generics(hir.ty_ctxt(), hir, def, interner)
-        .into_iter()
-        .filter_map(|generic| {
-            let name = generic.split(':').next()?.trim();
-            (!name.is_empty() && name != "Self").then(|| name.to_owned())
-        })
+    let Some(generics) = hir.ty_ctxt().generics(def) else {
+        return Vec::new();
+    };
+    generics
+        .params
+        .iter()
+        .filter(|param| !param.is_self)
+        .map(|param| hir_display_name(interner, param.name))
+        .filter(|name| !name.is_empty() && name != "Self")
         .collect()
 }
 
@@ -2234,24 +2237,34 @@ fn render_generic(
     interner: &Interner,
 ) -> String {
     let name = hir_display_name(interner, param.name);
-    if param.bounds.is_empty() {
-        return name;
-    }
-    let bounds: Vec<String> = param
-        .bounds
-        .iter()
-        .map(|bound| match bound {
-            seal_ty::Bound::Copy => "Copy".to_owned(),
-            seal_ty::Bound::Sized { relaxed: true } => "?Sized".to_owned(),
-            seal_ty::Bound::Sized { relaxed: false } => "Sized".to_owned(),
-            seal_ty::Bound::Trait(reference) => {
-                let trait_name = hir.definitions().get(reference.trait_def).name;
-                hir_display_name(interner, trait_name)
+    let default = param
+        .default
+        .map(|default| format!(" = {}", ctxt.display_generic_arg_with(default, interner)))
+        .unwrap_or_default();
+    match param.kind {
+        seal_ty::GenericParamKind::Const { ty, .. } => {
+            format!("const {name}: {}{default}", display(interner, ctxt, ty))
+        }
+        seal_ty::GenericParamKind::Type(_) => {
+            if param.bounds.is_empty() {
+                return format!("{name}{default}");
             }
-        })
-        .collect();
-    let _ = ctxt;
-    format!("{name}: {}", bounds.join(" + "))
+            let bounds: Vec<String> = param
+                .bounds
+                .iter()
+                .map(|bound| match bound {
+                    seal_ty::Bound::Copy => "Copy".to_owned(),
+                    seal_ty::Bound::Sized { relaxed: true } => "?Sized".to_owned(),
+                    seal_ty::Bound::Sized { relaxed: false } => "Sized".to_owned(),
+                    seal_ty::Bound::Trait(reference) => {
+                        let trait_name = hir.definitions().get(reference.trait_def).name;
+                        hir_display_name(interner, trait_name)
+                    }
+                })
+                .collect();
+            format!("{name}: {}{default}", bounds.join(" + "))
+        }
+    }
 }
 
 fn trait_name(hir: &Hir, implementation: &TraitImplDef, interner: &Interner) -> Option<String> {

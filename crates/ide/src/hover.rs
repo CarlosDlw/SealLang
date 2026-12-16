@@ -121,6 +121,8 @@ pub enum HoverKind {
     AssociatedConst,
     /// A constant.
     Const,
+    /// A const generic parameter.
+    ConstParameter,
     /// A static.
     Static,
     /// A module.
@@ -166,6 +168,7 @@ impl HoverKind {
             Self::AssociatedType => "associated type",
             Self::AssociatedConst => "associated constant",
             Self::Const => "constant",
+            Self::ConstParameter => "const parameter",
             Self::Static => "static",
             Self::Module => "module",
             Self::Import => "import",

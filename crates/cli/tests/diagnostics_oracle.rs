@@ -93,6 +93,13 @@ fn the_editor_matches_seal_check_for_frontend_diagnostics() {
             )],
         ),
         (
+            "constgeneric",
+            &[(
+                "src/main.sl",
+                "struct Buffer<const N: usize> { data: [u8; N] }\nfunc main() { let value: Buffer<true> = Buffer { data: [0; 1] }; }\n",
+            )],
+        ),
+        (
             "signature",
             &[
                 ("src/app.sl", "internal func value() -> bool { true }\n"),

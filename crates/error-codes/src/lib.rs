@@ -350,21 +350,22 @@ Simplify the expression or split it into several `let` bindings. The limit exist
 so malformed or hostile input reports an error instead of crashing the compiler.",
 };
 
-/// An array length is not a supported literal.
+/// An array length is not a supported constant expression.
 pub const E1009: ErrorCode = ErrorCode {
     code: "E1009",
     title: "invalid array length",
     explanation: "\
 A fixed-size array is written `[T; N]`, where `N` is the number of elements.
-The grammar accepts a scalar constant expression: in this version a
-non-negative integer literal or a const generic parameter in scope. A negative
-literal, a computed expression outside a const parameter, or malformed syntax
-is rejected before lowering.
+The grammar accepts a non-negative integer literal, a const generic parameter
+in scope, or a braced constant expression `{ ... }`; the expression may use
+arithmetic, casts, const functions, and associated constants. A negative
+literal at the top level, a non-constant expression, or malformed syntax is
+rejected before lowering. A computed length that is negative, overflows, or
+exceeds `u32::MAX` is reported as `E3158` instead.
 
-Write a literal such as `[i32; 4]` or `[0u8; 16]`, or a const parameter such as
-`[u8; N]` inside a declaration with `const N: usize`. The literal may be
-unsuffixed or suffixed `usize`, and a concrete length must fit in a 32-bit
-unsigned value because the backend represents array lengths with 32 bits.",
+Write a literal such as `[i32; 4]` or `[0u8; 16]`, a const parameter such as
+`[u8; N]` inside a declaration with `const N: usize`, or a braced expression
+such as `[u8; { N + 1 }]`. The literal may be unsuffixed or suffixed `usize`.",
 };
 
 /// A variant field list is malformed.
@@ -2388,16 +2389,20 @@ and provides no size or alignment.\n\nPass a pointer, as in `size_of_val(&value)
 `size_of_val(object)`. Use `size_of::<T>()` when the type is known and sized.",
 };
 
-/// A default type parameter is invalid.
+/// A default generic parameter is invalid.
 pub const E3119: ErrorCode = ErrorCode {
     code: "E3119",
-    title: "invalid default type parameter",
+    title: "invalid default generic parameter",
     explanation: "\
-A default type parameter is written `T = Type` after the parameter's bounds.
-Defaults are allowed only on struct, enum, union, trait, and type alias
-declarations. They must be trailing: once a parameter has a default, every later
-parameter must also declare one. A default may mention only parameters declared
-before it, plus `Self` in a trait declaration.\n\nDefault expansion must terminate. A chain such as `struct A<T = B> { value: T }
+A default generic parameter is written as a type default `T = Type` after the
+parameter's bounds, or as a const default `const N: usize = 4` after the
+parameter's scalar type. Defaults are allowed only on struct, enum, union,
+trait, and type alias declarations. They must be trailing:
+once any type or const parameter has a default, every later parameter must
+also declare one. A default may mention only parameters declared before it,
+plus `Self` in a trait
+declaration. A const default must be a constant expression of the parameter's
+scalar type.\n\nDefault expansion must terminate. A chain such as `struct A<T = B> { value: T }
 struct B<U = A> { value: U }` is a cycle and is rejected with the declarations
 in the path. A trait object cannot use a default that mentions `Self`, because
 the object has no concrete self type; write that argument explicitly.\n\nRemove the default, give every later parameter a default, use an earlier
@@ -2456,7 +2461,9 @@ repeat the trait's bounds.
 Write the declaration in the trait and the definition in the implementation.
 Generic associated types are reserved for a later language item, so a parameter
 list on the name is rejected; write the plain `type Name;` form. An associated
-type also belongs to a trait, so a `type` item in an inherent impl is rejected.",
+type also belongs to a trait, so a `type` item in an inherent impl is rejected.
+An associated constant has no parameter list either: `const NAME<T>: Type;` is
+rejected; write `const NAME: Type;`.",
 };
 
 /// An associated type is declared, defined, or bound twice.
@@ -7371,7 +7378,9 @@ mod tests {
     fn default_type_parameter_codes_explain_the_contract() {
         let entry = lookup("E3119").expect("the code is registered");
         for fragment in [
-            "once a parameter has a default",
+            "type default",
+            "const default",
+            "once any type or const parameter has a default",
             "every later",
             "Self",
             "break the cycle",

@@ -43,6 +43,8 @@ fn generic_snapshot(params: &[(&str, Option<&str>)]) -> ApiSnapshot {
         .iter()
         .map(|(name, default)| ApiGenericParam {
             name: (*name).to_owned(),
+            kind: "type".to_owned(),
+            ty: None,
             default: default.map(str::to_owned),
         })
         .collect();

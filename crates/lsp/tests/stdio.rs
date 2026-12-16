@@ -2138,7 +2138,13 @@ fn semantic_tokens_answer_full_requests() {
             .as_array()
             .expect("token types")
             .len(),
-        17
+        18
+    );
+    assert_eq!(
+        provider["legend"]["tokenTypes"]
+            .as_array()
+            .expect("token types")[17],
+        json!("constParameter")
     );
     assert_eq!(
         provider["legend"]["tokenModifiers"]
@@ -6380,4 +6386,304 @@ fn associated_constants_reach_every_handler() {
     }
 
     finish(&mut client, next + 6);
+}
+
+#[test]
+fn const_generics_reach_every_handler() {
+    const SOURCE: &str = "struct Buffer<const N: usize> { data: [u8; N] }\n\
+func length<const N: usize>(buffer: Buffer<N>) -> usize { N }\n\
+func read<const N: usize>(buffer: Buffer<N>) -> usize {\n\
+  let local = N;\n\
+  local\n\
+}\n\
+func caller(buffer: Buffer<3>) -> usize { length(buffer) }\n\
+func main() -> usize { 0 }\n";
+    let scratch = Scratch::new("const-generics");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {
+                "hover": {"contentFormat": ["markdown"]},
+                "inlayHint": {},
+                "signatureHelp": {
+                    "signatureInformation": {
+                        "labelOffsetSupport": true,
+                        "activeParameterSupport": true,
+                    },
+                    "contextSupport": true,
+                },
+            },
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    // The declaration and every use are semantic const parameters.
+    let (tokens, next) = request_tokens(&mut client, &main_uri, 2);
+    let decoded = decode_tokens(tokens["result"]["data"].as_array().expect("token data"));
+    let token_at = |position: (u32, u32)| {
+        decoded
+            .iter()
+            .find(|token| (token.0, token.1) == position)
+            .copied()
+    };
+    let declaration_position = position_of(SOURCE, "const N: usize", 0);
+    let declaration_position = (declaration_position.0, declaration_position.1 + 6);
+    let declaration = token_at(declaration_position);
+    assert_eq!(
+        declaration.map(|token| token.3),
+        Some(17),
+        "the declaration is a const parameter: {decoded:?}"
+    );
+    assert!(
+        declaration.is_some_and(|token| token.4 & 2 != 0 && token.4 & 4 != 0),
+        "the declaration is a definition and readonly: {decoded:?}"
+    );
+    let field_position = position_of(SOURCE, "[u8; N]", 0);
+    let field_position = (field_position.0, field_position.1 + 5);
+    let field = token_at(field_position);
+    assert_eq!(
+        field.map(|token| (token.3, token.4)),
+        Some((17, 4)),
+        "the array length use is readonly const parameter: {decoded:?}"
+    );
+    let body_position = position_of(SOURCE, "{ N }", 0);
+    let body_position = (body_position.0, body_position.1 + 2);
+    let body = token_at(body_position);
+    assert_eq!(
+        body.map(|token| (token.3, token.4)),
+        Some((17, 4)),
+        "the value use is readonly const parameter: {decoded:?}"
+    );
+
+    // Hover on the declaration and on a use shows the const declaration.
+    let hover = client.request(
+        next,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(position_of(SOURCE, "Buffer", 0)),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("const N: usize"), "{value}");
+
+    let hover = client.request(
+        next + 1,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(field_position),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.contains("**Kind:** const parameter"), "{value}");
+    assert!(value.contains("**Type:** usize"), "{value}");
+    assert!(value.contains("const N: usize"), "{value}");
+
+    // Definition and declaration from the use reach the parameter name.
+    for (offset, method) in [
+        (0, "textDocument/definition"),
+        (1, "textDocument/declaration"),
+    ] {
+        let response = client.request(
+            next + 2 + offset,
+            method,
+            json!({
+                "textDocument": {"uri": main_uri},
+                "position": at(field_position),
+            }),
+        );
+        let location = &response["result"];
+        assert_eq!(location["uri"], json!(main_uri), "{method}: {response}");
+        assert_eq!(
+            location["range"]["start"],
+            at(declaration_position),
+            "{method}: {response}"
+        );
+        assert_eq!(
+            location["range"]["end"],
+            at((declaration_position.0, declaration_position.1 + 1)),
+            "{method}: {response}"
+        );
+    }
+
+    // Completion offers the parameter as a value and not as a type.
+    let value_position = position_of(SOURCE, "= N", 0);
+    let response = client.request(
+        next + 4,
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at((value_position.0, value_position.1 + 2)),
+        }),
+    );
+    let items = response["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("completion answers a list: {response}"));
+    let parameter = items
+        .iter()
+        .find(|item| item["label"] == "N")
+        .unwrap_or_else(|| panic!("N is offered as a value: {response}"));
+    assert_eq!(parameter["kind"], 21, "{parameter}");
+    assert!(
+        parameter["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("const parameter: usize")),
+        "{parameter}"
+    );
+
+    let type_position = position_of(SOURCE, "buffer: Buffer<N>", 0);
+    let response = client.request(
+        next + 5,
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at((type_position.0, type_position.1 + 8)),
+        }),
+    );
+    let labels = completion_labels(&response);
+    assert!(
+        !labels.contains(&"N"),
+        "N is not offered as a type: {response}"
+    );
+
+    // Signature help and inlay hints show the const parameter and its argument.
+    let call_position = position_of(SOURCE, "length(buffer)", 0);
+    let signature = client.request(
+        next + 6,
+        "textDocument/signatureHelp",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at((call_position.0, call_position.1 + 7)),
+        }),
+    );
+    assert_eq!(
+        signature["result"]["signatures"][0]["label"],
+        json!("func length<const N: usize>(buffer: Buffer<N>) -> usize"),
+        "{signature}"
+    );
+    let hints = request_hints(&mut client, next + 7, &main_uri, full_range(SOURCE));
+    let labels = hint_labels(&hints);
+    assert!(
+        labels.contains(&"::<3>"),
+        "the inferred const argument is hinted: {hints:?}"
+    );
+
+    finish(&mut client, next + 8);
+}
+
+#[test]
+fn const_generic_diagnostics_reach_the_protocol() {
+    const SOURCE: &str =
+        "func size<const N: usize>() -> usize { N }\nfunc main() -> usize { size::<true>() }\n";
+    let scratch = Scratch::new("const-generic-diagnostics");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": SOURCE,
+            }
+        }),
+    );
+    let published = client.wait_for(|message| published_for(message, &main_uri, true));
+    let diagnostics = published["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == json!("E3155")),
+        "the type mismatch reaches the editor: {published}"
+    );
+    finish(&mut client, 2);
+}
+
+#[test]
+fn const_generic_parameters_answer_inside_a_generated_document() {
+    const SOURCE: &str = "use std::supermacro::DeriveInput;\n\
+use std::supermacro::Expansion;\n\
+use std::supermacro::Items;\n\
+use std::supermacro::Outcome;\n\
+use std::supermacro::ok;\n\
+@supermacro(form = derive, capabilities(emit))\n\
+func make_buffer(input: DeriveInput) -> Outcome<Items> {\n\
+  let _ = input;\n\
+  let node = Node::decl(quote_text(\"struct Buffer<const N: usize> { data: [u8; { N + 1 }] }\"));\n\
+  let target = decl_of(node);\n\
+  let list = items();\n\
+  let _ = list.push(target);\n\
+  ok(Expansion::of(list.to_tokens()))\n\
+}\n\
+@derive(make_buffer)\n\
+public struct Marker { value: i32 }\n\
+func main() -> i32 { 0 }\n";
+    let (_scratch, mut client, main_uri) = macro_client("const-generics-generated", SOURCE);
+    let uri = generated_uri(&mut client, &main_uri);
+    assert!(uri.starts_with("seal-expansion:"), "{uri}");
+    let document = client.request(4, "seal/expansionDocument", json!({"uri": uri}));
+    let text = document["result"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the answer carries the text: {document}"))
+        .to_owned();
+
+    let (line, character) = position_of(&text, "const N", 0);
+    let declaration = client.request(
+        5,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": at((line, character + 6)),
+        }),
+    );
+    let value = declaration["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {declaration}"));
+    assert!(value.contains("**Kind:** const parameter"), "{value}");
+    assert!(value.contains("**Type:** usize"), "{value}");
+    assert!(value.contains("**Generated in:**"), "{value}");
+
+    let (line, character) = position_of(&text, "N + 1", 0);
+    let use_hover = client.request(
+        6,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": at((line, character)),
+        }),
+    );
+    let value = use_hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {use_hover}"));
+    assert!(value.contains("**Kind:** const parameter"), "{value}");
+    assert!(value.contains("**Type:** usize"), "{value}");
+    finish(&mut client, 7);
 }

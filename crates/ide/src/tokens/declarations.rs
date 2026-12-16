@@ -89,6 +89,7 @@ impl Roles {
             package,
             locals,
             cache: HashMap::new(),
+            const_params: HashSet::new(),
             roles: &mut roles,
             package_is_stdlib: package
                 .and_then(|package| project?.packages.get(package))
@@ -113,6 +114,7 @@ struct Collector<'a> {
     package_is_stdlib: bool,
     locals: LocalScopes,
     cache: HashMap<(Symbol, bool), Option<Reference>>,
+    const_params: HashSet<Symbol>,
     roles: &'a mut Roles,
 }
 
@@ -647,7 +649,10 @@ impl Collector<'_> {
                 self.insert(*name_span, SemanticTokenKind::EnumMember, modifiers);
                 self.field_inits(ast, fields, scope);
             }
-            ExprKind::ArrayRepeat { value, .. } => self.expr(ast, *value, scope),
+            ExprKind::ArrayRepeat { value, length, .. } => {
+                self.expr(ast, *value, scope);
+                self.expr(ast, *length, scope);
+            }
             ExprKind::Index { base, index } => {
                 self.expr(ast, *base, scope);
                 self.expr(ast, *index, scope);
@@ -807,7 +812,14 @@ impl Collector<'_> {
         scope: &HashSet<Symbol>,
     ) {
         if ctx.is_root() && self.locals.usage(span.lo().to_u32()).is_none() {
-            if let Some(reference) = self.resolve(name, false) {
+            if scope.contains(&name) {
+                let (kind, modifiers) = if self.const_params.contains(&name) {
+                    (SemanticTokenKind::ConstParameter, TokenModifiers::READONLY)
+                } else {
+                    (SemanticTokenKind::TypeParameter, TokenModifiers::NONE)
+                };
+                self.insert(span, kind, modifiers);
+            } else if let Some(reference) = self.resolve(name, false) {
                 let kind = match reference {
                     Reference::Module { .. } => SemanticTokenKind::Namespace,
                     Reference::Variant { .. } => SemanticTokenKind::EnumMember,
@@ -1172,11 +1184,19 @@ impl Collector<'_> {
         for id in &generics.params {
             let parameter = ast.generic_param(*id);
             scope.insert(parameter.name);
-            self.insert(
-                parameter.name_span,
-                SemanticTokenKind::TypeParameter,
-                TokenModifiers::DEFINITION,
-            );
+            let (kind, modifiers) = match &parameter.kind {
+                seal_ast::GenericParamKind::Type { .. } => {
+                    (SemanticTokenKind::TypeParameter, TokenModifiers::DEFINITION)
+                }
+                seal_ast::GenericParamKind::Const { .. } => {
+                    self.const_params.insert(parameter.name);
+                    (
+                        SemanticTokenKind::ConstParameter,
+                        TokenModifiers::DEFINITION | TokenModifiers::READONLY,
+                    )
+                }
+            };
+            self.insert(parameter.name_span, kind, modifiers);
         }
         let range = resolve::span_range(generics.span);
         if !range.is_empty() {

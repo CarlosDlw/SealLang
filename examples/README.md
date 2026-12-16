@@ -107,6 +107,10 @@ implementation. It exits `42`.
 `Buffer<const N: usize>` struct, an array field `[u8; N]`, const arguments as
 literals and bare paths, a defaulted const parameter, inference, method and
 function reads of `N`, and `bool`/`i32` const parameters. It exits `42`.
+[`085_const_exprs.sl`](085_const_exprs.sl) is the type-level const-expression
+tour: arithmetic, casts, const-function calls, associated constants, qualified
+associated constants, defaulted const arguments, inferred `_` growth, and
+layouts built from expressions. It exits `42`.
 [`083_env.sl`](083_env.sl) is the process-environment tour: the arguments after
 the program path, one variable through `var`, the full table through `vars`, and
 the `set_var`/`remove_var` round trip. It exits `0`.

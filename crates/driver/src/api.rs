@@ -15,7 +15,7 @@ use seal_api::{
 use seal_def::{DefId, DefKind, Visibility};
 use seal_hir::Hir;
 use seal_session::Session;
-use seal_ty::{AdtId, AdtKind, Bound, TraitRef, TyId, TyKind};
+use seal_ty::{AdtId, AdtKind, Bound, GenericParamKind, TraitRef, TyId, TyKind};
 
 use crate::cli::plan::path_string;
 
@@ -335,12 +335,22 @@ fn generics(session: &Session, hir: &Hir, def: DefId) -> Vec<ApiGenericParam> {
     generics
         .explicit_params()
         .iter()
-        .map(|parameter| ApiGenericParam {
-            name: session.interner().resolve(parameter.name).to_owned(),
-            default: parameter.default.map(|default| {
-                hir.ty_ctxt()
-                    .display_generic_arg_with(default, session.interner())
-            }),
+        .map(|parameter| {
+            let (kind, ty) = match parameter.kind {
+                GenericParamKind::Type(_) => ("type".to_owned(), None),
+                GenericParamKind::Const { ty, .. } => {
+                    ("const".to_owned(), Some(display(session, hir, ty)))
+                }
+            };
+            ApiGenericParam {
+                name: session.interner().resolve(parameter.name).to_owned(),
+                kind,
+                ty,
+                default: parameter.default.map(|default| {
+                    hir.ty_ctxt()
+                        .display_generic_arg_with(default, session.interner())
+                }),
+            }
         })
         .collect()
 }

@@ -545,8 +545,11 @@ fn plan_mode_emits_default_type_parameters_in_the_api_snapshot() {
 
     let pair = find("Pair");
     assert_eq!(pair["generics"][0]["name"], "T");
+    assert_eq!(pair["generics"][0]["kind"], "type");
+    assert!(pair["generics"][0].get("ty").is_none());
     assert!(pair["generics"][0].get("default").is_none());
     assert_eq!(pair["generics"][1]["name"], "U");
+    assert_eq!(pair["generics"][1]["kind"], "type");
     assert_eq!(pair["generics"][1]["default"], "i32");
 
     let maybe = find("Maybe");
@@ -561,6 +564,61 @@ fn plan_mode_emits_default_type_parameters_in_the_api_snapshot() {
     let alias = find("PairAlias");
     assert_eq!(alias["generics"][0]["name"], "T");
     assert_eq!(alias["generics"][0]["default"], "bool");
+}
+
+#[test]
+fn plan_mode_emits_const_generic_parameters_in_the_api_snapshot() {
+    let (fixture, source) = fixture(
+        "public struct Buffer<const N: usize, const Flag: bool = true> { public data: [u8; N] }\n\
+         public func first<const N: usize>(buffer: Buffer<N>) -> u8 { buffer.data[0] }\n\
+         func main() -> i32 { 0 }\n",
+    );
+    let plan = plan(&source, Some("root::main"), BuildMode::Check, None);
+    let path = write_plan(&fixture.root, &plan);
+    let output_path = fixture.root.join("api.json");
+    let output = run(&[
+        "build",
+        "--emit=api",
+        "--plan-file",
+        &path.display().to_string(),
+        "-o",
+        &output_path.display().to_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output_path).expect("api file")).expect("api json");
+    let items = snapshot["items"].as_array().expect("items");
+    let find = |name: &str| {
+        items
+            .iter()
+            .find(|item| item["name"] == name)
+            .unwrap_or_else(|| panic!("the item `{name}` is listed"))
+    };
+
+    let buffer = find("Buffer");
+    assert_eq!(buffer["generics"][0]["name"], "N");
+    assert_eq!(buffer["generics"][0]["kind"], "const");
+    assert_eq!(buffer["generics"][0]["ty"], "usize");
+    assert!(buffer["generics"][0].get("default").is_none());
+    assert_eq!(buffer["generics"][1]["name"], "Flag");
+    assert_eq!(buffer["generics"][1]["kind"], "const");
+    assert_eq!(buffer["generics"][1]["ty"], "bool");
+    assert_eq!(buffer["generics"][1]["default"], "true");
+    assert_eq!(buffer["fields"][0]["ty"], "[u8; N]");
+
+    let first = find("first");
+    assert_eq!(first["generics"][0]["kind"], "const");
+    assert_eq!(first["generics"][0]["ty"], "usize");
+    let signature = first["signature"].as_str().expect("a function signature");
+    assert!(
+        signature.contains("Buffer<N, true>"),
+        "the signature names the const argument and applies the default: {signature}"
+    );
+    assert_eq!(snapshot["version"], seal_api::FORMAT);
 }
 
 #[test]
@@ -597,7 +655,7 @@ fn plan_mode_emits_associated_types_and_implementation_bindings() {
     );
     let snapshot: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&output_path).expect("api file")).expect("api json");
-    assert_eq!(snapshot["version"], 3);
+    assert_eq!(snapshot["version"], seal_api::FORMAT);
     let items = snapshot["items"].as_array().expect("items");
     let container = items
         .iter()

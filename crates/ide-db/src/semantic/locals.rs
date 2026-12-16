@@ -35,6 +35,8 @@ pub enum LocalKind {
     Const,
     /// A block-scope static.
     Static,
+    /// A const generic parameter.
+    ConstParameter,
 }
 
 /// How a pattern binding receives its payload.
@@ -132,12 +134,20 @@ pub(crate) fn collect(
         if files.get(data.span.file()) != file {
             continue;
         }
-        let kind = match data.kind {
-            DefKind::Param => LocalKind::Parameter,
-            DefKind::Binding => LocalKind::Binding,
+        let (kind, const_ty) = match data.kind {
+            DefKind::Param => (LocalKind::Parameter, None),
+            DefKind::Binding => (LocalKind::Binding, None),
+            DefKind::GenericParam => match const_param_type(hir, def, data.parent) {
+                Some(ty) => (LocalKind::ConstParameter, Some(ty)),
+                None => continue,
+            },
             _ => continue,
         };
-        let checked = results.local_ty(def);
+        let checked = results.local_ty(def).or(const_ty);
+        let ty = checked.and_then(|ty| rendered_ty(hir, interner, ty));
+        let declared_ty = (kind == LocalKind::ConstParameter)
+            .then(|| ty.clone())
+            .flatten();
         locals.insert(
             def,
             LocalFacts {
@@ -145,10 +155,10 @@ pub(crate) fn collect(
                 uses: Vec::new(),
                 name: hir_display_name(interner, data.name),
                 kind,
-                ty: checked.and_then(|ty| rendered_ty(hir, interner, ty)),
+                ty,
                 ty_key: checked.and_then(|ty| nominal_ty_key(hir, keys, ty)),
                 callable: checked.and_then(|ty| value_callable(hir, results, ty, interner)),
-                declared_ty: None,
+                declared_ty,
                 mutable: data.mutable,
                 initializer: None,
                 scope: scope_label(hir, interner, data.parent),
@@ -211,6 +221,17 @@ pub(crate) fn collect(
         }
     }
 
+    // Direct type-level const parameter uses have no expression body, so the
+    // lowering records their spans separately.
+    for usage in hir.const_param_uses() {
+        if files.get(usage.span.file()) != file {
+            continue;
+        }
+        if let Some(facts) = locals.get_mut(&usage.def) {
+            facts.uses.push(span_range(usage.span));
+        }
+    }
+
     // Uses run after every declaration exists, so a binding declared later in
     // arena order still resolves to its use in an earlier body.
     for (owner, data) in hir.definitions().iter_enumerated() {
@@ -230,6 +251,10 @@ pub(crate) fn collect(
             match &expr.kind {
                 ExprKind::Path {
                     res: Res::Local(def) | Res::Const(def) | Res::Static(def),
+                    ..
+                }
+                | ExprKind::Path {
+                    res: Res::ConstParam { def, .. },
                     ..
                 } => {
                     if let Some(facts) = locals.get_mut(def) {
@@ -332,6 +357,21 @@ fn block_value(
         layout,
         generated: data.expansion.is_some(),
     })
+}
+
+/// Returns the scalar type of a const generic parameter definition.
+///
+/// A type parameter uses the same definition kind, so the owner's generic
+/// declaration decides whether the parameter is a const and which scalar type
+/// it declares.
+fn const_param_type(hir: &Hir, def: DefId, parent: Option<DefId>) -> Option<seal_ty::TyId> {
+    let owner = parent?;
+    let generics = hir.generics(owner)?;
+    let parameter = generics.params.iter().find(|param| param.def == def)?;
+    match parameter.kind {
+        seal_ty::GenericParamKind::Const { ty, .. } => Some(ty),
+        seal_ty::GenericParamKind::Type(_) => None,
+    }
 }
 
 /// Returns a rendered type, or `None` when it names an unresolved type.

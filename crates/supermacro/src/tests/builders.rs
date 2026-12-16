@@ -461,6 +461,62 @@ fn generic_roles_assemble_for_every_supported_kind() {
 }
 
 #[test]
+fn const_generic_parameters_assemble_for_every_supported_kind() {
+    let fixture = Fixture::new();
+    let mut kernel = fixture.kernel();
+
+    let structure = start(&mut kernel, 1, "Buffer");
+    assert!(push(&mut kernel, structure, 16, "const N: usize"));
+    assert!(push(&mut kernel, structure, 3, "data: [u8; N]"));
+    let node = build(&mut kernel, structure);
+    assert!(valid(&mut kernel, node));
+    assert!(
+        printed(&mut kernel, node).contains("struct Buffer < const N : usize >"),
+        "{}",
+        printed(&mut kernel, node)
+    );
+
+    let function = start(&mut kernel, 4, "fill");
+    assert!(push(&mut kernel, function, 16, "const N: usize = 3"));
+    assert!(push(&mut kernel, function, 5, "value: [u8; N]"));
+    assert!(push(&mut kernel, function, 6, "[u8; N]"));
+    assert!(push(&mut kernel, function, 7, "{ value }"));
+    let node = build(&mut kernel, function);
+    assert!(valid(&mut kernel, node));
+    assert!(
+        printed(&mut kernel, node).contains("func fill < const N : usize = 3 >"),
+        "{}",
+        printed(&mut kernel, node)
+    );
+
+    let alias = start(&mut kernel, 9, "Inner");
+    assert!(push(&mut kernel, alias, 16, "T"));
+    assert!(push(&mut kernel, alias, 16, "const N: usize"));
+    assert!(push(&mut kernel, alias, 8, "[T; N]"));
+    let node = build(&mut kernel, alias);
+    assert!(valid(&mut kernel, node));
+    assert!(
+        printed(&mut kernel, node).contains("type Inner < T , const N : usize >"),
+        "{}",
+        printed(&mut kernel, node)
+    );
+}
+
+#[test]
+fn malformed_const_generic_parameters_are_a_build_error() {
+    for piece in ["const", "const N"] {
+        let fixture = Fixture::new();
+        let mut kernel = fixture.kernel();
+        let builder = start(&mut kernel, 1, "S");
+        assert!(push(&mut kernel, builder, 16, piece));
+        assert!(push(&mut kernel, builder, 3, "x: i32"));
+        let node = build(&mut kernel, builder);
+        assert!(!valid(&mut kernel, node), "{piece}");
+        assert_eq!(error_rule(&mut kernel, builder), "generic", "{piece}");
+    }
+}
+
+#[test]
 fn duplicate_generic_parameters_are_a_build_error() {
     let fixture = Fixture::new();
     let mut kernel = fixture.kernel();

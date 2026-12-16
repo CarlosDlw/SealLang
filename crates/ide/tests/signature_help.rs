@@ -128,6 +128,24 @@ fn only(help: Option<SignatureHelp>) -> seal_ide::Signature {
 }
 
 #[test]
+fn const_generic_parameters_appear_in_the_signature_header() {
+    let help = help(
+        r#"struct Buffer<const N: usize> { data: [u8; N] }
+func length<const N: usize>(buffer: Buffer<N>) -> usize { N }
+
+func main() {
+    length(<|>)
+}
+"#,
+    )
+    .expect("the call has a signature");
+    assert_eq!(
+        labels(&help),
+        vec!["func length<const N: usize>(buffer: Buffer<N>) -> usize"]
+    );
+}
+
+#[test]
 fn a_free_function_shows_its_parameters_and_the_active_one() {
     let help = help(
         r#"func add(left: i32, right: i32) -> i32 {

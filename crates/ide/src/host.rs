@@ -2388,6 +2388,76 @@ mod tests {
     }
 
     #[test]
+    fn const_generic_parameters_hover_and_navigate() {
+        const SOURCE: &str = "struct Buffer<const N: usize> { data: [u8; N] }\nfunc read<const N: usize>(buffer: Buffer<N>) -> usize { N }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/main.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+
+        let declaration = host
+            .snapshot()
+            .hover(
+                file,
+                offset(SOURCE, "Buffer<const"),
+                &CancellationToken::new(),
+            )
+            .expect("analysis succeeds")
+            .unwrap_or_else(|| panic!("the struct hovers"));
+        assert_eq!(declaration.kind, HoverKind::Struct);
+        assert!(
+            declaration
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text.contains("const N: usize")),
+            "{declaration:?}"
+        );
+        assert!(
+            declaration.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Generics(values) if values == &["const N: usize"]
+            )),
+            "{declaration:?}"
+        );
+
+        let use_offset = offset(SOURCE, "data: [u8; N]") + "data: [u8; ".len() as u32;
+        let parameter = host
+            .snapshot()
+            .hover(file, use_offset, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .unwrap_or_else(|| panic!("the const parameter use hovers at {use_offset}"));
+        assert_eq!(parameter.kind, HoverKind::ConstParameter);
+        assert_eq!(parameter.headline, "N");
+        assert!(
+            parameter
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.text == "const N: usize"),
+            "{parameter:?}"
+        );
+        assert!(
+            parameter.facts.iter().any(|fact| matches!(
+                fact,
+                crate::HoverFact::Type(ty) if ty == "usize"
+            )),
+            "{parameter:?}"
+        );
+        let target = host
+            .snapshot()
+            .definition(file, use_offset, &CancellationToken::new())
+            .expect("analysis succeeds")
+            .expect("the const parameter resolves");
+        assert_eq!(target.file, file);
+        assert_eq!(target.name, "N");
+        assert_eq!(target.kind, SymbolKind::Constant);
+        let declared = offset(SOURCE, "N: usize");
+        assert_eq!(
+            target.selection_range,
+            TextRange::new(declared, declared + 1)
+        );
+    }
+
+    #[test]
     fn a_generic_method_call_reports_the_concrete_receiver_and_substitutions() {
         let (host, file) = semantic_host();
         let hover = hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.echo(1)") + 6);

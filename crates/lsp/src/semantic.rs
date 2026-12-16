@@ -15,7 +15,7 @@ use lsp_types::{SemanticTokenModifier, SemanticTokenType, SemanticTokensLegend};
 use seal_ide::SemanticTokenKind;
 
 /// The token types, in legend order.
-pub(crate) const TOKEN_TYPES: [&str; 17] = [
+pub(crate) const TOKEN_TYPES: [&str; 18] = [
     "namespace",
     "type",
     "typeParameter",
@@ -33,6 +33,7 @@ pub(crate) const TOKEN_TYPES: [&str; 17] = [
     "number",
     "operator",
     "decorator",
+    "constParameter",
 ];
 
 /// The token modifiers, in legend order.
@@ -85,6 +86,7 @@ pub(crate) fn token_type(kind: SemanticTokenKind) -> u32 {
         SemanticTokenKind::Number => 14,
         SemanticTokenKind::Operator => 15,
         SemanticTokenKind::Decorator => 16,
+        SemanticTokenKind::ConstParameter => 17,
     };
     debug_assert_eq!(
         TOKEN_TYPES[usize::try_from(index).expect("the legend is small")],
@@ -113,6 +115,7 @@ fn token_type_name(kind: SemanticTokenKind) -> &'static str {
         SemanticTokenKind::Number => "number",
         SemanticTokenKind::Operator => "operator",
         SemanticTokenKind::Decorator => "decorator",
+        SemanticTokenKind::ConstParameter => "constParameter",
     }
 }
 
@@ -487,7 +490,7 @@ mod tests {
 
     #[test]
     fn the_legend_has_one_name_per_kind() {
-        assert_eq!(TOKEN_TYPES.len(), 17);
+        assert_eq!(TOKEN_TYPES.len(), 18);
         assert_eq!(TOKEN_MODIFIERS.len(), 9);
         let legend = legend();
         assert_eq!(legend.token_types.len(), TOKEN_TYPES.len());
@@ -503,6 +506,7 @@ mod tests {
             SemanticTokenKind::Namespace,
             SemanticTokenKind::Type,
             SemanticTokenKind::TypeParameter,
+            SemanticTokenKind::ConstParameter,
             SemanticTokenKind::Parameter,
             SemanticTokenKind::Variable,
             SemanticTokenKind::Property,

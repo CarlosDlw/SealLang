@@ -340,7 +340,11 @@ mod tests {
         else {
             panic!("semantic tokens are advertised");
         };
-        assert_eq!(tokens.legend.token_types.len(), 17);
+        assert_eq!(tokens.legend.token_types.len(), 18);
+        assert_eq!(
+            tokens.legend.token_types[17],
+            lsp_types::SemanticTokenType::new("constParameter")
+        );
         assert_eq!(
             tokens.legend.token_types[0],
             lsp_types::SemanticTokenType::new("namespace")

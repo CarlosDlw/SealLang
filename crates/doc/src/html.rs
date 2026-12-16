@@ -142,7 +142,16 @@ fn render_generics(body: &mut String, item: &ItemDoc) {
         if index > 0 {
             text.push_str(", ");
         }
-        text.push_str(&generic.name);
+        if generic.kind == "const" {
+            text.push_str("const ");
+            text.push_str(&generic.name);
+            if let Some(ty) = &generic.ty {
+                text.push_str(": ");
+                text.push_str(ty);
+            }
+        } else {
+            text.push_str(&generic.name);
+        }
         if let Some(default) = &generic.default {
             text.push_str(" = ");
             text.push_str(default);
