@@ -206,6 +206,29 @@ fn substitute_const_arg(ctxt: &TyCtxt, argument: ConstArg, args: &[GenericArg]) 
                 ),
             }
         }
+        ConstArg::Unevaluated {
+            def,
+            args: captured,
+        } => {
+            let arguments = ctxt.substs_args(captured);
+            let substituted: Vec<GenericArg> = arguments
+                .iter()
+                .map(|argument| substitute_arg(ctxt, *argument, args))
+                .collect();
+            let normalized: Vec<GenericArg> = substituted
+                .into_iter()
+                .map(|argument| match argument {
+                    GenericArg::Const(value) => {
+                        GenericArg::Const(substitute_const_arg(ctxt, value, args))
+                    }
+                    other => other,
+                })
+                .collect();
+            ConstArg::Unevaluated {
+                def,
+                args: ctxt.generic_substs(&normalized),
+            }
+        }
         other => other,
     }
 }
@@ -224,6 +247,178 @@ fn substitute_bindings(ctxt: &TyCtxt, bindings: BindingsId, args: &[GenericArg])
         bindings
     } else {
         ctxt.bindings(&substituted)
+    }
+}
+
+/// Applies `f` to every const argument that occurs in `ty`, rebuilding the
+/// structural type only where an argument changed.
+pub(crate) fn map_const_args(
+    ctxt: &TyCtxt,
+    ty: TyId,
+    f: &mut dyn FnMut(ConstArg) -> ConstArg,
+) -> TyId {
+    match ctxt.kind(ty) {
+        TyKind::Ref {
+            kind,
+            region,
+            pointee,
+        } => {
+            let mapped = map_const_args(ctxt, pointee, f);
+            if mapped != pointee {
+                ctxt.ref_ty_with_region(kind, region, mapped)
+            } else {
+                ty
+            }
+        }
+        TyKind::RawPtr { kind, pointee } => {
+            let mapped = map_const_args(ctxt, pointee, f);
+            if mapped != pointee {
+                ctxt.raw_ptr_ty_with(kind, mapped)
+            } else {
+                ty
+            }
+        }
+        TyKind::Array { element, length } => {
+            let mapped_element = map_const_args(ctxt, element, f);
+            let mapped_length = f(length);
+            if mapped_element != element || mapped_length != length {
+                ctxt.array_ty_with(mapped_element, mapped_length)
+            } else {
+                ty
+            }
+        }
+        TyKind::Slice { element } => {
+            let mapped = map_const_args(ctxt, element, f);
+            if mapped != element {
+                ctxt.slice_ty(mapped)
+            } else {
+                ty
+            }
+        }
+        TyKind::Tuple(tuple) => {
+            let elements = ctxt.tuple_elements(tuple);
+            let mapped: Vec<TyId> = elements
+                .iter()
+                .map(|element| map_const_args(ctxt, *element, f))
+                .collect();
+            if mapped != elements {
+                ctxt.tuple_ty(&mapped)
+            } else {
+                ty
+            }
+        }
+        TyKind::FnSig(id) => {
+            let signature = ctxt.fn_sig(id);
+            let params: Vec<TyId> = signature
+                .params
+                .iter()
+                .map(|parameter| map_const_args(ctxt, *parameter, f))
+                .collect();
+            let ret = map_const_args(ctxt, signature.ret, f);
+            if params == signature.params && ret == signature.ret {
+                return ty;
+            }
+            ctxt.fn_sig_ty(crate::FnSigDef {
+                abi: signature.abi,
+                params,
+                ret,
+                variadic: signature.variadic,
+            })
+        }
+        TyKind::FnPtr(id) => {
+            let definition = ctxt.fn_ptr_def(id);
+            let params: Vec<TyId> = definition
+                .params
+                .iter()
+                .map(|parameter| map_const_args(ctxt, *parameter, f))
+                .collect();
+            let ret = map_const_args(ctxt, definition.ret, f);
+            if params == definition.params && ret == definition.ret {
+                return ty;
+            }
+            ctxt.fn_ptr_ty(FnPtrDef {
+                params,
+                ret,
+                is_unsafe: definition.is_unsafe,
+            })
+        }
+        TyKind::Adt { adt, args, regions } => {
+            let mapped = map_substs(ctxt, args, f);
+            if mapped != args {
+                ctxt.adt_ty_with_regions(adt, mapped, regions)
+            } else {
+                ty
+            }
+        }
+        TyKind::Dyn {
+            trait_def,
+            args,
+            bindings,
+            regions,
+            region,
+        } => {
+            let mapped_args = map_substs(ctxt, args, f);
+            let mapped_bindings = map_bindings(ctxt, bindings, f);
+            if mapped_args != args || mapped_bindings != bindings {
+                ctxt.dyn_ty_with_regions(trait_def, mapped_args, mapped_bindings, regions, region)
+            } else {
+                ty
+            }
+        }
+        TyKind::Projection {
+            assoc,
+            self_ty,
+            args,
+        } => {
+            let mapped_self = map_const_args(ctxt, self_ty, f);
+            let mapped_args = map_substs(ctxt, args, f);
+            if mapped_self != self_ty || mapped_args != args {
+                ctxt.projection_ty(assoc, mapped_self, mapped_args)
+            } else {
+                ty
+            }
+        }
+        _ => ty,
+    }
+}
+
+fn map_substs(
+    ctxt: &TyCtxt,
+    substs: SubstsId,
+    f: &mut dyn FnMut(ConstArg) -> ConstArg,
+) -> SubstsId {
+    let arguments = ctxt.substs_args(substs);
+    let mapped: Vec<GenericArg> = arguments
+        .iter()
+        .map(|argument| match *argument {
+            GenericArg::Type(ty) => GenericArg::Type(map_const_args(ctxt, ty, f)),
+            GenericArg::Const(value) => GenericArg::Const(f(value)),
+        })
+        .collect();
+    if mapped == arguments {
+        substs
+    } else {
+        ctxt.generic_substs(&mapped)
+    }
+}
+
+fn map_bindings(
+    ctxt: &TyCtxt,
+    bindings: BindingsId,
+    f: &mut dyn FnMut(ConstArg) -> ConstArg,
+) -> BindingsId {
+    if bindings == BindingsId::EMPTY {
+        return bindings;
+    }
+    let entries = ctxt.bindings_entries(bindings);
+    let mapped: Vec<(seal_def::DefId, TyId)> = entries
+        .iter()
+        .map(|(assoc, ty)| (*assoc, map_const_args(ctxt, *ty, f)))
+        .collect();
+    if mapped == entries {
+        bindings
+    } else {
+        ctxt.bindings(&mapped)
     }
 }
 
@@ -322,11 +517,7 @@ fn collect_free_const_params(
             collect_free_const_params(ctxt, pointee, seen, params);
         }
         TyKind::Array { element, length } => {
-            if let ConstArg::Param(param) = length
-                && seen.insert(param)
-            {
-                params.push(param);
-            }
+            collect_const_arg_params(ctxt, length, seen, params);
             collect_free_const_params(ctxt, element, seen, params);
         }
         TyKind::Slice { element } => collect_free_const_params(ctxt, element, seen, params),
@@ -379,13 +570,41 @@ fn collect_const_argument(
     params: &mut Vec<ConstParamId>,
 ) {
     match argument {
-        GenericArg::Const(ConstArg::Param(param)) => {
+        GenericArg::Const(value) => collect_const_arg_params(ctxt, value, seen, params),
+        GenericArg::Type(ty) => collect_free_const_params(ctxt, ty, seen, params),
+    }
+}
+
+fn collect_const_arg_params(
+    ctxt: &TyCtxt,
+    argument: ConstArg,
+    seen: &mut FxHashSet<ConstParamId>,
+    params: &mut Vec<ConstParamId>,
+) {
+    match argument {
+        ConstArg::Param(param) => {
             if seen.insert(param) {
                 params.push(param);
             }
         }
-        GenericArg::Type(ty) => collect_free_const_params(ctxt, ty, seen, params),
-        GenericArg::Const(_) => {}
+        ConstArg::Unevaluated { args, .. } => {
+            for argument in ctxt.substs_args(args) {
+                collect_const_argument(ctxt, argument, seen, params);
+            }
+        }
+        ConstArg::Value { .. } | ConstArg::Hole { .. } | ConstArg::Infer(_) | ConstArg::Error => {}
+    }
+}
+
+/// Returns whether one const argument still mentions a parameter or another
+/// expression that is not concrete.
+fn const_contains_param(_ctxt: &TyCtxt, argument: ConstArg) -> bool {
+    match argument {
+        ConstArg::Param(_)
+        | ConstArg::Unevaluated { .. }
+        | ConstArg::Hole { .. }
+        | ConstArg::Infer(_) => true,
+        ConstArg::Value { .. } | ConstArg::Error => false,
     }
 }
 
@@ -397,7 +616,7 @@ pub(crate) fn contains_param(ctxt: &TyCtxt, ty: TyId) -> bool {
             contains_param(ctxt, pointee)
         }
         TyKind::Array { element, length } => {
-            matches!(length, ConstArg::Param(_)) || contains_param(ctxt, element)
+            const_contains_param(ctxt, length) || contains_param(ctxt, element)
         }
         TyKind::Slice { element } => contains_param(ctxt, element),
         TyKind::Tuple(tuple) => ctxt
@@ -405,12 +624,12 @@ pub(crate) fn contains_param(ctxt: &TyCtxt, ty: TyId) -> bool {
             .into_iter()
             .any(|element| contains_param(ctxt, element)),
         TyKind::Adt { args, .. } => ctxt.substs_args(args).into_iter().any(|argument| {
-            matches!(argument, GenericArg::Const(ConstArg::Param(_)))
+            matches!(argument, GenericArg::Const(value) if const_contains_param(ctxt, value))
                 || matches!(argument, GenericArg::Type(ty) if contains_param(ctxt, ty))
         }),
         TyKind::Dyn { args, bindings, .. } => {
             ctxt.substs_args(args).into_iter().any(|argument| {
-                matches!(argument, GenericArg::Const(ConstArg::Param(_)))
+                matches!(argument, GenericArg::Const(value) if const_contains_param(ctxt, value))
                     || matches!(argument, GenericArg::Type(ty) if contains_param(ctxt, ty))
             }) || ctxt
                 .bindings_entries(bindings)
@@ -418,11 +637,10 @@ pub(crate) fn contains_param(ctxt: &TyCtxt, ty: TyId) -> bool {
                 .any(|(_, ty)| contains_param(ctxt, ty))
         }
         TyKind::Projection { self_ty, args, .. } => {
-            contains_param(ctxt, self_ty)
-                || ctxt.substs_args(args).into_iter().any(|argument| {
-                    matches!(argument, GenericArg::Const(ConstArg::Param(_)))
-                        || matches!(argument, GenericArg::Type(ty) if contains_param(ctxt, ty))
-                })
+            contains_param(ctxt, self_ty) || ctxt.substs_args(args).into_iter().any(|argument| {
+                matches!(argument, GenericArg::Const(value) if const_contains_param(ctxt, value))
+                    || matches!(argument, GenericArg::Type(ty) if contains_param(ctxt, ty))
+            })
         }
         TyKind::FnSig(id) => {
             let signature = ctxt.fn_sig(id);

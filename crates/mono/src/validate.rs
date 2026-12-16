@@ -530,10 +530,18 @@ fn check_concrete_generic_arg(
             let data = tcx.const_param_data(param);
             Err(ConcreteDefect::Parameter { ty: data.ty, span })
         }
-        seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => Err(ConcreteDefect::Inference {
+        seal_ty::GenericArg::Const(
+            seal_ty::ConstArg::Infer(_) | seal_ty::ConstArg::Hole { .. },
+        ) => Err(ConcreteDefect::Inference {
             ty: tcx.error_ty(),
             span,
         }),
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Unevaluated { .. }) => {
+            Err(ConcreteDefect::Parameter {
+                ty: tcx.error_ty(),
+                span,
+            })
+        }
         seal_ty::GenericArg::Const(seal_ty::ConstArg::Error) => Ok(()),
     }
 }
@@ -937,6 +945,16 @@ fn check_operand(
         }
         Constant::Bool(_) | Constant::Char(_) | Constant::Unit => Ok(()),
         Constant::ConstParam { .. } => Err(MonoValidationError::TypeParameter { instance }),
+        Constant::ConstArg(argument) => match argument {
+            seal_ty::ConstArg::Value { ty, .. } => check_type(tcx, instance, *ty),
+            seal_ty::ConstArg::Infer(_) | seal_ty::ConstArg::Hole { .. } => {
+                Err(MonoValidationError::InferenceVariable { instance })
+            }
+            seal_ty::ConstArg::Unevaluated { .. } | seal_ty::ConstArg::Param(_) => {
+                Err(MonoValidationError::TypeParameter { instance })
+            }
+            seal_ty::ConstArg::Error => Ok(()),
+        },
     }
 }
 
@@ -997,8 +1015,11 @@ fn check_vtable_generic_arg(
         seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_)) => {
             Err(MonoValidationError::VtableParameter { vtable })
         }
-        seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => {
-            Err(MonoValidationError::VtableInferenceVariable { vtable })
+        seal_ty::GenericArg::Const(
+            seal_ty::ConstArg::Infer(_) | seal_ty::ConstArg::Hole { .. },
+        ) => Err(MonoValidationError::VtableInferenceVariable { vtable }),
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Unevaluated { .. }) => {
+            Err(MonoValidationError::VtableParameter { vtable })
         }
         seal_ty::GenericArg::Const(seal_ty::ConstArg::Error) => Ok(()),
     }
@@ -1355,8 +1376,11 @@ fn check_generic_arg(
         seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_)) => {
             Err(MonoValidationError::TypeParameter { instance })
         }
-        seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => {
-            Err(MonoValidationError::InferenceVariable { instance })
+        seal_ty::GenericArg::Const(
+            seal_ty::ConstArg::Infer(_) | seal_ty::ConstArg::Hole { .. },
+        ) => Err(MonoValidationError::InferenceVariable { instance }),
+        seal_ty::GenericArg::Const(seal_ty::ConstArg::Unevaluated { .. }) => {
+            Err(MonoValidationError::TypeParameter { instance })
         }
         seal_ty::GenericArg::Const(seal_ty::ConstArg::Error) => Ok(()),
     }

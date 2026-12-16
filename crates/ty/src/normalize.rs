@@ -18,6 +18,7 @@
 use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
 
+use crate::const_arg::{ConstArg, ConstEvalOutcome, ConstEvaluator, GenericArg};
 use crate::ctxt::TyCtxt;
 use crate::generics::{Bound, ParamEnv, TraitRef};
 use crate::id::{BindingsId, ParamTyId, SubstsId, TyId};
@@ -104,7 +105,33 @@ impl TyCtxt {
     /// status of every child for a composite type: a struct whose field stays
     /// rigid is not fully resolved.
     pub fn normalize(&self, ty: TyId, env: &ParamEnv) -> Normalized {
-        Normalizer::new(self, env).normalize(ty, 0)
+        Normalizer::new(self, env, None).normalize(ty, 0)
+    }
+
+    /// Rewrites every projection and evaluates closed const expressions using
+    /// `evaluator`.
+    ///
+    /// The evaluator is optional only for callers that never request a concrete
+    /// value. When it is present, a closed `Unevaluated` argument becomes a
+    /// `Value`; a symbolic argument keeps its structural form.
+    pub fn normalize_with_const(
+        &self,
+        ty: TyId,
+        env: &ParamEnv,
+        evaluator: Option<&dyn ConstEvaluator>,
+    ) -> Normalized {
+        Normalizer::new(self, env, evaluator).normalize(ty, 0)
+    }
+
+    /// Normalizes one const argument under `env`, evaluating a closed
+    /// expression through `evaluator`.
+    pub fn normalize_const_arg(
+        &self,
+        argument: ConstArg,
+        env: &ParamEnv,
+        evaluator: Option<&dyn ConstEvaluator>,
+    ) -> ConstArg {
+        Normalizer::new(self, env, evaluator).normalize_const(argument, 0)
     }
 
     /// Rewrites `ty` only when it is itself a projection.
@@ -114,7 +141,7 @@ impl TyCtxt {
     /// the returned status stays honest about what the definition contains.
     pub fn normalize_shallow(&self, ty: TyId, env: &ParamEnv) -> Normalized {
         match self.kind(ty) {
-            TyKind::Projection { .. } => Normalizer::new(self, env).normalize(ty, 0),
+            TyKind::Projection { .. } => Normalizer::new(self, env, None).normalize(ty, 0),
             _ => Normalized::resolved(ty),
         }
     }
@@ -124,14 +151,16 @@ impl TyCtxt {
 struct Normalizer<'a> {
     ctxt: &'a TyCtxt,
     env: &'a ParamEnv,
+    evaluator: Option<&'a dyn ConstEvaluator>,
     stack: Vec<(DefId, TyId, SubstsId)>,
 }
 
 impl<'a> Normalizer<'a> {
-    fn new(ctxt: &'a TyCtxt, env: &'a ParamEnv) -> Self {
+    fn new(ctxt: &'a TyCtxt, env: &'a ParamEnv, evaluator: Option<&'a dyn ConstEvaluator>) -> Self {
         Self {
             ctxt,
             env,
+            evaluator,
             stack: Vec::new(),
         }
     }
@@ -177,14 +206,16 @@ impl<'a> Normalizer<'a> {
                 }
             }
             TyKind::Array { element, length } => {
-                let normalized = self.normalize(element, depth + 1);
+                let normalized_element = self.normalize(element, depth + 1);
+                let normalized_length = self.normalize_const(length, depth + 1);
                 Normalized {
-                    ty: if normalized.ty == element {
+                    ty: if normalized_element.ty == element && normalized_length == length {
                         ty
                     } else {
-                        self.ctxt.array_ty_with(normalized.ty, length)
+                        self.ctxt
+                            .array_ty_with(normalized_element.ty, normalized_length)
                     },
-                    status: normalized.status,
+                    status: normalized_element.status,
                 }
             }
             TyKind::Slice { element } => {
@@ -310,15 +341,47 @@ impl<'a> Normalizer<'a> {
         let resolved = arguments
             .into_iter()
             .map(|argument| match argument {
-                crate::GenericArg::Type(ty) => {
+                GenericArg::Type(ty) => {
                     let normalized = self.normalize(ty, depth);
                     status = status.combine(normalized.status);
-                    crate::GenericArg::Type(normalized.ty)
+                    GenericArg::Type(normalized.ty)
                 }
-                other => other,
+                GenericArg::Const(value) => GenericArg::Const(self.normalize_const(value, depth)),
             })
             .collect();
         (resolved, status)
+    }
+
+    /// Normalizes one const argument, evaluating it when it is closed.
+    fn normalize_const(&mut self, argument: ConstArg, depth: usize) -> ConstArg {
+        match argument {
+            ConstArg::Unevaluated { def, args } => {
+                let arguments = self.ctxt.substs_args(args);
+                let (normalized, _) = self.normalize_generic_list(arguments.clone(), depth + 1);
+                let args = if normalized == arguments {
+                    args
+                } else {
+                    self.ctxt.generic_substs(&normalized)
+                };
+                let unresolved = normalized.iter().any(|argument| match argument {
+                    GenericArg::Type(ty) => self.ctxt.contains_param(*ty),
+                    GenericArg::Const(ConstArg::Value { .. } | ConstArg::Error) => false,
+                    GenericArg::Const(_) => true,
+                });
+                if unresolved {
+                    return ConstArg::Unevaluated { def, args };
+                }
+                let Some(evaluator) = self.evaluator else {
+                    return ConstArg::Unevaluated { def, args };
+                };
+                match evaluator.evaluate_const(def, args) {
+                    ConstEvalOutcome::Value(value) => value,
+                    ConstEvalOutcome::Symbolic => ConstArg::Unevaluated { def, args },
+                    ConstEvalOutcome::Error | ConstEvalOutcome::Internal(_) => ConstArg::Error,
+                }
+            }
+            other => other,
+        }
     }
 
     /// Rewrites each type of a list, combining the statuses.

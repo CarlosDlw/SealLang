@@ -1,7 +1,7 @@
 //! Constants and operands.
 
 use seal_symbol::Symbol;
-use seal_ty::{ConstRef, Instance, TyId};
+use seal_ty::{ConstArg, ConstRef, Instance, TyId};
 
 use crate::place::Place;
 
@@ -33,6 +33,8 @@ pub enum Constant {
         /// The declared scalar type of the value.
         ty: TyId,
     },
+    /// A symbolic or unevaluated const argument carried in a body.
+    ConstArg(ConstArg),
     /// A string literal; the symbol holds the unescaped contents.
     Str {
         /// The unescaped contents.

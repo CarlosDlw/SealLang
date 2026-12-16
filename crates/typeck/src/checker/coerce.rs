@@ -74,6 +74,24 @@ impl Checker<'_> {
         if self.is_compatible(expected, found) {
             return found;
         }
+        if let Some((tail, _)) = self.const_expr_root
+            && expr == tail
+            && !self.is_error(found)
+            && !self.is_error(expected)
+        {
+            self.error(
+                codes::E3155,
+                span,
+                format!(
+                    "the const expression has type `{}`, expected `{}`",
+                    self.ty_text(found),
+                    self.ty_text(expected)
+                ),
+            )
+            .emit();
+            self.record_expr(expr, self.error_ty());
+            return self.error_ty();
+        }
 
         match self.coerce_to_fn_trait(expr, found, expected) {
             Ok(true) => {
@@ -700,8 +718,16 @@ impl Checker<'_> {
             .collect();
         for (assoc, expected, args, trait_def) in checks {
             let projection = tcx.projection_ty(assoc, source, args);
-            let selected = self.hir.ty_ctxt().normalize(projection, &self.env).ty;
-            let expected = self.hir.ty_ctxt().normalize(expected, &self.env).ty;
+            let selected = self
+                .hir
+                .ty_ctxt()
+                .normalize_with_const(projection, &self.env, self.evaluator)
+                .ty;
+            let expected = self
+                .hir
+                .ty_ctxt()
+                .normalize_with_const(expected, &self.env, self.evaluator)
+                .ty;
             if selected == expected {
                 continue;
             }

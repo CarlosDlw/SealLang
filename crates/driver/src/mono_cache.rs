@@ -37,10 +37,11 @@ pub(crate) fn specialize(
     instance: Instance,
     owner: DefId,
     body: &Body,
+    query: Option<&seal_const_query::ConstQuery<'_>>,
 ) -> seal_mono::SpecializedBody {
     let session = context.session;
     let hir = context.hir;
-    let fingerprint = seal_mono::instance_hash(hir, instance);
+    let base_fingerprint = seal_mono::instance_hash(hir, instance);
     let body_fingerprint = body_fingerprint(body);
     let body_input = match session.queries().set_input(
         InputKind::Source,
@@ -74,7 +75,7 @@ pub(crate) fn specialize(
     let key = QueryKey::new(
         QueryKind::MonoInstance,
         format!(
-            "mono-instance:{}:{}:{fingerprint}",
+            "mono-instance:{}:{}:{base_fingerprint}",
             context.unit_key,
             instance.def.index()
         ),
@@ -82,8 +83,19 @@ pub(crate) fn specialize(
     let dependencies_for_query = dependencies.clone();
     let output = session.queries().query(key, dependencies_for_query, || {
         let (specialized, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
-            seal_mono::specialize(hir, dcx, session.interner(), body, instance)
+            seal_mono::specialize_with_evaluator(
+                hir,
+                dcx,
+                session.interner(),
+                body,
+                instance,
+                query.map(|query| query as &dyn seal_ty::ConstEvaluator),
+            )
         });
+        let fingerprint = match query {
+            Some(query) => seal_hash::stable_hash_of(&(base_fingerprint, query.fingerprint())),
+            None => base_fingerprint,
+        };
         Ok(QueryOutput::new(
             Cached::new(specialized, diagnostics),
             fingerprint,

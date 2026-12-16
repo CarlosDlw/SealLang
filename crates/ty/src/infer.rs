@@ -69,6 +69,23 @@ impl InferCtxt {
         self.resolve_const_shallow(value)
     }
 
+    /// Resolves variables inside a const argument, including the arguments of
+    /// an unevaluated expression, and turns a written hole into a fresh
+    /// inference variable.
+    pub fn resolve_const_deep_in(&mut self, ctxt: &TyCtxt, value: ConstArg) -> ConstArg {
+        match self.resolve_const_shallow(value) {
+            ConstArg::Hole { .. } => self.fresh_const_var(),
+            ConstArg::Unevaluated { def, args } => {
+                let (resolved, _) = self.resolve_generic_args_deep(ctxt, args);
+                ConstArg::Unevaluated {
+                    def,
+                    args: resolved,
+                }
+            }
+            other => other,
+        }
+    }
+
     /// Returns the number of variables created so far.
     pub fn len(&self) -> usize {
         self.vars.len()
@@ -338,7 +355,7 @@ impl InferCtxt {
             }
             TyKind::Array { element, length } => {
                 let resolved = self.resolve_deep(ctxt, element);
-                let resolved_length = self.resolve_const_deep(length);
+                let resolved_length = self.resolve_const_deep_in(ctxt, length);
                 if resolved != element || resolved_length != length {
                     return ctxt.array_ty_with(resolved, resolved_length);
                 }
@@ -419,7 +436,7 @@ impl InferCtxt {
                     GenericArg::Type(resolved)
                 }
                 GenericArg::Const(value) => {
-                    let resolved = self.resolve_const_deep(*value);
+                    let resolved = self.resolve_const_deep_in(ctxt, *value);
                     changed |= resolved != *value;
                     GenericArg::Const(resolved)
                 }

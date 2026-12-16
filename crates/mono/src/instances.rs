@@ -39,6 +39,34 @@ pub fn collect_evaluating_instances<F>(
     interner: &Interner,
     pointer_width: u8,
     program: &mut ConstProgram,
+    collect: F,
+) -> MonoProgram
+where
+    F: FnMut(&ConstProgram) -> MonoProgram,
+{
+    collect_evaluating_instances_with_evaluator(
+        hir,
+        mir,
+        dcx,
+        interner,
+        pointer_width,
+        program,
+        None,
+        collect,
+    )
+}
+
+/// Collects instances and evaluates constants with an optional type-level
+/// const evaluator, which resolves closed expressions while instantiating.
+#[allow(clippy::too_many_arguments)]
+pub fn collect_evaluating_instances_with_evaluator<F>(
+    hir: &Hir,
+    mir: &Mir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    program: &mut ConstProgram,
+    evaluator: Option<&dyn seal_ty::ConstEvaluator>,
     mut collect: F,
 ) -> MonoProgram
 where
@@ -60,7 +88,7 @@ where
             return mono;
         }
         let evaluated = std::mem::take(program);
-        *program = seal_const_eval::evaluate_instances(
+        *program = seal_const_eval::evaluate_instances_with_evaluator(
             hir,
             mir,
             dcx,
@@ -68,6 +96,7 @@ where
             pointer_width,
             evaluated,
             &pending,
+            evaluator,
         );
         if dcx.error_count() != errors {
             return mono;

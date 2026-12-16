@@ -7,6 +7,9 @@ pub enum DefKind {
     Function,
     /// A constant item or block-scope constant declaration.
     Const,
+    /// An anonymous const expression lowered from a type-level argument, array
+    /// length, or const default.
+    ConstExpr,
     /// A constant declared by a trait or defined by an implementation.
     AssocConst,
     /// A static item or block-scope static declaration.
@@ -70,6 +73,7 @@ impl DefKind {
         match self {
             Self::Function => "function",
             Self::Const => "constant",
+            Self::ConstExpr => "const expression",
             Self::AssocConst => "associated constant",
             Self::Static => "static",
             Self::ExternFunction => "external function",

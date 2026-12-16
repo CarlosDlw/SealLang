@@ -616,6 +616,17 @@ impl Reachability<'_> {
                     assert_eq!(owner.mutable, mutable, "the body records static mutability");
                     assert!(body.params.is_empty(), "a static body has no parameters");
                 }
+                BodyKind::ConstExpr => {
+                    assert_eq!(
+                        owner.kind,
+                        DefKind::ConstExpr,
+                        "a const expression body owns a const expression"
+                    );
+                    assert!(
+                        body.params.is_empty(),
+                        "a const expression body has no parameters"
+                    );
+                }
                 BodyKind::Closure => assert_eq!(
                     owner.kind,
                     DefKind::Closure,
@@ -725,6 +736,15 @@ impl Reachability<'_> {
                 );
             }
             seal_ty::ConstArg::Value { ty, .. } => self.check_type(ty),
+            seal_ty::ConstArg::Unevaluated { def, args } => {
+                assert_eq!(
+                    self.hir.definitions().get(def).kind,
+                    DefKind::ConstExpr,
+                    "an unevaluated const argument must name a const expression body"
+                );
+                self.check_substs(args);
+            }
+            seal_ty::ConstArg::Hole { ty } => self.check_type(ty),
             seal_ty::ConstArg::Infer(_) | seal_ty::ConstArg::Error => {}
         }
     }

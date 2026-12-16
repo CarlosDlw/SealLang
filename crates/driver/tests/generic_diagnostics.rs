@@ -52,6 +52,85 @@ func main() -> i32 { let value = Value { field: 1 }; value.name() }
 }
 
 #[test]
+fn a_type_level_const_expression_with_the_wrong_scalar_type_is_reported() {
+    reject_single(
+        "const-expr-scalar-type",
+        r#"
+func bad<const N: usize>() { let _x: [u8; { 1u32 }]; }
+"#,
+        "E3155",
+        "the const expression has type `u32`",
+    );
+}
+
+#[test]
+fn a_type_level_const_expression_out_of_range_is_reported() {
+    reject_single(
+        "const-expr-range",
+        r#"
+func main() -> i32 { let _x: [u8; { 4294967296 }] = [0; 1]; 0 }
+"#,
+        "E3158",
+        "the array length exceeds the supported maximum",
+    );
+}
+
+#[test]
+fn a_layout_query_on_a_dependent_const_expression_is_reported() {
+    reject_single(
+        "const-expr-layout",
+        r#"
+func f<const N: usize>() -> usize { size_of::<[u8; { N + 1 }]>() }
+func main() -> i32 { 0 }
+"#,
+        "E3159",
+        "needs a concrete type",
+    );
+}
+
+#[test]
+fn a_const_expression_in_an_implementation_header_is_reported() {
+    reject_single(
+        "const-expr-impl-header",
+        r#"
+struct Buffer<const N: usize> { marker: u8 }
+trait Marker {}
+impl<const N: usize> Marker for Buffer<{ N + 1 }> {}
+func main() -> i32 { 0 }
+"#,
+        "E3160",
+        "a const expression is not allowed in an implementation header",
+    );
+}
+
+#[test]
+fn a_cycle_through_type_level_constants_is_reported() {
+    reject_single(
+        "const-expr-cycle",
+        r#"
+const A: usize = B;
+const B: usize = A;
+func main() -> i32 { let _x: [u8; { A }] = [0; 1]; 0 }
+"#,
+        "E4007",
+        "cycle",
+    );
+}
+
+#[test]
+fn a_recursive_const_function_in_a_type_level_expression_reaches_its_limit() {
+    reject_single(
+        "const-expr-depth",
+        r#"
+const func loop() -> usize { loop() }
+func main() -> i32 { let _x: [u8; { loop() }] = [0; 1]; 0 }
+"#,
+        "E4009",
+        "call-depth limit",
+    );
+}
+
+#[test]
 fn a_zero_field_struct_without_an_annotation_is_reported() {
     reject(
         "generic-zero-field",

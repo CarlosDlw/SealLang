@@ -189,6 +189,10 @@ impl Hash for Constant {
                 param.hash(state);
                 ty.hash(state);
             }
+            Constant::ConstArg(argument) => {
+                10u8.hash(state);
+                argument.hash(state);
+            }
         }
     }
 }

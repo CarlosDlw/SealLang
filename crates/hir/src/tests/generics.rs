@@ -1259,6 +1259,67 @@ fn const_parameters_drive_array_lengths_defaults_and_runtime_reads() {
 }
 
 #[test]
+fn braced_const_expressions_lower_to_anonymous_bodies_and_capture_only_used_parameters() {
+    let (fixture, hir) = lower_clean(
+        "struct Buffer<const N: usize, const M: usize> { marker: u8 } \
+         func fill<const N: usize, const M: usize>() -> [u8; { N + 1 }] { [0; { N + 1 }] } \
+         func take<const N: usize>(buffer: Buffer<N, 2>) -> [u8; { 2 + 2 }] { [0; { 2 + 2 }] }",
+    );
+    let fill = named_type(&fixture, &hir, "fill", DefKind::Function);
+    let fill_n = const_param(&fixture, &hir, fill, "N");
+    let (_, fill_body) = function(&fixture, &hir, "fill");
+    let TyKind::Array { length, .. } = hir
+        .ty_ctxt()
+        .kind(fill_body.ret.expect("fill returns an array"))
+    else {
+        panic!("expected the return type to be an array");
+    };
+    let ConstArg::Unevaluated { def, args } = length else {
+        panic!("expected an unevaluated const expression");
+    };
+    assert_eq!(hir.definitions().kind(def), DefKind::ConstExpr);
+    let usize_ty = hir.ty_ctxt().uint_ty(seal_ty::UintTy::Usize);
+    assert_eq!(
+        hir.ty_ctxt().substs_args(args),
+        vec![
+            GenericArg::Const(ConstArg::Param(fill_n)),
+            GenericArg::Const(ConstArg::int(usize_ty, 0)),
+        ],
+        "the unused const parameter receives a neutral argument"
+    );
+
+    let take = named_type(&fixture, &hir, "take", DefKind::Function);
+    let take_n = const_param(&fixture, &hir, take, "N");
+    let (_, take_body) = function(&fixture, &hir, "take");
+    let TyKind::Adt { args, .. } = hir.ty_ctxt().kind(take_body.params[0].ty) else {
+        panic!("expected Buffer<N, 2>");
+    };
+    assert_eq!(
+        hir.ty_ctxt().substs_args(args),
+        vec![
+            GenericArg::Const(ConstArg::Param(take_n)),
+            GenericArg::Const(ConstArg::int(usize_ty, 2)),
+        ]
+    );
+    let TyKind::Array { length, .. } = hir
+        .ty_ctxt()
+        .kind(take_body.ret.expect("take returns an array"))
+    else {
+        panic!("expected the return type to be an array");
+    };
+    let ConstArg::Unevaluated { def, args } = length else {
+        panic!("expected an unevaluated const expression");
+    };
+    assert_eq!(hir.definitions().kind(def), DefKind::ConstExpr);
+    assert_eq!(
+        hir.ty_ctxt().substs_args(args),
+        vec![GenericArg::Const(ConstArg::int(usize_ty, 0))],
+        "a closed expression in a generic scope captures no parameter"
+    );
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
 fn const_parameter_types_and_kinds_are_checked_at_declaration_and_use() {
     let fixture = Fixture::new("struct Bad<const N: [u8; 2]> { value: i32 }");
     let _ = fixture.lower();

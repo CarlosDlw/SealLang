@@ -56,7 +56,13 @@ fn repeated_arrays_keep_their_count_and_type() {
             _ => None,
         })
         .expect("expected a repeat rvalue");
-    assert_eq!(repeat.0, 4);
+    assert!(matches!(
+        repeat.0,
+        seal_ty::ConstArg::Value {
+            value: seal_ty::ConstScalar::Int(4),
+            ..
+        }
+    ));
     assert_eq!(ty_text(&hir, repeat.1), "[i32; 4]");
 }
 

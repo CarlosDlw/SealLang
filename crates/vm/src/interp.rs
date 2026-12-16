@@ -1544,7 +1544,10 @@ impl<'a> Machine<'a> {
             }
             Rvalue::Repeat { value, count, .. } => {
                 let value = self.read_operand(value, span)?;
-                let count = usize::try_from(*count).map_err(|_| {
+                let Some(count) = self.env.types().const_to_u64(*count) else {
+                    return Err(self.unsupported("array repeat count was not specialized", span));
+                };
+                let count = usize::try_from(count).map_err(|_| {
                     self.fault(
                         FaultKind::ValueShape {
                             operation: "array repeat",
@@ -1903,6 +1906,14 @@ impl<'a> Machine<'a> {
             Constant::ConstParam { .. } => {
                 Err(self.unsupported("const parameter was not specialized", span))
             }
+            Constant::ConstArg(argument) => match argument {
+                seal_ty::ConstArg::Value { ty, value } => match value {
+                    seal_ty::ConstScalar::Bool(value) => Ok(ConstValue::Bool(value)),
+                    seal_ty::ConstScalar::Char(value) => Ok(ConstValue::Char(value)),
+                    seal_ty::ConstScalar::Int(bits) => Ok(ConstValue::Int { bits, ty }),
+                },
+                _ => Err(self.unsupported("const argument was not specialized", span)),
+            },
         }
     }
 

@@ -40,6 +40,7 @@ pub(crate) enum Proof {
 pub(super) struct Solver<'a> {
     pub(super) hir: &'a Hir,
     pub(super) env: &'a ParamEnv,
+    pub(super) evaluator: Option<&'a dyn seal_ty::ConstEvaluator>,
     pub(super) cache: &'a mut FxHashMap<TraitRef, Proof>,
     pub(super) active: FxHashSet<TraitRef>,
 }
@@ -49,11 +50,13 @@ impl<'a> Solver<'a> {
     pub(super) fn new(
         hir: &'a Hir,
         env: &'a ParamEnv,
+        evaluator: Option<&'a dyn seal_ty::ConstEvaluator>,
         cache: &'a mut FxHashMap<TraitRef, Proof>,
     ) -> Self {
         Self {
             hir,
             env,
+            evaluator,
             cache,
             active: FxHashSet::default(),
         }
@@ -333,8 +336,12 @@ impl<'a> Solver<'a> {
                 })
                 .collect();
             let substituted = tcx.substitute(definition, tcx.generic_substs(&arguments));
-            let normalized = tcx.normalize(substituted, self.env).ty;
-            let expected = tcx.normalize(expected, self.env).ty;
+            let normalized = tcx
+                .normalize_with_const(substituted, self.env, self.evaluator)
+                .ty;
+            let expected = tcx
+                .normalize_with_const(expected, self.env, self.evaluator)
+                .ty;
             // The definition and the goal may name independent generic
             // parameters. A generic implementation provides every item type its
             // parameter can take, so the definition is a template for the goal;
@@ -494,7 +501,7 @@ mod tests {
     fn prove(hir: &Hir, goal: TraitRef) -> Proof {
         let env = ParamEnv::new();
         let mut cache = seal_hash::FxHashMap::default();
-        Solver::new(hir, &env, &mut cache).prove(goal, 0)
+        Solver::new(hir, &env, None, &mut cache).prove(goal, 0)
     }
 
     #[test]

@@ -163,3 +163,89 @@ fn const_generic_function_results_cast_like_concrete_values() {
         }
     }
 }
+
+#[test]
+fn type_level_expressions_check_against_the_expected_scalar() {
+    let (fixture, _, _) =
+        check_errors("func bad<const N: usize>() { let _value: [u8; { 1u32 }]; }");
+    fixture.expect("E3155", "the const expression has type `u32`");
+
+    let (fixture, _, _) = check_errors(
+        "func bad<const N: usize>(value: [u8; { N + 1 }]) -> [u8; { 1 + N }] { value }",
+    );
+    fixture.expect("E3001", "mismatched types");
+    fixture.expect_label(
+        "E3001",
+        "expected `[u8; {(1 + N)}]`, found `[u8; {(N + 1)}]`",
+    );
+    fixture.expect_help("E3001", "not structurally equal");
+
+    let (fixture, _, _) = check_errors("func fill<const N: usize>() -> [u8; N] { [7; { N + 1 }] }");
+    fixture.expect("E3001", "mismatched types");
+}
+
+#[test]
+fn symbolic_const_expressions_stay_structural_and_accepted() {
+    let (fixture, hir, _results) = check_clean(
+        "struct Buffer<const N: usize> { data: [u8; N] } \
+         func fill<const N: usize>() -> [u8; { N * 2 }] { [7; { N * 2 }] } \
+         func first<const N: usize>(buffer: Buffer<{ N + 1 }>) -> u8 { buffer.data[0] } \
+         func main() { let buffer: Buffer<2> = Buffer { data: [1, 2] }; } \
+         trait Marker {} \
+         impl<const N: usize> Marker for Buffer<N> {}",
+    );
+    let _ = fixture;
+    let texts: Vec<String> = hir
+        .definitions()
+        .iter_enumerated()
+        .filter(|(_, data)| data.kind == seal_def::DefKind::ConstExpr)
+        .filter_map(|(def, _)| hir.ty_ctxt().const_expr_text(def))
+        .collect();
+    assert!(
+        texts.iter().any(|text| text.contains("N")),
+        "diagnostic text should name the const parameter: {texts:?}"
+    );
+}
+
+#[test]
+fn layout_queries_and_impl_headers_reject_dependent_const_expressions() {
+    let (fixture, _, _) =
+        check_errors("func size<const N: usize>() -> usize { size_of::<[u8; { N + 1 }]>() }");
+    fixture.expect("E3159", "needs a concrete type");
+    fixture.expect_help("E3159", "instantiate the const parameter");
+
+    let (fixture, _, _) = check_errors(
+        "struct Buffer<const N: usize> { data: [u8; N] } \
+         trait Marker {} \
+         impl<const N: usize> Marker for Buffer<{ N + 1 }> {}",
+    );
+    fixture.expect(
+        "E3160",
+        "a const expression is not allowed in an implementation header",
+    );
+    fixture.expect_help("E3160", "bare const parameter");
+
+    let (fixture, _, _) = check_errors(
+        "struct Buffer<const N: usize> { marker: u8 } \
+         trait Marker {} \
+         impl<const N: usize> Marker for Buffer<{ 1 + 1 }> {}",
+    );
+    fixture.assert_clean();
+}
+
+#[test]
+fn a_const_inference_hole_needs_a_concrete_annotation_or_argument() {
+    let (fixture, _, _) = check_errors(
+        "struct Buffer<const N: usize> { marker: u8 } \
+         func main() { let value: Buffer<_> = Buffer { marker: 0 }; }",
+    );
+    fixture.expect("E3038", "cannot infer const parameter `N`");
+
+    let (fixture, _, _) = check_clean(
+        "func main() { \
+           let a: [u8; _] = [1, 2, 3]; \
+           let b: [u8; _] = [4; 2]; \
+         }",
+    );
+    let _ = fixture;
+}

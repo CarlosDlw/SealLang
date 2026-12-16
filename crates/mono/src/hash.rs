@@ -297,6 +297,19 @@ fn hash_const(tcx: &TyCtxt, argument: ConstArg, hasher: &mut StableHasher) {
             hasher.write_usize(variable.index() as usize);
         }
         ConstArg::Error => hasher.write_u8(3),
+        ConstArg::Unevaluated { def, args } => {
+            hasher.write_u8(4);
+            hasher.write_usize(def.index() as usize);
+            let arguments = tcx.substs_args(args);
+            hasher.write_usize(arguments.len());
+            for argument in arguments {
+                hash_generic_arg(tcx, argument, hasher);
+            }
+        }
+        ConstArg::Hole { ty } => {
+            hasher.write_u8(5);
+            hash_type(tcx, ty, hasher);
+        }
     }
 }
 

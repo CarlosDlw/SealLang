@@ -350,11 +350,26 @@ fn compile_for_target_with_runtime_and_links(
         "lexing, parsing, or HIR failed"
     );
 
-    let typeck = seal_typeck::check(
+    let width = session.target().pointer_width();
+    let silent = seal_diagnostics::DiagCtxt::new(
+        Box::new(seal_diagnostics::SilentEmitter::new()),
+        session.source_map().clone(),
+    );
+    let structural =
+        seal_typeck::check_declarations_structural(&hir, &silent, session.interner(), width);
+    let const_query = seal_const_query::ConstQuery::new(
         &hir,
         session.diag(),
         session.interner(),
-        session.target().pointer_width(),
+        width,
+        &structural,
+    );
+    let typeck = seal_typeck::check_with_evaluator(
+        &hir,
+        session.diag(),
+        session.interner(),
+        width,
+        &const_query,
     );
     assert!(!session.diag().has_errors(), "type checking failed");
 
@@ -403,12 +418,13 @@ fn compile_for_target_with_runtime_and_links(
     seal_mir::elaborate_drops(&hir, &mut mir).expect("drop elaboration preserves its invariants");
     mir.validate_with(&hir)
         .expect("drop elaboration preserves the MIR invariants");
-    let mut constants = seal_const_eval::evaluate(
+    let mut constants = seal_const_eval::evaluate_with_evaluator(
         &hir,
         &mir,
         session.diag(),
         session.interner(),
         session.target().pointer_width(),
+        Some(&const_query),
     );
     let aliasing = seal_borrowck::check(
         &hir,
@@ -423,23 +439,36 @@ fn compile_for_target_with_runtime_and_links(
     // reported by collection and then surfaces through entry-point validation,
     // which is exactly what the entry-point test exercises. Every successful
     // test still asserts the code generation result below.
-    let mono = seal_mono::collect_evaluating_instances(
+    let mono = seal_mono::collect_evaluating_instances_with_evaluator(
         &hir,
         &mir,
         session.diag(),
         session.interner(),
         session.target().pointer_width(),
         &mut constants,
+        Some(&const_query),
         |constants| {
-            seal_mono::collect_with_roots(seal_mono::MonoInputs {
-                hir: &hir,
-                mir: &mir,
-                constants,
-                dcx: session.diag(),
-                interner: session.interner(),
-                pointer_width: session.target().pointer_width(),
-                roots: &extra_roots,
-            })
+            seal_mono::collect_with_specializer_and_roots(
+                seal_mono::MonoInputs {
+                    hir: &hir,
+                    mir: &mir,
+                    constants,
+                    dcx: session.diag(),
+                    interner: session.interner(),
+                    pointer_width: session.target().pointer_width(),
+                    roots: &extra_roots,
+                },
+                |instance, _owner, body| {
+                    seal_mono::specialize_with_evaluator(
+                        &hir,
+                        session.diag(),
+                        session.interner(),
+                        body,
+                        instance,
+                        Some(&const_query),
+                    )
+                },
+            )
         },
     );
     if !session.diag().has_errors() {

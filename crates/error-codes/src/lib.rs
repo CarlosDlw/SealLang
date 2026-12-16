@@ -2884,6 +2884,33 @@ Negative evaluated lengths and lengths above the limit are rejected before
 layout and code generation.\n\nWrite a length in the supported range.",
 };
 
+/// A symbolic type-level constant expression is used where a concrete value is
+/// required.
+pub const E3159: ErrorCode = ErrorCode {
+    code: "E3159",
+    title: "type-level const expression needs a concrete value",
+    explanation: "\
+A type-level constant expression is evaluated when the type is formed. Some
+positions must know the value before generic arguments are substituted: an
+implementation header, a layout query, and an item that cannot depend on an
+unresolved parameter all need a concrete scalar. An expression that still
+depends on a generic parameter cannot satisfy that requirement.\n\nUse a literal, a constant that does not depend on a parameter, or move the
+expression into a generic body where it is evaluated per instance.",
+};
+
+/// A const expression is not allowed in a position that requires a concrete
+/// signature.
+pub const E3160: ErrorCode = ErrorCode {
+    code: "E3160",
+    title: "const expression is not allowed here",
+    explanation: "\
+An implementation header selects an implementation before generic bodies are
+checked. A constant expression written in the header would have to be evaluated
+before the declaration it belongs to exists, so generic const expressions are
+not allowed there.\n\nWrite a concrete constant or parameter in the header and use the expression
+inside the body or a type argument.",
+};
+
 /// Expression types do not match.
 pub const E3001: ErrorCode = ErrorCode {
     code: "E3001",
@@ -6948,21 +6975,21 @@ pub static ALL: &[ErrorCode] = &[
     E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123,
     E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136,
     E3137, E3138, E3139, E3140, E3141, E3142, E3143, E3144, E3145, E3146, E3147, E3148, E3149,
-    E3150, E3151, E3152, E3153, E3154, E3155, E3156, E3157, E3158, E4001, E4002, E4003, E4004,
-    E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015, E4016, E4017,
-    E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028, E4030, E4031,
-    E4032, E4033, E4034, E4035, E4036, E4037, E4038, E5001, E5002, E5003, E5004, E5005, E5006,
-    E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E5017, E5018, E5019,
-    E5020, E5021, E5022, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003, E7004, E7005,
-    E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004, E8005, E8006, E8007, E8008, E8009,
-    E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025, E8026, E8027,
-    E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038, E8039, E8040,
-    E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070, E8080, E8081,
-    E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092, E8093, E8094,
-    E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105, E8106, E8107,
-    E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125, E8126, E8127,
-    E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138, E8139, E8140,
-    E8141, E9001, E9002,
+    E3150, E3151, E3152, E3153, E3154, E3155, E3156, E3157, E3158, E3159, E3160, E4001, E4002,
+    E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015,
+    E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028,
+    E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E4038, E5001, E5002, E5003, E5004,
+    E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E5017,
+    E5018, E5019, E5020, E5021, E5022, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003,
+    E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004, E8005, E8006, E8007,
+    E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025,
+    E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038,
+    E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070,
+    E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092,
+    E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105,
+    E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125,
+    E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138,
+    E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -7454,7 +7481,7 @@ mod tests {
                 "E3129", "E3130", "E3131", "E3132", "E3133", "E3134", "E3135", "E3136", "E3137",
                 "E3138", "E3139", "E3140", "E3141", "E3142", "E3143", "E3144", "E3145", "E3146",
                 "E3147", "E3148", "E3149", "E3150", "E3151", "E3152", "E3153", "E3154", "E3155",
-                "E3156", "E3157", "E3158",
+                "E3156", "E3157", "E3158", "E3159", "E3160",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

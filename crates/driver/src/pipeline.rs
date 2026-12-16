@@ -1396,6 +1396,13 @@ fn compile_hir(
         hir_dependency: hir_dependency.clone(),
         declarations: &declarations,
     };
+    let const_query = seal_const_query::ConstQuery::new(
+        hir,
+        session.diag(),
+        session.interner(),
+        session.target().pointer_width(),
+        &declarations.results,
+    );
     let mut typeck = declarations.results.as_ref().clone();
     let mut body_dependencies = Vec::with_capacity(hir.bodies().len());
     for (index, body) in hir.bodies().iter().enumerate() {
@@ -1405,7 +1412,7 @@ fn compile_hir(
             continue;
         }
         let Some((checked, dependency)) = session.profiler().time("typeck-body", || {
-            body_cache::typeck_body(&body_unit, body_id)
+            body_cache::typeck_body(&body_unit, body_id, &const_query)
         }) else {
             return;
         };
@@ -1511,12 +1518,13 @@ fn compile_hir(
     // be evaluated is an error in the initializer, not an ownership question.
     // Later phases read the resulting program instead of evaluating again.
     let mut program = session.profiler().time("const-eval", || {
-        seal_const_eval::evaluate(
+        seal_const_eval::evaluate_with_evaluator(
             hir,
             &mir,
             session.diag(),
             session.interner(),
             session.target().pointer_width(),
+            Some(&const_query),
         )
     });
     if session.diag().error_count() != errors {
@@ -1549,13 +1557,14 @@ fn compile_hir(
     // Collection and evaluation therefore run against each other until a pass
     // discovers nothing new.
     let mono = session.profiler().time("mono", || {
-        seal_mono::collect_evaluating_instances(
+        seal_mono::collect_evaluating_instances_with_evaluator(
             hir,
             &mir,
             session.diag(),
             session.interner(),
             session.target().pointer_width(),
             &mut program,
+            Some(&const_query),
             |constants| {
                 seal_mono::collect_with_specializer_and_roots(
                     seal_mono::MonoInputs {
@@ -1577,6 +1586,7 @@ fn compile_hir(
                             instance,
                             owner,
                             body,
+                            Some(&const_query),
                         )
                     },
                 )

@@ -69,6 +69,53 @@ fn const_arguments_compile_and_run_at_both_optimization_levels() {
     }
 }
 
+const CONST_EXPR_PROGRAM: &str = "\
+const BASE: usize = 4; \
+const func triple(x: usize) -> usize { x * 3 } \
+trait Width { const WIDTH: usize; } \
+struct Fixed {} \
+impl Width for Fixed { const WIDTH: usize = 5; } \
+struct Arr<const N: usize> { data: [u8; N] } \
+struct Grid<const R: usize, const C: usize> { cells: [[u8; C]; R] } \
+func make<const N: usize>() -> Arr<{ N + 1 }> { Arr { data: [1; { N + 1 }] } } \
+func fill<const N: usize>() -> [u8; N] { [7; N] } \
+func id<const N: usize>(value: [u8; N]) -> [u8; N] { value } \
+func main() -> i32 { \
+  let base: [u8; { BASE + 3 }] = [1, 2, 3, 4, 5, 6, 7]; \
+  let tripled: [u8; { triple(2) }] = [1, 2, 3, 4, 5, 6]; \
+  let casted: [u8; { (BASE as u64) as usize }] = [1, 2, 3, 4]; \
+  let assoc: [u8; { Fixed::WIDTH }] = [1; 5]; \
+  let incremented: Arr<{ 2 + 1 }> = make::<2>(); \
+  let grid: Grid<{ 1 + 1 }, { 2 + 1 }> = Grid { cells: [[1, 2, 3], [4, 5, 6]] }; \
+  let inflated: [u8; _] = id(fill::<3>()); \
+  base[0] as i32 + tripled[5] as i32 + casted[3] as i32 \
+    + assoc[4] as i32 + incremented.data[2] as i32 \
+    + grid.cells[1][2] as i32 + inflated[2] as i32 \
+}";
+
+#[test]
+fn full_const_expressions_compile_and_evaluate_at_both_optimization_levels() {
+    for (opt_level, debug_info, suffix) in [
+        (OptLevel::O0, true, "const-expr-debug"),
+        (OptLevel::O2, false, "const-expr-release"),
+    ] {
+        let output = TempOutput::new(suffix);
+        compile(
+            CONST_EXPR_PROGRAM,
+            output.path(),
+            Emit::Executable,
+            opt_level,
+            debug_info,
+        )
+        .expect("code generation succeeds");
+        assert_eq!(
+            run(output.path()).code(),
+            Some(26),
+            "wrong result for {suffix}"
+        );
+    }
+}
+
 #[test]
 fn const_instances_get_distinct_symbols() {
     let output = TempOutput::new("const-generic-symbols");

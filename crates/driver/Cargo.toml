@@ -25,6 +25,7 @@ seal-attributes.workspace = true
 seal-borrowck.workspace = true
 seal-codegen.workspace = true
 seal-const-eval.workspace = true
+seal-const-query.workspace = true
 seal-diagnostics.workspace = true
 seal-hir.workspace = true
 seal-macro-host.workspace = true

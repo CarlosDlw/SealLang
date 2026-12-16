@@ -1883,6 +1883,7 @@ dependencies = [
  "seal-ast",
  "seal-borrowck",
  "seal-const-eval",
+ "seal-const-query",
  "seal-def",
  "seal-diagnostics",
  "seal-error-codes",
@@ -1931,6 +1932,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "seal-const-query"
+version = "0.1.0"
+dependencies = [
+ "seal-const-eval",
+ "seal-def",
+ "seal-diagnostics",
+ "seal-error-codes",
+ "seal-hash",
+ "seal-hir",
+ "seal-lexer",
+ "seal-mir",
+ "seal-parser",
+ "seal-span",
+ "seal-symbol",
+ "seal-ty",
+ "seal-typeck",
+]
+
+[[package]]
 name = "seal-def"
 version = "0.1.0"
 dependencies = [
@@ -1967,6 +1987,7 @@ dependencies = [
  "seal-borrowck",
  "seal-codegen",
  "seal-const-eval",
+ "seal-const-query",
  "seal-def",
  "seal-diagnostics",
  "seal-error-codes",

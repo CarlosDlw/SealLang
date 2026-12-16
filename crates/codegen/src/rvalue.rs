@@ -507,9 +507,10 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     fn array_repeat(
         &self,
         value: &seal_mir::Operand,
-        count: u64,
+        count: seal_ty::ConstArg,
         ty: seal_ty::TyId,
     ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
+        let count = self.repeat_count(count)?;
         let element_ty = self.repeat_element(count, ty)?;
         let array_type = self.mapper.basic(ty)?.into_array_type();
         if count == 0 {
@@ -534,15 +535,23 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         &self,
         storage: PointerValue<'ctx>,
         value: &seal_mir::Operand,
-        count: u64,
+        count: seal_ty::ConstArg,
         ty: seal_ty::TyId,
     ) -> Result<(), CodegenError> {
+        let count = self.repeat_count(count)?;
         let element_ty = self.repeat_element(count, ty)?;
         if count == 0 {
             return Ok(());
         }
         let value = self.load_operand(value)?;
         self.fill_repeat(storage, value, count, element_ty)
+    }
+
+    /// Resolves the repeat count of a specialized body.
+    fn repeat_count(&self, count: seal_ty::ConstArg) -> Result<u64, CodegenError> {
+        self.tcx.const_to_u64(count).ok_or_else(|| {
+            CodegenError::internal(format!("array repeat count {count:?} is not concrete"))
+        })
     }
 
     /// Returns the element type of a repeated array and checks its length.

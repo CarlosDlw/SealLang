@@ -402,9 +402,9 @@ pub enum ExprKind {
     ArrayRepeat {
         /// The element expression, evaluated once.
         value: ExprId,
-        /// The number of elements.
-        length: u64,
-        /// The span of the length literal, for diagnostics.
+        /// The length expression, checked in a const context as `usize`.
+        length: ExprId,
+        /// The span of the length expression, for diagnostics.
         length_span: Span,
     },
     /// An array index, written `base[index]`.

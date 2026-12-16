@@ -63,6 +63,27 @@ pub fn evaluate(
     .run()
 }
 
+/// Evaluates every value item with an optional type-level const evaluator.
+pub fn evaluate_with_evaluator(
+    hir: &Hir,
+    mir: &seal_mir::Mir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    evaluator: Option<&dyn seal_ty::ConstEvaluator>,
+) -> ConstProgram {
+    Interpreter::new_with_evaluator(
+        hir,
+        mir,
+        dcx,
+        interner,
+        pointer_width,
+        EvalLimits::default(),
+        evaluator,
+    )
+    .run()
+}
+
 /// Evaluates every value item with explicit resource limits.
 pub fn evaluate_with_limits(
     hir: &Hir,
@@ -128,7 +149,35 @@ pub fn evaluate_instances(
     program: ConstProgram,
     instances: &[Instance],
 ) -> ConstProgram {
-    Interpreter::resume(hir, mir, dcx, interner, pointer_width, program).run_instances(instances)
+    evaluate_instances_with_evaluator(
+        hir,
+        mir,
+        dcx,
+        interner,
+        pointer_width,
+        program,
+        instances,
+        None,
+    )
+}
+
+/// Evaluates constant instances with an optional type-level const evaluator.
+///
+/// The evaluator resolves closed `Unevaluated` arguments while a body is
+/// instantiated, so a value never carries a symbolic type-level expression.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_instances_with_evaluator(
+    hir: &Hir,
+    mir: &seal_mir::Mir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    program: ConstProgram,
+    instances: &[Instance],
+    evaluator: Option<&dyn seal_ty::ConstEvaluator>,
+) -> ConstProgram {
+    Interpreter::resume_with_evaluator(hir, mir, dcx, interner, pointer_width, program, evaluator)
+        .run_instances(instances)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +230,7 @@ struct Interpreter<'a> {
     tcx: &'a TyCtxt,
     dcx: &'a DiagCtxt,
     interner: &'a Interner,
+    evaluator: Option<&'a dyn seal_ty::ConstEvaluator>,
     limits: EvalLimits,
     layout: LayoutCtxt<'a>,
     memory: IndexVec<AllocId, Alloc>,
@@ -205,6 +255,18 @@ impl<'a> Interpreter<'a> {
         pointer_width: u8,
         limits: EvalLimits,
     ) -> Self {
+        Self::new_with_evaluator(hir, mir, dcx, interner, pointer_width, limits, None)
+    }
+
+    fn new_with_evaluator(
+        hir: &'a Hir,
+        mir: &'a seal_mir::Mir,
+        dcx: &'a DiagCtxt,
+        interner: &'a Interner,
+        pointer_width: u8,
+        limits: EvalLimits,
+        evaluator: Option<&'a dyn seal_ty::ConstEvaluator>,
+    ) -> Self {
         let tcx = hir.ty_ctxt();
         Self {
             hir,
@@ -212,6 +274,7 @@ impl<'a> Interpreter<'a> {
             tcx,
             dcx,
             interner,
+            evaluator,
             limits,
             layout: LayoutCtxt::new(tcx, pointer_width),
             memory: IndexVec::new(),
@@ -234,21 +297,23 @@ impl<'a> Interpreter<'a> {
     /// restored, so a later pass adds to the same program instead of starting a
     /// second one. Sizes are recomputed from the allocation's type, which is
     /// exact for the sized constants an initializer may hold.
-    fn resume(
+    fn resume_with_evaluator(
         hir: &'a Hir,
         mir: &'a seal_mir::Mir,
         dcx: &'a DiagCtxt,
         interner: &'a Interner,
         pointer_width: u8,
         program: ConstProgram,
+        evaluator: Option<&'a dyn seal_ty::ConstEvaluator>,
     ) -> Self {
-        let mut this = Self::new(
+        let mut this = Self::new_with_evaluator(
             hir,
             mir,
             dcx,
             interner,
             pointer_width,
             EvalLimits::default(),
+            evaluator,
         );
         for (def, value) in program.values {
             this.values.insert(Key::Def(def), value);
@@ -326,7 +391,7 @@ impl<'a> Interpreter<'a> {
 
     fn run_def(mut self, def: DefId) -> ConstProgram {
         let kind = self.hir.definitions().get(def).kind;
-        if !matches!(kind, DefKind::Const | DefKind::Static) {
+        if !matches!(kind, DefKind::Const | DefKind::ConstExpr | DefKind::Static) {
             let error = self.error(
                 EvalErrorKind::Internal("selected definition is not a value item".into()),
                 self.def_span(def),
@@ -508,7 +573,12 @@ impl<'a> Interpreter<'a> {
         let (mir_body, args) = match key {
             Key::Def(_) => (mir_body, self.tcx.empty_substs()),
             Key::Instance(instance) => (
-                seal_mir::instantiate_body(self.hir.ty_ctxt(), &mir_body, instance),
+                seal_mir::instantiate_body_with_evaluator(
+                    self.hir.ty_ctxt(),
+                    self.evaluator,
+                    &mir_body,
+                    instance,
+                ),
                 instance.args,
             ),
         };
@@ -543,7 +613,7 @@ impl<'a> Interpreter<'a> {
             .substitute(hir_body.ret.unwrap_or_else(|| self.tcx.error_ty()), args);
         let (mutable, source) = match mir_body.kind {
             BodyKind::Static { mutable } => (mutable, AllocSource::Static(def)),
-            BodyKind::Const => (false, AllocSource::Const(def)),
+            BodyKind::Const | BodyKind::ConstExpr => (false, AllocSource::Const(def)),
             BodyKind::Function => {
                 return self.internal(
                     "const evaluation received a function body",

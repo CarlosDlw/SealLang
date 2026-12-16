@@ -26,7 +26,21 @@ impl Checker<'_> {
     /// on the common path.
     pub(super) fn normalize(&mut self, ty: TyId) -> TyId {
         let resolved = self.resolve_deep(ty);
-        self.hir.ty_ctxt().normalize(resolved, &self.env).ty
+        self.hir
+            .ty_ctxt()
+            .normalize_with_const(resolved, &self.env, self.evaluator)
+            .ty
+    }
+
+    /// Resolves inference variables and normalizes one const argument,
+    /// evaluating it when the evaluator is available.
+    pub(super) fn normalize_const_arg(&mut self, argument: ConstArg) -> ConstArg {
+        let resolved = self
+            .infer
+            .resolve_const_deep_in(self.hir.ty_ctxt(), argument);
+        self.hir
+            .ty_ctxt()
+            .normalize_const_arg(resolved, &self.env, self.evaluator)
     }
 
     /// Resolves inference variables inside `ty` and then normalizes it.
@@ -35,7 +49,10 @@ impl Checker<'_> {
     /// rest of the pipeline would have to resolve again.
     pub(super) fn normalize_deep(&mut self, ty: TyId) -> TyId {
         let resolved = self.resolve_deep(ty);
-        let normalized = self.hir.ty_ctxt().normalize(resolved, &self.env);
+        let normalized =
+            self.hir
+                .ty_ctxt()
+                .normalize_with_const(resolved, &self.env, self.evaluator);
         if normalized.ty == resolved {
             resolved
         } else {
@@ -111,7 +128,10 @@ impl Checker<'_> {
                 }
             }
         }
-        let normalized = self.hir.ty_ctxt().normalize(resolved, &self.env);
+        let normalized =
+            self.hir
+                .ty_ctxt()
+                .normalize_with_const(resolved, &self.env, self.evaluator);
         self.resolve_deep(normalized.ty)
     }
 
@@ -133,11 +153,19 @@ impl Checker<'_> {
             return;
         };
         let projection = self.hir.ty_ctxt().projection_ty(assoc, self_ty, args);
-        let selected = self.hir.ty_ctxt().normalize(projection, &self.env).ty;
+        let selected = self
+            .hir
+            .ty_ctxt()
+            .normalize_with_const(projection, &self.env, self.evaluator)
+            .ty;
         let Some(expected) = self.hir.ty_ctxt().binding_of(bindings, assoc) else {
             return;
         };
-        let expected = self.hir.ty_ctxt().normalize(expected, &self.env).ty;
+        let expected = self
+            .hir
+            .ty_ctxt()
+            .normalize_with_const(expected, &self.env, self.evaluator)
+            .ty;
         if selected == expected {
             return;
         }
@@ -335,17 +363,32 @@ impl Checker<'_> {
                 }
                 seal_ty::Bound::Trait(bound_ref) => {
                     let self_ty = tcx
-                        .normalize(tcx.substitute(bound_ref.self_ty, substs), &self.env)
+                        .normalize_with_const(
+                            tcx.substitute(bound_ref.self_ty, substs),
+                            &self.env,
+                            self.evaluator,
+                        )
                         .ty;
                     let args: Vec<GenericArg> = tcx
                         .substs_args(bound_ref.args)
                         .into_iter()
                         .map(|argument| match argument {
                             GenericArg::Type(ty) => GenericArg::Type(
-                                tcx.normalize(tcx.substitute(ty, substs), &self.env).ty,
+                                tcx.normalize_with_const(
+                                    tcx.substitute(ty, substs),
+                                    &self.env,
+                                    self.evaluator,
+                                )
+                                .ty,
                             ),
                             GenericArg::Const(value) => {
-                                GenericArg::Const(tcx.substitute_const(value, substs))
+                                let substituted = tcx.substitute_const(value, substs);
+                                let inferred = self.infer.resolve_const_deep_in(tcx, substituted);
+                                GenericArg::Const(tcx.normalize_const_arg(
+                                    inferred,
+                                    &self.env,
+                                    self.evaluator,
+                                ))
                             }
                         })
                         .collect();
@@ -355,7 +398,12 @@ impl Checker<'_> {
                         .map(|(assoc, ty)| {
                             (
                                 assoc,
-                                tcx.normalize(tcx.substitute(ty, substs), &self.env).ty,
+                                tcx.normalize_with_const(
+                                    tcx.substitute(ty, substs),
+                                    &self.env,
+                                    self.evaluator,
+                                )
+                                .ty,
                             )
                         })
                         .collect();

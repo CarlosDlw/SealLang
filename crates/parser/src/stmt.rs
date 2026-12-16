@@ -33,10 +33,12 @@ impl Parser<'_> {
         // an `if` condition that suppresses them.
         let allowed = self.struct_literal_allowed;
         self.struct_literal_allowed = true;
+        let generic_close_stop = std::mem::take(&mut self.generic_close_stop);
         self.suspend += 1;
 
         let (statements, tail) = self.parse_statement_list();
         self.suspend -= 1;
+        self.generic_close_stop = generic_close_stop;
 
         let close = if self.at(TokenKind::RBrace) {
             self.bump();

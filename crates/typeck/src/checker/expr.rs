@@ -1317,11 +1317,16 @@ impl Checker<'_> {
         flow: &mut Flow,
         span: Span,
     ) -> TyId {
-        let expected_parts = expected.and_then(|ty| self.array_parts(ty));
+        let expected_parts = expected.and_then(|ty| self.array_parts_arg(ty));
         if elements.is_empty() {
             if let Some((element, length)) = expected_parts {
                 let expected = expected.expect("an array with a known element type");
-                if length != 0 {
+                let zero = self.hir.ty_ctxt().usize_const(0);
+                if self
+                    .infer
+                    .unify_const(self.hir.ty_ctxt(), length, zero)
+                    .is_err()
+                {
                     self.mismatch(span, expected, self.array_ty(element, 0));
                     return self.error_ty();
                 }
@@ -1352,11 +1357,16 @@ impl Checker<'_> {
         }
 
         let actual = self.array_ty(element_ty, elements.len() as u64);
-        if let Some((_, length)) = expected_parts
-            && length != elements.len() as u64
-        {
-            self.mismatch(span, expected.expect("an expected array type"), actual);
-            return self.error_ty();
+        if let Some((_, length)) = expected_parts {
+            let count = self.hir.ty_ctxt().usize_const(elements.len() as u64);
+            if self
+                .infer
+                .unify_const(self.hir.ty_ctxt(), length, count)
+                .is_err()
+            {
+                self.mismatch(span, expected.expect("an expected array type"), actual);
+                return self.error_ty();
+            }
         }
         if expected.is_none() && self.array_exceeds_address_space(actual) {
             self.report_array_too_large(span, actual, "array literal");
@@ -1368,12 +1378,12 @@ impl Checker<'_> {
     fn check_array_repeat(
         &mut self,
         value: HirExprId,
-        length: u64,
+        length: seal_ty::ConstArg,
         expected: Option<TyId>,
         flow: &mut Flow,
         span: Span,
     ) -> TyId {
-        let expected_parts = expected.and_then(|ty| self.array_parts(ty));
+        let expected_parts = expected.and_then(|ty| self.array_parts_arg(ty));
         let element_expected = expected_parts.map(|(element, _)| element);
         let value_ty = match element_expected {
             Some(expected) => self.check_expr_against(value, expected, flow),
@@ -1392,11 +1402,24 @@ impl Checker<'_> {
             .emit();
         }
 
-        let actual = self.array_ty(value_ty, length);
-        if let Some((_, expected_length)) = expected_parts
-            && expected_length != length
-        {
-            self.mismatch(span, expected.expect("an expected array type"), actual);
+        let mut length = self.normalize_const_arg(length);
+        length = self.check_array_length_arg(length, span);
+        if let Some((_, expected_length)) = expected_parts {
+            let actual = self.hir.ty_ctxt().array_ty_with(value_ty, length);
+            if self
+                .infer
+                .unify_const(self.hir.ty_ctxt(), expected_length, length)
+                .is_err()
+            {
+                self.mismatch(span, expected.expect("an expected array type"), actual);
+                return self.error_ty();
+            }
+            length = self.normalize_const_arg(length);
+            length = self.check_array_length_arg(length, span);
+        }
+        let actual = self.hir.ty_ctxt().array_ty_with(value_ty, length);
+        if self.const_arg_contains_infer(length) {
+            self.report_unresolved_const_length(span);
             return self.error_ty();
         }
         if expected.is_none() && self.array_exceeds_address_space(actual) {
@@ -1404,6 +1427,67 @@ impl Checker<'_> {
             return self.error_ty();
         }
         actual
+    }
+
+    /// Validates an array length or repeat count after normalization.
+    pub(super) fn check_array_length_arg(
+        &mut self,
+        length: seal_ty::ConstArg,
+        span: Span,
+    ) -> seal_ty::ConstArg {
+        match length {
+            seal_ty::ConstArg::Error => seal_ty::ConstArg::Error,
+            seal_ty::ConstArg::Value { ty, value } => {
+                if !self.hir.ty_ctxt().same_type(ty, self.usize_ty()) {
+                    self.error(
+                        codes::E3155,
+                        span,
+                        format!(
+                            "the array length has type `{}`, expected `usize`",
+                            self.ty_text(ty)
+                        ),
+                    )
+                    .emit();
+                    return seal_ty::ConstArg::Error;
+                }
+                match value {
+                    seal_ty::ConstScalar::Int(bits) if bits > u128::from(u32::MAX) => {
+                        self.error(
+                            codes::E3158,
+                            span,
+                            "the array length exceeds the supported maximum",
+                        )
+                        .help(format!(
+                            "the maximum supported array length is {} elements",
+                            u32::MAX
+                        ))
+                        .emit();
+                        seal_ty::ConstArg::Error
+                    }
+                    seal_ty::ConstScalar::Int(_) => length,
+                    seal_ty::ConstScalar::Bool(_) | seal_ty::ConstScalar::Char(_) => {
+                        self.error(
+                            codes::E3155,
+                            span,
+                            "the array length must be an integer, expected `usize`",
+                        )
+                        .emit();
+                        seal_ty::ConstArg::Error
+                    }
+                }
+            }
+            other => other,
+        }
+    }
+
+    fn report_unresolved_const_length(&self, span: Span) {
+        self.error(
+            codes::E3156,
+            span,
+            "the array length `_` cannot be inferred in this position",
+        )
+        .help("write a concrete length or add an array type annotation")
+        .emit();
     }
 
     fn check_index(&mut self, access: IndexExpression, flow: &mut Flow) -> TyId {

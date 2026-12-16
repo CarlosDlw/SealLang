@@ -4,7 +4,7 @@ use seal_def::DefId;
 use seal_layout::VtableSlot;
 use seal_methods::MethodId;
 use seal_span::Span;
-use seal_ty::{CastKind, ClosureKind, Instance, SubstsId, TraitRef, TyId, VariantIdx};
+use seal_ty::{CastKind, ClosureKind, ConstArg, Instance, SubstsId, TraitRef, TyId, VariantIdx};
 
 use crate::operand::Operand;
 use crate::place::Place;
@@ -681,8 +681,8 @@ pub enum Rvalue {
     Repeat {
         /// The value copied into each element.
         value: Operand,
-        /// The number of elements.
-        count: u64,
+        /// The const `usize` number of elements.
+        count: ConstArg,
         /// The array type, which carries the element type and length.
         ty: seal_ty::TyId,
     },

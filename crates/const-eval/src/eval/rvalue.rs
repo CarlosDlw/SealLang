@@ -414,7 +414,16 @@ impl<'a> Interpreter<'a> {
             Rvalue::Repeat { value, count, ty } => {
                 let value = self.read_operand(value, span)?;
                 let _ = ty;
-                Ok(ConstValue::Array(vec![value; *count as usize]))
+                let Some(count) = self.tcx.const_to_u64(*count) else {
+                    return Err(self.error(EvalErrorKind::NonConcreteArguments, span));
+                };
+                let count = usize::try_from(count).map_err(|_| {
+                    self.error(
+                        EvalErrorKind::Internal("array repeat count exceeds host usize".into()),
+                        span,
+                    )
+                })?;
+                Ok(ConstValue::Array(vec![value; count]))
             }
             Rvalue::MakeUnsized { .. } => Err(self.error(
                 EvalErrorKind::Panic(

@@ -4,7 +4,9 @@
 //! in [`ConstArg`] and places type and const arguments in one ordered list
 //! through [`GenericArg`], matching declaration order.
 
-use crate::id::{ConstInferId, ConstParamId, TyId};
+use seal_def::DefId;
+
+use crate::id::{ConstInferId, ConstParamId, SubstsId, TyId};
 
 /// A canonical scalar value carried by a const generic argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +30,24 @@ pub enum ConstArg {
         ty: TyId,
         /// The canonical scalar value.
         value: ConstScalar,
+    },
+    /// A written const expression whose value is not yet known.
+    ///
+    /// `def` names the anonymous const body and `args` holds the generic
+    /// arguments visible where the expression was written. A closed expression
+    /// evaluates during normalization; a symbolic one keeps its arguments and is
+    /// evaluated again after monomorphization substitutes them.
+    Unevaluated {
+        /// The anonymous const expression definition.
+        def: DefId,
+        /// The generic arguments visible at the expression site.
+        args: SubstsId,
+    },
+    /// A written `_` placeholder that the checker turns into an inference
+    /// variable.
+    Hole {
+        /// The expected scalar type of the argument.
+        ty: TyId,
     },
     /// A const inference variable.
     Infer(ConstInferId),
@@ -62,6 +82,36 @@ impl ConstArg {
             _ => None,
         }
     }
+}
+
+/// The answer a const-evaluation query gives during normalization.
+///
+/// The query layer lives above the type checker and the type context. Lower
+/// layers see only this closed vocabulary, so a normalization failure is a
+/// typed answer instead of a missing value or a silent zero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConstEvalOutcome {
+    /// The expression evaluated to a concrete typed scalar.
+    Value(ConstArg),
+    /// The expression still depends on unresolved parameters.
+    Symbolic,
+    /// Evaluation failed and already reported its diagnostic.
+    Error,
+    /// The evaluator hit an internal invariant failure.
+    Internal(String),
+}
+
+/// Evaluates an anonymous const expression.
+///
+/// The type checker and other lower layers call this trait without depending on
+/// the query service or constant evaluator crates.
+pub trait ConstEvaluator {
+    /// Evaluates `def` with the generic arguments `args`.
+    ///
+    /// A closed expression in `args` must answer with a concrete value or a
+    /// diagnosed failure. A symbolic expression answers [`ConstEvalOutcome::Symbolic`]
+    /// and is evaluated again after its parameters are substituted.
+    fn evaluate_const(&self, def: DefId, args: SubstsId) -> ConstEvalOutcome;
 }
 
 /// One positional generic argument.

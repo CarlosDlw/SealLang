@@ -798,7 +798,7 @@ impl TypeHost<'_> {
             .filter(|(_, body)| match body.kind {
                 // An initializer can read another initializer and a
                 // `const func`, and nothing else.
-                BodyKind::Const | BodyKind::Static { .. } => true,
+                BodyKind::Const | BodyKind::ConstExpr | BodyKind::Static { .. } => true,
                 BodyKind::Function => body.is_const,
                 BodyKind::Closure => false,
             })
@@ -920,7 +920,7 @@ fn kind_tag(kind: DefKind) -> u64 {
         | DefKind::TraitMethod => 4,
         DefKind::Trait => 5,
         DefKind::Impl => 6,
-        DefKind::Const | DefKind::AssocConst => 7,
+        DefKind::Const | DefKind::AssocConst | DefKind::ConstExpr => 7,
         DefKind::Static | DefKind::ExternStatic => 8,
         DefKind::TypeAlias | DefKind::AssocType => 9,
         DefKind::Field => 10,

@@ -3,7 +3,7 @@
 use seal_ast::PrimitiveType;
 use seal_hir::primitive_kind;
 use seal_layout::{LayoutCtxt, LayoutError};
-use seal_ty::{ConstArg, GenericArg, RefKind, SubstsId, TyId, TyKind};
+use seal_ty::{ConstArg, FnPtrDef, FnSigDef, GenericArg, RefKind, SubstsId, TyId, TyKind};
 
 use super::Checker;
 
@@ -73,6 +73,28 @@ impl Checker<'_> {
         self.hir.ty_ctxt().concrete_array_parts(ty)
     }
 
+    pub(super) fn array_parts_arg(&self, ty: TyId) -> Option<(TyId, ConstArg)> {
+        self.hir.ty_ctxt().array_parts(ty)
+    }
+
+    /// Returns `true` when the const argument still mentions an inference
+    /// variable or a hole.
+    pub(super) fn const_arg_contains_infer(&self, argument: ConstArg) -> bool {
+        match argument {
+            ConstArg::Infer(_) | ConstArg::Hole { .. } => true,
+            ConstArg::Unevaluated { args, .. } => self
+                .hir
+                .ty_ctxt()
+                .substs_args(args)
+                .into_iter()
+                .any(|argument| match argument {
+                    GenericArg::Type(ty) => self.contains_infer(ty),
+                    GenericArg::Const(value) => self.const_arg_contains_infer(value),
+                }),
+            ConstArg::Param(_) | ConstArg::Value { .. } | ConstArg::Error => false,
+        }
+    }
+
     pub(super) fn slice_ty(&self, element: TyId) -> TyId {
         self.hir.ty_ctxt().slice_ty(element)
     }
@@ -114,7 +136,8 @@ impl Checker<'_> {
             TyKind::Infer(_) => true,
             TyKind::Ref { pointee, .. } => self.contains_infer(pointee),
             TyKind::Array { element, length } => {
-                self.contains_infer(element) || matches!(length, ConstArg::Infer(_))
+                self.contains_infer(element)
+                    || matches!(length, ConstArg::Infer(_) | ConstArg::Hole { .. })
             }
             TyKind::Slice { element } => self.contains_infer(element),
             TyKind::Tuple(tuple) => self
@@ -130,8 +153,7 @@ impl Checker<'_> {
                     .into_iter()
                     .any(|argument| match argument {
                         GenericArg::Type(ty) => self.contains_infer(ty),
-                        GenericArg::Const(ConstArg::Infer(_)) => true,
-                        GenericArg::Const(_) => false,
+                        GenericArg::Const(value) => self.const_arg_contains_infer(value),
                     })
             }
             _ => false,
@@ -228,12 +250,125 @@ impl Checker<'_> {
         expected == found || self.is_error(expected) || self.is_error(found) || self.is_never(found)
     }
 
+    /// Returns `true` when `ty` contains a const argument whose value is not
+    /// concrete, such as a parameter, inference variable, or unevaluated
+    /// expression.
+    ///
+    /// Layout queries need a concrete size or alignment; a dependent type
+    /// cannot answer one before monomorphization.
+    pub(super) fn type_depends_on_const(&self, ty: TyId) -> bool {
+        if self.is_error(ty) {
+            return false;
+        }
+        let tcx = self.hir.ty_ctxt();
+        let substs_depend = |substs: SubstsId| {
+            tcx.substs_args(substs).iter().any(|arg| match arg {
+                GenericArg::Type(inner) => self.type_depends_on_const(*inner),
+                GenericArg::Const(const_arg) => Self::const_arg_is_symbolic(*const_arg),
+            })
+        };
+        match tcx.kind(ty) {
+            TyKind::Array { element, length } => {
+                self.type_depends_on_const(element) || Self::const_arg_is_symbolic(length)
+            }
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+                self.type_depends_on_const(pointee)
+            }
+            TyKind::Slice { element } => self.type_depends_on_const(element),
+            TyKind::Tuple(tuple) => tcx
+                .tuple_elements(tuple)
+                .iter()
+                .any(|element| self.type_depends_on_const(*element)),
+            TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => substs_depend(args),
+            TyKind::Projection { self_ty, args, .. } => {
+                self.type_depends_on_const(self_ty) || substs_depend(args)
+            }
+            TyKind::FnPtr(_) => tcx.fn_ptr_parts(ty).is_some_and(|definition| {
+                definition
+                    .params
+                    .iter()
+                    .any(|param| self.type_depends_on_const(*param))
+                    || self.type_depends_on_const(definition.ret)
+            }),
+            TyKind::FnSig(id) => {
+                let definition = tcx.fn_sig(id);
+                definition
+                    .params
+                    .iter()
+                    .any(|param| self.type_depends_on_const(*param))
+                    || self.type_depends_on_const(definition.ret)
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` when `ty` mentions an unevaluated const expression.
+    pub(super) fn type_has_unevaluated_const(&self, ty: TyId) -> bool {
+        if self.is_error(ty) {
+            return false;
+        }
+        let tcx = self.hir.ty_ctxt();
+        let substs_have = |substs: SubstsId| {
+            tcx.substs_args(substs).iter().any(|arg| match arg {
+                GenericArg::Type(inner) => self.type_has_unevaluated_const(*inner),
+                GenericArg::Const(ConstArg::Unevaluated { .. }) => true,
+                GenericArg::Const(_) => false,
+            })
+        };
+        match tcx.kind(ty) {
+            TyKind::Array { element, length } => {
+                self.type_has_unevaluated_const(element)
+                    || matches!(length, ConstArg::Unevaluated { .. })
+            }
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+                self.type_has_unevaluated_const(pointee)
+            }
+            TyKind::Slice { element } => self.type_has_unevaluated_const(element),
+            TyKind::Tuple(tuple) => tcx
+                .tuple_elements(tuple)
+                .iter()
+                .any(|element| self.type_has_unevaluated_const(*element)),
+            TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => substs_have(args),
+            TyKind::Projection { self_ty, args, .. } => {
+                self.type_has_unevaluated_const(self_ty) || substs_have(args)
+            }
+            TyKind::FnPtr(_) => tcx.fn_ptr_parts(ty).is_some_and(|definition| {
+                definition
+                    .params
+                    .iter()
+                    .any(|param| self.type_has_unevaluated_const(*param))
+                    || self.type_has_unevaluated_const(definition.ret)
+            }),
+            TyKind::FnSig(id) => {
+                let definition = tcx.fn_sig(id);
+                definition
+                    .params
+                    .iter()
+                    .any(|param| self.type_has_unevaluated_const(*param))
+                    || self.type_has_unevaluated_const(definition.ret)
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` when a const argument cannot provide a concrete value.
+    pub(super) fn const_arg_is_symbolic(arg: ConstArg) -> bool {
+        matches!(
+            arg,
+            ConstArg::Param(_)
+                | ConstArg::Unevaluated { .. }
+                | ConstArg::Hole { .. }
+                | ConstArg::Infer(_)
+        )
+    }
+
     /// Resolves a declared type for storage, reporting unsized types and
     /// arrays that cannot fit in the target's address space.
     ///
     /// The returned type is the error type when the declaration is invalid, so
     /// later checks do not cascade from a value that cannot be stored.
-    pub(super) fn storage_ty(&self, ty: TyId, span: seal_span::Span, what: &str) -> TyId {
+    pub(super) fn storage_ty(&mut self, ty: TyId, span: seal_span::Span, what: &str) -> TyId {
+        let ty = self.validate_array_lengths(ty, span);
         if self.is_error(ty) {
             return ty;
         }
@@ -246,6 +381,164 @@ impl Checker<'_> {
             return self.error_ty();
         }
         ty
+    }
+
+    /// Validates every array length inside a type after normalization.
+    ///
+    /// Literal lengths are checked while lowering; an evaluated expression
+    /// length is only known here, so range and scalar-type errors are reported
+    /// before layout or code generation sees the type.
+    fn validate_array_lengths(&mut self, ty: TyId, span: seal_span::Span) -> TyId {
+        if self.is_error(ty) {
+            return ty;
+        }
+        let tcx = self.hir.ty_ctxt();
+        match tcx.kind(ty) {
+            TyKind::Array { element, length } => {
+                let checked_element = self.validate_array_lengths(element, span);
+                let checked = self.check_array_length_arg(length, span);
+                if matches!(checked, ConstArg::Error) {
+                    return self.error_ty();
+                }
+                if checked_element != element || checked != length {
+                    tcx.array_ty_with(checked_element, checked)
+                } else {
+                    ty
+                }
+            }
+            TyKind::Ref {
+                kind,
+                region,
+                pointee,
+            } => {
+                let checked = self.validate_array_lengths(pointee, span);
+                if checked != pointee {
+                    tcx.ref_ty_with_region(kind, region, checked)
+                } else {
+                    ty
+                }
+            }
+            TyKind::RawPtr { kind, pointee } => {
+                let checked = self.validate_array_lengths(pointee, span);
+                if checked != pointee {
+                    tcx.raw_ptr_ty_with(kind, checked)
+                } else {
+                    ty
+                }
+            }
+            TyKind::Slice { element } => {
+                let checked = self.validate_array_lengths(element, span);
+                if checked != element {
+                    tcx.slice_ty(checked)
+                } else {
+                    ty
+                }
+            }
+            TyKind::Tuple(tuple) => {
+                let elements = tcx.tuple_elements(tuple);
+                let checked: Vec<TyId> = elements
+                    .iter()
+                    .map(|element| self.validate_array_lengths(*element, span))
+                    .collect();
+                if checked != elements {
+                    tcx.tuple_ty(&checked)
+                } else {
+                    ty
+                }
+            }
+            TyKind::Adt { adt, args, regions } => {
+                let checked = self.validate_substs_arrays(args, span);
+                if checked != args {
+                    tcx.adt_ty_with_regions(adt, checked, regions)
+                } else {
+                    ty
+                }
+            }
+            TyKind::Dyn {
+                trait_def,
+                args,
+                bindings,
+                regions,
+                region,
+            } => {
+                let checked = self.validate_substs_arrays(args, span);
+                if checked != args {
+                    tcx.dyn_ty_with_regions(trait_def, checked, bindings, regions, region)
+                } else {
+                    ty
+                }
+            }
+            TyKind::Projection {
+                assoc,
+                self_ty,
+                args,
+            } => {
+                let checked_self = self.validate_array_lengths(self_ty, span);
+                let checked_args = self.validate_substs_arrays(args, span);
+                if checked_self != self_ty || checked_args != args {
+                    tcx.projection_ty(assoc, checked_self, checked_args)
+                } else {
+                    ty
+                }
+            }
+            TyKind::FnPtr(_) => {
+                let Some(definition) = tcx.fn_ptr_parts(ty) else {
+                    return ty;
+                };
+                let params: Vec<TyId> = definition
+                    .params
+                    .iter()
+                    .map(|param| self.validate_array_lengths(*param, span))
+                    .collect();
+                let ret = self.validate_array_lengths(definition.ret, span);
+                if params != definition.params || ret != definition.ret {
+                    tcx.fn_ptr_ty(FnPtrDef {
+                        params,
+                        ret,
+                        is_unsafe: definition.is_unsafe,
+                    })
+                } else {
+                    ty
+                }
+            }
+            TyKind::FnSig(id) => {
+                let definition = tcx.fn_sig(id);
+                let params: Vec<TyId> = definition
+                    .params
+                    .iter()
+                    .map(|param| self.validate_array_lengths(*param, span))
+                    .collect();
+                let ret = self.validate_array_lengths(definition.ret, span);
+                if params != definition.params || ret != definition.ret {
+                    tcx.fn_sig_ty(FnSigDef {
+                        abi: definition.abi,
+                        params,
+                        ret,
+                        variadic: definition.variadic,
+                    })
+                } else {
+                    ty
+                }
+            }
+            _ => ty,
+        }
+    }
+
+    fn validate_substs_arrays(&mut self, args: SubstsId, span: seal_span::Span) -> SubstsId {
+        let tcx = self.hir.ty_ctxt();
+        let arguments = tcx.substs_args(args);
+        let checked: Vec<GenericArg> = arguments
+            .iter()
+            .map(|argument| match argument {
+                GenericArg::Type(ty) => GenericArg::Type(self.validate_array_lengths(*ty, span)),
+                GenericArg::Const(value) => GenericArg::Const(*value),
+            })
+            .collect();
+        if checked != arguments {
+            tcx.generic_substs(&checked)
+        } else {
+            args
+        }
     }
 
     /// Returns `true` when laying `ty` out overflows or exceeds what a target

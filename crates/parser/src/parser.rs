@@ -110,6 +110,13 @@ pub(crate) struct Parser<'a> {
     /// markers that are not attribute values, so the parser recognizes it only
     /// where that grammar applies.
     pub(crate) signature_list: bool,
+    /// Whether a single `>` or `>>` closes the generic list being parsed.
+    ///
+    /// Const expressions in generic argument lists and const defaults share
+    /// the angle-bracket delimiter with the surrounding generic list. The flag
+    /// makes the expression parser stop at the closer instead of reading it as
+    /// a comparison; nested delimiters clear it while they parse.
+    pub(crate) generic_close_stop: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -146,6 +153,7 @@ impl<'a> Parser<'a> {
             holes: Vec::new(),
             fragment_trailing: false,
             signature_list: false,
+            generic_close_stop: 0,
         }
     }
 
@@ -165,6 +173,12 @@ impl<'a> Parser<'a> {
     pub(crate) fn with_holes(mut self, holes: Vec<(Symbol, CaptureKind)>) -> Self {
         self.holes = holes;
         self
+    }
+
+    /// Returns `true` when the current token closes the generic list whose
+    /// argument or default is being parsed.
+    pub(crate) fn at_generic_expression_close(&self) -> bool {
+        self.generic_close_stop > 0 && matches!(self.current_kind(), TokenKind::Gt | TokenKind::Shr)
     }
 
     /// Returns `true` when the current token ends the fragment.
@@ -2088,10 +2102,121 @@ impl<'a> Parser<'a> {
         self.builder.push_type(seal_ast::TypeKind::Error, span)
     }
 
-    /// Parses the restricted const expression accepted in a type argument,
-    /// generic argument, or array length in the current slice: a scalar
-    /// literal, a negated integer literal, or a bare path.
+    /// Parses a braced const expression in a generic argument list.
+    ///
+    /// A complex expression in an argument list must be braced, so the caller
+    /// only reaches this when `{` starts the argument. The braces belong to the
+    /// expression span, and its value is the block's tail expression.
+    pub(crate) fn parse_braced_const_expr(&mut self) -> (ExprId, Span) {
+        let open = self.current_span();
+        let block = self.parse_block();
+        let span = open.cover(self.previous_span());
+        let expr = self.builder.push_expr(ExprKind::Block(block), span);
+        (expr, span)
+    }
+
+    /// Parses a full const expression in an array length or const default.
+    ///
+    /// The surrounding delimiter (`]`, `;`, `,`, or the closing `>` of a
+    /// generic list) ends the expression. An empty or malformed expression is
+    /// diagnosed with `code` at the position where an expression was expected.
     pub(crate) fn parse_const_expr(&mut self, context: &str, code: ErrorCode) -> (ExprId, Span) {
+        if self.is_eof()
+            || self.at(TokenKind::RBracket)
+            || self.at(TokenKind::RParen)
+            || self.at_generic_expression_close()
+        {
+            let span = self.current_span();
+            let found = self.describe(self.current_kind());
+            let article = if context.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                "an"
+            } else {
+                "a"
+            };
+            self.error(
+                code,
+                span,
+                format!("expected {article} {context}, found {found}"),
+            )
+            .help(format!("write a constant expression for the {context}"))
+            .emit();
+            return (self.builder.push_expr(ExprKind::Error, span), span);
+        }
+        let kind = self.current_kind();
+        let starts = matches!(
+            kind,
+            TokenKind::Ident(_)
+                | TokenKind::Int { .. }
+                | TokenKind::Float { .. }
+                | TokenKind::Str(_)
+                | TokenKind::CStr(_)
+                | TokenKind::Char(_)
+                | TokenKind::Byte(_)
+                | TokenKind::True
+                | TokenKind::False
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::Minus
+                | TokenKind::Bang
+                | TokenKind::Star
+                | TokenKind::Amp
+                | TokenKind::Pipe
+                | TokenKind::Move
+                | TokenKind::If
+                | TokenKind::Match
+                | TokenKind::Unsafe
+                | TokenKind::Return
+                | TokenKind::Break
+                | TokenKind::Continue
+        );
+        let dangling_prefix = matches!(
+            kind,
+            TokenKind::Minus | TokenKind::Bang | TokenKind::Star | TokenKind::Amp
+        ) && matches!(
+            self.peek_kind(),
+            None | Some(
+                TokenKind::Eof
+                    | TokenKind::RBracket
+                    | TokenKind::RParen
+                    | TokenKind::RBrace
+                    | TokenKind::Comma
+            )
+        );
+        if !starts || dangling_prefix {
+            let span = self.current_span();
+            let found = self.describe(kind);
+            let article = if context.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                "an"
+            } else {
+                "a"
+            };
+            self.error(
+                code,
+                span,
+                format!("expected {article} {context}, found {found}"),
+            )
+            .help(format!("write a constant expression for the {context}"))
+            .emit();
+            if !dangling_prefix && !self.is_eof() {
+                self.bump();
+            }
+            return (self.builder.push_expr(ExprKind::Error, span), span);
+        }
+        let expr = self.parse_expr(0);
+        let span = self.builder.ast().expr(expr).span;
+        (expr, span)
+    }
+
+    /// Parses one const argument in a generic argument list.
+    ///
+    /// Literals, a negated integer literal, a braced expression, and a path are
+    /// accepted. A path is parsed by the type parser because the parser cannot
+    /// know whether it names a type or a const parameter.
+    pub(crate) fn parse_const_arg_expr(&mut self) -> (ExprId, Span) {
+        if self.at(TokenKind::LBrace) {
+            return self.parse_braced_const_expr();
+        }
         let token = self.current();
         match token.kind {
             TokenKind::Int {
@@ -2134,7 +2259,8 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Minus => {
                 self.bump();
-                let (operand, operand_span) = self.parse_const_expr(context, code);
+                let operand = self.parse_expr(13);
+                let operand_span = self.builder.ast().expr(operand).span;
                 let span = token.span.cover(operand_span);
                 let expr = self.builder.push_expr(
                     ExprKind::Unary {
@@ -2145,102 +2271,30 @@ impl<'a> Parser<'a> {
                 );
                 (expr, span)
             }
-            TokenKind::Ident(symbol) => {
-                let _ = self.check_hole(symbol, token.span, &[CaptureKind::Literal]);
-                self.bump();
-                let expr = self.builder.push_expr(
-                    ExprKind::Path {
-                        name: symbol,
-                        name_span: token.span,
-                        ctx: token.ctx,
-                        args: None,
-                    },
-                    token.span,
-                );
-                (expr, token.span)
-            }
             _ => {
                 let found = self.describe(token.kind);
-                let article = if context.starts_with(['a', 'e', 'i', 'o', 'u']) {
-                    "an"
-                } else {
-                    "a"
-                };
                 self.error(
-                    code,
+                    codes::E1002,
                     token.span,
-                    format!("expected {article} {context}, found {found}"),
+                    format!("expected a const argument, found {found}"),
                 )
-                .help(format!(
-                    "write the {context} as a scalar literal, a const parameter name, or a const value path"
-                ))
+                .help("write a scalar literal, a const parameter, or a braced expression")
                 .emit();
+                if !is_expression_stop(token.kind) {
+                    self.bump();
+                }
                 let expr = self.builder.push_expr(ExprKind::Error, token.span);
                 (expr, token.span)
             }
         }
     }
 
-    /// Parses an array type length as a restricted const expression.
+    /// Parses an array type length as a full const expression.
     ///
     /// Scalar typing, suffix spelling, and range are checked after lowering, so
     /// the parser only reports syntax it cannot recognize.
     pub(crate) fn parse_type_array_length(&mut self) -> (ExprId, Span) {
         self.parse_const_expr("array length", codes::E1009)
-    }
-
-    /// Parses a fixed array length, written as an integer literal whose type
-    /// is `usize` (either unsuffixed or suffixed `usize`).
-    ///
-    /// Array lengths are type-level constants; Seal does not have `const`
-    /// items yet, so the grammar accepts a literal instead of an expression.
-    pub(crate) fn parse_array_length(&mut self, context: &str) -> (u64, Span) {
-        let token = self.current();
-        let TokenKind::Int { value, suffix, .. } = token.kind else {
-            if let TokenKind::Ident(symbol) = token.kind {
-                let _ = self.check_hole(symbol, token.span, &[CaptureKind::Literal]);
-                if self.hole_kind(symbol) == Some(CaptureKind::Literal) {
-                    self.bump();
-                    return (0, token.span);
-                }
-            }
-            let found = self.describe(token.kind);
-            self.error(
-                codes::E1009,
-                token.span,
-                format!("expected an array length, found {found}"),
-            )
-            .help(format!(
-                "write the {context} as a non-negative integer literal"
-            ))
-            .emit();
-            return (0, token.span);
-        };
-        self.bump();
-
-        if let Some(suffix) = suffix
-            && suffix.as_str() != "usize"
-        {
-            self.error(
-                codes::E1009,
-                token.span,
-                format!("an array length must be `usize`, not `{}`", suffix.as_str()),
-            )
-            .help("remove the suffix, or write `usize`")
-            .emit();
-        }
-
-        if value > u128::from(u32::MAX) {
-            self.error(codes::E1009, token.span, "array length is too large")
-                .help(format!(
-                    "the maximum supported array length is {} elements",
-                    u32::MAX
-                ))
-                .emit();
-            return (0, token.span);
-        }
-
-        (value as u64, token.span)
     }
 
     /// Advances one token if the caller consumed nothing, preventing hangs.

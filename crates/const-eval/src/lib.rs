@@ -18,7 +18,8 @@ mod value;
 
 pub use error::{EvalError, EvalErrorKind};
 pub use eval::{
-    evaluate, evaluate_def, evaluate_def_with_limits, evaluate_instances, evaluate_with_limits,
+    evaluate, evaluate_def, evaluate_def_with_limits, evaluate_instances,
+    evaluate_instances_with_evaluator, evaluate_with_evaluator, evaluate_with_limits,
 };
 pub use limits::EvalLimits;
 pub use place::{PathStep, ResolvedPlace};

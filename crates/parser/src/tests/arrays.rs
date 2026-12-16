@@ -1,6 +1,6 @@
 //! Array types, literals, repeats, and indexing.
 
-use seal_ast::{ExprKind, StmtKind, TypeKind};
+use seal_ast::{BinaryOp, ExprKind, StmtKind, TypeKind};
 
 use super::support::{Fixture, body, parse_clean, sole_function, tail};
 
@@ -91,8 +91,11 @@ fn a_repeated_literal_keeps_its_value_and_count() {
     else {
         panic!("expected a repeated array literal");
     };
-    assert_eq!(length, 5);
     assert_eq!(fixture.text(length_span), "5");
+    assert!(matches!(
+        ast.expr(length).kind,
+        ExprKind::Lit(seal_ast::Literal::Int { value: 5, .. })
+    ));
     assert!(matches!(
         ast.expr(value).kind,
         ExprKind::Lit(seal_ast::Literal::Int { value: 7, .. })
@@ -142,7 +145,7 @@ fn malformed_array_lengths_report_e1009() {
 
     let fixture = Fixture::new("func f() { let a = [1; 2u8]; }");
     let _ = fixture.parse();
-    fixture.expect("E1009", "must be `usize`");
+    fixture.assert_clean();
 
     let fixture = Fixture::new("func f(a: [i32; 4294967296]) {}");
     let _ = fixture.parse();
@@ -158,4 +161,77 @@ fn a_missing_array_closer_is_reported() {
     let fixture = Fixture::new("func f() { let a = [1, 2; }");
     let _ = fixture.parse();
     fixture.expect("E1002", "`]`");
+}
+
+#[test]
+fn braced_and_unbraced_array_lengths_parse_full_expressions_with_precedence() {
+    let (default_fixture, _) =
+        parse_clean("struct Buffer<const N: usize = { 1 + 2 }> { data: [u8; N] }");
+    let _ = default_fixture;
+    let (fixture, ast) =
+        parse_clean("func fill<const N: usize>() -> [u8; { N * 2 + 1 }] { [0; { N * 2 + 1 }] }");
+    let _ = fixture;
+    let declaration = sole_function(&ast);
+    let Some(return_type) = declaration.ret else {
+        panic!("expected a declared return type");
+    };
+    let TypeKind::Array { length, .. } = ast.ty(return_type).kind else {
+        panic!("expected an array return type");
+    };
+    let ExprKind::Block(block) = ast.expr(length).kind else {
+        panic!("expected a braced expression block");
+    };
+    let tail = ast
+        .block(block)
+        .tail
+        .expect("the braced block ends in an expression");
+    let ExprKind::Binary { op, lhs, .. } = ast.expr(tail).kind else {
+        panic!("expected an addition in the braced expression");
+    };
+    assert_eq!(op, BinaryOp::Add);
+    assert!(matches!(
+        ast.expr(lhs).kind,
+        ExprKind::Binary {
+            op: BinaryOp::Mul,
+            ..
+        }
+    ));
+
+    let (fixture, ast) =
+        parse_clean("func fill<const N: usize>(value: [u8; N * 2 + 1]) -> [u8; N + 1] { value }");
+    let _ = fixture;
+    let declaration = sole_function(&ast);
+    let Some(return_type) = declaration.ret else {
+        panic!("expected a declared return type");
+    };
+    let TypeKind::Array { length, .. } = ast.ty(return_type).kind else {
+        panic!("expected an array return type");
+    };
+    assert!(matches!(
+        ast.expr(length).kind,
+        ExprKind::Binary {
+            op: BinaryOp::Add,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn malformed_braced_const_expressions_report_syntax_errors_and_recover() {
+    for source in [
+        "func f(a: [i32; { + }]) {}",
+        "func f(a: [i32; { 1 + }]) {}",
+        "func f() { let a = [0; { 1 * }]; }",
+    ] {
+        let fixture = Fixture::new(source);
+        let _ = fixture.parse();
+        assert!(
+            fixture
+                .codes()
+                .iter()
+                .any(|code| code == "E1003" || code == "E1009"),
+            "expected a syntax diagnostic for `{source}`, got {:?}",
+            fixture.codes()
+        );
+    }
 }

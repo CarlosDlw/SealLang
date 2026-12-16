@@ -79,6 +79,212 @@ impl Checker<'_> {
         }
     }
 
+    /// Normalizes every implementation header, evaluating closed const
+    /// expressions before header validation or trait selection reads it.
+    pub(super) fn normalize_impl_headers(&mut self) {
+        let implementations = self.hir.trait_impls();
+        let tcx = self.hir.ty_ctxt();
+        for implementation in implementations {
+            let env = self.hir.param_env(implementation.def);
+            let mut trait_ref = implementation.trait_ref;
+            let self_ty = tcx
+                .normalize_with_const(trait_ref.self_ty, &env, self.evaluator)
+                .ty;
+            let arguments = tcx.substs_args(trait_ref.args);
+            let mut changed = self_ty != trait_ref.self_ty;
+            let normalized: Vec<GenericArg> = arguments
+                .into_iter()
+                .map(|argument| match argument {
+                    GenericArg::Type(ty) => {
+                        let normalized = tcx.normalize_with_const(ty, &env, self.evaluator).ty;
+                        changed |= normalized != ty;
+                        GenericArg::Type(normalized)
+                    }
+                    GenericArg::Const(value) => {
+                        let normalized = tcx.normalize_const_arg(value, &env, self.evaluator);
+                        changed |= normalized != value;
+                        GenericArg::Const(normalized)
+                    }
+                })
+                .collect();
+            if changed {
+                trait_ref.self_ty = self_ty;
+                trait_ref.args = tcx.generic_substs(&normalized);
+            }
+            let bindings = tcx.bindings_entries(trait_ref.bindings);
+            let normalized_bindings: Vec<(DefId, TyId)> = bindings
+                .iter()
+                .map(|(assoc, ty)| {
+                    let normalized = tcx.normalize_with_const(*ty, &env, self.evaluator).ty;
+                    changed |= normalized != *ty;
+                    (*assoc, normalized)
+                })
+                .collect();
+            if normalized_bindings != bindings {
+                trait_ref.bindings = tcx.bindings(&normalized_bindings);
+            }
+            if changed {
+                tcx.set_trait_impl_header(implementation.def, trait_ref);
+            }
+        }
+    }
+
+    /// Rejects const expressions in implementation headers.
+    ///
+    /// An impl pattern selects candidates before generic bodies are checked.
+    /// Its const arguments must therefore be concrete values or bare const
+    /// parameters declared by the impl itself. A compound expression, a
+    /// projection, or a parameter from another owner would make overlap
+    /// checking depend on symbolic arithmetic.
+    pub(super) fn validate_impl_const_args(&mut self) {
+        let implementations = self.hir.trait_impls();
+        for implementation in implementations {
+            let span = self.hir.definitions().get(implementation.def).span;
+            self.validate_impl_const_type(
+                implementation.trait_ref.self_ty,
+                implementation.def,
+                span,
+            );
+            let args = self
+                .hir
+                .ty_ctxt()
+                .substs_args(implementation.trait_ref.args);
+            for arg in args {
+                if let GenericArg::Const(const_arg) = arg {
+                    self.validate_impl_const_arg(const_arg, implementation.def, span);
+                } else if let GenericArg::Type(ty) = arg {
+                    self.validate_impl_const_type(ty, implementation.def, span);
+                }
+            }
+        }
+    }
+
+    /// Walks a type written in an implementation header looking for symbolic
+    /// const arguments.
+    fn validate_impl_const_type(&mut self, ty: TyId, impl_def: DefId, span: Span) {
+        if self.is_error(ty) {
+            return;
+        }
+        let tcx = self.hir.ty_ctxt();
+        match tcx.kind(ty) {
+            TyKind::Array { element, length } => {
+                self.validate_impl_const_type(element, impl_def, span);
+                self.validate_impl_const_arg(length, impl_def, span);
+            }
+            TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+                self.validate_impl_const_type(pointee, impl_def, span);
+            }
+            TyKind::Slice { element } => {
+                self.validate_impl_const_type(element, impl_def, span);
+            }
+            TyKind::Tuple(tuple) => {
+                let elements = tcx.tuple_elements(tuple);
+                for element in elements {
+                    self.validate_impl_const_type(element, impl_def, span);
+                }
+            }
+            TyKind::Adt { args, .. } | TyKind::Dyn { args, .. } => {
+                let args = tcx.substs_args(args);
+                for arg in args {
+                    match arg {
+                        GenericArg::Type(inner) => {
+                            self.validate_impl_const_type(inner, impl_def, span);
+                        }
+                        GenericArg::Const(const_arg) => {
+                            self.validate_impl_const_arg(const_arg, impl_def, span);
+                        }
+                    }
+                }
+            }
+            TyKind::Projection { self_ty, args, .. } => {
+                self.validate_impl_const_type(self_ty, impl_def, span);
+                let args = tcx.substs_args(args);
+                for arg in args {
+                    match arg {
+                        GenericArg::Type(inner) => {
+                            self.validate_impl_const_type(inner, impl_def, span);
+                        }
+                        GenericArg::Const(const_arg) => {
+                            self.validate_impl_const_arg(const_arg, impl_def, span);
+                        }
+                    }
+                }
+            }
+            TyKind::FnPtr(_) => {
+                if let Some(definition) = tcx.fn_ptr_parts(ty) {
+                    for param in definition.params {
+                        self.validate_impl_const_type(param, impl_def, span);
+                    }
+                    self.validate_impl_const_type(definition.ret, impl_def, span);
+                }
+            }
+            TyKind::FnSig(id) => {
+                let definition = tcx.fn_sig(id);
+                for param in definition.params {
+                    self.validate_impl_const_type(param, impl_def, span);
+                }
+                self.validate_impl_const_type(definition.ret, impl_def, span);
+            }
+            _ => {}
+        }
+    }
+
+    /// Validates one const argument written in an implementation header.
+    fn validate_impl_const_arg(&mut self, arg: ConstArg, impl_def: DefId, span: Span) {
+        match arg {
+            ConstArg::Param(id) => {
+                let owner = self.hir.ty_ctxt().const_param_data(id).owner;
+                if owner != impl_def {
+                    self.error(
+                        codes::E3159,
+                        span,
+                        "the const argument in an implementation header must be a concrete value or a parameter of this implementation",
+                    )
+                    .help("use a literal value or a const parameter declared by this impl")
+                    .emit();
+                }
+            }
+            ConstArg::Unevaluated { def, args } => {
+                if self.impl_const_expr_is_closed(args) {
+                    return;
+                }
+                let expr_span = self.hir.definitions().get(def).span;
+                self.error(
+                    codes::E3160,
+                    expr_span,
+                    "a const expression is not allowed in an implementation header",
+                )
+                .help("write a concrete value or a bare const parameter in the header")
+                .emit();
+            }
+            ConstArg::Hole { .. } | ConstArg::Infer(_) => {
+                self.error(
+                    codes::E3159,
+                    span,
+                    "a const argument in an implementation header needs a concrete value",
+                )
+                .help("write a literal value or a const parameter declared by this impl")
+                .emit();
+            }
+            ConstArg::Value { .. } | ConstArg::Error => {}
+        }
+    }
+
+    /// Returns `true` when every argument visible to a header expression is a
+    /// concrete value, so an evaluator would normalize the expression to a
+    /// scalar instead of leaving it dependent on a generic parameter.
+    fn impl_const_expr_is_closed(&self, args: SubstsId) -> bool {
+        let tcx = self.hir.ty_ctxt();
+        tcx.substs_args(args).iter().all(|argument| match argument {
+            GenericArg::Type(ty) => !tcx.contains_param(*ty) && !self.type_depends_on_const(*ty),
+            GenericArg::Const(ConstArg::Value { ty, .. }) => {
+                !tcx.contains_param(*ty) && !self.type_depends_on_const(*ty)
+            }
+            GenericArg::Const(ConstArg::Error) => true,
+            GenericArg::Const(_) => false,
+        })
+    }
+
     /// Checks that every implementation also implements the supertraits of
     /// its trait for the same instantiated self type.
     ///
@@ -455,7 +661,7 @@ impl Checker<'_> {
             .iter()
             .map(|argument| match *argument {
                 GenericArg::Type(ty) => GenericArg::Type(self.normalize_deep(ty)),
-                GenericArg::Const(value) => GenericArg::Const(self.infer.resolve_const_deep(value)),
+                GenericArg::Const(value) => GenericArg::Const(self.normalize_const_arg(value)),
             })
             .collect();
         let unresolved: Vec<&GenericParamDef> = generics
@@ -464,8 +670,7 @@ impl Checker<'_> {
             .filter_map(|(parameter, argument)| {
                 let unresolved = match argument {
                     GenericArg::Type(ty) => self.contains_infer(*ty),
-                    GenericArg::Const(ConstArg::Infer(_)) => true,
-                    GenericArg::Const(_) => false,
+                    GenericArg::Const(value) => self.const_arg_contains_infer(*value),
                 };
                 unresolved.then_some(parameter)
             })
@@ -510,7 +715,12 @@ impl Checker<'_> {
                     let actual = match argument {
                         ConstArg::Value { ty, .. } => *ty,
                         ConstArg::Param(param) => self.hir.ty_ctxt().const_param_data(*param).ty,
-                        ConstArg::Error | ConstArg::Infer(_) => continue,
+                        ConstArg::Unevaluated { def, .. } => self
+                            .hir
+                            .body_of(*def)
+                            .and_then(|body| body.ret)
+                            .unwrap_or(expected),
+                        ConstArg::Error | ConstArg::Infer(_) | ConstArg::Hole { .. } => continue,
                     };
                     if !self.hir.ty_ctxt().same_type(expected, actual) {
                         self.error(
@@ -919,7 +1129,8 @@ impl Checker<'_> {
                 let data = self.hir.ty_ctxt().const_param_data(param);
                 self.interner.resolve(data.name).to_owned()
             }
-            GenericArg::Const(ConstArg::Infer(_)) => "_".to_owned(),
+            GenericArg::Const(ConstArg::Infer(_) | ConstArg::Hole { .. }) => "_".to_owned(),
+            GenericArg::Const(ConstArg::Unevaluated { .. }) => "{const}".to_owned(),
             GenericArg::Const(ConstArg::Error) => "{const error}".to_owned(),
         }
     }

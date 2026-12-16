@@ -64,7 +64,7 @@ use seal_hash::{FxHashMap, FxHashSet};
 use seal_hir::{Body, BodyId, BodyKind, Hir, HirBlockId};
 use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{InferCtxt, ParamEnv, TraitRef, TyId, TyKind};
+use seal_ty::{ConstEvaluator, InferCtxt, ParamEnv, TraitRef, TyId, TyKind};
 
 use crate::results::{Signature, TypeckResults};
 use flow::Flow;
@@ -77,7 +77,7 @@ use flow::Flow;
 /// goal is proved under; an expansion supplies the enclosing item's.
 pub(crate) fn prove_goal(hir: &Hir, env: &ParamEnv, goal: TraitRef) -> Proof {
     let mut cache = FxHashMap::default();
-    trait_solver::Solver::new(hir, env, &mut cache).prove(goal, 0)
+    trait_solver::Solver::new(hir, env, None, &mut cache).prove(goal, 0)
 }
 
 /// How a place expression is being used.
@@ -111,6 +111,8 @@ pub(crate) struct Checker<'a> {
     pub(super) dcx: &'a DiagCtxt,
     pub(super) interner: &'a Interner,
     pub(super) pointer_width: u8,
+    /// Evaluates closed const expressions during normalization.
+    pub(super) evaluator: Option<&'a dyn ConstEvaluator>,
     /// Signatures and declarations shared by every body check.
     ///
     /// `None` while checking the whole file: the checker builds its own table.
@@ -162,6 +164,9 @@ pub(crate) struct Checker<'a> {
     pub(super) unsafe_depth: usize,
     /// Whether this body already reported a forbidden `*mut` type.
     pub(super) mut_ref_reported: bool,
+    /// The tail expression and expected type of an anonymous const
+    /// expression body, so a top-level type mismatch reports `E3155`.
+    pub(super) const_expr_root: Option<(seal_hir::HirExprId, TyId)>,
 }
 
 impl<'a> Checker<'a> {
@@ -170,6 +175,16 @@ impl<'a> Checker<'a> {
         dcx: &'a DiagCtxt,
         interner: &'a Interner,
         pointer_width: u8,
+    ) -> Self {
+        Self::new_with_evaluator(hir, dcx, interner, pointer_width, None)
+    }
+
+    pub(crate) fn new_with_evaluator(
+        hir: &'a Hir,
+        dcx: &'a DiagCtxt,
+        interner: &'a Interner,
+        pointer_width: u8,
+        evaluator: Option<&'a dyn ConstEvaluator>,
     ) -> Self {
         let unit = hir
             .ty_ctxt()
@@ -180,6 +195,7 @@ impl<'a> Checker<'a> {
             dcx,
             interner,
             pointer_width,
+            evaluator,
             declarations: None,
             results: TypeckResults::new(),
             infer: InferCtxt::new(),
@@ -198,6 +214,7 @@ impl<'a> Checker<'a> {
             const_fn: false,
             unsafe_depth: 0,
             mut_ref_reported: false,
+            const_expr_root: None,
         }
     }
 
@@ -209,18 +226,43 @@ impl<'a> Checker<'a> {
         pointer_width: u8,
         declarations: &'a TypeckResults,
     ) -> Self {
-        let mut checker = Self::new(hir, dcx, interner, pointer_width);
+        Self::for_body_with_evaluator(hir, dcx, interner, pointer_width, declarations, None)
+    }
+
+    pub(crate) fn for_body_with_evaluator(
+        hir: &'a Hir,
+        dcx: &'a DiagCtxt,
+        interner: &'a Interner,
+        pointer_width: u8,
+        declarations: &'a TypeckResults,
+        evaluator: Option<&'a dyn ConstEvaluator>,
+    ) -> Self {
+        let mut checker = Self::new_with_evaluator(hir, dcx, interner, pointer_width, evaluator);
         checker.declarations = Some(declarations);
         checker
     }
 
     /// Builds signatures, extern declarations, and bound diagnostics once.
     pub(crate) fn prepare(mut self) -> Self {
+        self.normalize_impl_headers();
         self.validate_bound_arguments();
+        self.validate_impl_const_args();
         self.validate_impl_supertraits();
         self.validate_generic_defaults();
         self.check_impl_assoc_types();
         self.check_impl_assoc_consts();
+        self.build_signatures();
+        self.build_externs();
+        self
+    }
+
+    /// Builds the structural declaration table without semantic validation.
+    ///
+    /// Const evaluation of a type-level expression may need checked signatures
+    /// before the full declarations pass can normalize its own signature. This
+    /// pass produces those signatures without emitting semantic diagnostics,
+    /// which the full pass then reports once.
+    pub(crate) fn prepare_structural(mut self) -> Self {
         self.build_signatures();
         self.build_externs();
         self
@@ -513,12 +555,33 @@ impl<'a> Checker<'a> {
                 .chain(std::iter::once(&signature.ret))
                 .any(|ty| self.contains_mut_ref(*ty));
 
+        self.const_expr_root = None;
+        if body.kind == BodyKind::ConstExpr {
+            let root = self.hir.body(body.id()).block(body.root);
+            let mut tail = root.tail;
+            while let Some(expr) = tail {
+                let seal_hir::ExprKind::Block(block_id) = self.hir.body(body.id()).expr(expr).kind
+                else {
+                    break;
+                };
+                let block = self.hir.body(body.id()).block(block_id);
+                if block.statements.is_empty() {
+                    tail = block.tail;
+                } else {
+                    break;
+                }
+            }
+            if let Some(tail) = tail {
+                self.const_expr_root = Some((tail, self.ret));
+            }
+        }
         let mut flow = Flow::new();
         for (param, ty) in body.params.iter().zip(&signature.params) {
             self.results.record_local(param.def, *ty);
             flow.assign(param.def, &[]);
         }
         let _outcome = self.check_block(body.root, Some(self.ret), flow);
+        self.const_expr_root = None;
     }
 
     /// Builds and records the signature of a value body on demand.
@@ -666,6 +729,12 @@ impl<'a> Checker<'a> {
     /// character literal to an integer is a type error rather than an implicit
     /// conversion. Naming the explicit cast is what makes the error actionable.
     fn mismatch_help(&self, expected: TyId, found: TyId) -> Option<String> {
+        if self.type_has_unevaluated_const(expected) || self.type_has_unevaluated_const(found) {
+            return Some(
+                "the const expressions are not structurally equal; use the same expression on both sides or make the const argument concrete"
+                    .to_owned(),
+            );
+        }
         let expected = self.hir.ty_ctxt().kind(expected);
         let found = self.hir.ty_ctxt().kind(found);
         let integer = |kind: &seal_ty::TyKind| {
@@ -707,7 +776,8 @@ impl<'a> Checker<'a> {
         if let Some(proof) = self.prove_builtin_trait(goal) {
             return proof;
         }
-        let mut solver = trait_solver::Solver::new(self.hir, &self.env, &mut self.proof_cache);
+        let mut solver =
+            trait_solver::Solver::new(self.hir, &self.env, self.evaluator, &mut self.proof_cache);
         solver.prove(goal, 0)
     }
 

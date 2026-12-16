@@ -44,7 +44,7 @@ mod view;
 pub use abi::{Abi, CallConv};
 pub use adt::{AdtDef, AdtKind, AdtRepr, FieldDef, VariantDef};
 pub use cast::{CastKind, NumericCastKind};
-pub use const_arg::{ConstArg, ConstScalar, GenericArg};
+pub use const_arg::{ConstArg, ConstEvalOutcome, ConstEvaluator, ConstScalar, GenericArg};
 pub use consts::{ConstRef, substitute_const_ref, trait_ref_substs};
 pub use ctxt::{ImplHead, TyCtxt, UnsizedTail};
 pub use display::TyDisplay;

@@ -71,14 +71,18 @@ fn check_stmt(checker: &mut Checker<'_>, statement: HirStmtId, mut flow: Flow) -
 
     match kind {
         StmtKind::Let { local, ty, init } => {
-            let declared = ty.map(|ty| checker.storage_ty(ty, span, "binding"));
+            let declared = ty.map(|ty| {
+                let normalized = checker.normalize_deep(ty);
+                checker.storage_ty(normalized, span, "binding")
+            });
             // Capture the active-field facts before the initializer is checked:
             // checking it may move the local those facts describe.
             let facts = init.map(|init| checker.active_facts(init, &flow));
             let local_ty = match (declared, init) {
                 (Some(declared), Some(init)) => {
                     checker.check_expr(init, declared, &mut flow);
-                    declared
+                    let resolved = checker.normalize_deep(declared);
+                    checker.storage_ty(resolved, span, "binding")
                 }
                 (Some(declared), None) => declared,
                 (None, Some(init)) => {

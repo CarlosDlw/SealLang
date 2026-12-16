@@ -324,6 +324,20 @@ impl<'a> Interpreter<'a> {
             Constant::ConstParam { .. } => {
                 Err(self.error(EvalErrorKind::NonConcreteArguments, span))
             }
+            Constant::ConstArg(argument) => match argument {
+                seal_ty::ConstArg::Value { ty, value } => match value {
+                    seal_ty::ConstScalar::Bool(value) => Ok(ConstValue::Bool(value)),
+                    seal_ty::ConstScalar::Char(value) => Ok(ConstValue::Char(value)),
+                    seal_ty::ConstScalar::Int(value) => {
+                        let (bits, _) = self.integer_info(ty, span)?;
+                        Ok(ConstValue::Int {
+                            bits: ops::truncate(value, bits),
+                            ty,
+                        })
+                    }
+                },
+                _ => Err(self.error(EvalErrorKind::NonConcreteArguments, span)),
+            },
         }
     }
 

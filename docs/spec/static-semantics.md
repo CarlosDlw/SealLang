@@ -187,12 +187,17 @@ and const parameters checked once against rigid parameters. Every use
 instantiates with concrete arguments and emits one instance per reachable
 `(definition, arguments)` pair. A parameter MAY declare a default type argument
 with `= Type` or, for a const parameter, a default const argument with
-`= literal-or-earlier-const-parameter`. Only struct, enum, union, trait, and
-type alias declarations MAY declare one; a function, method, or impl default is
-`E3119`. A const parameter type MUST be a concrete scalar (`E3154`), const
-arguments and array lengths MUST match their declared scalar type (`E3155`),
-and a missing const argument is `E3156`; leaving the type input list is
-`E3157`.
+`= literal-or-earlier-const-parameter-or-braced-expression`. Only struct, enum,
+union, trait, and type alias declarations MAY declare one; a function, method,
+or impl default is `E3119`. A const parameter type MUST be a concrete scalar
+(`E3154`), const arguments and array lengths MUST match their declared scalar
+type (`E3155`), and a missing const argument is `E3156`; leaving the type input
+list is `E3157`. A braced const argument is checked in a constant context with
+enclosing const parameters in scope; closed expressions normalize to their
+value, while symbolic expressions remain structural and are compared without
+algebraic rewriting (`E3001` on a mismatch). A layout query that needs a
+concrete value from a symbolic expression is `E3159`, and a symbolic
+expression in an impl header is `E3160`.
 
 Defaults MUST form a suffix: once a parameter has a default, every later
 parameter MUST also have one. A default MAY name only earlier parameters of its
@@ -336,8 +341,11 @@ the corresponding literal/call form.
 **S36. Arrays, slices, and indexing.** An array literal's elements unify to one
 element type. `[value; N]` requires `value: Copy`, checked even when `N == 0`;
 `[]` needs an expected array type (`E3019`). An array type length is a `usize`
-literal or const parameter (`E3155`, `E3158`); a symbolic length resolves at
-each concrete instantiation and must fit the target address space (`E3023`).
+literal, const parameter, or braced constant expression (`E3155`, `E3158`);
+a symbolic length resolves at each concrete instantiation and must fit the
+target address space (`E3023`). A symbolic repeat count is legal in a generic
+body, and an inferred `_` length takes its value from the expected type or the
+argument that types the value.
 Built-in indexing requires `usize`, checks constant bounds at compile time
 (`E3022`), and runtime bounds before the access. A runtime out-of-bounds index
 panics with status 101 and reports the concrete array length for an array

@@ -144,6 +144,31 @@ impl<'a, 'ctx> Constants<'a, 'ctx> {
                     "a const parameter reached code generation unspecialized",
                 ));
             }
+            Constant::ConstArg(argument) => match argument {
+                seal_ty::ConstArg::Value { ty, value } => match *value {
+                    seal_ty::ConstScalar::Bool(value) => self
+                        .context
+                        .bool_type()
+                        .const_int(u64::from(value), false)
+                        .into(),
+                    seal_ty::ConstScalar::Char(value) => self
+                        .context
+                        .i32_type()
+                        .const_int(u32::from(value) as u64, false)
+                        .into(),
+                    seal_ty::ConstScalar::Int(value) => self
+                        .mapper
+                        .basic(*ty)?
+                        .into_int_type()
+                        .const_int(value as u64, false)
+                        .into(),
+                },
+                _ => {
+                    return Err(CodegenError::internal(
+                        "an unevaluated const argument reached code generation",
+                    ));
+                }
+            },
         })
     }
 }

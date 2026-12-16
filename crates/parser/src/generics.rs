@@ -195,10 +195,12 @@ impl Parser<'_> {
             let ty = self.parse_type();
             let span = name_span.cover(self.previous_span());
             let default = if self.eat(TokenKind::Eq) {
-                Some(
-                    self.parse_const_expr("const parameter default", codes::E1002)
-                        .0,
-                )
+                self.generic_close_stop += 1;
+                let default = self
+                    .parse_const_expr("const parameter default", codes::E1002)
+                    .0;
+                self.generic_close_stop -= 1;
+                Some(default)
             } else {
                 None
             };
@@ -248,7 +250,9 @@ impl Parser<'_> {
     /// lowering through the rest of the item.
     pub(crate) fn parse_generic_args(&mut self) -> Option<GenericArgs> {
         self.suspend += 1;
+        self.generic_close_stop += 1;
         let arguments = self.parse_generic_args_inner();
+        self.generic_close_stop -= 1;
         self.suspend -= 1;
         arguments
     }
@@ -319,8 +323,9 @@ impl Parser<'_> {
                         | TokenKind::True
                         | TokenKind::False
                         | TokenKind::Minus
+                        | TokenKind::LBrace
                 ) {
-                    let (expr, _) = self.parse_const_expr("const generic argument", codes::E1002);
+                    let (expr, _) = self.parse_const_arg_expr();
                     args.push(GenericArg::Const(expr));
                 } else {
                     args.push(GenericArg::Type(self.parse_type()));

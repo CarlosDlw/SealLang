@@ -25,7 +25,13 @@ fn array_literals_and_repeats_lower_in_source_order() {
     let ExprKind::ArrayRepeat { value, length } = body.expr(second).kind else {
         panic!("expected a repeated literal");
     };
-    assert_eq!(length, 2);
+    assert!(matches!(
+        length,
+        seal_ty::ConstArg::Value {
+            value: seal_ty::ConstScalar::Int(2),
+            ..
+        }
+    ));
     assert!(matches!(body.expr(value).kind, ExprKind::Lit(_)));
     assert_invariants(&fixture, &hir);
 }

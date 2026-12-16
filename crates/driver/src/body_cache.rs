@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use seal_diagnostics::DiagCtxt;
 use seal_hash::{Fingerprint, stable_hash_of};
 use seal_hir::{BodyId, Hir};
 use seal_mir::Body;
@@ -59,11 +60,21 @@ pub(crate) fn declarations(
     let key = QueryKey::new(QueryKind::Signature, format!("declarations:{unit_key}"));
     let output = session.queries().query(key.clone(), [hir_dependency], || {
         let (results, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
-            seal_typeck::check_declarations(
+            let width = session.target().pointer_width();
+            let silent = DiagCtxt::new(
+                Box::new(seal_diagnostics::SilentEmitter::new()),
+                Arc::clone(session.source_map()),
+            );
+            let structural =
+                seal_typeck::check_declarations_structural(hir, &silent, session.interner(), width);
+            let query =
+                seal_const_query::ConstQuery::new(hir, dcx, session.interner(), width, &structural);
+            seal_typeck::check_declarations_with_evaluator(
                 hir,
                 dcx,
                 session.interner(),
-                session.target().pointer_width(),
+                width,
+                &query,
             )
         });
         let fingerprint = seal_typeck::declarations_fingerprint(&results);
@@ -98,6 +109,7 @@ pub(crate) fn declarations(
 pub(crate) fn typeck_body(
     unit: &BodyUnit<'_>,
     body: BodyId,
+    query: &seal_const_query::ConstQuery<'_>,
 ) -> Option<(TypeckResults, Dependency)> {
     let session = unit.session;
     let structure = body_structure(unit.hir, body);
@@ -119,7 +131,6 @@ pub(crate) fn typeck_body(
             return None;
         }
     };
-    let fingerprint = stable_hash_of(&(unit.declarations.fingerprint, structure));
     let key = QueryKey::new(
         QueryKind::TypeckBody,
         format!("typeck-body:{}:{}", unit.unit_key, body.index()),
@@ -133,15 +144,21 @@ pub(crate) fn typeck_body(
         ],
         || {
             let (results, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
-                seal_typeck::check_body(
+                seal_typeck::check_body_with_evaluator(
                     unit.hir,
                     dcx,
                     session.interner(),
                     session.target().pointer_width(),
                     &unit.declarations.results,
                     body,
+                    query,
                 )
             });
+            let fingerprint = stable_hash_of(&(
+                unit.declarations.fingerprint,
+                structure,
+                query.fingerprint(),
+            ));
             Ok(QueryOutput::new(
                 Cached::new(results, diagnostics),
                 fingerprint,
@@ -299,12 +316,19 @@ mod tests {
             hir_dependency: lowered.dependency.clone(),
             declarations: &declarations,
         };
+        let query = seal_const_query::ConstQuery::new(
+            &hir,
+            session.diag(),
+            session.interner(),
+            session.target().pointer_width(),
+            &declarations.results,
+        );
         let mut checked = 0;
         for body in hir.bodies() {
             if body.kind == BodyKind::Closure {
                 continue;
             }
-            typeck_body(&unit, body.id()).expect("the body is type-checked");
+            typeck_body(&unit, body.id(), &query).expect("the body is type-checked");
             checked += 1;
         }
         checked

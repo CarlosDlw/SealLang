@@ -284,7 +284,8 @@ pub fn match_const_arg(
     }
     match (pattern, actual) {
         (ConstArg::Error, _) | (_, ConstArg::Error) => true,
-        (ConstArg::Infer(_), _) | (_, ConstArg::Infer(_)) => false,
+        (ConstArg::Infer(_) | ConstArg::Hole { .. }, _)
+        | (_, ConstArg::Infer(_) | ConstArg::Hole { .. }) => false,
         (ConstArg::Param(param), actual) => match const_mapping.get(&param).copied() {
             Some(previous) => previous == actual,
             None => {
@@ -445,7 +446,8 @@ impl TemplateUnifier<'_> {
         }
         match (left, right) {
             (ConstArg::Error, _) | (_, ConstArg::Error) => true,
-            (ConstArg::Infer(_), _) | (_, ConstArg::Infer(_)) => false,
+            (ConstArg::Infer(_) | ConstArg::Hole { .. }, _)
+            | (_, ConstArg::Infer(_) | ConstArg::Hole { .. }) => false,
             (ConstArg::Param(param), actual) => {
                 self.matched.left_consts.insert(param, actual);
                 true
@@ -462,6 +464,7 @@ impl TemplateUnifier<'_> {
                     value: right_value, ..
                 },
             ) => left_value == right_value,
+            (ConstArg::Unevaluated { .. }, _) | (_, ConstArg::Unevaluated { .. }) => false,
         }
     }
 

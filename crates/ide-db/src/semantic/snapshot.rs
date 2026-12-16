@@ -2934,7 +2934,9 @@ fn is_concrete_generic(hir: &Hir, argument: seal_ty::GenericArg) -> bool {
         seal_ty::GenericArg::Type(ty) => is_concrete(hir, ty),
         seal_ty::GenericArg::Const(seal_ty::ConstArg::Value { .. }) => true,
         seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_))
-        | seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => false,
+        | seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_))
+        | seal_ty::GenericArg::Const(seal_ty::ConstArg::Hole { .. })
+        | seal_ty::GenericArg::Const(seal_ty::ConstArg::Unevaluated { .. }) => false,
         seal_ty::GenericArg::Const(seal_ty::ConstArg::Error) => true,
     }
 }
@@ -2950,7 +2952,10 @@ fn is_concrete(hir: &Hir, ty: TyId) -> bool {
             is_concrete(hir, element)
                 && !matches!(
                     length,
-                    seal_ty::ConstArg::Param(_) | seal_ty::ConstArg::Infer(_)
+                    seal_ty::ConstArg::Param(_)
+                        | seal_ty::ConstArg::Infer(_)
+                        | seal_ty::ConstArg::Hole { .. }
+                        | seal_ty::ConstArg::Unevaluated { .. }
                 )
         }
         TyKind::Adt { args, .. } => ctxt

@@ -49,6 +49,9 @@ pub enum BodyKind {
     Function,
     /// A constant initializer. It has no parameters.
     Const,
+    /// An anonymous const expression lowered from a type-level argument,
+    /// array length, or const default.
+    ConstExpr,
     /// A static initializer. It has no parameters.
     Static {
         /// Whether the static is declared `mut`.

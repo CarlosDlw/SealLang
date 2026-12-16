@@ -157,6 +157,19 @@ impl Checker<'_> {
         if self.is_error(ty) {
             return self.error_ty();
         }
+        if self.type_depends_on_const(ty) {
+            self.error(
+                codes::E3159,
+                span,
+                format!(
+                    "`{query}` needs a concrete type, but `{}` depends on a generic const parameter",
+                    self.ty_text(ty)
+                ),
+            )
+            .help("instantiate the const parameter or use a concrete length in this query")
+            .emit();
+            return self.error_ty();
+        }
         self.storage_ty(ty, span, query);
         self.usize_ty()
     }

@@ -42,6 +42,7 @@ fn body_kind(kind: seal_hir::BodyKind) -> BodyKind {
     match kind {
         seal_hir::BodyKind::Function => BodyKind::Function,
         seal_hir::BodyKind::Const => BodyKind::Const,
+        seal_hir::BodyKind::ConstExpr => BodyKind::ConstExpr,
         seal_hir::BodyKind::Static { mutable } => BodyKind::Static { mutable },
         seal_hir::BodyKind::Closure => BodyKind::Closure,
     }
@@ -1734,17 +1735,15 @@ impl<'a> BodyLowering<'a> {
             }
             ExprKind::ArrayRepeat { value, length } => {
                 let ty = self.expr_ty(expr);
+                let count = match self.hir.ty_ctxt().kind(ty) {
+                    TyKind::Array {
+                        length: checked, ..
+                    } => checked,
+                    _ => length,
+                };
                 let value = self.lower_operand(value);
                 if let Some(dest) = dest {
-                    self.assign_rvalue(
-                        dest,
-                        Rvalue::Repeat {
-                            value,
-                            count: length,
-                            ty,
-                        },
-                        span,
-                    );
+                    self.assign_rvalue(dest, Rvalue::Repeat { value, count, ty }, span);
                 }
             }
             ExprKind::Struct { adt, fields, .. } => {
@@ -3873,10 +3872,7 @@ impl<'a> BodyLowering<'a> {
                 let ty = self.hir.ty_ctxt().const_param_data(param).ty;
                 Operand::Constant(Constant::ConstParam { param, ty })
             }
-            ConstArg::Infer(_) | ConstArg::Error => Operand::Constant(Constant::Int {
-                value: 0,
-                ty: self.usize_ty(),
-            }),
+            other => Operand::Constant(Constant::ConstArg(other)),
         }
     }
 

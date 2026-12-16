@@ -70,7 +70,7 @@ impl Parser<'_> {
 
         let mut lhs = self.parse_prefix();
         loop {
-            if self.is_eof() || self.stopped() {
+            if self.is_eof() || self.stopped() || self.at_generic_expression_close() {
                 break;
             }
             let kind = self.current_kind();
@@ -417,11 +417,13 @@ impl Parser<'_> {
             TokenKind::LParen => {
                 let allowed = self.struct_literal_allowed;
                 self.struct_literal_allowed = true;
+                let generic_close_stop = std::mem::take(&mut self.generic_close_stop);
                 self.bump();
                 self.suspend += 1;
                 if self.eat(TokenKind::RParen) {
                     self.suspend -= 1;
                     self.struct_literal_allowed = allowed;
+                    self.generic_close_stop = generic_close_stop;
                     let span = token.span.cover(self.previous_span());
                     self.builder.push_expr(
                         ExprKind::Tuple {
@@ -458,12 +460,14 @@ impl Parser<'_> {
                         let _ = self.expect(TokenKind::RParen, "`)` to close the tuple literal");
                         self.suspend -= 1;
                         self.struct_literal_allowed = allowed;
+                        self.generic_close_stop = generic_close_stop;
                         let span = token.span.cover(self.previous_span());
                         self.builder.push_expr(ExprKind::Tuple { elements }, span)
                     } else {
                         let _ = self.expect(TokenKind::RParen, "`)`");
                         self.suspend -= 1;
                         self.struct_literal_allowed = allowed;
+                        self.generic_close_stop = generic_close_stop;
                         let span = token.span.cover(self.previous_span());
                         self.builder.push_expr(ExprKind::Paren(first), span)
                     }
@@ -1165,7 +1169,9 @@ impl Parser<'_> {
     /// `[value; N]` evaluates `value` once and copies it into `N` elements.
     fn parse_array_literal(&mut self, start: seal_span::Span) -> ExprId {
         self.suspend += 1;
+        let generic_close_stop = std::mem::take(&mut self.generic_close_stop);
         let literal = self.parse_array_literal_inner(start);
+        self.generic_close_stop = generic_close_stop;
         self.suspend -= 1;
         literal
     }
@@ -1189,7 +1195,7 @@ impl Parser<'_> {
         let before = self.index;
         let first = self.parse_expr(0);
         if self.eat(TokenKind::Semicolon) {
-            let (length, length_span) = self.parse_array_length("repeat count");
+            let (length, length_span) = self.parse_const_expr("repeat count", codes::E1009);
             let _ = self.expect(TokenKind::RBracket, "`]` to close the array literal");
             self.struct_literal_allowed = allowed;
             let span = start.cover(self.previous_span());
@@ -1222,7 +1228,9 @@ impl Parser<'_> {
     /// Parses `base[index]` or a range `base[start..end]`.
     fn parse_index(&mut self, base: ExprId) -> ExprId {
         self.suspend += 1;
+        let generic_close_stop = std::mem::take(&mut self.generic_close_stop);
         let expr = self.parse_index_inner(base);
+        self.generic_close_stop = generic_close_stop;
         self.suspend -= 1;
         expr
     }
@@ -1283,7 +1291,9 @@ impl Parser<'_> {
     /// Parses a parenthesized argument list, including both parentheses.
     fn parse_call_arguments(&mut self) -> (Vec<ExprId>, seal_span::Span) {
         self.suspend += 1;
+        let generic_close_stop = std::mem::take(&mut self.generic_close_stop);
         let arguments = self.parse_call_arguments_inner();
+        self.generic_close_stop = generic_close_stop;
         self.suspend -= 1;
         arguments
     }

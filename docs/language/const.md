@@ -32,9 +32,9 @@ The complete runnable program is
 
 A declaration may take compile-time scalar parameters alongside type
 parameters. The parameter is written `const N: usize`, and its argument is a
-scalar literal or another const parameter in scope. Const parameters work on
-structs, enums, unions, traits, type aliases, functions, methods, impls, and
-trait implementations.
+scalar literal, another const parameter in scope, or a braced constant
+expression `{ ... }`. Const parameters work on structs, enums, unions, traits,
+type aliases, functions, methods, impls, and trait implementations.
 
 ```sl
 struct Buffer<const N: usize> {
@@ -55,13 +55,57 @@ A const parameter type must be an integer type, `usize`, `bool`, or `char`
 (`E3154`). A const argument must have the declared scalar type (`E3155`), and a
 const parameter without a default must receive one (`E3156`). Type and const
 parameters share one ordered list, so each argument fills its parameter's kind
-(`E3157`) and a default forms a suffix of the whole list. An array length may
-be a literal or a const parameter in scope; in a generic declaration it stays
-symbolic until monomorphization computes the concrete length. A runtime body
-may read `N` as a value of its declared type. `const N: usize = 4;` at item
-scope is still an ordinary value item, not a type-level constant.
+(`E3157`) and a default forms a suffix of the whole list. A runtime body may
+read `N` as a value of its declared type. A bare `const N: usize = 4;` item is
+not itself a type-level argument; use it inside a braced expression.
+
+## Constant expressions at type level
+
+An array length or a const generic argument may be a braced constant expression
+`{ ... }`. The expression is checked in a constant context with the enclosing
+const parameters in scope: arithmetic, comparisons, logic, casts, field and
+index reads, paths, associated constants, and calls to `const func` functions
+are accepted, while operations rejected in any constant context keep their
+existing diagnostics. A braced expression must produce the expected scalar
+type (`E3155`), and an array length must fit the `u32::MAX` limit (`E3158`).
 
 The complete runnable example is
+[`examples/085_const_exprs.sl`](../../examples/085_const_exprs.sl).
+
+```sl
+const BASE: usize = 4;
+const func triple(x: usize) -> usize {
+  x * 3
+}
+struct Buffer<const N: usize> {
+  data: [u8; N],
+}
+func main() -> i32 {
+  let values: [u8; { BASE + 3 }] = [1, 2, 3, 4, 5, 6, 7];
+  let buffer: Buffer<{ triple(2) }> = Buffer { data: [1; 6] };
+  values[0] as i32 + buffer.data[5] as i32
+}
+```
+
+A closed expression is evaluated during type checking and normalized to its
+value. An expression that mentions a const parameter or an open type parameter
+stays symbolic and is compared structurally: `N + 1` and `1 + N` remain
+distinct types until substitution makes them concrete, so a mismatch reports
+`E3001` with both spellings and no algebraic rewriting is attempted. An
+inferred const hole `_` takes its value from the expected type or a value that
+types the argument; an unresolved hole is rejected. Evaluation uses the target
+pointer width, reports a concrete failure once, and keeps cycles and limits as
+the ordinary constant-evaluation diagnostics (`E4007`, `E4038`, `E4008` up to
+`E4010`).
+
+A layout query such as `size_of` must know a concrete size; a symbolic
+expression in that position is `E3159`. An implementation header cannot depend
+on a symbolic const expression (`E3160`); a closed expression there is evaluated
+before the impl is recorded. Constant slice and array bounds are checked as
+ordinary indexing bounds, and `[value; count]` accepts a symbolic count in a
+generic body.
+
+The plain const-generic example is
 [`examples/084_const_generics.sl`](../../examples/084_const_generics.sl).
 
 ## `const func`

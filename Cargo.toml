@@ -31,6 +31,7 @@ seal-mir = { path = "crates/mir" }
 seal-interp = { path = "crates/interp" }
 seal-vm = { path = "crates/vm" }
 seal-const-eval = { path = "crates/const-eval" }
+seal-const-query = { path = "crates/const-query" }
 seal-methods = { path = "crates/methods" }
 seal-borrowck = { path = "crates/borrowck" }
 seal-mono = { path = "crates/mono" }

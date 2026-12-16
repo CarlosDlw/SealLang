@@ -94,6 +94,29 @@ pub trait TypeView {
     /// Resolves the types a substitution can settle.
     fn normalize(&self, ty: TyId, env: &crate::ParamEnv) -> crate::Normalized;
 
+    /// Resolves types and evaluates closed const expressions through
+    /// `evaluator`, when one is available.
+    fn normalize_with_const(
+        &self,
+        ty: TyId,
+        env: &crate::ParamEnv,
+        evaluator: Option<&dyn crate::ConstEvaluator>,
+    ) -> crate::Normalized {
+        let _ = evaluator;
+        self.normalize(ty, env)
+    }
+
+    /// Normalizes one const argument through `evaluator` when it is available.
+    fn normalize_const_arg(
+        &self,
+        argument: ConstArg,
+        env: &crate::ParamEnv,
+        evaluator: Option<&dyn crate::ConstEvaluator>,
+    ) -> ConstArg {
+        let _ = (env, evaluator);
+        argument
+    }
+
     /// The placeholder type a failed question answers with.
     fn error_ty(&self) -> TyId;
 
@@ -294,6 +317,24 @@ impl TypeView for TyCtxt {
 
     fn normalize(&self, ty: TyId, env: &crate::ParamEnv) -> crate::Normalized {
         TyCtxt::normalize(self, ty, env)
+    }
+
+    fn normalize_with_const(
+        &self,
+        ty: TyId,
+        env: &crate::ParamEnv,
+        evaluator: Option<&dyn crate::ConstEvaluator>,
+    ) -> crate::Normalized {
+        TyCtxt::normalize_with_const(self, ty, env, evaluator)
+    }
+
+    fn normalize_const_arg(
+        &self,
+        argument: ConstArg,
+        env: &crate::ParamEnv,
+        evaluator: Option<&dyn crate::ConstEvaluator>,
+    ) -> ConstArg {
+        TyCtxt::normalize_const_arg(self, argument, env, evaluator)
     }
 
     fn erase_regions(&self, ty: TyId) -> TyId {

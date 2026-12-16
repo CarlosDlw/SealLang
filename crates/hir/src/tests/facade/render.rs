@@ -277,9 +277,14 @@ impl<'a> Rendering<'a> {
                 self.field_values(body, fields)
             ),
             ExprKind::Array { elements } => format!("Array([{}])", self.exprs(body, elements)),
-            ExprKind::ArrayRepeat { value, length } => {
-                format!("ArrayRepeat({}, {length})", self.expr(body, *value))
-            }
+            ExprKind::ArrayRepeat { value, length } => format!(
+                "ArrayRepeat({}, {})",
+                self.expr(body, *value),
+                self.hir.ty_ctxt().display_generic_arg_with(
+                    seal_ty::GenericArg::Const(*length),
+                    &self.fixture.interner
+                )
+            ),
             ExprKind::Index { base, index } => format!(
                 "Index({}, {})",
                 self.expr(body, *base),

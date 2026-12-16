@@ -259,6 +259,11 @@ impl TyDisplay<'_> {
                 (_, ConstScalar::Bool(value)) => value.to_string(),
                 (_, ConstScalar::Char(value)) => format!("{value:?}"),
             },
+            ConstArg::Unevaluated { def, .. } => match self.ctxt.const_expr_text(def) {
+                Some(text) => format!("{{{text}}}"),
+                None => "{const}".to_owned(),
+            },
+            ConstArg::Hole { .. } => "_".to_owned(),
             ConstArg::Infer(var) => format!("?C{}", var.index()),
             ConstArg::Error => "<error>".to_owned(),
         }

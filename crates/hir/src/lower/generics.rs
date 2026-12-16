@@ -615,7 +615,254 @@ impl Lowering<'_> {
                     Some(self.interner.resolve(data.name).to_owned())
                 }
             }
+            GenericArg::Const(ConstArg::Unevaluated { def, .. }) => {
+                let mut seen = FxHashMap::default();
+                self.const_expr_forward_reference(owner, current, self_param, def, &mut seen)
+            }
             GenericArg::Const(_) => None,
+        }
+    }
+
+    /// Returns the first parameter a const expression body mentions that is
+    /// not declared before the default being checked.
+    fn const_expr_forward_reference(
+        &self,
+        owner: DefId,
+        current: u32,
+        self_param: Option<ParamTyId>,
+        def: DefId,
+        seen: &mut FxHashMap<DefId, ()>,
+    ) -> Option<String> {
+        if seen.insert(def, ()).is_some() {
+            return None;
+        }
+        let body = self.hir.body_of(def)?;
+        let tcx = self.hir.ty_ctxt();
+        for expr in body.exprs().iter() {
+            match &expr.kind {
+                crate::ExprKind::Path {
+                    res,
+                    args,
+                    function_args,
+                } => {
+                    if let crate::Res::ConstParam { param, .. } = res {
+                        let data = tcx.const_param_data(*param);
+                        if !(data.owner == owner && data.index < current) {
+                            return Some(self.interner.resolve(data.name).to_owned());
+                        }
+                    }
+                    if let crate::Res::AssocConst { self_ty, .. } = res
+                        && let Some(name) =
+                            self.type_forward_reference(owner, current, self_param, *self_ty)
+                    {
+                        return Some(name);
+                    }
+                    for substs in [*args, *function_args].into_iter().flatten() {
+                        if let Some(name) =
+                            self.substs_forward_reference(owner, current, self_param, substs, seen)
+                        {
+                            return Some(name);
+                        }
+                    }
+                }
+                crate::ExprKind::Cast { ty, .. }
+                | crate::ExprKind::TypeName { ty }
+                | crate::ExprKind::SizeOf { ty }
+                | crate::ExprKind::AlignOf { ty }
+                | crate::ExprKind::NeedsDrop { ty }
+                | crate::ExprKind::OffsetOf { ty, .. } => {
+                    if let Some(name) = self.type_forward_reference(owner, current, self_param, *ty)
+                    {
+                        return Some(name);
+                    }
+                }
+                crate::ExprKind::Struct { args, .. } | crate::ExprKind::Variant { args, .. } => {
+                    if let Some(substs) = args
+                        && let Some(name) =
+                            self.substs_forward_reference(owner, current, self_param, *substs, seen)
+                    {
+                        return Some(name);
+                    }
+                }
+                crate::ExprKind::MethodCall {
+                    generic_args,
+                    trait_ref,
+                    ..
+                } => {
+                    if let Some(substs) = generic_args
+                        && let Some(name) =
+                            self.substs_forward_reference(owner, current, self_param, *substs, seen)
+                    {
+                        return Some(name);
+                    }
+                    if let Some(trait_ref) = trait_ref {
+                        if let Some(name) = self.type_forward_reference(
+                            owner,
+                            current,
+                            self_param,
+                            trait_ref.self_ty,
+                        ) {
+                            return Some(name);
+                        }
+                        if let Some(name) = self.substs_forward_reference(
+                            owner,
+                            current,
+                            self_param,
+                            trait_ref.args,
+                            seen,
+                        ) {
+                            return Some(name);
+                        }
+                    }
+                }
+                crate::ExprKind::ArrayRepeat { length, .. } => {
+                    if let Some(name) =
+                        self.const_arg_forward_reference(owner, current, self_param, *length, seen)
+                    {
+                        return Some(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn type_forward_reference(
+        &self,
+        owner: DefId,
+        current: u32,
+        self_param: Option<ParamTyId>,
+        ty: TyId,
+    ) -> Option<String> {
+        let tcx = self.hir.ty_ctxt();
+        for param in tcx.free_params(ty) {
+            if Some(param) == self_param {
+                continue;
+            }
+            let data = tcx.param_data(param);
+            if !(data.owner == owner && data.index < current) {
+                return Some(self.interner.resolve(data.name).to_owned());
+            }
+        }
+        for param in tcx.free_const_params(ty) {
+            let data = tcx.const_param_data(param);
+            if !(data.owner == owner && data.index < current) {
+                return Some(self.interner.resolve(data.name).to_owned());
+            }
+        }
+        None
+    }
+
+    fn substs_forward_reference(
+        &self,
+        owner: DefId,
+        current: u32,
+        self_param: Option<ParamTyId>,
+        substs: SubstsId,
+        seen: &mut FxHashMap<DefId, ()>,
+    ) -> Option<String> {
+        let tcx = self.hir.ty_ctxt();
+        for argument in tcx.substs_args(substs) {
+            match argument {
+                GenericArg::Type(ty) => {
+                    if let Some(name) = self.type_forward_reference(owner, current, self_param, ty)
+                    {
+                        return Some(name);
+                    }
+                }
+                GenericArg::Const(value) => {
+                    if let Some(name) =
+                        self.const_arg_forward_reference(owner, current, self_param, value, seen)
+                    {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn const_arg_forward_reference(
+        &self,
+        owner: DefId,
+        current: u32,
+        self_param: Option<ParamTyId>,
+        value: ConstArg,
+        seen: &mut FxHashMap<DefId, ()>,
+    ) -> Option<String> {
+        let tcx = self.hir.ty_ctxt();
+        match value {
+            ConstArg::Param(param) => {
+                let data = tcx.const_param_data(param);
+                if data.owner == owner && data.index < current {
+                    None
+                } else {
+                    Some(self.interner.resolve(data.name).to_owned())
+                }
+            }
+            ConstArg::Unevaluated { def, .. } => {
+                self.const_expr_forward_reference(owner, current, self_param, def, seen)
+            }
+            ConstArg::Value { ty, .. } => {
+                self.type_forward_reference(owner, current, self_param, ty)
+            }
+            ConstArg::Hole { ty } => self.type_forward_reference(owner, current, self_param, ty),
+            ConstArg::Infer(_) | ConstArg::Error => None,
+        }
+    }
+
+    /// Substitutes the captured arguments of a default const expression.
+    ///
+    /// A default is lowered in its owner's full generic scope, so its captured
+    /// identity list names parameters declared at or after the default itself.
+    /// Those parameters cannot be referenced by a valid default (the forward
+    /// reference check rejects that); they still need a closed placeholder so
+    /// the expression can be evaluated when the default is used.
+    fn fill_const_expr_args(&self, captured: SubstsId, previous: SubstsId) -> SubstsId {
+        let tcx = self.hir.ty_ctxt();
+        let previous_args = tcx.substs_args(previous);
+        let mapped: Vec<GenericArg> = tcx
+            .substs_args(captured)
+            .into_iter()
+            .map(|argument| self.fill_captured_arg(argument, &previous_args))
+            .collect();
+        tcx.generic_substs(&mapped)
+    }
+
+    fn fill_captured_arg(&self, argument: GenericArg, previous: &[GenericArg]) -> GenericArg {
+        let tcx = self.hir.ty_ctxt();
+        match argument {
+            GenericArg::Type(ty) => {
+                let in_range =
+                    tcx.free_params(ty)
+                        .into_iter()
+                        .all(|param| (tcx.param_data(param).index as usize) < previous.len())
+                        && tcx.free_const_params(ty).into_iter().all(|param| {
+                            (tcx.const_param_data(param).index as usize) < previous.len()
+                        });
+                if in_range {
+                    GenericArg::Type(tcx.substitute(ty, tcx.generic_substs(previous)))
+                } else {
+                    GenericArg::Type(tcx.error_ty())
+                }
+            }
+            GenericArg::Const(ConstArg::Param(param)) => {
+                let data = tcx.const_param_data(param);
+                let index = data.index as usize;
+                match previous.get(index).copied() {
+                    Some(GenericArg::Const(value)) => GenericArg::Const(value),
+                    Some(GenericArg::Type(_)) => GenericArg::Const(ConstArg::Error),
+                    None => GenericArg::Const(neutral_const(tcx, data.ty)),
+                }
+            }
+            GenericArg::Const(ConstArg::Unevaluated { def, args }) => {
+                let args = self.fill_const_expr_args(args, tcx.generic_substs(previous));
+                GenericArg::Const(ConstArg::Unevaluated { def, args })
+            }
+            GenericArg::Const(ConstArg::Hole { ty }) => GenericArg::Const(neutral_const(tcx, ty)),
+            GenericArg::Const(ConstArg::Infer(_)) => GenericArg::Const(ConstArg::Error),
+            other => other,
         }
     }
 
@@ -1714,6 +1961,7 @@ impl Lowering<'_> {
         chain.reverse();
         let count = chain.len();
         for generics in chain {
+            self.generic_owner_stack.push(generics.owner);
             self.generic_scopes
                 .push(&generics.params, &generics.regions);
         }
@@ -1723,6 +1971,7 @@ impl Lowering<'_> {
     pub(super) fn pop_generic_scope(&mut self, levels: usize) {
         for _ in 0..levels {
             self.generic_scopes.pop();
+            self.generic_owner_stack.pop();
         }
     }
 
@@ -1732,7 +1981,11 @@ impl Lowering<'_> {
         name: Symbol,
         ctx: seal_symbol::SyntaxContextId,
     ) -> Option<ParamTyId> {
-        self.generic_scopes.lookup(name, ctx)
+        let param = self.generic_scopes.lookup(name, ctx)?;
+        if let Some(used) = self.const_expr_used_params.borrow_mut().as_mut() {
+            used.insert(self.hir.ty_ctxt().param_data(param).def);
+        }
+        Some(param)
     }
 
     /// Returns the region parameter `name` when it was written in `ctx`.
@@ -1773,59 +2026,91 @@ impl Lowering<'_> {
                 operand,
             } => {
                 let operand_expr = self.ast.expr(operand).clone();
-                let ExprKind::Lit(Literal::Int { value, .. }) = operand_expr.kind else {
-                    self.error(
-                        codes::E3154,
-                        ast_expr.span,
-                        "a const generic argument must be a scalar literal or a const parameter",
-                    )
-                    .help("write an integer literal, `bool` or `char` literal, or a const parameter name")
-                    .emit();
-                    return ConstArg::Error;
-                };
-                match self.hir.ty_ctxt().kind(expected) {
-                    TyKind::Int(_) => {
-                        let bits =
-                            truncate_const(0u128.wrapping_sub(value), expected, self.hir.ty_ctxt());
-                        if !value_fits_negative(value, expected, self.hir.ty_ctxt()) {
-                            self.report_const_out_of_range(ast_expr.span, value, true, expected);
-                            return ConstArg::Error;
+                if let ExprKind::Lit(Literal::Int { value, .. }) = operand_expr.kind {
+                    return match self.hir.ty_ctxt().kind(expected) {
+                        TyKind::Int(_) => {
+                            let bits = truncate_const(
+                                0u128.wrapping_sub(value),
+                                expected,
+                                self.hir.ty_ctxt(),
+                            );
+                            if !value_fits_negative(value, expected, self.hir.ty_ctxt()) {
+                                self.report_const_out_of_range(
+                                    ast_expr.span,
+                                    value,
+                                    true,
+                                    expected,
+                                );
+                                return ConstArg::Error;
+                            }
+                            ConstArg::Value {
+                                ty: expected,
+                                value: ConstScalar::Int(bits),
+                            }
                         }
-                        ConstArg::Value {
-                            ty: expected,
-                            value: ConstScalar::Int(bits),
+                        TyKind::Error => ConstArg::Error,
+                        _ => {
+                            self.report_const_type_mismatch(
+                                ast_expr.span,
+                                expected,
+                                "a negative integer",
+                            );
+                            ConstArg::Error
                         }
-                    }
-                    TyKind::Error => ConstArg::Error,
-                    _ => {
-                        self.report_const_type_mismatch(
-                            ast_expr.span,
-                            expected,
-                            "a negative integer",
-                        );
-                        ConstArg::Error
-                    }
+                    };
                 }
+                self.lower_unevaluated_const_expr(expr, expected, ast_expr.span)
             }
             ExprKind::Path {
-                name,
+                ref name,
                 name_span,
                 ctx,
                 ..
-            } => self.lower_const_path(name, name_span, ctx, expected, ast_expr.span),
-            ExprKind::Error => ConstArg::Error,
-            _ => {
-                self.error(
-                    codes::E3154,
-                    ast_expr.span,
-                    "a const generic argument must be a scalar literal or a const parameter",
-                )
-                .help(
-                    "write an integer literal, `bool` or `char` literal, or a const parameter name",
-                )
-                .emit();
-                ConstArg::Error
+            } => {
+                if self.interner.resolve(*name) == "_" {
+                    return ConstArg::Hole { ty: expected };
+                }
+                if self.generic_scopes.lookup_const(*name, ctx).is_some() {
+                    return self.lower_const_path(*name, name_span, ctx, expected, ast_expr.span);
+                }
+                self.lower_unevaluated_const_expr(expr, expected, ast_expr.span)
             }
+            ExprKind::Error => ConstArg::Error,
+            _ => self.lower_unevaluated_const_expr(expr, expected, ast_expr.span),
+        }
+    }
+
+    /// Lowers a complete const expression into an anonymous body and returns
+    /// the symbolic argument naming that body.
+    fn lower_unevaluated_const_expr(
+        &mut self,
+        expr: seal_ast::ExprId,
+        expected: TyId,
+        span: Span,
+    ) -> ConstArg {
+        let (definition, used) = self.lower_const_expr_body(expr, expected, span);
+        let tcx = self.hir.ty_ctxt();
+        let unit = tcx.unit_ty();
+        let arguments: Vec<GenericArg> = self
+            .hir
+            .flattened_generics(definition)
+            .iter()
+            .map(|parameter| {
+                let used = used.contains(&parameter.def);
+                match parameter.kind {
+                    GenericParamKind::Type(param) if used => GenericArg::Type(tcx.param_ty(param)),
+                    GenericParamKind::Type(_) => GenericArg::Type(unit),
+                    GenericParamKind::Const { param, .. } if used => {
+                        GenericArg::Const(ConstArg::Param(param))
+                    }
+                    GenericParamKind::Const { ty, .. } => GenericArg::Const(neutral_const(tcx, ty)),
+                }
+            })
+            .collect();
+        let args = self.hir.ty_ctxt().generic_substs(&arguments);
+        ConstArg::Unevaluated {
+            def: definition,
+            args,
         }
     }
 
@@ -1895,14 +2180,7 @@ impl Lowering<'_> {
         span: Span,
     ) -> ConstArg {
         if self.interner.resolve(name) == "_" {
-            self.error(
-                codes::E3156,
-                span,
-                "the inferred const argument `_` cannot be resolved in this position",
-            )
-            .help("write a concrete value or name a const parameter")
-            .emit();
-            return ConstArg::Error;
+            return ConstArg::Hole { ty: expected };
         }
         let Some(param) = self.generic_scopes.lookup_const(name, ctx) else {
             let text = self.interner.resolve(name).to_owned();
@@ -1916,6 +2194,9 @@ impl Lowering<'_> {
             return ConstArg::Error;
         };
         let data = self.hir.ty_ctxt().const_param_data(param);
+        if let Some(used) = self.const_expr_used_params.borrow_mut().as_mut() {
+            used.insert(data.def);
+        }
         if data.ty != expected && !matches!(self.hir.ty_ctxt().kind(expected), TyKind::Error) {
             let found = self
                 .hir
@@ -2276,7 +2557,13 @@ impl Lowering<'_> {
                 return None;
             };
             let previous = self.hir.ty_ctxt().generic_substs(&resolved);
-            let filled = self.hir.ty_ctxt().substitute_generic_arg(default, previous);
+            let filled = match default {
+                GenericArg::Const(ConstArg::Unevaluated { def, args }) => {
+                    let args = self.fill_const_expr_args(args, previous);
+                    GenericArg::Const(ConstArg::Unevaluated { def, args })
+                }
+                other => self.hir.ty_ctxt().substitute_generic_arg(other, previous),
+            };
             resolved.push(filled);
         }
         Some(self.hir.ty_ctxt().generic_substs(&resolved[prefix.len()..]))
@@ -2651,5 +2938,24 @@ fn final_sizedness(bounds: &[Bound]) -> Sizedness {
         Sizedness::MaybeUnsized
     } else {
         Sizedness::Sized
+    }
+}
+
+/// Returns a closed placeholder value of a const parameter's scalar type.
+///
+/// The placeholder is only used for captured arguments of a default expression
+/// that the forward-reference check proved the body never reads.
+fn neutral_const(tcx: &seal_ty::TyCtxt, ty: TyId) -> ConstArg {
+    match tcx.kind(ty) {
+        TyKind::Bool => ConstArg::Value {
+            ty,
+            value: ConstScalar::Bool(false),
+        },
+        TyKind::Char => ConstArg::Value {
+            ty,
+            value: ConstScalar::Char('\0'),
+        },
+        TyKind::Int(_) | TyKind::Uint(_) => ConstArg::int(ty, 0),
+        _ => ConstArg::Error,
     }
 }

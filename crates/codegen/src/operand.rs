@@ -26,6 +26,12 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 Constant::Char(_) => self.tcx.char_ty(),
                 Constant::FunctionAddr { ty, .. } | Constant::ClosureFnPtr { ty, .. } => *ty,
                 Constant::ConstParam { ty, .. } => *ty,
+                Constant::ConstArg(seal_ty::ConstArg::Value { ty, .. }) => *ty,
+                Constant::ConstArg(_) => {
+                    return Err(CodegenError::internal(
+                        "an unevaluated const argument reached code generation",
+                    ));
+                }
                 Constant::Unit => self.tcx.unit_ty(),
             },
         })

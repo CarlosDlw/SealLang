@@ -1461,9 +1461,11 @@ fn token_kind(kind: DefKind) -> SemanticTokenKind {
             SemanticTokenKind::Function
         }
         DefKind::TraitMethod => SemanticTokenKind::Method,
-        DefKind::Const | DefKind::AssocConst | DefKind::Static | DefKind::ExternStatic => {
-            SemanticTokenKind::Variable
-        }
+        DefKind::Const
+        | DefKind::AssocConst
+        | DefKind::ConstExpr
+        | DefKind::Static
+        | DefKind::ExternStatic => SemanticTokenKind::Variable,
         DefKind::Struct
         | DefKind::Union
         | DefKind::Enum

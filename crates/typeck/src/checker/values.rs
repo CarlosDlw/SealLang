@@ -228,8 +228,12 @@ impl Checker<'_> {
         };
         // Projections normalize on both sides, exactly as they do for every
         // other declared type; no coercion applies after that.
-        let declared = tcx.normalize(declared, &self.env).ty;
-        let definition_ty = tcx.normalize(definition_ty, &self.env).ty;
+        let declared = tcx
+            .normalize_with_const(declared, &self.env, self.evaluator)
+            .ty;
+        let definition_ty = tcx
+            .normalize_with_const(definition_ty, &self.env, self.evaluator)
+            .ty;
         if self.is_compatible(declared, definition_ty) {
             return;
         }

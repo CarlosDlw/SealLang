@@ -198,7 +198,8 @@ generic-args   = "<" generic-argument { "," generic-argument } [ "," ] ">"
                | "::" "<" generic-argument { "," generic-argument } [ "," ] ">"
 generic-argument = type | const-expr | generic-arg-binding
 generic-arg-binding = IDENT "=" type
-const-expr     = const-literal | "-" INT | IDENT
+const-expr     = const-literal | "-" INT | IDENT | braced-const-expr
+braced-const-expr = "{" expression "}"
 const-literal  = INT | CHAR | "true" | "false"
 where-clause   = [ "where" where-predicate { "," where-predicate } [ "," ] ]
 where-predicate = type ":" bounds
@@ -211,9 +212,11 @@ tokens when it closes two lists. A parameter is either a type parameter
 share one ordered list and one name namespace, so a repeated name is `E2051`.
 A const parameter's type is resolved by HIR and must canonicalize to an integer,
 `usize`, `bool`, or `char`; anything else is `E3154`. A const argument is a
-scalar literal, a negative integer literal, or a bare name that resolves to a
-const parameter; a bare name that resolves to a type in a const position is
-`E3157`, and a missing const argument is `E3156`. A parameter may declare a
+scalar literal, a negative integer literal, a bare name that resolves to a
+const parameter, or a braced constant expression `{ ... }`; a bare name that
+resolves to a type in a const position is `E3157`, and a missing const argument
+is `E3156`. A braced expression must produce the expected scalar (`E3155`). A
+parameter may declare a
 default after its type or inline bounds (`T: Copy = i32`, `const N: usize = 3`).
 Defaulted parameters form a suffix across both kinds: once a parameter declares
 a default, every later parameter MUST declare one. The default syntax is
@@ -263,11 +266,14 @@ contextual and only recognized immediately after `*`; it remains an identifier
 elsewhere.
 
 **G19.** `(T)` is a parenthesized type, not a one-element tuple. A one-element
-tuple is `(T,)`. `()` is the unit type. An array length is a scalar literal or a
-const parameter in scope; its type must be `usize` (`E3155`), it cannot be
-negative, and it cannot exceed `u32::MAX` (`E3158`). A symbolic length `[T; N]`
-is legal inside a const generic declaration and resolves at each concrete
-instantiation; its total size must fit the target address space (`E3023`).
+tuple is `(T,)`. `()` is the unit type. An array length is a scalar literal, a
+const parameter in scope, or a braced constant expression `{ ... }`; its type
+must be `usize` (`E3155`), it cannot be negative, and it cannot exceed
+`u32::MAX` (`E3158`). A symbolic length `[T; N]` is legal inside a const
+generic declaration and resolves at each concrete instantiation; its total size
+must fit the target address space (`E3023`). A layout query that needs a
+concrete value from a symbolic expression is `E3159`, and a symbolic expression
+in an implementation header is `E3160`.
 
 **G20.** A C function signature is written only as the pointee of a raw pointer:
 `*raw extern "c" func(...)`. It is not a value type (`E3099`). A C function

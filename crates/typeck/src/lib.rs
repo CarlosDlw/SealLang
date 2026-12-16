@@ -103,6 +103,48 @@ pub fn check(hir: &Hir, dcx: &DiagCtxt, interner: &Interner, pointer_width: u8) 
         .run()
 }
 
+/// Type-checks `hir` with a const-expression evaluator.
+///
+/// Closed type-level const expressions are evaluated through `evaluator`
+/// during normalization; symbolic expressions stay structural.
+pub fn check_with_evaluator(
+    hir: &Hir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    evaluator: &dyn seal_ty::ConstEvaluator,
+) -> TypeckResults {
+    checker::Checker::new_with_evaluator(hir, dcx, interner, pointer_width, Some(evaluator))
+        .prepare()
+        .run()
+}
+
+/// Builds the structural declarations shared by const evaluation and the full
+/// declarations pass.
+pub fn check_declarations_structural(
+    hir: &Hir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+) -> TypeckResults {
+    checker::Checker::new(hir, dcx, interner, pointer_width)
+        .prepare_structural()
+        .run_declarations()
+}
+
+/// Builds declarations with a const-expression evaluator.
+pub fn check_declarations_with_evaluator(
+    hir: &Hir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    evaluator: &dyn seal_ty::ConstEvaluator,
+) -> TypeckResults {
+    checker::Checker::new_with_evaluator(hir, dcx, interner, pointer_width, Some(evaluator))
+        .prepare()
+        .run_declarations()
+}
+
 /// Builds the declarations shared by every body check.
 ///
 /// The result contains every function signature, every extern declaration, and
@@ -134,6 +176,27 @@ pub fn check_body(
     body: BodyId,
 ) -> TypeckResults {
     checker::Checker::for_body(hir, dcx, interner, pointer_width, declarations).run_body(body)
+}
+
+/// Type-checks one body with a const-expression evaluator.
+pub fn check_body_with_evaluator(
+    hir: &Hir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    declarations: &TypeckResults,
+    body: BodyId,
+    evaluator: &dyn seal_ty::ConstEvaluator,
+) -> TypeckResults {
+    checker::Checker::for_body_with_evaluator(
+        hir,
+        dcx,
+        interner,
+        pointer_width,
+        declarations,
+        Some(evaluator),
+    )
+    .run_body(body)
 }
 
 /// Resolves the exit-status contract of the entry point `definition`.

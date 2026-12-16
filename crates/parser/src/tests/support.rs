@@ -1030,10 +1030,13 @@ impl<'a> Reachability<'a> {
                 }
             }
             ExprKind::ArrayRepeat {
-                value, length_span, ..
+                value,
+                length,
+                length_span,
             } => {
                 self.assert_span(length_span);
                 self.check_expr(value);
+                self.check_expr(length);
             }
             ExprKind::Index { base, index } => {
                 self.check_expr(base);

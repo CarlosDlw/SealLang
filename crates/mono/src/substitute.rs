@@ -63,7 +63,21 @@ pub fn specialize(
     body: &Body,
     instance: Instance,
 ) -> SpecializedBody {
-    let specialized = seal_mir::instantiate_body(hir.ty_ctxt(), body, instance);
+    specialize_with_evaluator(hir, dcx, interner, body, instance, None)
+}
+
+/// Specializes one generic MIR body, normalizing type-level const
+/// expressions through `evaluator` when one is available.
+pub fn specialize_with_evaluator(
+    hir: &Hir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    body: &Body,
+    instance: Instance,
+    evaluator: Option<&dyn seal_ty::ConstEvaluator>,
+) -> SpecializedBody {
+    let specialized =
+        seal_mir::instantiate_body_with_evaluator(hir.ty_ctxt(), evaluator, body, instance);
     let (body, events) = resolve_body(hir, dcx, interner, specialized);
     SpecializedBody { body, events }
 }

@@ -236,6 +236,12 @@ pub struct TyCtxt {
     drop_impls: RefCell<DropImpls>,
     /// The C ABI facts used to resolve the C scalar type names.
     c_abi: CAbiProperties,
+    /// Source-like spelling of each lowered type-level const expression.
+    ///
+    /// The spelling is diagnostic metadata only: it never takes part in type
+    /// identity, equality, or hashing. Types remain interned by their
+    /// structural definition and arguments.
+    const_expr_texts: RefCell<FxHashMap<DefId, String>>,
 }
 
 impl TyCtxt {
@@ -261,6 +267,16 @@ impl TyCtxt {
         self.c_abi
     }
 
+    /// Records the source-like spelling of a type-level const expression.
+    pub fn set_const_expr_text(&self, def: DefId, text: String) {
+        self.const_expr_texts.borrow_mut().insert(def, text);
+    }
+
+    /// Returns the source-like spelling of a type-level const expression.
+    pub fn const_expr_text(&self, def: DefId) -> Option<String> {
+        self.const_expr_texts.borrow().get(&def).cloned()
+    }
+
     /// Clears the declaration registries of a previous HIR unit while keeping
     /// the interned type arena.
     ///
@@ -270,6 +286,7 @@ impl TyCtxt {
     /// lookup with a declaration from the previous lowering.
     pub fn reset_hir_registries(&self) {
         self.reuse_adt_defs.set(true);
+        self.const_expr_texts.borrow_mut().clear();
         self.generics.borrow_mut().clear();
         self.param_envs.borrow_mut().clear();
         self.trait_defs.borrow_mut().clear();
@@ -998,6 +1015,54 @@ impl TyCtxt {
         self.trait_impls.borrow().clone()
     }
 
+    /// Replaces the trait reference of one registered implementation.
+    ///
+    /// Type checking normalizes an implementation header after declarations
+    /// exist, so a closed const expression such as `Foo<{2 + 2}>` becomes the
+    /// concrete argument `Foo<4>` before coherence and selection read it. The
+    /// implementation keeps its declaration order and its index entry is
+    /// rebuilt when the self type changes its outer constructor.
+    pub fn set_trait_impl_header(&self, impl_def: DefId, trait_ref: TraitRef) {
+        let mut implementations = self.trait_impls.borrow_mut();
+        let Some(index) = implementations
+            .iter()
+            .position(|implementation| implementation.def == impl_def)
+        else {
+            return;
+        };
+        let previous = implementations[index].trait_ref;
+        if previous == trait_ref {
+            return;
+        }
+        implementations[index].trait_ref = trait_ref;
+        let old_head = self.impl_head(previous.self_ty);
+        let new_head = self.impl_head(trait_ref.self_ty);
+        if old_head == new_head && previous.trait_def == trait_ref.trait_def {
+            return;
+        }
+        drop(implementations);
+        if old_head == ImplHead::Param {
+            self.blanket_trait_impls
+                .borrow_mut()
+                .retain(|entry| *entry != index);
+        } else if let Some(entries) = self
+            .trait_impl_index
+            .borrow_mut()
+            .get_mut(&(previous.trait_def, old_head))
+        {
+            entries.retain(|entry| *entry != index);
+        }
+        if new_head == ImplHead::Param {
+            self.blanket_trait_impls.borrow_mut().push(index);
+        } else {
+            self.trait_impl_index
+                .borrow_mut()
+                .entry((trait_ref.trait_def, new_head))
+                .or_default()
+                .push(index);
+        }
+    }
+
     /// Records the associated-type definitions of one implementation.
     ///
     /// Lowering registers the implementation while it collects the headers, but a
@@ -1108,6 +1173,11 @@ impl TyCtxt {
     /// Replaces every declared parameter in one const argument.
     pub fn substitute_const(&self, argument: ConstArg, substs: SubstsId) -> ConstArg {
         crate::substs::substitute_const(self, argument, substs)
+    }
+
+    /// Rewrites every const argument that occurs in `ty`.
+    pub fn map_const_args(&self, ty: TyId, f: &mut dyn FnMut(ConstArg) -> ConstArg) -> TyId {
+        crate::substs::map_const_args(self, ty, f)
     }
 
     /// Returns the declared type parameters that occur in `ty`, first

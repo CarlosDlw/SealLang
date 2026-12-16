@@ -4,7 +4,7 @@ use seal_ast::{AssignOp, BinaryOp, Literal, UnaryOp, UpdateOp};
 use seal_def::DefId;
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{RegionList, SubstsId, TyId};
+use seal_ty::{ConstArg, RegionList, SubstsId, TyId};
 
 use crate::id::{HirBlockId, HirExprId, HirPatternId};
 use crate::pattern::MatchArm;
@@ -256,8 +256,8 @@ pub enum ExprKind {
     ArrayRepeat {
         /// The value copied into each element.
         value: HirExprId,
-        /// The number of elements.
-        length: u64,
+        /// The const `usize` length argument.
+        length: ConstArg,
     },
     /// An array index place, written `base[index]`.
     Index {

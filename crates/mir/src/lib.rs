@@ -66,7 +66,7 @@ mod tests;
 mod validate;
 
 pub use drop_elaboration::{ElaborationError, elaborate_drops};
-pub use instantiate::instantiate_body;
+pub use instantiate::{instantiate_body, instantiate_body_with_evaluator};
 
 pub use body::{BasicBlock, Body, BodyKind, LocalDecl, LocalKind};
 pub use id::{BasicBlockId, BodyId, LocalId};

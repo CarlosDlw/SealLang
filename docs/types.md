@@ -134,7 +134,8 @@ impl<T: Copy> Convert<T> for Labeled<T> {
 - A const parameter is written `const N: usize` in the same ordered list.
   Its type must be a concrete scalar: an integer type, `usize`, `bool`, or
   `char`. A const argument is a scalar literal (an integer, a signed literal
-  such as `-3`, `true`/`false`, or a character) or a bare const parameter name.
+  such as `-3`, `true`/`false`, or a character), a bare const parameter name,
+  or a braced constant expression `{ ... }` evaluated in a constant context.
   Type and const parameters mix in declaration order, and a duplicate name
   across either kind is `E2051`.
 - A struct, enum, union, trait, or type alias may give a trailing parameter a
@@ -792,12 +793,16 @@ with that implementation's arguments, so each concrete argument list owns its
 value. A cycle that runs through those instances reports `E4038`, and a read
 with no implementation to evaluate reports `E7009`.
 
-A `const` item is still a value, not a type-level constant:
-`const N: usize = 4` cannot appear where a generic const argument or an array
-length is expected. Const parameters (`const N: usize`) are the type-level
-value mechanism; an array length and a const argument accept a scalar literal
-or a const parameter in scope. Computed constant expressions in those
-positions belong to the const-expression feature, not to plain `const` items.
+A `const` item is a value, not a bare type-level argument:
+`const N: usize = 4` cannot appear unbraced where a generic const argument or
+an array length is expected. A braced expression `{ ... }` is a constant
+context: it can read `const` items, call `const func` functions, evaluate casts
+and associated constants, and use const parameters in scope. A closed
+expression normalizes to its value; a symbolic expression stays structural and
+is compared without algebraic rewriting, so `N + 1` and `1 + N` differ until
+substitution makes them concrete. A braced expression in an implementation
+header must be closed (`E3160`), and a layout query that needs a concrete value
+from a symbolic expression is `E3159`.
 
 A `const` or `static` may name a trait object, a slice, or a string through a
 reference, because those pointees are `Sized` behind the pointer. A trait-object
@@ -848,10 +853,12 @@ from an item still being evaluated is a value cycle and reports `E4007` with the
 chain of item names. Limits and step counting are deterministic, so the same
 program always produces the same diagnostics and the same allocation order.
 
-Array lengths accept a scalar literal or a const generic parameter in scope;
-`const N: usize = 4; [i32; N]` still reads a value item and is rejected as an
-array length. Associated constants (`Type::VALUE`) and `extern` statics are
-likewise outside this type-level mechanism.
+Array lengths and const arguments accept a scalar literal, a const generic
+parameter in scope, or a braced expression `{ ... }` such as
+`[u8; { BASE + 3 }]`, `Buffer<{ N * 2 }>`, or `[u8; { Fixed::WIDTH }]`. A bare
+`const N: usize = 4; [i32; N]` still reads a value item and is rejected; use
+it inside the braced expression. Associated constants and `extern` statics are
+legal inside braced expressions when evaluation can resolve them.
 
 ## Structs
 
@@ -1189,13 +1196,17 @@ decide whether a future destructor is needed.
 ## Arrays
 
 A fixed-size array is written `[T; N]`: one element type and one non-negative
-length. The length is an integer literal, unsuffixed or suffixed `usize`, or a
-const generic parameter in scope, and cannot exceed `u32::MAX` (LLVM's array
+length. The length is an integer literal, unsuffixed or suffixed `usize`, a
+const generic parameter in scope, or a braced constant expression `{ ... }`
+evaluated in a constant context, and cannot exceed `u32::MAX` (LLVM's array
 length limit). The length is part of the type: `[i32; 2]` and `[i32; 3]` never
 unify. In `struct Buffer<const N: usize> { data: [u8; N] }`, the length stays
 symbolic in the declaration and every field type is computed for each concrete
 `Buffer<k>` instance. A negative length or one above the limit is `E3158`; a
-symbolic length of a non-`usize` parameter is `E3155`.
+symbolic length of a non-`usize` parameter or a braced expression of the wrong
+scalar type is `E3155`. A symbolic repeat count is legal in a generic body, and
+`[u8; _]` infers its length from the expected type or the argument that types
+the value.
 
 ```seal
 struct Buffer<const N: usize> {

@@ -6,6 +6,8 @@
 //! never by the enclosing function, so a local static has one initializer even
 //! when its function is instantiated several times.
 
+use std::fmt::Write as _;
+
 use seal_ast::{ExprId as AstExprId, GenericParams, ItemId, ItemKind, TypeId as AstTypeId};
 use seal_def::{DefData, DefId, DefKind};
 use seal_error_codes as codes;
@@ -119,6 +121,97 @@ impl Lowering<'_> {
         }
     }
 
+    /// Lowers one anonymous type-level const expression into its own body.
+    ///
+    /// The body is owned by the enclosing item's generic environment and has
+    /// the expected scalar type as its return type. It is checked as a constant
+    /// initializer, with the enclosing const parameters visible and no runtime
+    /// locals or captures in scope.
+    pub(super) fn lower_const_expr_body(
+        &mut self,
+        init: AstExprId,
+        expected: seal_ty::TyId,
+        span: Span,
+    ) -> (DefId, seal_hash::FxHashSet<DefId>) {
+        let parent = self.generic_owner_stack.last().copied().or(self.function);
+        let definition = self.define(DefData::new(
+            DefKind::ConstExpr,
+            Symbol::EMPTY,
+            span,
+            span,
+            parent,
+            false,
+        ));
+        self.register_generics(definition, &GenericParams::empty(span), parent, false);
+        let inherited_env = parent
+            .map(|parent| self.hir.param_env(parent))
+            .unwrap_or_default();
+        self.hir
+            .ty_ctxt_mut()
+            .set_param_env(definition, inherited_env);
+        let saved_function = self.function.replace(definition);
+        let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_capture = self.capture.take();
+        let saved_closures = std::mem::take(&mut self.closure_env);
+        let previous_used = self
+            .const_expr_used_params
+            .replace(Some(seal_hash::FxHashSet::default()));
+        let levels = self.push_generic_scope(definition);
+        self.scopes.push();
+        self.body_frames
+            .push(Body::unfinished(definition, BodyKind::ConstExpr));
+        let value = self.lower_expr(init);
+        let value_span = self.expr(value).span;
+        let root = self.push_block(Block {
+            statements: Vec::new(),
+            tail: Some(value),
+            span: value_span,
+        });
+        self.scopes.pop();
+        self.pop_generic_scope(levels);
+        let used = self
+            .const_expr_used_params
+            .borrow_mut()
+            .take()
+            .unwrap_or_default();
+        if let Some(mut outer) = previous_used {
+            outer.extend(used.iter().copied());
+            self.const_expr_used_params.replace(Some(outer));
+        }
+        self.closure_env = saved_closures;
+        self.capture = saved_capture;
+        self.scopes = saved_scopes;
+        self.loop_depth = saved_loop_depth;
+        self.function = saved_function;
+
+        let mut finished = self
+            .body_frames
+            .pop()
+            .expect("the const expression body frame is on top of the stack");
+        finished.ret = Some(expected);
+        finished.root = root;
+        let mut signature = String::new();
+        canonical_const_expr(&finished, value, &mut signature);
+        let key = (parent.unwrap_or(definition), expected.index(), signature);
+        if let Some(existing) = self.const_expr_cache.get(&key).copied() {
+            return (existing, used);
+        }
+        let mut text = String::new();
+        render_const_expr(
+            &finished,
+            value,
+            self.interner,
+            self.hir.definitions(),
+            &mut text,
+        );
+        self.hir.ty_ctxt().set_const_expr_text(definition, text);
+        self.const_expr_cache.insert(key, definition);
+        let body = self.hir_mut().push_body(finished);
+        self.hir_mut().set_body_of(definition, body);
+        (definition, used)
+    }
+
     /// Lowers one constant or static initializer into its own body.
     ///
     /// `capture` is the barrier of the enclosing body for a local static. The
@@ -181,5 +274,329 @@ impl Lowering<'_> {
         let body = self.hir_mut().push_body(finished);
         self.hir_mut().set_body_of(owner, body);
         body
+    }
+}
+
+/// Renders one lowered const expression in source-like syntax for diagnostics.
+///
+/// The renderer covers every expression form a type-level const argument can
+/// lower to. An unexpected variant falls back to a stable placeholder instead
+/// of inventing syntax that would not parse back.
+fn render_const_expr(
+    body: &Body,
+    expr: crate::HirExprId,
+    interner: &seal_symbol::Interner,
+    definitions: &seal_def::Definitions,
+    out: &mut String,
+) {
+    use crate::ExprKind;
+    let node = body.expr(expr);
+    match &node.kind {
+        ExprKind::Lit(literal) => match literal {
+            seal_ast::Literal::Int { value, suffix, .. } => {
+                let _ = write!(out, "{value}");
+                if let Some(suffix) = suffix {
+                    let _ = write!(out, "{}", interner.resolve(*suffix));
+                }
+            }
+            seal_ast::Literal::Float { value, suffix } => {
+                let _ = write!(out, "{value}");
+                if let Some(suffix) = suffix {
+                    let _ = write!(out, "{}", interner.resolve(*suffix));
+                }
+            }
+            seal_ast::Literal::Str(_) => out.push_str("str"),
+            seal_ast::Literal::CStr(_) => out.push_str("cstr"),
+            seal_ast::Literal::Char(value) => {
+                let _ = write!(out, "{value:?}");
+            }
+            seal_ast::Literal::Bool(value) => {
+                let _ = write!(out, "{value}");
+            }
+        },
+        ExprKind::Path { res, .. } => match res {
+            crate::Res::ConstParam { def, .. } => {
+                out.push_str(interner.resolve(definitions.name(*def)));
+            }
+            crate::Res::Const(def)
+            | crate::Res::Static(def)
+            | crate::Res::Function(def)
+            | crate::Res::Local(def) => {
+                out.push_str(interner.resolve(definitions.name(*def)));
+            }
+            crate::Res::AssocConst { constant, .. } => {
+                out.push_str(interner.resolve(definitions.name(*constant)));
+            }
+            crate::Res::TraitFunction { function, .. } => {
+                out.push_str(interner.resolve(definitions.name(*function)));
+            }
+            crate::Res::Variant { def, .. } => {
+                out.push_str(interner.resolve(definitions.name(*def)));
+            }
+            crate::Res::Capture { .. } => out.push('_'),
+        },
+        ExprKind::Field { base, name, .. } => {
+            render_const_expr(body, *base, interner, definitions, out);
+            let _ = write!(out, ".{}", interner.resolve(*name));
+        }
+        ExprKind::TupleField { base, index, .. } => {
+            render_const_expr(body, *base, interner, definitions, out);
+            let _ = write!(out, ".{index}");
+        }
+        ExprKind::Index { base, index } => {
+            render_const_expr(body, *base, interner, definitions, out);
+            out.push('[');
+            render_const_expr(body, *index, interner, definitions, out);
+            out.push(']');
+        }
+        ExprKind::Call { callee, args } => {
+            render_const_expr(body, *callee, interner, definitions, out);
+            out.push('(');
+            for (position, argument) in args.iter().enumerate() {
+                if position > 0 {
+                    out.push_str(", ");
+                }
+                render_const_expr(body, *argument, interner, definitions, out);
+            }
+            out.push(')');
+        }
+        ExprKind::MethodCall {
+            receiver,
+            name,
+            args,
+            ..
+        } => {
+            render_const_expr(body, *receiver, interner, definitions, out);
+            let _ = write!(out, ".{} (", interner.resolve(*name));
+            for (position, argument) in args.iter().enumerate() {
+                if position > 0 {
+                    out.push_str(", ");
+                }
+                render_const_expr(body, *argument, interner, definitions, out);
+            }
+            out.push(')');
+        }
+        ExprKind::Cast { operand, .. } => {
+            render_const_expr(body, *operand, interner, definitions, out);
+            out.push_str(" as _");
+        }
+        ExprKind::Unary { op, operand } => {
+            out.push_str(op.as_str());
+            render_const_expr(body, *operand, interner, definitions, out);
+        }
+        ExprKind::Binary { op, lhs, rhs } => {
+            out.push('(');
+            render_const_expr(body, *lhs, interner, definitions, out);
+            let _ = write!(out, " {} ", op.as_str());
+            render_const_expr(body, *rhs, interner, definitions, out);
+            out.push(')');
+        }
+        ExprKind::Tuple { elements } => {
+            out.push('(');
+            for (position, element) in elements.iter().enumerate() {
+                if position > 0 {
+                    out.push_str(", ");
+                }
+                render_const_expr(body, *element, interner, definitions, out);
+            }
+            out.push(')');
+        }
+        ExprKind::Array { elements } => {
+            out.push('[');
+            for (position, element) in elements.iter().enumerate() {
+                if position > 0 {
+                    out.push_str(", ");
+                }
+                render_const_expr(body, *element, interner, definitions, out);
+            }
+            out.push(']');
+        }
+        ExprKind::ArrayRepeat { value, .. } => {
+            out.push('[');
+            render_const_expr(body, *value, interner, definitions, out);
+            out.push_str("; _]");
+        }
+        ExprKind::Block(block_id) => {
+            let block = body.block(*block_id);
+            if let Some(tail) = block.tail {
+                render_const_expr(body, tail, interner, definitions, out);
+            } else {
+                out.push_str("{}");
+            }
+        }
+        _ => out.push_str("{...}"),
+    }
+}
+
+/// Writes a span-insensitive structural signature of one lowered const
+/// expression.
+///
+/// Two expressions that differ only in whitespace or source position produce
+/// the same signature and share one anonymous definition. Variants outside the
+/// type-level expression grammar fall back to their span, which keeps them
+/// distinct instead of merging expressions with different semantics.
+fn canonical_const_expr(body: &Body, expr: crate::HirExprId, out: &mut String) {
+    use crate::ExprKind;
+    let node = body.expr(expr);
+    match &node.kind {
+        ExprKind::Lit(literal) => {
+            let _ = write!(out, "L{literal:?}");
+        }
+        ExprKind::Path {
+            res,
+            args,
+            function_args,
+        } => {
+            let _ = write!(
+                out,
+                "P{res:?}:{:?}:{:?}",
+                args.map(|args| args.index()),
+                function_args.map(|args| args.index())
+            );
+        }
+        ExprKind::Field { base, name, .. } => {
+            let _ = write!(out, "F{:?}:{name:?}(", base);
+            canonical_const_expr(body, *base, out);
+            let _ = write!(out, "){}", name.index());
+        }
+        ExprKind::TupleField { base, index, .. } => {
+            let _ = write!(out, "T({base:?}:{index}=(");
+            canonical_const_expr(body, *base, out);
+            let _ = write!(out, "){index}");
+        }
+        ExprKind::Index { base, index } => {
+            let _ = write!(out, "I(");
+            canonical_const_expr(body, *base, out);
+            let _ = write!(out, ",");
+            canonical_const_expr(body, *index, out);
+            let _ = write!(out, ")");
+        }
+        ExprKind::Call { callee, args } => {
+            let _ = write!(out, "C(");
+            canonical_const_expr(body, *callee, out);
+            for argument in args {
+                let _ = write!(out, ",");
+                canonical_const_expr(body, *argument, out);
+            }
+            let _ = write!(out, ")");
+        }
+        ExprKind::MethodCall {
+            receiver,
+            name,
+            generic_args,
+            args,
+            trait_ref,
+            ..
+        } => {
+            let _ = write!(
+                out,
+                "M{name:?}:{:?}:{trait_ref:?}(",
+                generic_args.map(|args| args.index())
+            );
+            canonical_const_expr(body, *receiver, out);
+            for argument in args {
+                let _ = write!(out, ",");
+                canonical_const_expr(body, *argument, out);
+            }
+            let _ = write!(out, ")");
+        }
+        ExprKind::Cast { operand, ty, .. } => {
+            let _ = write!(out, "K{}(", ty.index());
+            canonical_const_expr(body, *operand, out);
+            let _ = write!(out, ")");
+        }
+        ExprKind::Unary { op, operand } => {
+            let _ = write!(out, "U{op:?}(");
+            canonical_const_expr(body, *operand, out);
+            let _ = write!(out, ")");
+        }
+        ExprKind::Binary { op, lhs, rhs } => {
+            let _ = write!(out, "B{op:?}(");
+            canonical_const_expr(body, *lhs, out);
+            let _ = write!(out, ",");
+            canonical_const_expr(body, *rhs, out);
+            let _ = write!(out, ")");
+        }
+        ExprKind::Tuple { elements } => {
+            let _ = write!(out, "T(");
+            for element in elements {
+                canonical_const_expr(body, *element, out);
+                let _ = write!(out, ",");
+            }
+            let _ = write!(out, ")");
+        }
+        ExprKind::Array { elements } => {
+            let _ = write!(out, "A(");
+            for element in elements {
+                canonical_const_expr(body, *element, out);
+                let _ = write!(out, ",");
+            }
+            let _ = write!(out, ")");
+        }
+        ExprKind::ArrayRepeat { value, length } => {
+            let _ = write!(out, "R(");
+            canonical_const_expr(body, *value, out);
+            let _ = write!(out, ",{length:?})");
+        }
+        ExprKind::Struct {
+            adt, args, fields, ..
+        } => {
+            let _ = write!(out, "S{adt:?}:{:?}(", args.map(|args| args.index()));
+            for (field, value) in fields {
+                let _ = write!(out, "{field:?}=");
+                canonical_const_expr(body, *value, out);
+                let _ = write!(out, ",");
+            }
+            let _ = write!(out, ")");
+        }
+        ExprKind::Variant {
+            adt,
+            variant,
+            args,
+            fields,
+            ..
+        } => {
+            let _ = write!(
+                out,
+                "V{adt:?}:{variant:?}:{:?}(",
+                args.map(|args| args.index())
+            );
+            for (field, value) in fields {
+                let _ = write!(out, "{field:?}=");
+                canonical_const_expr(body, *value, out);
+                let _ = write!(out, ",");
+            }
+            let _ = write!(out, ")");
+        }
+        ExprKind::Slice { base, start, end } => {
+            let _ = write!(out, "SL(");
+            canonical_const_expr(body, *base, out);
+            if let Some(start) = start {
+                let _ = write!(out, ",");
+                canonical_const_expr(body, *start, out);
+            }
+            if let Some(end) = end {
+                let _ = write!(out, ",");
+                canonical_const_expr(body, *end, out);
+            }
+            let _ = write!(out, ")");
+        }
+        ExprKind::Block(block_id) => {
+            let block = body.block(*block_id);
+            if block.statements.is_empty() {
+                if let Some(tail) = block.tail {
+                    let _ = write!(out, "X(");
+                    canonical_const_expr(body, tail, out);
+                    let _ = write!(out, ")");
+                } else {
+                    let _ = write!(out, "?{:?}", node.span);
+                }
+            } else {
+                let _ = write!(out, "?{:?}", node.span);
+            }
+        }
+        _ => {
+            let _ = write!(out, "?{:?}", node.span);
+        }
     }
 }

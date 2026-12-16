@@ -324,7 +324,7 @@ impl Lowering<'_> {
             },
             AstExprKind::ArrayRepeat { value, length, .. } => ExprKind::ArrayRepeat {
                 value: self.lower_expr(value),
-                length,
+                length: self.lower_array_length(length, span),
             },
             AstExprKind::Index { base, index } => {
                 let base = self.lower_expr(base);

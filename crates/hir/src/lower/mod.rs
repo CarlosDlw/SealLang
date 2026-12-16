@@ -425,6 +425,9 @@ pub(crate) struct Lowering<'a> {
     query_dcx: Option<DiagCtxt>,
     pub(super) imports: Vec<ImportTable>,
     used_imports: RefCell<Vec<FxHashSet<Symbol>>>,
+    /// Parent generic parameters referenced while lowering one type-level
+    /// const expression body. `None` outside a const expression.
+    const_expr_used_params: RefCell<Option<FxHashSet<DefId>>>,
     /// Imports a generated unit declared, one table per expansion context.
     ///
     /// A generated import is visible only to the tokens of the expansion that
@@ -593,6 +596,18 @@ pub(crate) struct Lowering<'a> {
     /// Every declared parameter name, including owners no longer in scope.
     generic_param_names: FxHashMap<Symbol, Span>,
     generic_scopes: GenericScopes,
+    /// The owners whose generic scopes are active, outermost first.
+    ///
+    /// A type-level const expression inherits the parameters of the innermost
+    /// owner, and an anonymous body is lowered while its owner is active.
+    generic_owner_stack: Vec<DefId>,
+    /// Anonymous const expression definitions already lowered, keyed by their
+    /// enclosing generic owner, expected scalar type, and structural signature.
+    ///
+    /// Two identical symbolic expressions such as the annotation
+    /// `[u8; { N + 1 }]` and the initializer `[0; { N + 1 }]` then share one
+    /// definition, so their types compare equal before substitution.
+    pub(super) const_expr_cache: FxHashMap<(DefId, u32, String), DefId>,
     /// The interned `Self` symbol, compared by identity in type syntax.
     self_symbol: Symbol,
     /// The concrete self type while an impl member is lowered.
@@ -897,6 +912,7 @@ impl<'a> Lowering<'a> {
             macro_definitions: Vec::new(),
             compiling_definitions: Vec::new(),
             used_imports: RefCell::new(vec![FxHashSet::default(); import_count]),
+            const_expr_used_params: RefCell::new(None),
             marked_used_imports: RefCell::new(FxHashMap::default()),
             used_globs: RefCell::new(vec![FxHashSet::default(); import_count]),
             marked_used_globs: RefCell::new(FxHashMap::default()),
@@ -951,6 +967,8 @@ impl<'a> Lowering<'a> {
             default_stack: Vec::new(),
             generic_param_names: FxHashMap::default(),
             generic_scopes: GenericScopes::default(),
+            generic_owner_stack: Vec::new(),
+            const_expr_cache: FxHashMap::default(),
             self_symbol: interner.intern("Self"),
             self_ty: None,
             function: None,
@@ -1380,6 +1398,9 @@ impl<'a> Lowering<'a> {
         }
         if let Some(param) = self.generic_scopes.lookup_const(name, ctx) {
             let data = self.hir.ty_ctxt().const_param_data(param);
+            if let Some(used) = self.const_expr_used_params.borrow_mut().as_mut() {
+                used.insert(data.def);
+            }
             return Some(Res::ConstParam {
                 param,
                 def: data.def,
@@ -1563,7 +1584,10 @@ impl<'a> Lowering<'a> {
     /// Every expression body is lowered while its owner is installed, so this
     /// is the generic scope a declaration-relative argument list belongs to.
     pub(super) fn expression_owner(&self) -> DefId {
-        self.function
+        self.generic_owner_stack
+            .last()
+            .copied()
+            .or(self.function)
             .expect("invariant: expressions lower with an owner installed")
     }
 

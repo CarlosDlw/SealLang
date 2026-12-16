@@ -64,9 +64,11 @@ pub use drop::{DropGlue, DropGlueEntry, GlueChildren};
 pub use error::MonoError;
 pub use hash::{instance_hash, instance_name, type_hash, vtable_hash, vtable_name};
 pub use id::{DropGlueId, InstanceId, VtableId};
-pub use instances::collect_evaluating_instances;
+pub use instances::{collect_evaluating_instances, collect_evaluating_instances_with_evaluator};
 pub use seal_mir::CallTarget;
-pub use substitute::{BodyEvent, ChildCall, SpecializedBody, specialize};
+pub use substitute::{
+    BodyEvent, ChildCall, SpecializedBody, specialize, specialize_with_evaluator,
+};
 pub use validate::MonoValidationError;
 pub use vtable::{MonoVTable, VtableKey};
 
