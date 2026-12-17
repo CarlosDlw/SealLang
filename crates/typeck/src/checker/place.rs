@@ -36,6 +36,10 @@ impl Checker<'_> {
         let plain = op == AssignOp::Assign;
         let ty = self.infer_place(target, flow);
         let resolved = self.results.place(self.body(), target).cloned();
+        if self.guard_binding_place(resolved.as_ref()).is_some() {
+            self.check_expr(value, ty, flow);
+            return self.unit();
+        }
         let Some(root) = resolved.as_ref().map(|place| place.root) else {
             // A dereference of a pointer value, such as `*(pointer.add(1))`,
             // has no local-rooted place; MIR materializes the pointer in a
@@ -198,6 +202,9 @@ impl Checker<'_> {
 
         let ty = self.infer_place(target, flow);
         let resolved = self.results.place(self.body(), target).cloned();
+        if self.guard_binding_place(resolved.as_ref()).is_some() {
+            return self.unit();
+        }
         let Some(root) = resolved.as_ref().map(|place| place.root) else {
             if let Some(kind) = self.raw_deref_kind(target) {
                 if !kind.is_mut() {

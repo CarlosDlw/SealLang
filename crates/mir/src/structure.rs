@@ -97,6 +97,7 @@ impl Hash for Body {
             locals,
             blocks,
             entry,
+            guard_regions: _,
         } = self;
         owner.index().hash(state);
         kind.hash(state);

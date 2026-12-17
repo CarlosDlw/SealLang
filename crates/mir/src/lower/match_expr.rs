@@ -8,9 +8,9 @@
 //! pattern matched: assigning a non-`Copy` field earlier would move it out of
 //! the scrutinee even when a later test failed and a later arm needed the value.
 //!
-//! A guard runs once after its arm's pattern matched as a whole. Copy bindings
-//! are assigned before the guard; type checking rejects a guard that reads any
-//! other binding.
+//! A guard runs once after its arm's pattern matched as a whole. No binding is
+//! materialized before the guard: guard reads lower through the matched source
+//! places, and all bindings are assigned only in the success block.
 
 use seal_hir::MatchArm;
 use seal_span::Span;

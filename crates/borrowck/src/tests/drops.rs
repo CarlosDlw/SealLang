@@ -52,6 +52,7 @@ fn body(owner: seal_def::DefId, locals: Vec<LocalDecl>, statements: Vec<Statemen
             },
         }]),
         entry: BasicBlockId::from_u32(0).expect("zero is a valid block"),
+        guard_regions: Vec::new(),
     }
 }
 

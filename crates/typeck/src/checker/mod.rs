@@ -25,6 +25,7 @@ mod fn_traits;
 mod for_loop;
 mod forget;
 mod generics;
+mod guard;
 mod iteration;
 mod literal;
 mod method;
@@ -145,13 +146,17 @@ pub(crate) struct Checker<'a> {
     /// Closures whose body has already been checked.
     pub(super) checked_closures: FxHashSet<DefId>,
     pub(super) ret: TyId,
-    /// Non-`Copy` pattern bindings referenced by the guard being checked.
+    /// Pattern bindings of the guard currently being checked.
     ///
-    /// A guard runs before the arm commits, so moving a binding into it could
-    /// not be undone when the guard fails. The set starts with every non-`Copy`
-    /// binding of the arm; a path removes its entry after reporting, so one
-    /// diagnostic covers all uses of the same binding.
-    pub(super) guard_moves: Option<FxHashSet<DefId>>,
+    /// A guard runs before the arm commits. Reads and shared borrows are
+    /// allowed because the source place stays intact when the guard fails;
+    /// moves, writes, exclusive borrows, and consuming calls are rejected.
+    pub(super) guard_bindings: Option<guard::GuardBindings>,
+    /// Collector for the bindings of the pattern whose guard will be checked.
+    ///
+    /// `None` outside a guarded arm pattern. The pattern checker inserts one
+    /// entry per binding, including its source place, matched type, and mode.
+    pub(super) pattern_guard_bindings: Option<guard::GuardBindings>,
     /// Whether the current expression is the base of a field or tuple-field
     /// projection. The base is not required to be initialized as a whole:
     /// only the selected sub-place is read or written.
@@ -208,7 +213,8 @@ impl<'a> Checker<'a> {
             current_closure: None,
             checked_closures: FxHashSet::default(),
             ret: unit,
-            guard_moves: None,
+            guard_bindings: None,
+            pattern_guard_bindings: None,
             checking_place_base: false,
             const_initializer: false,
             const_fn: false,

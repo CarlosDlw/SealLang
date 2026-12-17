@@ -1111,12 +1111,15 @@ reference value itself, so dereference explicitly when the value you compare is
 behind it.
 
 A guard is an `if` expression after the pattern. It must have type `bool`
-(`E3003`) and may read only bindings whose type is `Copy` (`E2045`): a failed
-guard continues with the next arm, so a value the guard moved could not be put
-back. A non-`Copy` payload bound through a reference has reference type, so it
-is `Copy` and may be read in a guard. Bindings are materialized only after the
-whole pattern matched; `Copy` bindings are assigned before the guard and the
-rest after it succeeds.
+(`E3003`). It runs on the pre-move state: a guard may read any pattern binding,
+read a `Copy` field through a non-`Copy` binding, shared-borrow it, and call
+methods with a shared receiver, but it cannot move a binding, write through it,
+take an exclusive borrow, or consume it by value (`E2045`), because a failed
+guard must leave the scrutinee available for the next arm. A non-`Copy` payload
+bound through a reference has reference type, so it is `Copy` and may be read
+or copied in a guard. Bindings are materialized only after the whole pattern
+matched: no binding local is assigned before the guard, and all bindings are
+assigned only after it succeeds.
 
 Coverage uses the usefulness algorithm from the pattern literature: an arm is
 reachable when some value matches it and no earlier unguarded arm, and a match is

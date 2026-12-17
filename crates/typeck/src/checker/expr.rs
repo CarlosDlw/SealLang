@@ -104,6 +104,19 @@ impl Checker<'_> {
         mode: PlaceMode,
     ) -> TyId {
         let ty = self.infer_expr_mode_inner(expr, expected, flow, mode);
+        if !self.checking_place_base
+            && self.guard_bindings.is_some()
+            && !matches!(mode, PlaceMode::BorrowExclusive)
+            && !self.is_error(ty)
+        {
+            let place = self.results.place(self.body(), expr).cloned();
+            if let Some(violation) = self.guard_place_violation(place.as_ref(), ty, mode)
+                && let Some(place) = place
+            {
+                let span = self.body().expr(expr).span;
+                self.report_guard_violation(span, &place, ty, violation);
+            }
+        }
         // A node an invocation produced carries the fragment's spans, so nothing
         // downstream can ask for its type by looking the call up. The type is
         // known exactly once, here, and a later phase that answers "what does
@@ -149,7 +162,9 @@ impl Checker<'_> {
         let ty = match kind {
             ExprKind::Lit(literal) => self.literal_ty(literal, expected, span, false),
             ExprKind::Path { res, .. } => self.check_path(expr, res, span, expected, flow, mode),
-            ExprKind::Borrow { operand, kind } => self.check_borrow(operand, kind, expected, flow),
+            ExprKind::Borrow { operand, kind } => {
+                self.check_borrow(operand, kind, expected, flow, span)
+            }
             ExprKind::OwnedView { owner, source } => {
                 self.check_owned_view(owner, source, span, flow)
             }
@@ -180,6 +195,9 @@ impl Checker<'_> {
                         && !self.checking_place_base
                         && !self.is_error(ty)
                         && !self.is_copy(ty)
+                        && self
+                            .guard_binding_place(self.results.place(self.body(), expr))
+                            .is_none()
                     {
                         self.report_move_out_of_deref(ty, span);
                     }
@@ -208,6 +226,9 @@ impl Checker<'_> {
                         && !self.checking_place_base
                         && !self.is_error(ty)
                         && !self.is_copy(ty)
+                        && self
+                            .guard_binding_place(self.results.place(self.body(), expr))
+                            .is_none()
                     {
                         self.report_move_out_of_reference(ty, span);
                     }
@@ -472,23 +493,6 @@ impl Checker<'_> {
         match res {
             Res::Local(local) => {
                 let ty = self.local_type(local);
-                let moved_in_guard = self
-                    .guard_moves
-                    .as_mut()
-                    .is_some_and(|moves| moves.remove(&local));
-                if moved_in_guard && !self.is_error(ty) {
-                    self.error(
-                        seal_error_codes::E2045,
-                        span,
-                        format!(
-                            "the guard uses `{}`, but its type `{}` is not `Copy`",
-                            self.def_name(local),
-                            self.ty_text(ty)
-                        ),
-                    )
-                    .help("move the check into the arm body, or match a `Copy` field")
-                    .emit();
-                }
                 self.record_place(
                     expr,
                     ResolvedPlace {
@@ -978,7 +982,13 @@ impl Checker<'_> {
     /// A captured sub-place already has its own move diagnostic, so this check
     /// leaves that path to [`Checker::check_capture_subplace_move`].
     fn report_field_move(&mut self, expr: HirExprId, ty: TyId, mode: PlaceMode, span: Span) {
-        if mode != PlaceMode::Read || self.is_error(ty) || self.is_copy(ty) {
+        if mode != PlaceMode::Read
+            || self.is_error(ty)
+            || self.is_copy(ty)
+            || self
+                .guard_binding_place(self.results.place(self.body(), expr))
+                .is_some()
+        {
             return;
         }
         let through_protocol = self.results.place(self.body(), expr).is_some_and(|place| {
@@ -1566,6 +1576,9 @@ impl Checker<'_> {
             && auto_deref.is_some()
             && !self.is_error(element)
             && !self.is_copy(element)
+            && self
+                .guard_binding_place(self.results.place(self.body(), base))
+                .is_none()
         {
             self.report_move_out_of_reference(element, span);
         }

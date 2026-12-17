@@ -455,11 +455,15 @@ domain. A guarded arm never contributes coverage.
 alternative of an or-pattern binds the same names with the same types (`E2041`).
 An `@` binding applies to every alternative of its subpattern. An outer by-value
 binding of a non-`Copy` value MUST NOT contain a by-value binding that moves part
-of the same value (`E2124`). A guard may read only `Copy` bindings, because a
-failed guard must leave the scrutinee available for the next arm (`E2045`). A
+of the same value (`E2124`). A guard may read, copy, or shared-borrow any
+pattern binding and call shared methods on it, but it MUST NOT move a binding,
+write through it, take an exclusive borrow, or consume it by value (`E2045`),
+because a failed guard must leave the scrutinee available for the next arm. A
 failed guard advances to the next arm, never to another alternative of the same
 arm, so the guard is evaluated at most once for the arm that matched. Guards
-observe the pre-move state; pattern moves commit only after a guard succeeds.
+observe the pre-move state; binding reads lower through the matched source place
+without materializing a binding local, and all pattern moves commit only in the
+guard-success block.
 Matching tests a place in place, so a wildcard, literal, range, or reference
 test MUST NOT move the scrutinee. A value scrutinee is materialized once in a
 temporary owned by its construct; remaining unmoved data drops once at scope
@@ -469,7 +473,8 @@ initialized, and moving the whole value after a partial move is rejected. A
 pattern that matches through a reference does not move the pointee: a `Copy`
 field or element binds by value, and a non-`Copy` one binds as `*T` when any
 reference layer is shared and as `*mut T` only when every layer is exclusive.
-That binding local is `Copy`, so a guard may read it. A `Drop` aggregate field
+That binding local is `Copy`, so a guard may read or copy it without moving the
+pointee. A `Drop` aggregate field
 cannot move out of the value (`E5014`). An active-field union fact propagates to
 a by-value binding and is cleared on a loop or merge that can change it.
 

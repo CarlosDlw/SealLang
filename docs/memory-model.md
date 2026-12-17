@@ -1098,14 +1098,18 @@ transfer primitives now follow this dependency order:
     `round_up(prefix_size, tail_align)` and rounds the complete size to
     `max(prefix_align, tail_align)`; the prefix offsets stay static, while a
     `dyn` tail offset comes from the vtable.
-12. `match` binds each name once (`E2040`), or-pattern alternatives bind the
-    same names (`E2041`), and a guard reads only `Copy` bindings (`E2045`). A
-    guarded arm never contributes coverage, every match is exhaustive
-    (`E3032`), and no arm is unreachable (`E3033`). Matching a value moves the
-    scrutinee; a non-`Copy` field binding moves that field out of the value.
-    Matching through a reference does not move: the non-`Copy` field or element
-    binds as `*T` when any layer is shared and as `*mut T` only when every
-    layer is exclusive. The binding local is `Copy`, so a guard may read it.
+12. `match` binds each name once (`E2040`), and or-pattern alternatives bind
+    the same names (`E2041`). A guard may read, copy, or shared-borrow any
+    pattern binding, but it cannot move a binding, write through it, take an
+    exclusive borrow, or consume it by value (`E2045`); no binding local is
+    materialized before the guard, and all bindings are materialized only in
+    the guard-success block. A guarded arm never contributes coverage, every
+    match is exhaustive (`E3032`), and no arm is unreachable (`E3033`). Matching
+    a value moves the scrutinee; a non-`Copy` field binding moves that field out
+    of the value. Matching through a reference does not move: the non-`Copy`
+    field or element binds as `*T` when any layer is shared and as `*mut T` only
+    when every layer is exclusive. The binding local is `Copy`, so a guard may
+    read or copy it without moving the pointee.
 13. `dyn Trait` is unsized and never a value. `*dyn Trait` and `*mut dyn Trait`
     are exactly two pointer-sized words, data first and vtable second, and the
     reference kind is preserved by every coercion and reborrow.

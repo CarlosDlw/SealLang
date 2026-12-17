@@ -21,6 +21,7 @@ use super::PlaceMode;
 use super::deref::MAX_AUTODEREF_STEPS;
 use super::dynamic::DynamicCall;
 use super::flow::Flow;
+use super::guard::GuardViolation;
 use super::projection;
 use super::raw_contract;
 use crate::results::{
@@ -570,8 +571,13 @@ impl Checker<'_> {
             let _ = self.infer_expr_mode(receiver, None, flow, PlaceMode::BorrowExclusive);
         }
 
+        let guard_receiver = self.guard_binding_place(receiver_place.as_ref()).is_some();
         if resolution.def.receiver == ReceiverMode::Value && !self.is_copy(resolution.receiver_ty) {
-            if receiver_chain
+            if guard_receiver {
+                if let Some(place) = receiver_place.as_ref() {
+                    self.report_guard_consume(span, place);
+                }
+            } else if receiver_chain
                 .iter()
                 .any(|step| matches!(step, DerefStep::Protocol(_)))
             {
@@ -590,7 +596,11 @@ impl Checker<'_> {
             }
         }
 
-        if resolution.def.receiver == ReceiverMode::Exclusive
+        if resolution.def.receiver == ReceiverMode::Exclusive && guard_receiver {
+            if let Some(place) = receiver_place.as_ref() {
+                self.report_guard_violation(span, place, place.ty, GuardViolation::MutableBorrow);
+            }
+        } else if resolution.def.receiver == ReceiverMode::Exclusive
             && !self.receiver_is_writable_with_chain(
                 receiver_place.as_ref(),
                 &resolution,
@@ -1474,6 +1484,7 @@ impl Checker<'_> {
             adjust,
             kind: receiver_kind,
             name,
+            span,
         });
         let expected_args = instantiated.params.len().saturating_sub(1);
         if expected_args != args.len() {
@@ -1588,6 +1599,7 @@ impl Checker<'_> {
             adjust,
             kind: receiver_kind,
             name,
+            span,
         });
         let Some((params, ret_ty, _)) =
             self.finish_trait_method_call(expr, instantiated, &method, args, flow, span)
@@ -1793,18 +1805,28 @@ impl Checker<'_> {
             adjust,
             kind: receiver_kind,
             name,
+            span,
         } = check;
+        let guard_receiver = self.guard_binding_place(receiver_place).is_some();
         if receiver_kind == ReceiverKind::Value
             && adjust == ReceiverAdjust::None
             && !self.is_copy(base_ty)
         {
-            if !receiver_chain.is_empty() {
+            if guard_receiver {
+                if let Some(place) = receiver_place {
+                    self.report_guard_consume(span, place);
+                }
+            } else if !receiver_chain.is_empty() {
                 self.report_move_out_of_autoderef(base_ty, self.body().expr(receiver).span);
             } else if receiver_place.is_some_and(|place| place.contains_deref()) {
                 self.report_move_out_of_reference(base_ty, self.body().expr(receiver).span);
             }
         }
-        if adjust == ReceiverAdjust::ExclusiveBorrow
+        if receiver_kind == ReceiverKind::Exclusive && guard_receiver {
+            if let Some(place) = receiver_place {
+                self.report_guard_violation(span, place, place.ty, GuardViolation::MutableBorrow);
+            }
+        } else if adjust == ReceiverAdjust::ExclusiveBorrow
             && !self.receiver_place_is_writable_with_chain(receiver_place, receiver_chain)
         {
             self.error(
@@ -2311,6 +2333,7 @@ struct ReceiverCheck<'a> {
     adjust: ReceiverAdjust,
     kind: ReceiverKind,
     name: Symbol,
+    span: Span,
 }
 
 /// The checked pieces of a user method call.

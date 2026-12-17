@@ -1026,16 +1026,17 @@ A named pattern must use the field names the variant declares. A name that the
 declaration does not contain cannot match anything and is usually a typo.\n\nCheck the field spelling against the variant declaration.",
 };
 
-/// A guard reads a binding that is not `Copy`.
+/// A guard moves or mutably borrows a pattern binding.
 pub const E2045: ErrorCode = ErrorCode {
     code: "E2045",
-    title: "guard cannot use a non-`Copy` binding",
+    title: "guard cannot move or mutably borrow a pattern binding",
     explanation: "\
 A guard runs after a pattern matches but before the arm commits. If the guard
-fails, matching continues to the next arm, so a value the guard consumed could
-not be put back. Seal therefore allows only bindings whose type is `Copy` in the
-guard expression of an arm.\n\nMove the check into the arm body with an `if`, match the value structurally
-without a guard, or use a `Copy` field.",
+fails, matching continues with the next arm, so the scrutinee must remain
+untouched. A guard may read fields, copy `Copy` values, shared-borrow bindings,
+and call methods that borrow the binding, but it cannot move a binding, write
+through it, take an exclusive borrow, or consume it by value.\n\nMove the check or mutation into the arm body, or change the guard to read or
+share-borrow the binding instead.",
 };
 
 /// A struct pattern names a field the struct does not declare.

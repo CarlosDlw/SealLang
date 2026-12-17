@@ -777,13 +777,16 @@ vtable, heap object, or runtime lookup.
     partial moves leave sibling fields initialized. Temporary subjects drop
     remaining unmoved fields once, and partial enum drops select the active
     variant's remaining fields. Or-patterns expand into one test chain per
-    alternative, bindings are stored only after the whole pattern matched, and
-    `Copy` bindings are stored before a guard while values moved by a binding
-    follow it (`E2045`). A non-`Copy` field or element reached through a
-    reference binds with `Rvalue::Ref` of the projected place: shared when any
-    layer is shared, exclusive only when every layer is. The binding local then
-    has reference type, so it is `Copy` and the payload is neither moved nor
-    dropped. Coverage and reachability come from the usefulness algorithm
+    alternative, and no binding is materialized before a guard: guard reads
+    lower through the matched source place, all bindings are assigned only in
+    the guard-success block, and a failed guard branches to the next arm
+    (`E2045`). Each guarded alternative records a guard region, and validation
+    proves the guard path neither moves, writes, nor exclusively borrows a
+    source place and that the success block assigns every binding. A non-`Copy`
+    field or element reached through a reference binds with `Rvalue::Ref` of the
+    projected place: shared when any layer is shared, exclusive only when every
+    layer is. The binding local then has reference type, so it is `Copy` and the
+    payload is neither moved nor dropped. Coverage and reachability come from the usefulness algorithm
     (`E3032`, `E3033`), and a guard never contributes coverage. Scalar ranges
     are constructors over domain partitions, so adjacent integer or character
     ranges are exhaustive and gaps have concrete witnesses. A slice pattern

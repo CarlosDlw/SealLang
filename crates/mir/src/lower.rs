@@ -23,12 +23,12 @@ use seal_ty::{
     SubstsId, TyId, TyKind,
 };
 use seal_typeck::{
-    CaptureStorage, Coercion, DerefCoercion, DerefStep, IndexProtocol, MethodKind, PlaceProjection,
-    ProtocolCall, ReceiverAdjust, ResolvedCall, ResolvedMethod, ResolvedPlace, Signature,
-    TypeckResults,
+    BindingMode, CaptureStorage, Coercion, DerefCoercion, DerefStep, IndexProtocol, MethodKind,
+    PlaceProjection, ProtocolCall, ReceiverAdjust, ResolvedCall, ResolvedMethod, ResolvedPlace,
+    Signature, TypeckResults,
 };
 
-use crate::body::{BasicBlock, Body, BodyKind, LocalDecl, LocalKind};
+use crate::body::{BasicBlock, Body, BodyKind, GuardRegion, LocalDecl, LocalKind};
 use crate::id::{BasicBlockId, LocalId};
 use crate::mir::Mir;
 use crate::operand::{Constant, Operand};
@@ -298,6 +298,17 @@ struct IntrinsicCall<'a> {
     resolved: &'a seal_typeck::ResolvedMethod,
 }
 
+/// How a guard maps a pattern binding local to its matched source place.
+#[derive(Clone)]
+struct GuardBinding {
+    /// The scrutinee place the binding reads from.
+    place: Place,
+    /// The matched value type, before a reference binding adds its pointer.
+    source_ty: TyId,
+    /// How the binding receives the matched value.
+    mode: BindingMode,
+}
+
 struct BodyLowering<'a> {
     hir: &'a Hir,
     /// The body being lowered, which owns the nodes read here.
@@ -333,6 +344,13 @@ struct BodyLowering<'a> {
     /// block instead, and a by-value loop owns its array, dropping only the
     /// elements the body left behind.
     detached_temps: FxHashSet<LocalId>,
+    /// Pattern bindings visible while lowering the guard of a `match` arm.
+    ///
+    /// The binding locals are not assigned before the guard; accesses through
+    /// them are redirected to the matched source place instead.
+    guard_bindings: FxHashMap<DefId, GuardBinding>,
+    /// Guard regions recorded while lowering guarded match arms.
+    guard_regions: Vec<GuardRegion>,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -377,6 +395,8 @@ impl<'a> BodyLowering<'a> {
             scopes: Vec::new(),
             temp_window: 0,
             detached_temps: FxHashSet::default(),
+            guard_bindings: FxHashMap::default(),
+            guard_regions: Vec::new(),
         };
 
         let return_local = lowering.push_local(LocalDecl {
@@ -448,6 +468,7 @@ impl<'a> BodyLowering<'a> {
             locals,
             blocks,
             entry,
+            guard_regions,
             ..
         } = self;
         let blocks = blocks
@@ -467,6 +488,7 @@ impl<'a> BodyLowering<'a> {
             locals,
             blocks,
             entry,
+            guard_regions,
         }
     }
 
@@ -1059,7 +1081,7 @@ impl<'a> BodyLowering<'a> {
             let storage = info.captures[index].storage;
             let value_ty = info.captures[index].value_ty;
             let source = match capture.source {
-                CaptureSource::Local(origin) => self.place_of_local(origin),
+                CaptureSource::Local(origin) => self.lower_local_capture_place(origin, span),
                 CaptureSource::Outer(slot) => self.capture_environment_field(self.owner, slot),
             };
             let source_ty =
@@ -1165,9 +1187,8 @@ impl<'a> BodyLowering<'a> {
                 ..
             } => {
                 if let Some(dest) = dest {
-                    let place = self.place_of_local(local);
                     let ty = self.expr_ty(expr);
-                    let operand = self.place_operand(place, ty);
+                    let operand = self.lower_local_operand(local, ty, span);
                     self.assign_operand(dest, operand, span);
                 }
             }
@@ -3061,9 +3082,38 @@ impl<'a> BodyLowering<'a> {
         chain: &[DerefStep],
         span: Span,
     ) -> Place {
-        let mut place = self.place_of_expr(receiver);
+        let guard_ref_receiver = match &self.body.expr(receiver).kind {
+            ExprKind::Path {
+                res: Res::Local(local),
+                ..
+            } => self
+                .guard_bindings
+                .get(local)
+                .filter(|binding| matches!(binding.mode, BindingMode::Ref(_)))
+                .cloned(),
+            _ => None,
+        };
+        let skip_binding_deref =
+            guard_ref_receiver.is_some() && matches!(chain.first(), Some(DerefStep::Ref { .. }));
+        let mut place = if skip_binding_deref {
+            guard_ref_receiver
+                .expect("a guard reference receiver has a binding")
+                .place
+        } else {
+            self.place_of_expr(receiver)
+        };
         let mut current_ty = self.expr_ty(receiver);
-        for step in chain {
+        let mut steps = chain;
+        if skip_binding_deref {
+            let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(current_ty) else {
+                panic!(
+                    "a reference receiver step requires a reference type; this is a compiler bug"
+                )
+            };
+            current_ty = pointee;
+            steps = &chain[1..];
+        }
+        for step in steps {
             match step {
                 DerefStep::Ref { .. } => {
                     let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(current_ty) else {
@@ -3398,10 +3448,7 @@ impl<'a> BodyLowering<'a> {
             ExprKind::Path {
                 res: Res::Local(local),
                 ..
-            } => {
-                let place = self.place_of_local(local);
-                self.place_operand(place, ty)
-            }
+            } => self.lower_local_operand(local, ty, span),
             ExprKind::Path {
                 res: Res::Function(_) | Res::TraitFunction { .. },
                 ..
@@ -3566,12 +3613,50 @@ impl<'a> BodyLowering<'a> {
     /// becomes an explicit two-block graph, so code generation never has to
     /// invent control flow while computing an address.
     fn resolved_place(&mut self, place: &ResolvedPlace) -> Place {
+        let mut skip_binding_deref = false;
         let (mut root, mut projections, mut ty) = match place.root {
-            seal_typeck::PlaceRoot::Local(def) => (
-                PlaceRoot::Local(self.place_of_local(def).expect_local()),
-                Vec::with_capacity(place.projections.len()),
-                place.root_ty,
-            ),
+            seal_typeck::PlaceRoot::Local(def) => {
+                if let Some(binding) = self.guard_bindings.get(&def).cloned() {
+                    match binding.mode {
+                        BindingMode::Value => {
+                            let mut projections = binding.place.projections;
+                            projections.reserve(place.projections.len());
+                            (binding.place.root, projections, binding.source_ty)
+                        }
+                        BindingMode::Ref(kind) => {
+                            if place.projections.is_empty() {
+                                let span = self.hir.definitions().get(def).span;
+                                let temp = self.new_temp(place.root_ty, span);
+                                self.assign_rvalue(
+                                    temp.clone(),
+                                    Rvalue::Ref {
+                                        place: binding.place,
+                                        kind,
+                                    },
+                                    span,
+                                );
+                                (temp.root, Vec::new(), place.root_ty)
+                            } else {
+                                skip_binding_deref = matches!(
+                                    place.projections.first(),
+                                    Some(PlaceProjection::Deref)
+                                );
+                                (
+                                    binding.place.root,
+                                    binding.place.projections,
+                                    binding.source_ty,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    (
+                        PlaceRoot::Local(self.place_of_local(def).expect_local()),
+                        Vec::with_capacity(place.projections.len()),
+                        place.root_ty,
+                    )
+                }
+            }
             seal_typeck::PlaceRoot::Capture { closure, index, .. } => {
                 let (capture, ty) = self.capture_place(closure, index);
                 let mut projections = capture.projections;
@@ -3618,6 +3703,12 @@ impl<'a> BodyLowering<'a> {
         };
         let mut slice_reference: Option<Place> = None;
         for projection in &place.projections {
+            if skip_binding_deref {
+                skip_binding_deref = false;
+                if matches!(projection, PlaceProjection::Deref) {
+                    continue;
+                }
+            }
             match projection {
                 PlaceProjection::CustomIndex { expr, .. } => {
                     let base = Place::with_root(root, projections.clone());
@@ -4015,6 +4106,57 @@ impl<'a> BodyLowering<'a> {
             panic!("local definition {local:?} has no MIR local; this is a compiler bug")
         });
         Place::local(*local)
+    }
+
+    /// Reads a local in an operand, redirecting a guard pattern binding to its
+    /// matched source place because the binding local is assigned only after
+    /// the guard succeeds.
+    fn lower_local_operand(&mut self, local: DefId, ty: TyId, span: Span) -> Operand {
+        if let Some(binding) = self.guard_bindings.get(&local).cloned() {
+            match binding.mode {
+                BindingMode::Value => self.place_operand(binding.place, ty),
+                BindingMode::Ref(kind) => {
+                    let reference = self.new_temp(ty, span);
+                    self.assign_rvalue(
+                        reference.clone(),
+                        Rvalue::Ref {
+                            place: binding.place,
+                            kind,
+                        },
+                        span,
+                    );
+                    Operand::Copy(reference)
+                }
+            }
+        } else {
+            let place = self.place_of_local(local);
+            self.place_operand(place, ty)
+        }
+    }
+
+    /// Returns the place a closure capture reads, redirecting a guard pattern
+    /// binding to its matched source place.
+    fn lower_local_capture_place(&mut self, local: DefId, span: Span) -> Place {
+        if let Some(binding) = self.guard_bindings.get(&local).cloned() {
+            match binding.mode {
+                BindingMode::Value => binding.place,
+                BindingMode::Ref(kind) => {
+                    let ty = self.expr_or_local_ty(local);
+                    let reference = self.new_temp(ty, span);
+                    self.assign_rvalue(
+                        reference.clone(),
+                        Rvalue::Ref {
+                            place: binding.place,
+                            kind,
+                        },
+                        span,
+                    );
+                    reference
+                }
+            }
+        } else {
+            self.place_of_local(local)
+        }
     }
 
     fn expr_ty(&self, expr: HirExprId) -> TyId {

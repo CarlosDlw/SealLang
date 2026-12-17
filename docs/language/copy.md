@@ -307,9 +307,10 @@ copies it and the union remains usable. The pattern still needs the field to be
 the proven active one, or an `unsafe` block.
 
 A failed `if let` over a `Copy` value leaves the value available, and a
-successful `Copy` binding does not consume it. A guard may read a `Copy` binding;
-the same binding is not available to a guard when its type is not `Copy`
-(`E2045`).
+successful `Copy` binding does not consume it. A guard may read or shared-borrow
+any pattern binding, including a non-`Copy` binding's fields and shared methods,
+but it cannot move a binding, write through it, take an exclusive borrow, or
+consume it by value (`E2045`).
 
 An array indexed by value copies its element. `[value; N]` requires `value` to
 be `Copy`. A by-value `for` loop copies each `Copy` item and leaves the source

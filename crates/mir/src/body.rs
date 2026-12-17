@@ -7,6 +7,7 @@ use seal_symbol::Symbol;
 use seal_ty::TyId;
 
 use crate::id::{BasicBlockId, LocalId};
+use crate::place::Place;
 use crate::statement::Statement;
 use crate::terminator::Terminator;
 use crate::validate::ValidationError;
@@ -79,6 +80,27 @@ pub struct BasicBlock {
     pub terminator: Terminator,
 }
 
+/// Metadata for one guard region of a `match` arm.
+///
+/// The region starts at `start`, evaluates the guard without touching the
+/// scrutinee, and branches to `success` or `failure`. All `bindings` are
+/// assigned only in `success`, and each one reads from the corresponding
+/// place in `sources`. Validation uses this record to prove that no guard
+/// path moves, writes, or exclusively borrows a source place.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GuardRegion {
+    /// The block where guard evaluation begins.
+    pub start: BasicBlockId,
+    /// The block entered when the guard holds; pattern bindings are assigned here.
+    pub success: BasicBlockId,
+    /// The block entered when the guard fails, continuing with the next arm.
+    pub failure: BasicBlockId,
+    /// The binding locals materialized only in `success`.
+    pub bindings: Vec<LocalId>,
+    /// The scrutinee places the bindings read from.
+    pub sources: Vec<Place>,
+}
+
 /// The MIR of one function.
 ///
 /// Local zero is always the return place. Locals `1..=arg_count` are the
@@ -105,6 +127,8 @@ pub struct Body {
     pub blocks: IndexVec<BasicBlockId, BasicBlock>,
     /// The block where execution starts.
     pub entry: BasicBlockId,
+    /// Guard evaluation regions recorded during lowering.
+    pub guard_regions: Vec<GuardRegion>,
 }
 
 impl Body {

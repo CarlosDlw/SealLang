@@ -11,9 +11,9 @@
 //! guard evaluated at most once for the arm that matched and leaves the
 //! scrutinee untouched for later arms.
 //!
-//! Bindings are assigned only after the whole pattern matched. Copy bindings
-//! are assigned before a guard; other bindings are assigned after the guard
-//! succeeds.
+//! Bindings are assigned only after the whole pattern matched. No binding is
+//! assigned before a guard: guard reads lower through the matched source
+//! places, and all bindings are assigned when the guard succeeds.
 
 mod bindings;
 mod expand;

@@ -3,7 +3,7 @@
 use seal_ast::{Literal, PatternLiteral};
 use seal_def::DefId;
 use seal_error_codes as codes;
-use seal_hash::FxHashSet;
+use seal_hash::FxHashMap;
 use seal_hir::{HirExprId, HirPatternId, MatchArm, PatternKind};
 use seal_span::Span;
 use seal_ty::{AdtId, PathElem, RefKind, TyId, TyKind};
@@ -11,6 +11,7 @@ use seal_ty::{AdtId, PathElem, RefKind, TyId, TyKind};
 use super::Checker;
 use super::exhaustive::domains;
 use super::flow::Flow;
+use super::guard::GuardBinding;
 use crate::results::{BindingMode, PlaceProjection, ResolvedPlace};
 
 impl Checker<'_> {
@@ -37,15 +38,21 @@ impl Checker<'_> {
         for arm in arms {
             let mut arm_flow = start.clone();
             let place = self.results.place(self.body(), scrutinee).cloned();
+            let saved_collector = self.pattern_guard_bindings.take();
+            if arm.guard.is_some() {
+                self.pattern_guard_bindings = Some(FxHashMap::default());
+            }
             let moves =
                 self.check_pattern(arm.pattern, scrutinee_ty, &mut arm_flow, place.as_ref());
+            let bindings = self.pattern_guard_bindings.take().unwrap_or_default();
+            self.pattern_guard_bindings = saved_collector;
 
             if let Some(guard) = arm.guard {
-                let mut guard_moves = FxHashSet::default();
-                self.collect_noncopy_bindings(arm.pattern, &mut guard_moves);
-                let previous = self.guard_moves.replace(guard_moves);
+                let mut guard_bindings = self.guard_bindings.clone().unwrap_or_default();
+                guard_bindings.extend(bindings);
+                let previous = self.guard_bindings.replace(guard_bindings);
                 self.check_condition(guard, &mut arm_flow);
-                self.guard_moves = previous;
+                self.guard_bindings = previous;
             }
             self.apply_pattern_moves(&mut arm_flow, &moves);
 
@@ -171,6 +178,16 @@ impl Checker<'_> {
                 };
                 self.results.record_local(def, local_ty);
                 self.results.record_binding_mode(def, binding_mode);
+                if let Some(bindings) = self.pattern_guard_bindings.as_mut() {
+                    bindings.insert(
+                        def,
+                        GuardBinding {
+                            source: place.cloned(),
+                            ty: expected,
+                            mode: binding_mode,
+                        },
+                    );
+                }
                 flow.assign(def, &[]);
                 if binding_mode == BindingMode::Value
                     && !self.is_copy(expected)
@@ -921,45 +938,6 @@ impl Checker<'_> {
             | PatternKind::Literal(_)
             | PatternKind::Range { .. }
             | PatternKind::Error => false,
-        }
-    }
-
-    /// Collects the non-`Copy` bindings of a pattern, for guard checking.
-    fn collect_noncopy_bindings(&self, pattern: HirPatternId, out: &mut FxHashSet<DefId>) {
-        match &self.body().pattern(pattern).kind {
-            PatternKind::Binding { def, pattern, .. } => {
-                let ty = self.local_type(*def);
-                if !self.is_copy(ty) {
-                    out.insert(*def);
-                }
-                if let Some(pattern) = pattern {
-                    self.collect_noncopy_bindings(*pattern, out);
-                }
-            }
-            PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => {
-                for (_, field) in fields {
-                    self.collect_noncopy_bindings(*field, out);
-                }
-            }
-            PatternKind::Tuple(elements) => {
-                for element in elements {
-                    self.collect_noncopy_bindings(*element, out);
-                }
-            }
-            PatternKind::Array { prefix, suffix, .. } => {
-                for element in prefix.iter().chain(suffix.iter()) {
-                    self.collect_noncopy_bindings(*element, out);
-                }
-            }
-            PatternKind::Or(alternatives) => {
-                for alternative in alternatives {
-                    self.collect_noncopy_bindings(*alternative, out);
-                }
-            }
-            PatternKind::Wildcard
-            | PatternKind::Literal(_)
-            | PatternKind::Range { .. }
-            | PatternKind::Error => {}
         }
     }
 }

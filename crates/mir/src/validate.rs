@@ -5,14 +5,15 @@ use std::fmt;
 use seal_def::{DefId, DefKind};
 use seal_hir::Hir;
 use seal_layout::VtableLayout;
+use seal_methods::ReceiverMode;
 use seal_ty::{CastKind, RawPtrKind, RefKind, TraitRef, TyId, TyKind, UintTy};
 
-use crate::body::{Body, BodyKind, LocalKind};
+use crate::body::{Body, BodyKind, GuardRegion, LocalKind};
 use crate::id::{BasicBlockId, LocalId};
 use crate::operand::Operand;
-use crate::place::Place;
+use crate::place::{Place, PlaceRoot};
 use crate::rvalue::{CallTarget, IntrinsicReceiver, Rvalue, StrViewKind, TypeInfoKind};
-use crate::statement::StatementKind;
+use crate::statement::{DropKind, StatementKind};
 use crate::terminator::TerminatorKind;
 
 /// A broken MIR invariant.
@@ -447,6 +448,73 @@ pub enum ValidationError {
         /// The block containing the constant.
         block: BasicBlockId,
     },
+    /// A guard region names a block outside the body.
+    GuardRegionBlockOutOfRange {
+        /// The region index.
+        region: usize,
+        /// The invalid block.
+        block: BasicBlockId,
+    },
+    /// A guard region's entry and exit blocks are not distinct.
+    GuardRegionEntryConflict {
+        /// The region index.
+        region: usize,
+    },
+    /// A guard region lists a binding local outside the body.
+    GuardRegionBindingOutOfRange {
+        /// The region index.
+        region: usize,
+        /// The invalid local.
+        local: LocalId,
+    },
+    /// A guard region's binding and source lists have different lengths.
+    GuardRegionBindingMismatch {
+        /// The region index.
+        region: usize,
+        /// The number of binding locals.
+        bindings: usize,
+        /// The number of source places.
+        sources: usize,
+    },
+    /// Guard evaluation touches a binding local before the success block.
+    GuardBindingUsedBeforeSuccess {
+        /// The region index.
+        region: usize,
+        /// The block containing the use.
+        block: BasicBlockId,
+        /// The binding local used before assignment.
+        binding: LocalId,
+    },
+    /// The success block does not assign every binding local of a guard region.
+    GuardBindingMissingOnSuccess {
+        /// The region index.
+        region: usize,
+        /// The success block.
+        success: BasicBlockId,
+        /// The binding local left unassigned.
+        binding: LocalId,
+    },
+    /// Guard evaluation moves or drops a source place.
+    GuardSourceMoved {
+        /// The region index.
+        region: usize,
+        /// The block performing the move.
+        block: BasicBlockId,
+    },
+    /// Guard evaluation writes to a source place.
+    GuardSourceWritten {
+        /// The region index.
+        region: usize,
+        /// The block performing the write.
+        block: BasicBlockId,
+    },
+    /// Guard evaluation borrows a source place exclusively.
+    GuardSourceBorrowedExclusively {
+        /// The region index.
+        region: usize,
+        /// The block performing the borrow.
+        block: BasicBlockId,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -764,6 +832,53 @@ impl fmt::Display for ValidationError {
                     "block {block:?} has a malformed closure function pointer"
                 )
             }
+            Self::GuardRegionBlockOutOfRange { region, block } => {
+                write!(f, "guard region {region} names missing block {block:?}")
+            }
+            Self::GuardRegionEntryConflict { region } => write!(
+                f,
+                "guard region {region} shares its entry block with an exit block"
+            ),
+            Self::GuardRegionBindingOutOfRange { region, local } => write!(
+                f,
+                "guard region {region} names missing binding local {local:?}"
+            ),
+            Self::GuardRegionBindingMismatch {
+                region,
+                bindings,
+                sources,
+            } => write!(
+                f,
+                "guard region {region} lists {bindings} binding(s) but {sources} source place(s)"
+            ),
+            Self::GuardBindingUsedBeforeSuccess {
+                region,
+                block,
+                binding,
+            } => write!(
+                f,
+                "guard region {region} uses binding {binding:?} before success in block {block:?}"
+            ),
+            Self::GuardBindingMissingOnSuccess {
+                region,
+                success,
+                binding,
+            } => write!(
+                f,
+                "guard region {region} leaves binding {binding:?} unassigned in success block {success:?}"
+            ),
+            Self::GuardSourceMoved { region, block } => write!(
+                f,
+                "guard region {region} moves a source place in block {block:?}"
+            ),
+            Self::GuardSourceWritten { region, block } => write!(
+                f,
+                "guard region {region} writes a source place in block {block:?}"
+            ),
+            Self::GuardSourceBorrowedExclusively { region, block } => write!(
+                f,
+                "guard region {region} borrows a source place exclusively in block {block:?}"
+            ),
         }
     }
 }
@@ -902,6 +1017,400 @@ pub(crate) fn validate_body(body: &Body, hir: Option<&Hir>) -> Result<(), Valida
         }
     }
 
+    validate_guard_regions(hir, body)?;
+    Ok(())
+}
+
+/// What one MIR operation does to a place.
+#[derive(Clone, Copy)]
+enum GuardPlaceAccess {
+    /// Reads the place without moving or borrowing it.
+    Read,
+    /// Assigns to the place.
+    Write,
+    /// Moves or consumes the place.
+    Move,
+    /// Borrows the place with the given kind.
+    Borrow(RefKind),
+}
+
+/// Returns whether two places overlap: one is a prefix of the other.
+fn guard_places_overlap(left: &Place, right: &Place) -> bool {
+    left.root == right.root
+        && left
+            .projections
+            .iter()
+            .zip(&right.projections)
+            .all(|(a, b)| a == b)
+}
+
+/// Checks one access inside a guard evaluation path.
+fn check_guard_place(
+    region_index: usize,
+    region: &GuardRegion,
+    block: BasicBlockId,
+    place: &Place,
+    access: GuardPlaceAccess,
+) -> Result<(), ValidationError> {
+    if let PlaceRoot::Local(local) = place.root
+        && region.bindings.contains(&local)
+    {
+        return Err(ValidationError::GuardBindingUsedBeforeSuccess {
+            region: region_index,
+            block,
+            binding: local,
+        });
+    }
+    if !region
+        .sources
+        .iter()
+        .any(|source| guard_places_overlap(source, place))
+    {
+        return Ok(());
+    }
+    match access {
+        GuardPlaceAccess::Read | GuardPlaceAccess::Borrow(RefKind::Shared) => Ok(()),
+        GuardPlaceAccess::Write => Err(ValidationError::GuardSourceWritten {
+            region: region_index,
+            block,
+        }),
+        GuardPlaceAccess::Move => Err(ValidationError::GuardSourceMoved {
+            region: region_index,
+            block,
+        }),
+        GuardPlaceAccess::Borrow(RefKind::Exclusive) => {
+            Err(ValidationError::GuardSourceBorrowedExclusively {
+                region: region_index,
+                block,
+            })
+        }
+    }
+}
+
+/// Checks one operand inside a guard evaluation path.
+fn check_guard_operand(
+    region_index: usize,
+    region: &GuardRegion,
+    block: BasicBlockId,
+    operand: &Operand,
+) -> Result<(), ValidationError> {
+    match operand {
+        Operand::Copy(place) => {
+            check_guard_place(region_index, region, block, place, GuardPlaceAccess::Read)
+        }
+        Operand::Move(place) => {
+            check_guard_place(region_index, region, block, place, GuardPlaceAccess::Move)
+        }
+        Operand::Constant(_) | Operand::Const(_) => Ok(()),
+    }
+}
+
+/// Checks every place and operand of one rvalue inside a guard path.
+fn check_guard_rvalue(
+    region_index: usize,
+    region: &GuardRegion,
+    block: BasicBlockId,
+    rvalue: &Rvalue,
+) -> Result<(), ValidationError> {
+    match rvalue {
+        Rvalue::Use(operand)
+        | Rvalue::Cast { operand, .. }
+        | Rvalue::MakeTraitObject {
+            source: operand, ..
+        }
+        | Rvalue::MakeUnsized {
+            source: operand, ..
+        }
+        | Rvalue::CoerceUnsized {
+            source: operand, ..
+        }
+        | Rvalue::Unary { operand, .. }
+        | Rvalue::Repeat { value: operand, .. } => {
+            check_guard_operand(region_index, region, block, operand)
+        }
+        Rvalue::Ref { place, kind } => check_guard_place(
+            region_index,
+            region,
+            block,
+            place,
+            GuardPlaceAccess::Borrow(*kind),
+        ),
+        Rvalue::OwnedView {
+            owner,
+            source,
+            kind,
+            ..
+        } => {
+            check_guard_place(
+                region_index,
+                region,
+                block,
+                owner,
+                GuardPlaceAccess::Borrow(*kind),
+            )?;
+            check_guard_operand(region_index, region, block, source)
+        }
+        Rvalue::RawView {
+            source,
+            place,
+            kind,
+            ..
+        } => {
+            check_guard_place(
+                region_index,
+                region,
+                block,
+                place,
+                GuardPlaceAccess::Borrow(*kind),
+            )?;
+            check_guard_operand(region_index, region, block, source)
+        }
+        Rvalue::SliceRef {
+            base,
+            start,
+            end,
+            kind,
+            ..
+        } => {
+            check_guard_place(
+                region_index,
+                region,
+                block,
+                base,
+                GuardPlaceAccess::Borrow(*kind),
+            )?;
+            for bound in [start, end].into_iter().flatten() {
+                check_guard_operand(region_index, region, block, bound)?;
+            }
+            Ok(())
+        }
+        Rvalue::StrView {
+            base, start, end, ..
+        } => {
+            check_guard_place(
+                region_index,
+                region,
+                block,
+                base,
+                GuardPlaceAccess::Borrow(RefKind::Shared),
+            )?;
+            for bound in [start, end].into_iter().flatten() {
+                check_guard_operand(region_index, region, block, bound)?;
+            }
+            Ok(())
+        }
+        Rvalue::HostCall { args, .. } | Rvalue::Call { args, .. } => {
+            for arg in args {
+                check_guard_operand(region_index, region, block, arg)?;
+            }
+            Ok(())
+        }
+        Rvalue::DynamicCall { receiver, args, .. } => {
+            check_guard_operand(region_index, region, block, receiver)?;
+            for arg in args {
+                check_guard_operand(region_index, region, block, arg)?;
+            }
+            Ok(())
+        }
+        Rvalue::IndirectCall { callee, args, .. } => {
+            check_guard_operand(region_index, region, block, callee)?;
+            for arg in args {
+                check_guard_operand(region_index, region, block, arg)?;
+            }
+            Ok(())
+        }
+        Rvalue::Discriminant(place) => {
+            check_guard_place(region_index, region, block, place, GuardPlaceAccess::Read)
+        }
+        Rvalue::Len { slice } => check_guard_operand(region_index, region, block, slice),
+        Rvalue::CallerLocation { .. } | Rvalue::ModulePath { .. } => Ok(()),
+        Rvalue::TypeInfo { arg, .. } => {
+            if let Some(arg) = arg {
+                check_guard_operand(region_index, region, block, arg)?;
+            }
+            Ok(())
+        }
+        Rvalue::Binary { lhs, rhs, .. } => {
+            check_guard_operand(region_index, region, block, lhs)?;
+            check_guard_operand(region_index, region, block, rhs)
+        }
+        Rvalue::Intrinsic {
+            method,
+            receiver,
+            args,
+            ..
+        } => {
+            let exclusive = method.def().receiver == ReceiverMode::Exclusive;
+            match receiver {
+                IntrinsicReceiver::Place(place) => {
+                    let access = if exclusive {
+                        GuardPlaceAccess::Borrow(RefKind::Exclusive)
+                    } else {
+                        GuardPlaceAccess::Read
+                    };
+                    check_guard_place(region_index, region, block, place, access)?;
+                }
+                IntrinsicReceiver::Value(operand) => {
+                    if exclusive && let Some(place) = operand.place() {
+                        check_guard_place(
+                            region_index,
+                            region,
+                            block,
+                            &place,
+                            GuardPlaceAccess::Borrow(RefKind::Exclusive),
+                        )?;
+                    } else {
+                        check_guard_operand(region_index, region, block, operand)?;
+                    }
+                }
+            }
+            for arg in args {
+                check_guard_operand(region_index, region, block, arg)?;
+            }
+            Ok(())
+        }
+        Rvalue::Aggregate { fields, .. } => {
+            for (_, operand) in fields {
+                check_guard_operand(region_index, region, block, operand)?;
+            }
+            Ok(())
+        }
+        Rvalue::Tuple { elements, .. } | Rvalue::Array { elements, .. } => {
+            for element in elements {
+                check_guard_operand(region_index, region, block, element)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Checks one statement inside a guard evaluation path.
+fn check_guard_statement(
+    region_index: usize,
+    region: &GuardRegion,
+    block: BasicBlockId,
+    statement: &crate::statement::Statement,
+) -> Result<(), ValidationError> {
+    match &statement.kind {
+        StatementKind::Assign { place, rvalue } => {
+            check_guard_place(region_index, region, block, place, GuardPlaceAccess::Write)?;
+            check_guard_rvalue(region_index, region, block, rvalue)
+        }
+        StatementKind::Drop { place, kind } => check_guard_place(
+            region_index,
+            region,
+            block,
+            place,
+            if *kind == DropKind::Overwrite {
+                GuardPlaceAccess::Write
+            } else {
+                GuardPlaceAccess::Move
+            },
+        ),
+        StatementKind::Forget { place } | StatementKind::DropRemaining { place, .. } => {
+            check_guard_place(region_index, region, block, place, GuardPlaceAccess::Move)
+        }
+        StatementKind::DropInPlace { pointer, .. } => {
+            check_guard_operand(region_index, region, block, pointer)
+        }
+    }
+}
+
+/// Validates every recorded guard region.
+///
+/// A guard path may read or share-borrow source places, but it may not move,
+/// write, or exclusively borrow them because a failed guard must leave the
+/// scrutinee untouched for the next arm. Binding locals are not assigned until
+/// the success block, so the guard path may not reference them, and every
+/// binding must be assigned in the success block.
+fn validate_guard_regions(hir: Option<&Hir>, body: &Body) -> Result<(), ValidationError> {
+    for (region_index, region) in body.guard_regions.iter().enumerate() {
+        for block in [region.start, region.success, region.failure] {
+            if block.index() as usize >= body.blocks.len() {
+                return Err(ValidationError::GuardRegionBlockOutOfRange {
+                    region: region_index,
+                    block,
+                });
+            }
+        }
+        if region.start == region.success || region.start == region.failure {
+            return Err(ValidationError::GuardRegionEntryConflict {
+                region: region_index,
+            });
+        }
+        if region.bindings.len() != region.sources.len() {
+            return Err(ValidationError::GuardRegionBindingMismatch {
+                region: region_index,
+                bindings: region.bindings.len(),
+                sources: region.sources.len(),
+            });
+        }
+        for &local in &region.bindings {
+            if local.index() as usize >= body.locals.len() {
+                return Err(ValidationError::GuardRegionBindingOutOfRange {
+                    region: region_index,
+                    local,
+                });
+            }
+        }
+        for source in &region.sources {
+            check_place(hir, body, region.start, source.clone())?;
+        }
+        for &binding in &region.bindings {
+            let assigned = body.blocks[region.success]
+                .statements
+                .iter()
+                .any(|statement| {
+                    matches!(&statement.kind, StatementKind::Assign { place, .. } if place == &Place::local(binding))
+                });
+            if !assigned {
+                return Err(ValidationError::GuardBindingMissingOnSuccess {
+                    region: region_index,
+                    success: region.success,
+                    binding,
+                });
+            }
+        }
+
+        let mut visited = vec![false; body.blocks.len()];
+        let mut pending = vec![region.start];
+        while let Some(block) = pending.pop() {
+            if block == region.success || block == region.failure {
+                continue;
+            }
+            if visited[block.index() as usize] {
+                continue;
+            }
+            visited[block.index() as usize] = true;
+            let data = &body.blocks[block];
+            for statement in &data.statements {
+                check_guard_statement(region_index, region, block, statement)?;
+            }
+            match &data.terminator.kind {
+                TerminatorKind::SwitchInt { discriminant, .. } => {
+                    check_guard_operand(region_index, region, block, discriminant)?
+                }
+                TerminatorKind::IndexOutOfBounds { length } => {
+                    check_guard_operand(region_index, region, block, length)?;
+                }
+                TerminatorKind::PanicValue { message } => {
+                    check_guard_operand(region_index, region, block, message)?;
+                }
+                TerminatorKind::Exit { code } => {
+                    check_guard_operand(region_index, region, block, code)?;
+                }
+                TerminatorKind::Goto(_)
+                | TerminatorKind::Return
+                | TerminatorKind::Panic { .. }
+                | TerminatorKind::Unreachable => {}
+            }
+            for target in data.terminator.kind.successors() {
+                if target != region.success && target != region.failure {
+                    pending.push(target);
+                }
+            }
+        }
+    }
     Ok(())
 }
 

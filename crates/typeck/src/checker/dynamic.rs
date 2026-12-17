@@ -14,6 +14,7 @@ use seal_ty::{RefKind, TraitMethodDef, TraitRef, TyId, TyKind};
 
 use super::Checker;
 use super::flow::Flow;
+use super::guard::GuardViolation;
 use super::method::trait_receiver_kind;
 use crate::results::{DerefStep, MethodKind, ReceiverAdjust, ReceiverForm, ResolvedMethod};
 
@@ -198,6 +199,12 @@ impl Checker<'_> {
             self.infer_arguments(args, flow);
             return self.error_ty();
         };
+        if declared == ReceiverKind::Exclusive
+            && let Some(place) = self.results.place(self.body(), receiver_expr).cloned()
+            && self.guard_binding_place(Some(&place)).is_some()
+        {
+            self.report_guard_violation(span, &place, place.ty, GuardViolation::MutableBorrow);
+        }
 
         let explicit =
             self.method_type_arguments(generic_args.as_ref(), &method.generics.params, span);

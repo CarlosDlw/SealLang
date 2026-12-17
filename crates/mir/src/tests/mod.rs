@@ -29,6 +29,7 @@ mod if_let;
 mod indexing_protocol;
 mod iteration_protocol;
 mod match_expr;
+mod match_guards;
 mod match_place;
 mod methods;
 mod owned_views;

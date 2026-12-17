@@ -614,6 +614,18 @@ impl Checker<'_> {
 
         self.require_initialized(base, flow, span);
         if protocol == Protocol::IndexMut
+            && let Some(place) = self.results.place(self.body(), base).cloned()
+            && self.guard_binding_place(Some(&place)).is_some()
+        {
+            let violation = if mode == PlaceMode::Write {
+                super::guard::GuardViolation::Write
+            } else {
+                super::guard::GuardViolation::MutableBorrow
+            };
+            self.report_guard_violation(span, &place, place.ty, violation);
+            return self.error_ty();
+        }
+        if protocol == Protocol::IndexMut
             && call.method.receiver_adjust == ReceiverAdjust::ExclusiveBorrow
             && !self.borrow_is_writable(base)
         {
@@ -621,7 +633,13 @@ impl Checker<'_> {
             return self.error_ty();
         }
 
-        if mode == PlaceMode::Read && !self.checking_place_base && !self.is_copy(resolved_element) {
+        if mode == PlaceMode::Read
+            && !self.checking_place_base
+            && !self.is_copy(resolved_element)
+            && self
+                .guard_binding_place(self.results.place(self.body(), base))
+                .is_none()
+        {
             self.report_move_out_of_reference(resolved_element, span);
         }
 

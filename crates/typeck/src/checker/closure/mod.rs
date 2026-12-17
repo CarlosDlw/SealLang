@@ -105,7 +105,7 @@ impl Checker<'_> {
             self.const_initializer,
             self.unsafe_depth,
             self.mut_ref_reported,
-            self.guard_moves.take(),
+            self.guard_bindings.take(),
             self.checking_place_base,
             self.body,
         );
@@ -143,7 +143,7 @@ impl Checker<'_> {
             const_initializer,
             unsafe_depth,
             mut_ref_reported,
-            guard_moves,
+            guard_bindings,
             checking_place_base,
             enclosing_body,
         ) = saved;
@@ -157,12 +157,59 @@ impl Checker<'_> {
         self.const_initializer = const_initializer;
         self.unsafe_depth = unsafe_depth;
         self.mut_ref_reported = mut_ref_reported;
-        self.guard_moves = guard_moves;
+        self.guard_bindings = guard_bindings;
         self.checking_place_base = checking_place_base;
 
         self.finalize_closure(closure);
+        self.check_guard_closure_captures(closure, span);
         self.apply_capture_effects(closure, flow);
         self.closure_ty(closure)
+    }
+
+    /// Rejects a closure that would move or exclusively borrow a guard-bound
+    /// pattern value when the closure is created inside a guard.
+    fn check_guard_closure_captures(&mut self, closure: DefId, span: Span) {
+        if self.guard_bindings.is_none() {
+            return;
+        }
+        let Some(definition) = self.hir.closure(closure).cloned() else {
+            return;
+        };
+        let Some(info) = self.results.closure_info(closure).cloned() else {
+            return;
+        };
+        for (capture, info) in definition.captures.iter().zip(&info.captures) {
+            let CaptureSource::Local(origin) = capture.source else {
+                continue;
+            };
+            let Some(binding) = self.guard_binding(origin).cloned() else {
+                continue;
+            };
+            let place = binding
+                .source
+                .clone()
+                .unwrap_or(crate::results::ResolvedPlace {
+                    root: crate::results::PlaceRoot::Local(origin),
+                    root_ty: binding.ty,
+                    projections: Vec::new(),
+                    ty: binding.ty,
+                    deref: None,
+                    raw_deref: None,
+                });
+            if info.exclusive || info.storage == CaptureStorage::Exclusive {
+                self.report_guard_violation(
+                    span,
+                    &place,
+                    binding.ty,
+                    super::guard::GuardViolation::MutableBorrow,
+                );
+            } else if (info.storage == CaptureStorage::Value || info.moved)
+                && binding.mode == crate::results::BindingMode::Value
+                && !self.is_copy(binding.ty)
+            {
+                self.report_guard_consume(span, &place);
+            }
+        }
     }
 
     /// Applies the captures of `closure` to the enclosing flow.

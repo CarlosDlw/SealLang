@@ -6,6 +6,7 @@ use seal_span::Span;
 use seal_ty::{RawPtrKind, RefKind, TyId, TyKind};
 
 use super::flow::Flow;
+use super::guard::GuardViolation;
 use super::{Checker, PlaceMode};
 
 impl Checker<'_> {
@@ -27,6 +28,7 @@ impl Checker<'_> {
         kind: RefKind,
         expected: Option<TyId>,
         flow: &mut Flow,
+        span: Span,
     ) -> TyId {
         let is_place = self.hir.place(self.body(), operand).is_some()
             || matches!(self.body().expr(operand).kind, ExprKind::Deref { .. });
@@ -45,6 +47,14 @@ impl Checker<'_> {
         }
         let ty = self.infer_expr_mode(operand, None, flow, mode);
         self.checking_place_base = previous_place_base;
+
+        if kind.is_exclusive()
+            && let Some(place) = self.results.place(self.body(), operand).cloned()
+            && self.guard_binding_place(Some(&place)).is_some()
+        {
+            self.report_guard_violation(span, &place, place.ty, GuardViolation::MutableBorrow);
+            return self.error_ty();
+        }
 
         if !is_place {
             if !self.is_error(ty) {

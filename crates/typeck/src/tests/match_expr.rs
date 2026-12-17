@@ -102,12 +102,21 @@ fn a_guard_may_read_copy_bindings() {
 }
 
 #[test]
-fn a_guard_cannot_read_a_non_copy_binding() {
-    let fixture = Fixture::new(
+fn a_guard_may_read_a_non_copy_binding_but_cannot_move_it() {
+    let (_, _, _) = check_clean(
         "struct Token { value: i32 } \
          enum Holder { Empty, Full(Token) } \
          func read(holder: Holder) -> i32 { \
            match holder { Holder::Full(token) if token.value > 0 => 1, _ => 0 } \
+         }",
+    );
+
+    let fixture = Fixture::new(
+        "struct Token { value: i32 } \
+         enum Holder { Empty, Full(Token) } \
+         func takes(token: Token) -> bool { token.value > 0 } \
+         func read(holder: Holder) -> i32 { \
+           match holder { Holder::Full(token) if takes(token) => 1, _ => 0 } \
          }",
     );
     let _ = fixture.check(64);

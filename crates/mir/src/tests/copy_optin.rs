@@ -133,7 +133,7 @@ fn a_generic_match_guard_can_use_a_copy_binding() {
                 )
             })
         }),
-        "the guard must lower to a call after binding the Copy payload"
+        "the guard must lower to a call"
     );
 }
 

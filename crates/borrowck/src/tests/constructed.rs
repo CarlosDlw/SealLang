@@ -53,6 +53,7 @@ fn body(
             },
         }]),
         entry: BasicBlockId::from_u32(0).expect("zero is a valid block"),
+        guard_regions: Vec::new(),
     }
 }
 
