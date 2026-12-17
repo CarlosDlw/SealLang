@@ -448,3 +448,23 @@ fn duplicate_and_unreachable_arms_cover_each_constructor_kind() {
          }",
     );
 }
+
+#[test]
+fn a_wildcard_cover_for_an_instantiated_type_stops_before_expanding_its_fields() {
+    let fields = vec!["bool"; 24].join(", ");
+    let clean = format!(
+        "struct Wide<T> {{ value: T }} \
+         func main(value: Wide<({fields})>) -> i32 {{ \
+           match value {{ Wide {{ value: _ }} => 1 }} \
+         }}"
+    );
+    let (_, _, _) = check_clean(&clean);
+
+    let unreachable = format!(
+        "struct Wide<T> {{ value: T }} \
+         func main(value: Wide<({fields})>) -> i32 {{ \
+           match value {{ Wide {{ value: _ }} => 1, _ => 2 }} \
+         }}"
+    );
+    let _ = expect_error(&unreachable, "E3033", "unreachable");
+}

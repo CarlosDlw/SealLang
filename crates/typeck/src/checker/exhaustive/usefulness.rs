@@ -440,6 +440,40 @@ fn filter_specific(matrix: &[Vec<Cover>], candidate: &Cover) -> Vec<Vec<Cover>> 
         .collect()
 }
 
+/// Returns whether `cover` matches every value of its column.
+///
+/// Only a wildcard shell matches every value; a structured cover or an opaque
+/// cover still constrains the value it matches. An or-pattern matches every
+/// value when one of its alternatives does.
+fn cover_matches_every_value(cover: &Cover) -> bool {
+    match cover {
+        Cover::Wildcard => true,
+        Cover::Or(alternatives) => alternatives.iter().any(cover_matches_every_value),
+        Cover::Opaque
+        | Cover::Error
+        | Cover::Bool(_)
+        | Cover::IntRange { .. }
+        | Cover::CharRange { .. }
+        | Cover::Float(_)
+        | Cover::Slice { .. }
+        | Cover::Variant { .. }
+        | Cover::Struct { .. }
+        | Cover::Tuple { .. }
+        | Cover::Array { .. } => false,
+    }
+}
+
+/// Returns whether one row covers every combination of `types`.
+///
+/// Such a row makes usefulness false and leaves no witness. Detecting it up
+/// front avoids expanding every field of a large or nested instantiated type,
+/// which can be exponential when the row's fields are all unconstrained.
+fn matrix_covers_everything(matrix: &[Vec<Cover>], types: &[TyId]) -> bool {
+    matrix
+        .iter()
+        .any(|row| row.len() == types.len() && row.iter().all(cover_matches_every_value))
+}
+
 /// Returns `true` when `candidate` matches a value that no matrix row matches.
 pub(super) fn is_useful(
     matrix: &[Vec<Cover>],
@@ -454,6 +488,9 @@ pub(super) fn is_useful(
     let Some(ty) = types.first().copied() else {
         return false;
     };
+    if matrix_covers_everything(matrix, types) {
+        return false;
+    }
 
     if let Cover::Or(alternatives) = first {
         return alternatives.iter().any(|alternative| {
@@ -583,6 +620,9 @@ pub(super) fn witness(
     let Some(ty) = types.first().copied() else {
         return matrix.is_empty().then(Vec::new);
     };
+    if matrix_covers_everything(matrix, types) {
+        return None;
+    }
 
     let covers: Vec<&Cover> = matrix.iter().filter_map(|row| row.first()).collect();
     if let Some(constructors) = constructors(tcx, ty, &covers, pointer_width) {
