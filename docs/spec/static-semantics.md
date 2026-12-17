@@ -444,9 +444,14 @@ runtime length domain. A guarded arm never contributes coverage.
 
 **S47. Pattern bindings.** Each name is bound once in a pattern (`E2040`); every
 alternative of an or-pattern binds the same names with the same types (`E2041`).
-A guard may read only `Copy` bindings, because a failed guard must leave the
-scrutinee available for the next arm (`E2045`). Matching a value moves the
-scrutinee; binding a non-`Copy` field moves that field out of the value. A
+An `@` binding applies to every alternative of its subpattern. An outer by-value
+binding of a non-`Copy` value MUST NOT contain a by-value binding that moves part
+of the same value (`E2124`). A guard may read only `Copy` bindings, because a
+failed guard must leave the scrutinee available for the next arm (`E2045`). A
+failed guard advances to the next arm, never to another alternative of the same
+arm, so the guard is evaluated at most once for the arm that matched. Matching
+a value moves the scrutinee; binding a non-`Copy` field moves that field out of
+the value. A
 pattern that matches through a reference does not move the pointee: a `Copy`
 field or element binds by value, and a non-`Copy` one binds as `*T` when any
 reference layer is shared and as `*mut T` only when every layer is exclusive.

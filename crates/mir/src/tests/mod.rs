@@ -31,6 +31,7 @@ mod iteration_protocol;
 mod match_expr;
 mod methods;
 mod owned_views;
+mod pattern_expansion;
 mod raw_pointers;
 mod raw_views;
 mod reference_patterns;

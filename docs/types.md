@@ -1096,7 +1096,10 @@ A range whose start is past its end matches nothing (`E2050`). Lowering reorders
 named fields into declaration order, so every later phase sees one canonical
 shape. An `@` binding is a binding with a subpattern: the subpattern must match
 before the name is stored, and the name is available in the arm body and guard
-under the same rules as any other binding.
+under the same rules as any other binding. When `p` contains `|`, the binding
+applies to every alternative. An outer by-value binding of a non-`Copy` value
+cannot contain another by-value binding that moves part of that same value
+(`E2124`); bind the outer name by reference, or leave moving subbindings out.
 
 A struct, tuple, variant, or array pattern also matches through any number of
 references (`*T`, `*mut T`): the pattern reads the tag and the fields or

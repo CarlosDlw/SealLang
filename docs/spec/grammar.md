@@ -495,7 +495,9 @@ named-pattern-field = IDENT [ ":" pattern ]
 
 **G37.** `|` binds loosest, so `A | B` is one alternative list. `@` binds
 tighter: `n @ 1..=5 | other` has two alternatives, the first binding `n`.
-Alternatives MUST bind the same names (`E2041`).
+Parentheses let an `@` binding cover an alternative list, as in `n @ (1 | 2)`;
+every alternative receives the binding. Alternatives MUST bind the same names
+(`E2041`).
 
 **G38.** A range pattern has a literal start and end and is written `..` or
 `..=`. String literals are not patterns (`E1011`). A rest pattern is `..`; in an

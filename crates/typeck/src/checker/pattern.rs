@@ -155,6 +155,29 @@ impl Checker<'_> {
                 }
                 if let Some(pattern) = pattern {
                     self.check_pattern_with_mode(pattern, expected, flow, place, mode);
+                    // An outer by-value non-`Copy` binding moves the whole
+                    // matched place. A nested by-value non-`Copy` binding would
+                    // move a part of that same place, leaving the outer binding
+                    // partially moved before the arm body runs. Copy
+                    // subbindings and reference bindings do not move, so they
+                    // remain valid.
+                    if binding_mode == BindingMode::Value
+                        && !self.is_copy(expected)
+                        && self.pattern_has_moving_binding(pattern)
+                    {
+                        let name = self.def_name(def).to_owned();
+                        self.error(
+                            codes::E2124,
+                            span,
+                            format!(
+                                "the `@` binding `{name}` overlaps a by-value binding in its subpattern"
+                            ),
+                        )
+                        .help(
+                            "bind the outer value by reference, or bind only the fields you use",
+                        )
+                        .emit();
+                    }
                 }
             }
             PatternKind::Literal(literal) => self.check_pattern_literal(literal, expected, span),
@@ -732,6 +755,43 @@ impl Checker<'_> {
         };
         let ty = self.literal_ty(literal, Some(expected), span, allow_signed_min);
         self.mismatch(span, expected, ty);
+    }
+
+    /// Returns `true` when `pattern` contains a by-value non-`Copy` binding.
+    ///
+    /// The caller has already checked the subpattern, so every inner binding
+    /// has its local type and binding mode recorded.
+    fn pattern_has_moving_binding(&self, pattern: HirPatternId) -> bool {
+        match &self.body().pattern(pattern).kind {
+            PatternKind::Binding { def, pattern, .. } => {
+                let ty = self.local_type(*def);
+                let mode = self
+                    .results
+                    .binding_mode(*def)
+                    .unwrap_or(BindingMode::Value);
+                if mode == BindingMode::Value && !self.is_copy(ty) {
+                    return true;
+                }
+                pattern.is_some_and(|pattern| self.pattern_has_moving_binding(pattern))
+            }
+            PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .any(|(_, pattern)| self.pattern_has_moving_binding(*pattern)),
+            PatternKind::Tuple(elements) => elements
+                .iter()
+                .any(|pattern| self.pattern_has_moving_binding(*pattern)),
+            PatternKind::Array { prefix, suffix, .. } => prefix
+                .iter()
+                .chain(suffix.iter())
+                .any(|pattern| self.pattern_has_moving_binding(*pattern)),
+            PatternKind::Or(alternatives) => alternatives
+                .iter()
+                .any(|alternative| self.pattern_has_moving_binding(*alternative)),
+            PatternKind::Wildcard
+            | PatternKind::Literal(_)
+            | PatternKind::Range { .. }
+            | PatternKind::Error => false,
+        }
     }
 
     /// Collects the non-`Copy` bindings of a pattern, for guard checking.
