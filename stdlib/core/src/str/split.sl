@@ -1,6 +1,5 @@
 module str;
 
-use char::is_whitespace;
 use option::Option;
 
 /// A non-allocating iterator over the pieces produced by `str::split`.
@@ -15,6 +14,12 @@ public struct Split {
 
 /// A non-allocating iterator over lines, using Rust-compatible newline rules.
 public struct Lines {
+  source: *str,
+  offset: usize,
+}
+
+/// A non-allocating iterator over `(byte offset, line)` pairs.
+public struct LineIndices {
   source: *str,
   offset: usize,
 }
@@ -64,6 +69,14 @@ impl str {
   /// trailing newline does not produce a final empty line, matching Rust.
   public func lines(self: *str) -> Lines {
     Lines { source: self, offset: 0 }
+  }
+
+  /// Returns an iterator over `(byte offset, line)` pairs.
+  ///
+  /// The offset is the first byte of the line and follows the same newline
+  /// rules as `lines`.
+  public func line_indices(self: *str) -> LineIndices {
+    LineIndices { source: self, offset: 0 }
   }
 
   /// Returns an iterator over words separated by Unicode `White_Space`.
@@ -142,26 +155,44 @@ impl Iterator for Lines {
     if start >= source.len() {
       panic("lines iterator is exhausted");
     }
-    match find_from(source, "\n", start) {
-      Option::Some(index) => line_with_newline(self, source, start, index),
-      Option::None => line_without_newline(self, source, start),
+    let bounds = line_bounds(source, start);
+    (*self).offset = bounds.1;
+    view_between(source, start, bounds.0)
+  }
+}
+
+impl Iterator for LineIndices {
+  type Item = (usize, *str);
+
+  func has_next(self: *LineIndices) -> bool {
+    (*self).offset < (*self).source.len()
+  }
+
+  func next(self: *mut LineIndices) -> (usize, *str) {
+    let source = (*self).source;
+    let start = (*self).offset;
+    if start >= source.len() {
+      panic("line_indices iterator is exhausted");
     }
+    let bounds = line_bounds(source, start);
+    (*self).offset = bounds.1;
+    (start, view_between(source, start, bounds.0))
   }
 }
 
-func line_with_newline(state: *mut Lines, source: *str, start: usize, newline: usize) -> *str {
-  let mut end = newline;
-  let bytes = source.as_bytes();
-  if end > start && bytes[end - 1] == 13 {
-    end -= 1;
+// Returns the line end and the next line's start offset.
+func line_bounds(source: *str, start: usize) -> (usize, usize) {
+  match find_from(source, "\n", start) {
+    Option::Some(newline) => {
+      let mut end = newline;
+      let bytes = source.as_bytes();
+      if end > start && bytes[end - 1] == 13 {
+        end -= 1;
+      }
+      (end, newline + 1)
+    }
+    Option::None => (source.len(), source.len()),
   }
-  (*state).offset = newline + 1;
-  view_between(source, start, end)
-}
-
-func line_without_newline(state: *mut Lines, source: *str, start: usize) -> *str {
-  (*state).offset = source.len();
-  view_between(source, start, source.len())
 }
 
 impl Iterator for SplitWhitespace {
@@ -181,7 +212,7 @@ impl Iterator for SplitWhitespace {
     let mut end = start;
     while end < source.len() {
       let value = source.char_at(end);
-      if is_whitespace(value) {
+      if value.is_whitespace() {
         break;
       }
       end += value.len_utf8();
@@ -196,7 +227,7 @@ func skip_whitespace(text: *str, start: usize) -> usize {
   let mut offset = start;
   while offset < text.len() {
     let value = text.char_at(offset);
-    if !is_whitespace(value) {
+    if !value.is_whitespace() {
       break;
     }
     offset += value.len_utf8();

@@ -38,6 +38,51 @@ impl str {
   public func find(self: *str, needle: *str) -> Option<usize> {
     find_bytes(self.as_bytes(), needle.as_bytes())
   }
+
+  /// Returns the byte index of the last occurrence of `needle`, or
+  /// `Option::None` when it is absent. The empty needle occurs at the string's
+  /// length, matching the end of the text.
+  public func rfind(self: *str, needle: *str) -> Option<usize> {
+    rfind_bytes(self.as_bytes(), needle.as_bytes())
+  }
+
+  /// Returns the byte index of the first occurrence of `byte`, or
+  /// `Option::None` when it is absent.
+  public func find_byte(self: *str, byte: u8) -> Option<usize> {
+    find_single_byte(self.as_bytes(), byte)
+  }
+
+  /// Returns the byte index of the last occurrence of `byte`, or `Option::None`
+  /// when it is absent.
+  public func rfind_byte(self: *str, byte: u8) -> Option<usize> {
+    let bytes = self.as_bytes();
+    let mut index = bytes.len();
+    while index > 0 {
+      index -= 1;
+      if bytes[index] == byte {
+        return Option::Some(index);
+      }
+    }
+    Option::None
+  }
+
+  /// Removes `prefix` and returns the remaining view, or `Option::None` when
+  /// the string does not start with it.
+  public func strip_prefix(self: *str, prefix: *str) -> Option<*str> {
+    if !self.starts_with(prefix) {
+      return Option::None;
+    }
+    Option::Some(self.slice(prefix.len(), self.len()))
+  }
+
+  /// Removes `suffix` and returns the remaining view, or `Option::None` when
+  /// the string does not end with it.
+  public func strip_suffix(self: *str, suffix: *str) -> Option<*str> {
+    if !self.ends_with(suffix) {
+      return Option::None;
+    }
+    Option::Some(self.slice(0, self.len() - suffix.len()))
+  }
 }
 
 /// Finds `needle` at or after byte `start`.
@@ -92,7 +137,24 @@ func find_bytes(haystack: *[u8], needle: *[u8]) -> Option<usize> {
   if needle_len == 1 {
     return find_single_byte(haystack, needle[0]);
   }
-  find_two_way(haystack, needle)
+  find_two_way(haystack, needle, false)
+}
+
+func rfind_bytes(haystack: *[u8], needle: *[u8]) -> Option<usize> {
+  let needle_len = needle.len();
+  if needle_len == 0 {
+    return Option::Some(haystack.len());
+  }
+  if needle_len > haystack.len() {
+    return Option::None;
+  }
+  if needle_len == 1 {
+    return rfind_single_byte(haystack, needle[0]);
+  }
+  match find_two_way(haystack, needle, true) {
+    Option::Some(position) => Option::Some(haystack.len() - needle_len - position),
+    Option::None => Option::None,
+  }
 }
 
 func find_single_byte(haystack: *[u8], needle: u8) -> Option<usize> {
@@ -103,6 +165,17 @@ func find_single_byte(haystack: *[u8], needle: u8) -> Option<usize> {
       return Option::Some(index);
     }
     index += 1;
+  }
+  Option::None
+}
+
+func rfind_single_byte(haystack: *[u8], needle: u8) -> Option<usize> {
+  let mut index = haystack.len();
+  while index > 0 {
+    index -= 1;
+    if haystack[index] == needle {
+      return Option::Some(index);
+    }
   }
   Option::None
 }

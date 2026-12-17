@@ -1,14 +1,12 @@
 module str;
 
-use char::is_whitespace;
-
 impl str {
   /// Removes leading Unicode whitespace.
   public func trim_start(self: *str) -> *str {
     let mut offset: usize = 0;
     while offset < self.len() {
       let value = self.char_at(offset);
-      if !is_whitespace(value) {
+      if !value.is_whitespace() {
         break;
       }
       offset += value.len_utf8();
@@ -23,7 +21,7 @@ impl str {
     while offset < self.len() {
       let value = self.char_at(offset);
       let width = value.len_utf8();
-      if !is_whitespace(value) {
+      if !value.is_whitespace() {
         end = offset + width;
       }
       offset += width;

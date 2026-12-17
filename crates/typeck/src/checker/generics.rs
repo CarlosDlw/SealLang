@@ -1357,7 +1357,17 @@ impl Checker<'_> {
         let Some(self_ty) = self.impl_self_ty(impl_def) else {
             return Some((FxHashMap::default(), FxHashMap::default()));
         };
-        let TyKind::Adt { adt, .. } = self.hir.ty_ctxt().kind(self_ty) else {
+        let kind = self.hir.ty_ctxt().kind(self_ty);
+        let TyKind::Adt { adt, .. } = kind else {
+            // An inherent impl on a primitive or `str` has no aggregate type
+            // arguments to seed. Its associated functions take their arguments
+            // from the call itself, so the seed is empty.
+            let simple_inherent = self.hir.inherent_impls().iter().any(|implementation| {
+                implementation.def == impl_def && implementation.generics.is_empty()
+            });
+            if simple_inherent {
+                return Some((FxHashMap::default(), FxHashMap::default()));
+            }
             self.error(
                 codes::E3045,
                 span,

@@ -4,7 +4,7 @@ The standard library is ordinary Seal source split into two packages:
 
 | Package | Contents | Availability |
 |---------|----------|--------------|
-| `core` | `default`, `option`, `result`, `str`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, an internal `char` helper, and the core prelude | dependency-free; no operating system or runtime |
+| `core` | `default`, `option`, `result`, `str`, `char`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, and the core prelude | dependency-free; no operating system or runtime |
 | `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::derive`, `std::env`, `std::ffi`, `std::fs`, `std::hashmap`, `std::hashset`, `std::io`, `std::log`, `std::os`, `std::path`, `std::string`, `std::vec`, and `std::time` | hosted targets |
 
 A package chooses one mode in its manifest:
@@ -115,7 +115,7 @@ implementations.
 ## Paths and identity
 
 `core` exposes its `root`, `default`, `option`, `result`, `try_residual`, `str`,
-`ptr`, `mem`, `fmt`, `io`, `time`, `source`, and `prelude` modules. `std`
+`char`, `ptr`, `mem`, `fmt`, `io`, `time`, `source`, and `prelude` modules. `std`
 re-exports `core::default`, `core::option`, `core::result`, `core::try_residual`,
 `core::str`, `core::ptr`, and `core::mem` from its root, and exposes `alloc`,
 `boxed`, `derive`, `fmt`, `io`, `log`, `string`, `time`, and `vec` as its own modules, so these

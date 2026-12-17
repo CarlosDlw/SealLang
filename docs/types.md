@@ -521,9 +521,17 @@ end-exclusive, so `slice(start, end)` covers `end - start` bytes.
 | `ends_with` | `(self, suffix: *str) -> bool` | Suffix test; the empty suffix matches |
 | `contains` | `(self, needle: *str) -> bool` | Whether `find` succeeds |
 | `find` | `(self, needle: *str) -> Option<usize>` | First byte index, or `Option::None` |
+| `rfind` | `(self, needle: *str) -> Option<usize>` | Last byte index, or `Option::None` |
+| `find_byte` | `(self, byte: u8) -> Option<usize>` | First occurrence of one byte, or `Option::None` |
+| `rfind_byte` | `(self, byte: u8) -> Option<usize>` | Last occurrence of one byte, or `Option::None` |
+| `strip_prefix` | `(self, prefix: *str) -> Option<*str>` | Remaining view after a matching prefix, or `Option::None` |
+| `strip_suffix` | `(self, suffix: *str) -> Option<*str>` | Remaining view after a matching suffix, or `Option::None` |
+| `get_char` | `(self, offset: usize) -> Option<char>` | Scalar at a byte boundary, or `Option::None` |
+| `char_len` | `(self) -> usize` | Number of Unicode scalar values |
 | `split` | `(self, separator: *str) -> Split` | Iterator over the pieces between separators |
 | `split_once` | `(self, separator: *str) -> Option<(*str, *str)>` | The first split only |
 | `lines` | `(self) -> Lines` | Iterator over `\n`-separated lines |
+| `line_indices` | `(self) -> LineIndices` | Iterator over `(byte offset, line)` pairs |
 | `split_whitespace` | `(self) -> SplitWhitespace` | Iterator over Unicode-whitespace-separated words |
 | `trim` | `(self) -> *str` | Both ends trimmed of Unicode whitespace |
 | `trim_start` | `(self) -> *str` | Leading Unicode whitespace trimmed |
@@ -539,19 +547,28 @@ checks and accepts every `usize` pair without panicking. `char_at` panics with
 not a char boundary` inside a scalar. `split_at` panics with `split_at index is
 out of bounds` or `split_at index is not a char boundary`.
 
-Every view returned by `slice`, `get`, `split_at`, `split`, `split_once`,
-`lines`, `split_whitespace`, or `trim` borrows the source storage and cannot
-outlive it. Iterator `next` is called only while `has_next` is true; `for`
-maintains that contract. `Split` and `Lines` panic with `split iterator is
-exhausted` and `lines iterator is exhausted` if `next` is called directly after
-exhaustion. Search uses Two-Way, so `find` and everything built on it is
-`O(n + m)` in the worst case with constant preprocessing space. `find("")` is
-`Option::Some(0)`. A non-empty separator preserves leading, trailing, and
-consecutive empty pieces; the empty separator visits every scalar with an empty
-piece at each end, so splitting an empty string on `""` yields two empty pieces.
-`lines` removes a `\r` immediately before `\n` and does not produce a final
-empty line for a trailing newline. `split_whitespace` uses the Unicode
-`White_Space` property and never yields empty items.
+Every view returned by `slice`, `get`, `split_at`, `strip_prefix`, `strip_suffix`,
+`split`, `split_once`, `lines`, `split_whitespace`, or `trim` borrows the source
+storage and cannot outlive it. `get_char` returns a copy of the scalar and
+accepts only offsets inside the string that lie on a scalar boundary;
+`char_len` counts scalars without allocating. `line_indices` reports each
+line's starting byte offset and text with the same `\n` and `\r\n` rules as
+`lines`; a trailing newline adds no final empty line. Iterator `next` is called
+only while `has_next` is true; `for` maintains that contract. `Split`, `Lines`,
+and `LineIndices` panic with `split iterator is exhausted`, `lines iterator is
+exhausted`, and `line_indices iterator is exhausted` if `next` is called
+directly after exhaustion. Search uses Two-Way, so `find` and `rfind` are
+`O(n + m)` in the worst case with constant preprocessing space; `rfind` scans
+the same bytes in reverse without allocating. `find_byte` and `rfind_byte` scan
+for one byte. `find("")` is `Option::Some(0)` and `rfind("")` is
+`Option::Some(len)`. `strip_prefix` and `strip_suffix` return `Option::Some(self)`
+for an empty pattern and `Option::None` when the pattern does not match. A
+non-empty separator preserves leading, trailing, and consecutive empty pieces;
+the empty separator visits every scalar with an empty piece at each end, so
+splitting an empty string on `""` yields two empty pieces. `lines` removes a
+`\r` immediately before `\n` and does not produce a final empty line for a
+trailing newline. `split_whitespace` uses the Unicode `White_Space` property and
+never yields empty items.
 
 `from_utf8_checked(*[u8]) -> Result<*str, Utf8Error>` validates the complete
 encoding and reports the first invalid position. `Utf8Error::valid_up_to()` is
@@ -1927,7 +1944,15 @@ and `from_bits` is written with the width-choosing type qualifier.
 | `char` | `is_ascii` | `() -> bool` | True for `U+0000..=U+007F` |
 | `char` | `is_ascii_alphabetic` | `() -> bool` | True for `A..=Z` and `a..=z` |
 | `char` | `is_ascii_digit` | `() -> bool` | True for `0..=9` |
-| `char` | `is_ascii_whitespace` | `() -> bool` | Space, tab, newline, form feed, or carriage return |
+| `char` | `is_ascii_hexdigit` | `() -> bool` | True for ASCII `0..=9`, `A..=F`, and `a..=f` |
+| `char` | `is_ascii_octdigit` | `() -> bool` | True for ASCII `0..=7` |
+| `char` | `is_ascii_alphanumeric` | `() -> bool` | True for ASCII letters and digits |
+| `char` | `is_ascii_whitespace` | `() -> bool` | Space, horizontal tab, line feed, vertical tab, form feed, or carriage return |
+| `char` | `is_ascii_control` | `() -> bool` | True for `U+0000..=U+001F` and `U+007F` |
+| `char` | `is_whitespace` | `() -> bool` | True for the Unicode `White_Space` property |
+| `char` | `is_control` | `() -> bool` | True for the `Cc` category: `U+0000..=U+001F` and `U+007F..=U+009F` |
+| `char` | `to_digit` | `(radix: u32) -> Option<u32>` | Numeric value in `2..=36`; `Option::None` for invalid radix or non-digit |
+| `char` | `from_digit` | `char::from_digit(value: u32, radix: u32) -> Option<char>` | Lowercase digit for `value < radix <= 36`; otherwise `Option::None` |
 | `char` | `to_ascii_uppercase` | `() -> char` | Uppercases ASCII letters, leaves every other char unchanged |
 | `char` | `to_ascii_lowercase` | `() -> char` | Lowercases ASCII letters, leaves every other char unchanged |
 | `char` | `len_utf8` | `() -> usize` | UTF-8 encoding length, from 1 through 4 |
@@ -1935,7 +1960,10 @@ and `from_bits` is written with the width-choosing type qualifier.
 
 `toggle` is the only scalar method with an observable effect. It writes through
 its receiver, so the borrow checker sees an exclusive access to that place: no
-shared loan may be live at the call.
+shared loan may be live at the call. `to_digit` accepts only ASCII digits and
+letters; `from_digit` is an associated function called as
+`char::from_digit(value, radix)` and returns lowercase letters for values 10
+through 35.
 
 ### Arrays and slices
 

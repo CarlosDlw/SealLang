@@ -202,6 +202,78 @@ test func split_whitespace_skips_ascii_and_unicode_whitespace() {
   assert(index == 4);
 }
 
+test func line_indices_report_offsets_with_the_lines_rules() {
+  let text: *str = "a\r\nb\n\nc";
+  let expected_offsets: [usize; 4] = [0, 3, 5, 6];
+  let expected_lines: [*str; 4] = ["a", "b", "", "c"];
+  let mut index: usize = 0;
+
+  for pair in text.line_indices() {
+    assert(pair.0 == expected_offsets[index]);
+    assert(pair.1 == expected_lines[index]);
+    index += 1;
+  }
+  assert(index == 4);
+}
+
+test func line_indices_skip_empty_sources_and_trailing_newlines() {
+  let empty: *str = "";
+  let trailing: *str = "a\n";
+  let blank_trailing: *str = "a\n\n";
+  let newline: *str = "\n";
+  let crlf: *str = "\r\n";
+  let lone_cr: *str = "a\r";
+
+  let mut empty_iter = empty.line_indices();
+  assert(!empty_iter.has_next());
+
+  let mut trailing_count: usize = 0;
+  for pair in trailing.line_indices() {
+    assert(pair.0 == 0);
+    assert(pair.1 == "a");
+    trailing_count += 1;
+  }
+  assert(trailing_count == 1);
+
+  let mut blank_offsets: [usize; 2] = [99usize, 99usize];
+  let mut blank_lines: [*str; 2] = ["x", "x"];
+  let mut blank_index: usize = 0;
+  for pair in blank_trailing.line_indices() {
+    blank_offsets[blank_index] = pair.0;
+    blank_lines[blank_index] = pair.1;
+    blank_index += 1;
+  }
+  assert(blank_index == 2);
+  assert(blank_offsets[0] == 0);
+  assert(blank_offsets[1] == 2);
+  assert(blank_lines[0] == "a");
+  assert(blank_lines[1] == "");
+
+  let mut newline_count: usize = 0;
+  for pair in newline.line_indices() {
+    assert(pair.0 == 0);
+    assert(pair.1 == "");
+    newline_count += 1;
+  }
+  assert(newline_count == 1);
+
+  let mut crlf_count: usize = 0;
+  for pair in crlf.line_indices() {
+    assert(pair.0 == 0);
+    assert(pair.1 == "");
+    crlf_count += 1;
+  }
+  assert(crlf_count == 1);
+
+  let mut lone_cr_count: usize = 0;
+  for pair in lone_cr.line_indices() {
+    assert(pair.0 == 0);
+    assert(pair.1 == "a\r");
+    lone_cr_count += 1;
+  }
+  assert(lone_cr_count == 1);
+}
+
 test func split_whitespace_yields_nothing_for_whitespace_only_input() {
   let text: *str = " \t\n\u{a0}\u{3000}";
   let mut count: usize = 0;

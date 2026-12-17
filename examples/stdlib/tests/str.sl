@@ -12,6 +12,20 @@ func option_missing(view: Option<*str>) -> bool {
   }
 }
 
+func option_char_holds(view: Option<char>, expected: char) -> bool {
+  match view {
+    Option::Some(actual) => actual == expected,
+    Option::None => false,
+  }
+}
+
+func option_char_missing(view: Option<char>) -> bool {
+  match view {
+    Option::Some(_) => false,
+    Option::None => true,
+  }
+}
+
 test func is_empty_is_true_only_for_an_empty_string() {
   let empty: *str = "";
   let ascii: *str = "a";
@@ -68,6 +82,37 @@ test func get_and_slice_agree_on_valid_ranges() {
   assert(option_holds(text.get(1, 5), text.slice(1, 5)));
   assert(option_holds(text.get(5, 7), text.slice(5, 7)));
   assert(option_holds(text.get(7, 7), text.slice(7, 7)));
+}
+
+test func char_len_counts_scalars_instead_of_bytes() {
+  let empty: *str = "";
+  let ascii: *str = "seal";
+  let multibyte: *str = "a🦀é";
+  let nul: *str = "a\0b";
+
+  assert_eq(empty.char_len(), 0);
+  assert_eq(ascii.char_len(), 4);
+  assert_eq(multibyte.char_len(), 3);
+  assert_eq(multibyte.len(), 7);
+  assert_eq(nul.char_len(), 3);
+}
+
+test func get_char_accepts_only_scalar_boundaries() {
+  let empty: *str = "";
+  let text: *str = "a🦀é";
+
+  assert(option_char_missing(empty.get_char(0)));
+  assert(option_char_missing(empty.get_char(999usize)));
+
+  assert(option_char_holds(text.get_char(0), 'a'));
+  assert(option_char_holds(text.get_char(1), '🦀'));
+  assert(option_char_missing(text.get_char(2)));
+  assert(option_char_missing(text.get_char(3)));
+  assert(option_char_missing(text.get_char(4)));
+  assert(option_char_holds(text.get_char(5), 'é'));
+  assert(option_char_missing(text.get_char(6)));
+  assert(option_char_missing(text.get_char(7)));
+  assert(option_char_missing(text.get_char(999usize)));
 }
 
 test func is_char_boundary_is_false_outside_the_string() {

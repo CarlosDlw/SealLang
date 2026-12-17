@@ -25,6 +25,20 @@ func same_find(left: Option<usize>, right: Option<usize>) -> bool {
   }
 }
 
+func option_text_is(value: Option<*str>, expected: *str) -> bool {
+  match value {
+    Option::Some(actual) => actual == expected,
+    Option::None => false,
+  }
+}
+
+func option_text_is_none(value: Option<*str>) -> bool {
+  match value {
+    Option::Some(_) => false,
+    Option::None => true,
+  }
+}
+
 func naive_find(text: *str, needle: *str) -> Option<usize> {
   let haystack = text.as_bytes();
   let pattern = needle.as_bytes();
@@ -53,6 +67,38 @@ func naive_find(text: *str, needle: *str) -> Option<usize> {
       return Option::Some(start);
     }
     start += 1;
+  }
+  Option::None
+}
+
+func naive_rfind(text: *str, needle: *str) -> Option<usize> {
+  let haystack = text.as_bytes();
+  let pattern = needle.as_bytes();
+  let haystack_len = haystack.len();
+  let pattern_len = pattern.len();
+
+  if pattern_len == 0 {
+    return Option::Some(haystack_len);
+  }
+  if pattern_len > haystack_len {
+    return Option::None;
+  }
+
+  let mut cursor = haystack_len - pattern_len + 1;
+  while cursor > 0 {
+    cursor -= 1;
+    let mut index: usize = 0;
+    let mut matched = true;
+    while index < pattern_len {
+      if haystack[cursor + index] != pattern[index] {
+        matched = false;
+        break;
+      }
+      index += 1;
+    }
+    if matched {
+      return Option::Some(cursor);
+    }
   }
   Option::None
 }
@@ -120,6 +166,114 @@ test func find_returns_the_first_overlapping_candidate() {
   assert(find_is("aab".find("ab"), 1));
   assert(find_is("aaab".find("aab"), 1));
   assert(find_is("abba".find("bba"), 1));
+}
+
+test func strip_prefix_and_suffix_return_the_remaining_view() {
+  let text: *str = "a🦀é";
+  let empty: *str = "";
+
+  assert(option_text_is(text.strip_prefix(""), text));
+  assert(option_text_is(text.strip_prefix("a"), "🦀é"));
+  assert(option_text_is(text.strip_prefix("a🦀"), "é"));
+  assert(option_text_is(text.strip_prefix(text), ""));
+  assert(option_text_is_none(text.strip_prefix("🦀")));
+  assert(option_text_is_none(text.strip_prefix("a🦀éx")));
+  assert(option_text_is(empty.strip_prefix(""), empty));
+  assert(option_text_is_none(empty.strip_prefix("a")));
+
+  assert(option_text_is(text.strip_suffix(""), text));
+  assert(option_text_is(text.strip_suffix("é"), "a🦀"));
+  assert(option_text_is(text.strip_suffix("🦀é"), "a"));
+  assert(option_text_is(text.strip_suffix(text), ""));
+  assert(option_text_is_none(text.strip_suffix("🦀")));
+  assert(option_text_is_none(text.strip_suffix("xa🦀é")));
+  assert(option_text_is(empty.strip_suffix(""), empty));
+  assert(option_text_is_none(empty.strip_suffix("a")));
+}
+
+test func byte_search_returns_first_and_last_byte_offsets() {
+  let text: *str = "a🦀é";
+  let empty: *str = "";
+
+  assert(find_is(text.find_byte(97u8), 0));
+  assert(find_is(text.find_byte(0xf0u8), 1));
+  assert(find_is(text.find_byte(0x9fu8), 2));
+  assert(find_is(text.find_byte(0xc3u8), 5));
+  assert(find_is(text.find_byte(0xa9u8), 6));
+  assert(find_is_none(text.find_byte(0u8)));
+  assert(find_is_none(empty.find_byte(97u8)));
+
+  assert(find_is("banana".find_byte(97u8), 1));
+  assert(find_is("banana".rfind_byte(97u8), 5));
+  assert(find_is("banana".rfind_byte(98u8), 0));
+  assert(find_is("banana".rfind_byte(110u8), 4));
+  assert(find_is_none("banana".rfind_byte(122u8)));
+  assert(find_is(text.rfind_byte(0xf0u8), 1));
+  assert(find_is(text.rfind_byte(0x9fu8), 2));
+  assert(find_is(text.rfind_byte(0xa9u8), 6));
+  assert(find_is_none(text.rfind_byte(0u8)));
+  assert(find_is_none(empty.rfind_byte(97u8)));
+}
+
+test func rfind_returns_the_last_byte_index_or_none() {
+  let text: *str = "a🦀é";
+
+  assert(find_is(text.rfind(""), 7));
+  assert(find_is("".rfind(""), 0));
+  assert(find_is_none("".rfind("a")));
+  assert(find_is(text.rfind("a"), 0));
+  assert(find_is(text.rfind("🦀"), 1));
+  assert(find_is(text.rfind("é"), 5));
+  assert(find_is(text.rfind("🦀é"), 1));
+  assert(find_is_none(text.rfind("z")));
+  assert(find_is_none(text.rfind("a🦀éx")));
+  assert(find_is("banana".rfind("ana"), 3));
+  assert(find_is("aaaa".rfind("aa"), 2));
+  assert(find_is("abababa".rfind("aba"), 4));
+  assert(find_is("abcabcabc".rfind("cab"), 5));
+}
+
+test func rfind_matches_the_naive_reference_on_a_corpus() {
+  let haystacks: [*str; 12] = [
+    "",
+    "a",
+    "aa",
+    "aab",
+    "aaab",
+    "aaaaa",
+    "abababab",
+    "abba",
+    "banana",
+    "a🦀éa🦀é",
+    "aaaaaaaaab",
+    "abcabcabc",
+  ];
+  let patterns: [*str; 16] = [
+    "",
+    "a",
+    "aa",
+    "aaa",
+    "ab",
+    "aab",
+    "aba",
+    "ba",
+    "bba",
+    "abc",
+    "🦀",
+    "é",
+    "a🦀",
+    "zz",
+    "aaaaab",
+    "abab",
+  ];
+
+  for haystack in &haystacks {
+    for needle in &patterns {
+      let text: *str = *haystack;
+      let pattern: *str = *needle;
+      assert(same_find(text.rfind(pattern), naive_rfind(text, pattern)));
+    }
+  }
 }
 
 test func two_way_matches_the_naive_reference_on_a_corpus() {

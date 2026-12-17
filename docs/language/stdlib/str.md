@@ -21,10 +21,12 @@ core operations are:
 - `len`, `is_empty`, `is_char_boundary`, and `char_at` for scalar boundaries;
 - `slice` (panics on an invalid range) and `get` (returns
   `Option<*str>` instead);
-- `split_at`, `as_bytes`, `bytes`, `chars`, and `char_indices`;
-- `starts_with`, `ends_with`, `contains`, and `find`; search is Two-Way with a
-  worst-case `O(n + m)` bound;
-- `split`, `split_once`, `lines`, and `split_whitespace`;
+- `split_at`, `as_bytes`, `bytes`, `chars`, `char_indices`, `char_len`, and
+  `get_char`;
+- `starts_with`, `ends_with`, `contains`, `find`, `rfind`, `find_byte`,
+  `rfind_byte`, `strip_prefix`, and `strip_suffix`; `find` and `rfind` use
+  Two-Way with a worst-case `O(n + m)` bound;
+- `split`, `split_once`, `lines`, `line_indices`, and `split_whitespace`;
 - `trim`, `trim_start`, and `trim_end` over Unicode whitespace;
 - `eq_ignore_ascii_case`;
 - `parse::<T>()` for every type that implements
@@ -44,6 +46,7 @@ with private fields that implements `Iterator` for its item type:
 | `CharIndices` | `(usize, char)` | `char_indices()` |
 | `Split` | `*str` | `split(separator)` |
 | `Lines` | `*str` | `lines()` |
+| `LineIndices` | `(usize, *str)` | `line_indices()` |
 | `SplitWhitespace` | `*str` | `split_whitespace()` |
 
 Every cursor borrows the source string and keeps its loan for as long as it is

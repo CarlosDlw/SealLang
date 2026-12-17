@@ -185,6 +185,23 @@ test func string_split_off_preserves_both_halves() {
   assert(whole.as_str() == "seal");
 }
 
+test func string_try_reserve_and_try_shrink_to_fit_are_fallible() {
+  let mut text = String::with_capacity(8);
+  text.push_str("seal");
+  assert(text.try_reserve(16).is_ok());
+  assert(text.capacity() >= 20);
+  assert(text.try_shrink_to_fit().is_ok());
+  assert(text.capacity() >= 4);
+  assert(text.as_str() == "seal");
+
+  let mut huge = String::with_capacity(4);
+  huge.push_str("seal");
+  assert(huge.try_reserve(18446744073709551615usize).is_err());
+  assert(huge.try_reserve_exact(18446744073709551615usize).is_err());
+  assert(huge.as_str() == "seal");
+  assert_eq(huge.len(), 4);
+}
+
 test func string_capacity_reserve_and_shrink_work() {
   let mut text = String::with_capacity(16);
   assert(text.capacity() >= 16);

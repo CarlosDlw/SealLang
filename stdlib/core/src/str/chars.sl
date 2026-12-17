@@ -1,5 +1,7 @@
 module str;
 
+use option::Option;
+
 /// A non-allocating iterator over Unicode scalar values.
 public struct Chars {
   source: *str,
@@ -21,6 +23,27 @@ impl str {
   /// Returns an iterator over `(byte offset, Unicode scalar)` pairs.
   public func char_indices(self: *str) -> CharIndices {
     CharIndices { source: self, offset: 0 }
+  }
+
+  /// Returns the number of Unicode scalar values in the string.
+  public func char_len(self: *str) -> usize {
+    let mut offset: usize = 0;
+    let mut count: usize = 0;
+    let length = self.len();
+    while offset < length {
+      offset += self.char_at(offset).len_utf8();
+      count += 1;
+    }
+    count
+  }
+
+  /// Returns the scalar starting at byte `offset`, or `Option::None` when the
+  /// offset is out of bounds or does not lie on a scalar boundary.
+  public func get_char(self: *str, offset: usize) -> Option<char> {
+    if offset >= self.len() || !self.is_char_boundary(offset) {
+      return Option::None;
+    }
+    Option::Some(self.char_at(offset))
   }
 }
 

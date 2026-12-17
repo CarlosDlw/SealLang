@@ -4,7 +4,7 @@ use seal_hir::{ExprKind, ReceiverKind};
 
 use crate::{MethodKind, ReceiverAdjust};
 
-use super::support::{check_clean, check_errors, function, statements, tail};
+use super::support::{check_clean, check_core_clean, check_errors, function, statements, tail};
 
 const POINT: &str = "\
 struct Point { x: i32, y: i32 } \
@@ -95,6 +95,32 @@ fn associated_functions_are_called_through_the_type_namespace() {
         .signature(definition)
         .expect("associated function has a signature");
     assert_eq!(signature.params.len(), 2);
+}
+
+#[test]
+fn primitive_inherent_associated_functions_are_callable() {
+    let source = "\
+        impl char { \
+            public func answer() -> u32 { 42u32 } \
+        } \
+        func main() -> u32 { char::answer() }";
+    let (fixture, hir, results) = check_core_clean(source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let call = tail(body);
+    let ExprKind::Call { callee, .. } = body.expr(call).kind.clone() else {
+        panic!("expected a call");
+    };
+    let definition = match body.expr(callee).kind {
+        ExprKind::Path {
+            res: seal_hir::Res::Function(definition),
+            ..
+        } => definition,
+        ref other => panic!("expected an associated function path, got {other:?}"),
+    };
+    let signature = results
+        .signature(definition)
+        .expect("the associated function has a signature");
+    assert!(signature.params.is_empty());
 }
 
 #[test]
