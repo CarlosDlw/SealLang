@@ -1348,6 +1348,115 @@ func main() -> i32 {
 }
 
 #[test]
+fn a_derived_developer_formats_region_and_const_parameters() {
+    let source = r#"
+use std::fmt::Developer;
+
+static GLOBAL: i32 = 7;
+
+trait Marker {}
+
+impl Marker for i32 {}
+
+@derive(Developer)
+struct View<'a> {
+  value: *'a i32,
+}
+
+@derive(Developer)
+struct Bounded<T: Marker> {
+  value: T,
+}
+
+@derive(Developer)
+struct Fixed<const N: usize, T>
+where
+  T: Marker,
+{
+  value: T,
+}
+
+@derive(Developer)
+enum Rendered<'a, const N: usize, T>
+where
+  T: Marker,
+{
+  Empty,
+  Value { view: *'a i32, value: T },
+  Tuple(*'a i32),
+}
+
+func make_rendered<'a, const N: usize, T>(view: *'a i32, value: T) -> Rendered<'a, N, T>
+where
+  T: Marker,
+{
+  Rendered::Value { view: view, value: value }
+}
+
+func main() -> i32 {
+  let view = View { value: &GLOBAL };
+  let bounded = Bounded { value: 3 };
+  let fixed: Fixed<4, i32> = Fixed { value: 4 };
+  let rendered = make_rendered::<4, i32>(&GLOBAL, 5);
+  let empty: Rendered<4, i32> = Rendered::Empty;
+  let expected = "View { value: 7 }|Bounded { value: 3 }|Fixed { value: 4 }|Value { view: 7, value: 5 }|Empty";
+  if format!("{:?}|{:?}|{:?}|{:?}|{:?}", view, bounded, fixed, rendered, empty).as_str()
+    == expected
+  {
+    0
+  } else {
+    1
+  }
+}
+"#;
+    assert_eq!(runs("derive-developer-generic", source), 0);
+}
+
+#[test]
+fn the_standard_library_derives_accept_const_generic_parameters() {
+    let source = r#"
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+
+@derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)
+struct Buffer<const N: usize> {
+  value: i32,
+}
+
+func digest<T: Hash>(value: *T) -> u64 {
+  let mut hasher = DefaultHasher::new();
+  value.hash(&mut hasher);
+  hasher.finish()
+}
+
+func main() -> i32 {
+  let zero: Buffer<4> = Buffer::default();
+  let origin: Buffer<4> = Buffer { value: 0 };
+  let first: Buffer<4> = Buffer { value: 3 };
+  let copy = first;
+  let clone = first.clone();
+  if !zero.eq(&origin) {
+    return 1;
+  }
+  if !first.eq(&copy) {
+    return 2;
+  }
+  if !first.eq(&clone) {
+    return 3;
+  }
+  if !first.cmp(&clone).is_eq() {
+    return 4;
+  }
+  if digest(&first) != digest(&clone) {
+    return 5;
+  }
+  0
+}
+"#;
+    assert_eq!(runs("derive-const-generic", source), 0);
+}
+
+#[test]
 fn the_prelude_names_the_derive_and_its_trait() {
     let source = "\
 @derive(Developer)

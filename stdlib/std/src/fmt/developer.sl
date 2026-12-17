@@ -15,8 +15,10 @@
 //! error is the report.
 //!
 //! The generated items name their paths in full (`core::fmt::Format`), so the
-//! expansion does not depend on what the caller imported. Only the annotated
-//! type and its field types come from the caller.
+//! expansion does not depend on what the caller imported. The implementation
+//! header keeps the declaration's region and const parameters as written and
+//! bounds only its type parameters. Only the annotated type and its field types
+//! come from the caller.
 
 module fmt::developer;
 
@@ -31,6 +33,7 @@ use supermacro::Outcome;
 use supermacro::fail;
 use supermacro::ok;
 use supermacro::quote::quote_text;
+use derive::common;
 use string::String;
 
 /// Writes the implementation of `input` and returns it as emitted items.
@@ -63,7 +66,7 @@ func struct_impl(target: Node) -> Outcome<Items> {
   let name = target.name().text();
   let fields = target.fields();
   let mut body = String::new();
-  header(&mut body, target, name);
+  header(&mut body, target);
   if fields.len() == 0 {
     body.push_str("    f.structure(\"");
     body.push_str(name);
@@ -81,7 +84,7 @@ func enum_impl(target: Node) -> Outcome<Items> {
   let name = target.name().text();
   let variants = target.variants();
   let mut body = String::new();
-  header(&mut body, target, name);
+  header(&mut body, target);
   body.push_str("    match self {\n");
   let mut index: usize = 0;
   while index < variants.len() {
@@ -198,62 +201,19 @@ func write_number(body: *mut String, value: usize) {
 }
 
 /// Writes `impl ... for Name<...>` and the method signature that follows it.
+///
+/// The shared derive header keeps region and const parameters as written and
+/// gives only type parameters a `Format<Developer>` bound, alongside any
+/// predicates the declaration already wrote.
 @macro_helper
-func header(body: *mut String, target: Node, name: *str) {
-  body.push_str("impl");
-  generics(body, target);
-  body.push_str(" core::fmt::Format<core::fmt::Developer> for ");
-  body.push_str(name);
-  generics(body, target);
-  bounds(body, target);
-  body.push_str(" {\n  func fmt(self: *");
-  body.push_str(name);
-  generics(body, target);
+func header(body: *mut String, target: Node) {
+  let prefix = common::impl_prefix(target, "core::fmt::Format<core::fmt::Developer>");
+  body.push_str(prefix.to_text());
+  body.push_str(" {\n  func fmt(");
+  body.push_str(common::self_param(target).to_text());
   body.push_str(
     ", f: *mut core::fmt::Formatter) -> core::result::Result<(), core::fmt::Error> {\n",
   );
-}
-
-/// Writes the declaration's generic parameter list, or nothing when it has none.
-@macro_helper
-func generics(body: *mut String, target: Node) {
-  let params = target.generics();
-  if params.len() == 0 {
-    return;
-  }
-  body.push_str("<");
-  let mut index: usize = 0;
-  while index < params.len() {
-    if index > 0 {
-      body.push_str(", ");
-    }
-    body.push_str(params.at(index).name().text());
-    index += 1;
-  }
-  body.push_str(">");
-}
-
-/// Writes the bound every type parameter needs to be rendered.
-///
-/// A field of a generic type carries the same requirement the field's own type
-/// has: the argument has to implement `Format<Developer>` for the implementation
-/// to construct a value of it.
-@macro_helper
-func bounds(body: *mut String, target: Node) {
-  let params = target.generics();
-  if params.len() == 0 {
-    return;
-  }
-  body.push_str(" where ");
-  let mut index: usize = 0;
-  while index < params.len() {
-    if index > 0 {
-      body.push_str(", ");
-    }
-    body.push_str(params.at(index).name().text());
-    body.push_str(": core::fmt::Format<core::fmt::Developer>");
-    index += 1;
-  }
 }
 
 /// Parses the written text as items and returns the expansion.

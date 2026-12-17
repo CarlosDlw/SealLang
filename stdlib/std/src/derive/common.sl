@@ -36,6 +36,9 @@ const LIFETIME: usize = 89;
 /// The tag of a comma token.
 const COMMA: usize = 39;
 
+/// The tag of the `const` keyword token.
+const CONST: usize = 30;
+
 /// Returns whether `param` is a region parameter.
 ///
 /// A region is a `GenericParam` node whose first token is a lifetime, so the
@@ -48,6 +51,28 @@ internal func is_region(param: Node) -> bool {
     return false;
   }
   tokens.at(0).kind() == LIFETIME
+}
+
+/// Returns whether `param` is a const parameter.
+///
+/// A const parameter is a `GenericParam` node whose first token is `const`;
+/// it is instantiated by a value, not a type, and receives no trait bound.
+@macro_helper
+internal func is_const_parameter(param: Node) -> bool {
+  let tokens = param.tokens();
+  if tokens.is_empty() {
+    return false;
+  }
+  tokens.at(0).kind() == CONST
+}
+
+/// Returns whether `param` is a type parameter.
+///
+/// Regions and const parameters share the declaration's generic list with type
+/// parameters, but only a type parameter receives a derived trait bound.
+@macro_helper
+internal func is_type_parameter(param: Node) -> bool {
+  !is_region(param) && !is_const_parameter(param)
 }
 
 /// Returns the parameter list of `target`, or nothing when it wrote none.
@@ -103,7 +128,8 @@ internal func self_type(target: Node) -> TokenStream {
 ///
 /// The written predicates come first, in their original order, and every type
 /// parameter then receives the bound the derived implementation needs. A
-/// region parameter receives none: a region has no trait implementation.
+/// region or const parameter receives none: neither is instantiated by a type
+/// that can implement a trait.
 @macro_helper
 internal func where_clause(target: Node, trait_path: *str) -> TokenStream {
   let params = target.generics();
@@ -127,7 +153,7 @@ internal func where_clause(target: Node, trait_path: *str) -> TokenStream {
   index = 0;
   while index < params.len() {
     let param = params.at(index);
-    if !is_region(param) {
+    if is_type_parameter(param) {
       let mut parts = StreamList::new();
       parts.push(param.name().to_stream());
       parts.push(quote_text(": "));

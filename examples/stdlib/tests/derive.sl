@@ -2,7 +2,8 @@
 // `PartialOrd`, `Ord`, and `Hash`.
 //
 // The tests compile the derived implementations and run them over structs,
-// enums, generics, a written `where` clause, a lifetime parameter, and a union.
+// enums, generics, a written `where` clause, a lifetime parameter, a const
+// parameter, and a union.
 
 use std::hash::DefaultHasher;
 use std::hash::Hash;
@@ -80,6 +81,11 @@ enum Maybe<T> {
 @derive(Copy)
 struct View<'a> {
   value: *'a i32,
+}
+
+@derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)
+struct Fixed<const N: usize> {
+  value: i32,
 }
 
 @derive(Copy)
@@ -165,6 +171,23 @@ test func a_written_where_clause_combines_with_the_derived_bounds() {
   assert(first.eq(&clone));
   let second = Constrained { value: 5 };
   assert(first.ne(&second));
+}
+
+test func a_const_parameter_struct_derives_every_trait() {
+  let origin: Fixed<4> = Fixed { value: 0 };
+  let zero: Fixed<4> = Fixed::default();
+  assert(zero.eq(&origin));
+
+  let first: Fixed<4> = Fixed { value: 3 };
+  let different: Fixed<4> = Fixed { value: 4 };
+  let copy = first;
+  let clone = first.clone();
+  assert(first.eq(&copy));
+  assert(first.eq(&clone));
+  assert(first.ne(&different));
+  assert(first.cmp(&clone).is_eq());
+  assert(first.partial_cmp(&different).unwrap().is_lt());
+  assert(digest(&first) == digest(&clone));
 }
 
 test func owned_fields_clone_independently() {

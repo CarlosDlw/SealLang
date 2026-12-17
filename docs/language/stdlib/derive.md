@@ -49,10 +49,13 @@ struct Pair<T> {
 
 The example expands to an implementation bounded by `T: core::clone::Clone` and
 `T: core::cmp::PartialEq`. A written `where` clause is preserved, and the
-derived bound is added beside it. Region parameters receive no trait bound. A
-field whose type does not implement the trait is reported at the generated call
-site by the compiler, as `E3027` for a missing method or by the trait solver for
-a missing bound.
+derived bound is added beside it. The implementation repeats the declaration's
+generic parameters as written, including region parameters and const parameters.
+Only type parameters receive a trait bound: a region is a contract rather than
+a type argument, and a const argument is a value rather than a type, so neither
+can implement a trait. A field whose type does not implement the trait is
+reported at the generated call site by the compiler, as `E3027` for a missing
+method or by the trait solver for a missing bound.
 
 ## Structs
 

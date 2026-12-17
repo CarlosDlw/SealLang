@@ -41,6 +41,47 @@ struct Line {
   end: Point,
 }
 
+static GLOBAL: i32 = 7;
+
+/// A struct whose region parameter is carried by a field.
+@derive(Developer)
+struct View<'a> {
+  value: *'a i32,
+}
+
+/// A struct that keeps an inline bound in its derived implementation.
+@derive(Developer)
+struct Bounded<T: Clone> {
+  value: T,
+}
+
+/// A struct with a const parameter and a written where clause.
+@derive(Developer)
+struct Fixed<const N: usize, T>
+where
+  T: Clone,
+{
+  value: T,
+}
+
+/// An enum with region, const, and where parameters.
+@derive(Developer)
+enum Rendered<'a, const N: usize, T>
+where
+  T: Clone,
+{
+  Empty,
+  Value { view: *'a i32, value: T },
+  Tuple(*'a i32),
+}
+
+func make_rendered<'a, const N: usize, T>(view: *'a i32, value: T) -> Rendered<'a, N, T>
+where
+  T: Clone,
+{
+  Rendered::Value { view: view, value: value }
+}
+
 /// The same declaration as `Point`, implemented by hand.
 struct ManualPoint {
   x: i32,
@@ -95,6 +136,31 @@ test func a_derived_field_renders_through_its_own_implementation() {
     format!("{:?}", line).as_str(),
     "Line { start: Point { x: 1, y: 2 }, end: Point { x: 3, y: 4 } }",
   );
+}
+
+test func a_derived_region_struct_renders_its_field() {
+  let view = View { value: &GLOBAL };
+  assert_eq(format!("{:?}", view).as_str(), "View { value: 7 }");
+}
+
+test func a_derived_bounded_struct_keeps_its_inline_bound() {
+  let bounded = Bounded { value: 5 };
+  assert_eq(format!("{:?}", bounded).as_str(), "Bounded { value: 5 }");
+}
+
+test func a_derived_const_and_where_struct_renders_its_field() {
+  let fixed: Fixed<4, i32> = Fixed { value: 6 };
+  assert_eq(format!("{:?}", fixed).as_str(), "Fixed { value: 6 }");
+}
+
+test func a_derived_region_const_enum_renders_its_variants() {
+  let value = make_rendered::<4, i32>(&GLOBAL, 5);
+  let empty: Rendered<4, i32> = Rendered::Empty;
+  assert_eq(
+    format!("{:?}", value).as_str(),
+    "Value { view: 7, value: 5 }",
+  );
+  assert_eq(format!("{:?}", empty).as_str(), "Empty");
 }
 
 test func a_manual_implementation_renders_the_same_text() {
