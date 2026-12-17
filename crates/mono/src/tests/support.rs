@@ -110,7 +110,15 @@ impl Fixture {
     fn lower_hir(&self) -> Hir {
         if self.files.len() == 1 {
             let ast = self.parse();
-            return seal_hir::lower(&ast, &self.dcx, &self.interner);
+            let plan = seal_hir::PackagePlan::single(self.interner.intern("main"), self.files[0]);
+            return seal_hir::lower_package_with_pointer_width(
+                &plan,
+                &[(self.files[0], ast)],
+                &self.dcx,
+                &self.interner,
+                seal_ty::CAbiProperties::default(),
+                self.pointer_width,
+            );
         }
         let mut asts = Vec::with_capacity(self.files.len());
         for id in &self.files {
@@ -128,12 +136,13 @@ impl Fixture {
                 primary: index == 0,
             })
             .collect();
-        seal_hir::lower_package(
+        seal_hir::lower_package_with_pointer_width(
             &plan,
             &asts,
             &self.dcx,
             &self.interner,
             seal_ty::CAbiProperties::default(),
+            self.pointer_width,
         )
     }
 
@@ -145,7 +154,7 @@ impl Fixture {
     /// Runs the front end without collection, requiring no diagnostics.
     pub(crate) fn frontend(&self) -> (Hir, Mir) {
         let hir = self.lower_hir();
-        let typeck = seal_typeck::check(&hir, &self.dcx, &self.interner, 64);
+        let typeck = seal_typeck::check(&hir, &self.dcx, &self.interner, self.pointer_width);
         self.assert_clean();
         let mir = seal_mir::lower(&hir, &typeck);
         mir.validate_with(&hir)
@@ -209,7 +218,7 @@ impl Fixture {
                 "`{aggregate}` starts without a destructor"
             );
         }
-        let typeck = seal_typeck::check(&hir, &self.dcx, &self.interner, 64);
+        let typeck = seal_typeck::check(&hir, &self.dcx, &self.interner, self.pointer_width);
         self.assert_clean();
         let mut mir = seal_mir::lower(&hir, &typeck);
         mir.validate_with(&hir)
@@ -218,7 +227,8 @@ impl Fixture {
             .unwrap_or_else(|error| panic!("drop elaboration failed: {error}"));
         mir.validate_with(&hir)
             .expect("drop elaboration maintains the MIR invariants");
-        let constants = seal_const_eval::evaluate(&hir, &mir, &self.dcx, &self.interner, 64);
+        let constants =
+            seal_const_eval::evaluate(&hir, &mir, &self.dcx, &self.interner, self.pointer_width);
         (hir, mir, constants)
     }
 

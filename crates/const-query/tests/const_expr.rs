@@ -60,12 +60,13 @@ impl Fixture {
             file: file_id,
             primary: true,
         }];
-        let hir = seal_hir::lower_package(
+        let hir = seal_hir::lower_package_with_pointer_width(
             &plan,
             &[(file_id, ast)],
             &dcx,
             &interner,
             CAbiProperties::default(),
+            pointer_width,
         );
         let silent = DiagCtxt::new(Box::new(SilentEmitter::new()), Arc::clone(&map));
         let structural =

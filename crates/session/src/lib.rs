@@ -187,9 +187,9 @@ impl Session {
             .type_arenas
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        arenas
-            .remove(unit)
-            .unwrap_or_else(|| TyCtxt::with_c_abi(self.target.c_abi()))
+        arenas.remove(unit).unwrap_or_else(|| {
+            TyCtxt::with_c_abi_and_pointer_width(self.target.c_abi(), self.target.pointer_width())
+        })
     }
 
     /// Stores the type arena that produced the current HIR of `unit`.

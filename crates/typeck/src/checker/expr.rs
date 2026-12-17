@@ -1472,7 +1472,10 @@ impl Checker<'_> {
                     }
                 }
             }
-            other => other,
+            seal_ty::ConstArg::Param(_)
+            | seal_ty::ConstArg::Unevaluated { .. }
+            | seal_ty::ConstArg::Hole { .. }
+            | seal_ty::ConstArg::Infer(_) => length,
         }
     }
 

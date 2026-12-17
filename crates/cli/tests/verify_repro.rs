@@ -156,6 +156,54 @@ mod determinism {
     }
 
     #[test]
+    fn const_generic_builds_are_reproducible_across_copies() {
+        fn project(name: &str) -> PathBuf {
+            let directory = scratch(name);
+            std::fs::create_dir_all(directory.join("src")).expect("directory");
+            std::fs::write(
+                directory.join("seal.toml"),
+                "[project]\nname = \"const-repro\"\nlanguage = \"0.1\"\n\n\
+                 [package]\nname = \"const-repro\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+            )
+            .expect("manifest");
+            std::fs::write(
+                directory.join("src/main.sl"),
+                "struct Buffer<const N: usize> { data: [u8; N] }\n\
+                 impl<const N: usize> Buffer<N> {\n\
+                   func len(self: *Buffer<N>) -> usize { N }\n\
+                 }\n\
+                 public func main() -> i32 {\n\
+                   let buffer: Buffer<3> = Buffer { data: [1, 2, 3] };\n\
+                   buffer.len() as i32\n\
+                 }\n",
+            )
+            .expect("source");
+            directory
+        }
+        let first = project("const-repro-a");
+        let second = project("const-repro-b");
+        for root in [&first, &second] {
+            let build = run(root, &["build"]);
+            assert!(build.status.success(), "stderr: {}", text(&build));
+        }
+        assert_eq!(
+            artifacts(&first),
+            artifacts(&second),
+            "const generic objects are byte-identical across copies"
+        );
+
+        let left = normalized(&run(&first, &["api", "--json"]), &first);
+        let right = normalized(&run(&second, &["api", "--json"]), &second);
+        assert_eq!(left, right, "const generic API snapshots are deterministic");
+        let left = normalized(&run(&first, &["doc", "--json"]), &first);
+        let right = normalized(&run(&second, &["doc", "--json"]), &second);
+        assert_eq!(left, right, "const generic documentation is deterministic");
+
+        let _ = std::fs::remove_dir_all(&first);
+        let _ = std::fs::remove_dir_all(&second);
+    }
+
+    #[test]
     fn reversing_a_hash_map_does_not_change_order() {
         let directory = scratch("order");
         std::fs::create_dir_all(directory.join("src")).expect("directory");

@@ -2044,9 +2044,12 @@ impl Lowering<'_> {
                 operand,
             } => {
                 let operand_expr = self.ast.expr(operand).clone();
-                if let ExprKind::Lit(Literal::Int { value, .. }) = operand_expr.kind {
+                if let ExprKind::Lit(Literal::Int { value, suffix, .. }) = operand_expr.kind {
                     return match self.hir.ty_ctxt().kind(expected) {
                         TyKind::Int(_) => {
+                            if !self.const_literal_suffix_matches(suffix, expected, ast_expr.span) {
+                                return ConstArg::Error;
+                            }
                             let bits = truncate_const(
                                 0u128.wrapping_sub(value),
                                 expected,
@@ -2220,25 +2223,8 @@ impl Lowering<'_> {
                 value: ConstScalar::Char(value),
             },
             (Literal::Int { value, suffix, .. }, TyKind::Int(_) | TyKind::Uint(_)) => {
-                if let Some(suffix) = suffix {
-                    let expected_name = match self.hir.ty_ctxt().kind(expected) {
-                        TyKind::Int(int) => Some(int.as_str()),
-                        TyKind::Uint(uint) => Some(uint.as_str()),
-                        _ => None,
-                    };
-                    let written = self.interner.resolve(suffix);
-                    if expected_name.is_some_and(|name| name != written) {
-                        self.error(
-                            codes::E3155,
-                            span,
-                            format!(
-                                "the const argument has type `{written}`, expected `{}`",
-                                expected_name.unwrap_or("usize")
-                            ),
-                        )
-                        .emit();
-                        return ConstArg::Error;
-                    }
+                if !self.const_literal_suffix_matches(suffix, expected, span) {
+                    return ConstArg::Error;
                 }
                 if !value_fits_nonnegative(value, expected, self.hir.ty_ctxt()) {
                     self.report_const_out_of_range(span, value, false, expected);
@@ -2264,6 +2250,41 @@ impl Lowering<'_> {
                 ConstArg::Error
             }
         }
+    }
+
+    /// Checks an integer literal suffix against the expected const type.
+    ///
+    /// A suffix selects a scalar type; a const argument of another scalar type
+    /// is a mismatch, even when the value would fit. An unsuffixed literal
+    /// adopts the expected type.
+    fn const_literal_suffix_matches(
+        &mut self,
+        suffix: Option<Symbol>,
+        expected: TyId,
+        span: Span,
+    ) -> bool {
+        let Some(suffix) = suffix else {
+            return true;
+        };
+        let expected_name = match self.hir.ty_ctxt().kind(expected) {
+            TyKind::Int(int) => Some(int.as_str()),
+            TyKind::Uint(uint) => Some(uint.as_str()),
+            _ => None,
+        };
+        let written = self.interner.resolve(suffix);
+        if expected_name.is_some_and(|name| name != written) {
+            self.error(
+                codes::E3155,
+                span,
+                format!(
+                    "the const argument has type `{written}`, expected `{}`",
+                    expected_name.unwrap_or("integer")
+                ),
+            )
+            .emit();
+            return false;
+        }
+        true
     }
 
     fn lower_const_path(
@@ -2967,12 +2988,20 @@ impl Lowering<'_> {
     }
 }
 
-fn truncate_const(value: u128, ty: TyId, ctxt: &seal_ty::TyCtxt) -> u128 {
-    let width = match ctxt.kind(ty) {
-        TyKind::Int(int) => int.bits().unwrap_or(64),
-        TyKind::Uint(uint) => uint.bits().unwrap_or(64),
+/// Returns the bit width of an integer type for this target.
+///
+/// `isize` and `usize` have no fixed width in the type itself; they follow the
+/// pointer width installed on the context.
+fn const_integer_width(ty: TyId, ctxt: &seal_ty::TyCtxt) -> u16 {
+    match ctxt.kind(ty) {
+        TyKind::Int(int) => int.bits().unwrap_or(u16::from(ctxt.pointer_width())),
+        TyKind::Uint(uint) => uint.bits().unwrap_or(u16::from(ctxt.pointer_width())),
         _ => 128,
-    };
+    }
+}
+
+fn truncate_const(value: u128, ty: TyId, ctxt: &seal_ty::TyCtxt) -> u128 {
+    let width = u32::from(const_integer_width(ty, ctxt));
     if width >= 128 {
         value
     } else {
@@ -2982,17 +3011,13 @@ fn truncate_const(value: u128, ty: TyId, ctxt: &seal_ty::TyCtxt) -> u128 {
 
 fn value_fits_nonnegative(value: u128, ty: TyId, ctxt: &seal_ty::TyCtxt) -> bool {
     match ctxt.kind(ty) {
-        TyKind::Uint(uint) => match uint.bits() {
-            Some(width) if width < 128 => value <= ((1u128 << width) - 1),
-            _ => true,
-        },
-        TyKind::Int(int) => {
-            let width = int.bits().unwrap_or(64);
-            if width >= 128 {
-                true
-            } else {
-                value <= ((1u128 << (width - 1)) - 1)
-            }
+        TyKind::Uint(_) => {
+            let width = u32::from(const_integer_width(ty, ctxt));
+            width >= 128 || value <= ((1u128 << width) - 1)
+        }
+        TyKind::Int(_) => {
+            let width = u32::from(const_integer_width(ty, ctxt));
+            width >= 128 || value <= ((1u128 << (width - 1)) - 1)
         }
         _ => true,
     }
@@ -3000,8 +3025,8 @@ fn value_fits_nonnegative(value: u128, ty: TyId, ctxt: &seal_ty::TyCtxt) -> bool
 
 fn value_fits_negative(value: u128, ty: TyId, ctxt: &seal_ty::TyCtxt) -> bool {
     match ctxt.kind(ty) {
-        TyKind::Int(int) => {
-            let width = int.bits().unwrap_or(64);
+        TyKind::Int(_) => {
+            let width = u32::from(const_integer_width(ty, ctxt));
             if width >= 128 {
                 value <= (1u128 << 127)
             } else {

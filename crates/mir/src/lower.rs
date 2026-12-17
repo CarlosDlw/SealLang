@@ -3806,7 +3806,8 @@ impl<'a> BodyLowering<'a> {
                     );
                     Operand::Copy(length)
                 }
-                _ => self.constant_length(0),
+                TyKind::Error => self.constant_length(0),
+                _ => panic!("a slice reference has a non-sequence pointee; this is a compiler bug"),
             },
             TyKind::Slice { .. } => {
                 let length_ty = self.usize_ty();
@@ -3820,7 +3821,8 @@ impl<'a> BodyLowering<'a> {
                 );
                 Operand::Copy(length)
             }
-            _ => self.constant_length(0),
+            TyKind::Error => self.constant_length(0),
+            _ => panic!("a slice operation has a non-sequence base; this is a compiler bug"),
         };
         let start_operand = start.map(|start| self.lower_operand(start));
         let end_operand = end.map(|end| self.lower_operand(end));
@@ -3872,7 +3874,10 @@ impl<'a> BodyLowering<'a> {
                 let ty = self.hir.ty_ctxt().const_param_data(param).ty;
                 Operand::Constant(Constant::ConstParam { param, ty })
             }
-            other => Operand::Constant(Constant::ConstArg(other)),
+            ConstArg::Unevaluated { .. }
+            | ConstArg::Hole { .. }
+            | ConstArg::Infer(_)
+            | ConstArg::Error => Operand::Constant(Constant::ConstArg(argument)),
         }
     }
 

@@ -154,12 +154,13 @@ impl Fixture {
                 primary: index == 0,
             })
             .collect();
-        let hir = seal_hir::lower_package(
+        let hir = seal_hir::lower_package_with_pointer_width(
             &plan,
             &asts,
             &self.dcx,
             &self.interner,
             seal_ty::CAbiProperties::default(),
+            pointer_width,
         );
         let results = crate::check(&hir, &self.dcx, &self.interner, pointer_width);
         (hir, results)
@@ -191,12 +192,13 @@ impl Fixture {
         plan.packages[0]
             .exposed
             .push(seal_hir::ModulePath::root().child(module));
-        let hir = seal_hir::lower_package(
+        let hir = seal_hir::lower_package_with_pointer_width(
             &plan,
             &asts,
             &self.dcx,
             &self.interner,
             seal_ty::CAbiProperties::default(),
+            pointer_width,
         );
         let results = crate::check(&hir, &self.dcx, &self.interner, pointer_width);
         (hir, results)
@@ -345,8 +347,15 @@ pub(crate) fn check_with_width(source: &str, pointer_width: u8) -> (Fixture, Hir
 }
 
 pub(crate) fn check_errors(source: &str) -> (Fixture, Hir, TypeckResults) {
+    check_errors_with_width(source, 64)
+}
+
+pub(crate) fn check_errors_with_width(
+    source: &str,
+    pointer_width: u8,
+) -> (Fixture, Hir, TypeckResults) {
     let fixture = Fixture::new(source);
-    let (hir, results) = fixture.check(64);
+    let (hir, results) = fixture.check(pointer_width);
     assert_invariants(&fixture, &hir, &results);
     (fixture, hir, results)
 }

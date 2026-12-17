@@ -251,7 +251,7 @@ impl TyDisplay<'_> {
                 (TyKind::Bool, ConstScalar::Bool(value)) => value.to_string(),
                 (TyKind::Char, ConstScalar::Char(value)) => format!("{value:?}"),
                 (TyKind::Int(int), ConstScalar::Int(bits)) => {
-                    let width = int.bits().unwrap_or(128);
+                    let width = int.bits().unwrap_or(u16::from(self.ctxt.pointer_width()));
                     let signed = sign_extend(bits, width) as i128;
                     signed.to_string()
                 }

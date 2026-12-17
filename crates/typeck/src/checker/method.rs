@@ -902,7 +902,8 @@ impl Checker<'_> {
                     (seal_ty::GenericArg::Const(pattern), seal_ty::GenericArg::Const(expected)) => {
                         seal_ty::match_const_arg(pattern, expected, &mut const_seed)
                     }
-                    _ => false,
+                    (seal_ty::GenericArg::Type(_), seal_ty::GenericArg::Const(_))
+                    | (seal_ty::GenericArg::Const(_), seal_ty::GenericArg::Type(_)) => false,
                 };
                 if !matches {
                     return None;

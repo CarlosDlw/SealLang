@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use seal_ast::Ast;
 use seal_hash::{Fingerprint, StableHasher, stable_hash_of};
-use seal_hir::{Hir, PackagePlan};
+use seal_hir::{BodyKind, Hir, PackagePlan};
 use seal_lexer::Lexed;
 use seal_query::{Dependency, InputKind, QueryError, QueryKey, QueryKind, QueryOutput};
 use seal_session::Session;
@@ -173,7 +173,11 @@ pub(crate) fn lower_package(
     dependencies: impl IntoIterator<Item = Dependency>,
     timings: &crate::timings::MacroTimings,
 ) -> Option<Lowered> {
-    let name = format!("hir-package:{}:{unit_key}", session.target().triple());
+    let name = format!(
+        "hir-package:{}:{:032x}:{unit_key}",
+        session.target().triple(),
+        session.options().target_fingerprint().as_u128()
+    );
     let lowered = query_hir(session, &name, dependencies, || {
         let ty_ctxt = session.take_type_arena(unit_key);
         let mut host = DefinitionHost::new(session, unit_key, timings);
@@ -226,6 +230,8 @@ where
             declaration_source_fingerprint(session, &hir),
             macro_definition_fingerprints(&macro_defs),
             expansion_query_fingerprints(&hir),
+            session.target().pointer_width(),
+            session.options().target_fingerprint(),
         ));
         Ok(QueryOutput::new(
             Cached::new(
@@ -290,20 +296,31 @@ fn expansion_query_fingerprints(hir: &Hir) -> Fingerprint {
     hasher.finish()
 }
 
-/// Returns a fingerprint of every declaration in `hir`, excluding body text.
+/// Returns a fingerprint of every declaration in `hir`, excluding executable
+/// body text.
 ///
-/// Body content is removed from each source file before hashing. The remaining
-/// text includes signatures, generic bounds, ADT fields, impl and trait
-/// headers, and module declarations. A body edit therefore changes the HIR
-/// value and its body spans but not this fingerprint.
+/// Function, closure, and static initializer bodies are removed from each
+/// source file before hashing. Constant initializers and anonymous type-level
+/// const expressions stay in the text because their values are part of the
+/// declarations: a changed array length or const generic argument must
+/// invalidate anything that depended on the old declaration value. The
+/// remaining text includes signatures, generic bounds, ADT fields, impl and
+/// trait headers, module declarations, and constant expressions. A function or
+/// static body edit therefore changes the HIR value and its body spans but not
+/// this fingerprint.
 pub(crate) fn declaration_source_fingerprint(session: &Session, hir: &Hir) -> Fingerprint {
     let mut ranges: Vec<(FileId, Range<u32>)> = Vec::new();
-    // Every body is stripped from the text. A macro body is still a declaration
-    // for invalidation (finding F3, PD4), but the part of it that matters is the
-    // macro it compiles to, which [`macro_definition_fingerprints`] hashes: a
-    // comment inside the body changes the text and nothing else, so it must not
-    // reach the callers.
+    // Executable bodies are stripped from the text. A macro body is still a
+    // declaration for invalidation (finding F3, PD4), but the part of it that
+    // matters is the macro it compiles to, which
+    // [`macro_definition_fingerprints`] hashes: a comment inside the body
+    // changes the text and nothing else, so it must not reach the callers.
+    // Const and ConstExpr bodies are deliberately retained: their text is the
+    // declaration's evaluated or type-checked value.
     for body in hir.bodies() {
+        if matches!(body.kind, BodyKind::Const | BodyKind::ConstExpr) {
+            continue;
+        }
         let span = body.block(body.root).span;
         let Some(snippet) = session.source_map().snippet(span) else {
             continue;
@@ -955,6 +972,40 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
                                     Outcome { value: Expr { a: 1 } }\n\
                                     }\n\
                                     func main() -> i32 { count!(1) as i32 }\n";
+
+    #[test]
+    fn const_initializers_and_type_level_expressions_change_the_declaration_fingerprint() {
+        let cases = [
+            (
+                "const-initializer",
+                "const LEN: usize = 2;\nfunc value() -> [u8; LEN] { [0; LEN] }\nfunc main() -> i32 { value() as i32 }\n",
+                "const LEN: usize = 3;\nfunc value() -> [u8; LEN] { [0; LEN] }\nfunc main() -> i32 { value() as i32 }\n",
+            ),
+            (
+                "anonymous-const-expression",
+                "func value() -> [u8; { 1 + 1 }] { [0; { 1 + 1 }] }\nfunc main() -> i32 { value() as i32 }\n",
+                "func value() -> [u8; { 2 + 1 }] { [0; { 2 + 1 }] }\nfunc main() -> i32 { value() as i32 }\n",
+            ),
+        ];
+        for (name, before, after) in cases {
+            let file = format!("{name}.sl");
+            let first = macro_package(&file, before);
+            let second = macro_package(&file, after);
+            assert_ne!(
+                first, second,
+                "a changed const declaration must invalidate its declarations: {name}"
+            );
+        }
+
+        let file = "function-body.sl";
+        let before = "func value() -> [u8; 2] { [0; 2] }\nfunc main() -> i32 { value() as i32 }\n";
+        let after = "func value() -> [u8; 2] { [1; 2] }\nfunc main() -> i32 { value() as i32 }\n";
+        assert_eq!(
+            macro_package(file, before),
+            macro_package(file, after),
+            "an executable body edit keeps the declaration fingerprint"
+        );
+    }
 
     #[test]
     fn a_macro_body_edit_changes_the_package_fingerprint() {

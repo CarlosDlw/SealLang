@@ -308,7 +308,13 @@ impl Checker<'_> {
             tcx.substs_args(substs).iter().any(|arg| match arg {
                 GenericArg::Type(inner) => self.type_has_unevaluated_const(*inner),
                 GenericArg::Const(ConstArg::Unevaluated { .. }) => true,
-                GenericArg::Const(_) => false,
+                GenericArg::Const(
+                    ConstArg::Value { .. }
+                    | ConstArg::Param(_)
+                    | ConstArg::Hole { .. }
+                    | ConstArg::Infer(_)
+                    | ConstArg::Error,
+                ) => false,
             })
         };
         match tcx.kind(ty) {

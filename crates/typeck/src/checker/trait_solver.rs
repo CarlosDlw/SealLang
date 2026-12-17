@@ -288,7 +288,8 @@ impl<'a> Solver<'a> {
                         return None;
                     }
                 }
-                _ => return None,
+                (GenericArg::Type(_), GenericArg::Const(_))
+                | (GenericArg::Const(_), GenericArg::Type(_)) => return None,
             }
         }
         Some((mapping, const_mapping))

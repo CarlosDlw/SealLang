@@ -56,6 +56,35 @@ fn const_arguments_keep_identity_display_and_concrete_conversion() {
 }
 
 #[test]
+fn signed_pointer_width_values_display_with_the_target_width() {
+    let interner = Interner::new();
+    let cases = [
+        (32u8, u128::from(u32::MAX), "[u8; -1]"),
+        (32u8, u128::from(0x8000_0000u32), "[u8; -2147483648]"),
+        (64u8, u128::MAX, "[u8; -1]"),
+        (64u8, 1u128 << 63, "[u8; -9223372036854775808]"),
+    ];
+    for (pointer_width, bits, expected) in cases {
+        let ctxt = crate::TyCtxt::with_c_abi_and_pointer_width(
+            crate::CAbiProperties::default(),
+            pointer_width,
+        );
+        let array = ctxt.array_ty_with(
+            ctxt.uint_ty(crate::UintTy::U8),
+            ConstArg::Value {
+                ty: ctxt.int_ty(crate::IntTy::Isize),
+                value: ConstScalar::Int(bits),
+            },
+        );
+        assert_eq!(
+            ctxt.display_with(array, &interner).to_string(),
+            expected,
+            "width {pointer_width} value {bits:#x}"
+        );
+    }
+}
+
+#[test]
 fn const_substitution_rebuilds_nested_types_and_arguments() {
     let ctxt = crate::TyCtxt::new();
     let interner = Interner::new();

@@ -229,7 +229,9 @@ impl Lowering<'_> {
                         seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(found)),
                         seal_ty::GenericParamKind::Const { param, .. },
                     ) => found == param,
-                    _ => false,
+                    (seal_ty::GenericArg::Const(_), seal_ty::GenericParamKind::Const { .. })
+                    | (seal_ty::GenericArg::Type(_), seal_ty::GenericParamKind::Const { .. })
+                    | (seal_ty::GenericArg::Const(_), seal_ty::GenericParamKind::Type(_)) => false,
                 })
     }
 

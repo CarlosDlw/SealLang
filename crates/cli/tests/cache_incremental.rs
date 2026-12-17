@@ -283,6 +283,64 @@ fn all_project_commands_fill_the_project_macro_cache() {
 }
 
 #[test]
+fn a_target_pointer_width_change_invalidates_the_persistent_frontend_cache() {
+    let source = "struct Buffer<const N: usize> { marker: u8 }\n\
+                  func main() { let _b: Buffer<5000000000> = Buffer { marker: 0 }; }\n";
+    let project = binary_project("target-width-cache", source);
+    let first = project.run(&["check"]);
+    assert!(first.status.success(), "stderr: {}", text(&first));
+
+    let host = seal_target::host_triple();
+    let spec_path = project
+        .0
+        .join("seal")
+        .join("targets")
+        .join(format!("{host}.toml"));
+    std::fs::create_dir_all(spec_path.parent().expect("the spec directory exists"))
+        .expect("the target directory is writable");
+    std::fs::write(
+        &spec_path,
+        format!("triple = \"{host}\"\npointer-width = 32\n"),
+    )
+    .expect("the target specification is writable");
+
+    let narrow = project.run(&["check"]);
+    assert!(
+        !narrow.status.success(),
+        "a 32-bit target rejects the value"
+    );
+    assert!(
+        text(&narrow).contains("E3155"),
+        "the narrow target reports the const range error: {}",
+        text(&narrow)
+    );
+
+    std::fs::remove_file(&spec_path).expect("the target specification is removed");
+    let restored = project.run(&["check"]);
+    assert!(
+        restored.status.success(),
+        "the 64-bit target accepts the cached value again: {}",
+        text(&restored)
+    );
+}
+
+#[test]
+fn a_const_initializer_change_rebuilds_the_run_output() {
+    let source = "const LEN: usize = 2;\npublic func main() -> i32 { LEN as i32 }\n";
+    let project = binary_project("const-cache-run", source);
+    let first = project.run(&["run"]);
+    assert_eq!(first.status.code(), Some(2), "stderr: {}", text(&first));
+
+    std::fs::write(
+        project.0.join("src/main.sl"),
+        "const LEN: usize = 3;\npublic func main() -> i32 { LEN as i32 }\n",
+    )
+    .expect("the source is writable");
+    let second = project.run(&["run"]);
+    assert_eq!(second.status.code(), Some(3), "stderr: {}", text(&second));
+}
+
+#[test]
 fn the_cache_environment_overrides_and_can_disable_the_project_cache() {
     let project = binary_project("cache-override-check", SUPERMACRO);
     let custom = project.0.join("custom-expand");

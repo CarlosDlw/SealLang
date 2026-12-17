@@ -336,7 +336,13 @@ impl<'a> Interpreter<'a> {
                         })
                     }
                 },
-                _ => Err(self.error(EvalErrorKind::NonConcreteArguments, span)),
+                seal_ty::ConstArg::Param(_)
+                | seal_ty::ConstArg::Unevaluated { .. }
+                | seal_ty::ConstArg::Hole { .. }
+                | seal_ty::ConstArg::Infer(_)
+                | seal_ty::ConstArg::Error => {
+                    Err(self.error(EvalErrorKind::NonConcreteArguments, span))
+                }
             },
         }
     }

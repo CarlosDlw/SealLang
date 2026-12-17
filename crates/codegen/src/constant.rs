@@ -163,7 +163,11 @@ impl<'a, 'ctx> Constants<'a, 'ctx> {
                         .const_int(value as u64, false)
                         .into(),
                 },
-                _ => {
+                seal_ty::ConstArg::Param(_)
+                | seal_ty::ConstArg::Unevaluated { .. }
+                | seal_ty::ConstArg::Hole { .. }
+                | seal_ty::ConstArg::Infer(_)
+                | seal_ty::ConstArg::Error => {
                     return Err(CodegenError::internal(
                         "an unevaluated const argument reached code generation",
                     ));

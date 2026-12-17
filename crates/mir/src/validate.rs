@@ -2101,8 +2101,15 @@ fn check_rvalue(
 fn contains_infer_generic(hir: &Hir, argument: seal_ty::GenericArg) -> bool {
     match argument {
         seal_ty::GenericArg::Type(ty) => contains_infer(hir, ty),
-        seal_ty::GenericArg::Const(seal_ty::ConstArg::Infer(_)) => true,
-        seal_ty::GenericArg::Const(_) => false,
+        seal_ty::GenericArg::Const(
+            seal_ty::ConstArg::Infer(_) | seal_ty::ConstArg::Hole { .. },
+        ) => true,
+        seal_ty::GenericArg::Const(
+            seal_ty::ConstArg::Param(_)
+            | seal_ty::ConstArg::Value { .. }
+            | seal_ty::ConstArg::Unevaluated { .. }
+            | seal_ty::ConstArg::Error,
+        ) => false,
     }
 }
 
@@ -2114,7 +2121,11 @@ fn contains_infer(hir: &Hir, ty: seal_ty::TyId) -> bool {
         TyKind::Ref { pointee, .. } => contains_infer(hir, pointee),
         TyKind::Slice { element } => contains_infer(hir, element),
         TyKind::Array { element, length } => {
-            contains_infer(hir, element) || matches!(length, seal_ty::ConstArg::Infer(_))
+            contains_infer(hir, element)
+                || matches!(
+                    length,
+                    seal_ty::ConstArg::Infer(_) | seal_ty::ConstArg::Hole { .. }
+                )
         }
         TyKind::Tuple(tuple) => tcx
             .tuple_elements(tuple)

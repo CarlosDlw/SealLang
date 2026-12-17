@@ -345,7 +345,12 @@ impl Checker<'_> {
                 !tcx.contains_param(*ty) && !self.type_depends_on_const(*ty)
             }
             GenericArg::Const(ConstArg::Error) => true,
-            GenericArg::Const(_) => false,
+            GenericArg::Const(
+                ConstArg::Param(_)
+                | ConstArg::Unevaluated { .. }
+                | ConstArg::Hole { .. }
+                | ConstArg::Infer(_),
+            ) => false,
         })
     }
 
@@ -638,14 +643,19 @@ impl Checker<'_> {
         let mut const_seed = FxHashMap::default();
         let own_start = declaration.generics.params.len();
         for (parameter, argument) in declaration.generics.params.iter().skip(1).zip(trait_args) {
-            match (parameter.kind, argument) {
-                (GenericParamKind::Type(param), GenericArg::Type(ty)) => {
-                    seed.insert(param, ty);
-                }
-                (GenericParamKind::Const { param, .. }, GenericArg::Const(value)) => {
-                    const_seed.insert(param, value);
-                }
-                _ => {}
+            match parameter.kind {
+                GenericParamKind::Type(param) => match argument {
+                    GenericArg::Type(ty) => {
+                        seed.insert(param, ty);
+                    }
+                    GenericArg::Const(_) => {}
+                },
+                GenericParamKind::Const { param, .. } => match argument {
+                    GenericArg::Const(value) => {
+                        const_seed.insert(param, value);
+                    }
+                    GenericArg::Type(_) => {}
+                },
             }
         }
         let args =

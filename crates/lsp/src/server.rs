@@ -114,6 +114,12 @@ const COMPLETION_DEADLINE: Duration = Duration::from_millis(150);
 const COMPLETION_COLD_DEADLINE: Duration = Duration::from_millis(1500);
 /// The budget of one completion resolve request.
 const COMPLETION_RESOLVE_DEADLINE: Duration = Duration::from_millis(100);
+/// The budget of the one retry a deadline-hit completion resolve gets.
+///
+/// Resolve reads only the declaration file, but a cold database or a busy
+/// machine can outlive the first budget. One longer retry avoids a spurious
+/// cancellation error for a request the editor waits on before showing docs.
+const COMPLETION_RESOLVE_COLD_DEADLINE: Duration = Duration::from_millis(1500);
 /// The budget of one inlay-hint request.
 const INLAY_HINT_DEADLINE: Duration = Duration::from_millis(100);
 /// How long a stale or incomplete hint result waits before the client is asked
@@ -351,10 +357,16 @@ pub(crate) enum TaskOutcome {
     CompletionResolve {
         /// The request being answered.
         id: RequestId,
+        /// The declaration file the target names.
+        file: FileId,
         /// The item the client sent back.
         item: Box<LspCompletionItem>,
+        /// The declaration the item names.
+        target: CompletionTarget,
         /// The documentation the declaration carries.
         result: Cancellable<Option<String>>,
+        /// How many attempts the request has had.
+        attempts: u32,
     },
     /// A hover request for one position.
     Hover {
@@ -1851,8 +1863,15 @@ impl Server {
                     }
                 }
             }
-            TaskOutcome::CompletionResolve { id, item, result } => {
-                self.in_flight.remove(&id);
+            TaskOutcome::CompletionResolve {
+                id,
+                file,
+                item,
+                target,
+                result,
+                attempts,
+            } => {
+                let entry = self.in_flight.remove(&id);
                 match result {
                     Ok(docs) => {
                         if docs.is_some() {
@@ -1862,7 +1881,31 @@ impl Server {
                         completion_protocol::apply_docs(self.completion_client, &mut item, docs);
                         self.respond(id, item);
                     }
-                    Err(reason) => self.respond_cancelled(&id, reason),
+                    Err(reason) => {
+                        let requested = entry
+                            .as_ref()
+                            .is_some_and(|entry| entry.token.is_requested());
+                        if !requested && attempts == 0 {
+                            let token = CancellationToken::new()
+                                .with_deadline(COMPLETION_RESOLVE_COLD_DEADLINE);
+                            self.in_flight
+                                .insert(id.clone(), InFlight::new(file, token.clone()));
+                            self.spawn_completion_resolve(
+                                id,
+                                file,
+                                item,
+                                target,
+                                token,
+                                attempts + 1,
+                            );
+                        } else if !requested {
+                            // The soft budget ended both attempts: answer the item
+                            // without extra docs instead of surfacing an error.
+                            self.respond(id, *item);
+                        } else {
+                            self.respond_cancelled(&id, reason);
+                        }
+                    }
                 }
             }
             TaskOutcome::Hover {
@@ -2655,21 +2698,19 @@ impl Server {
         let token = CancellationToken::new().with_deadline(COMPLETION_RESOLVE_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
-        self.spawn_completion_resolve(id.clone(), Box::new(item), target, token);
+        self.spawn_completion_resolve(id.clone(), file, Box::new(item), target, token, 0);
     }
 
     fn spawn_completion_resolve(
         &mut self,
         id: RequestId,
+        file: FileId,
         item: Box<LspCompletionItem>,
         target: CompletionTarget,
         token: CancellationToken,
+        attempts: u32,
     ) {
-        let file = VfsPath::parse(&target.path)
-            .ok()
-            .and_then(|path| self.host.vfs().file_id(&path));
-        let snapshot =
-            file.map_or_else(|| self.host.snapshot(), |file| self.host.snapshot_for(file));
+        let snapshot = self.host.snapshot_for(file);
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -2679,8 +2720,11 @@ impl Server {
             })) {
                 Ok(result) => TaskOutcome::CompletionResolve {
                     id: task_id,
+                    file,
                     item,
+                    target,
                     result,
+                    attempts,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };

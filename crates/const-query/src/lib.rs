@@ -94,22 +94,33 @@ impl<'a> ConstQuery<'a> {
     /// on a type-level constant value.
     pub fn fingerprint(&self) -> Fingerprint {
         let state = self.state.borrow();
-        let mut entries: Vec<String> = Vec::new();
-        for ((def, args, width), result) in &state.results {
+        let width = self.pointer_width;
+        let mut entries: Vec<String> = vec![format!("width:{width}")];
+        for ((def, args, eval_width), result) in &state.results {
             let verdict = match result {
                 EvalEntry::Checking => "checking".to_string(),
                 EvalEntry::Done(value) => format!("done:{value:?}"),
                 EvalEntry::Failed => "failed".to_string(),
             };
             entries.push(format!(
-                "eval:{}:{}:{width}:{verdict}",
+                "eval:{}:{}:{eval_width}:{verdict}",
                 def.index(),
                 args.index()
             ));
         }
         for (def, entry) in &state.bodies {
-            if matches!(entry, BodyEntry::Failed) {
-                entries.push(format!("body-failed:{}", def.index()));
+            match entry {
+                BodyEntry::Ready(body) => {
+                    let structure = stable_hash_of(&format!("{body:?}"));
+                    entries.push(format!(
+                        "body-ready:{}:{width}:{:032x}",
+                        def.index(),
+                        structure.as_u128()
+                    ));
+                }
+                BodyEntry::Failed => {
+                    entries.push(format!("body-failed:{}:{width}", def.index()));
+                }
             }
         }
         entries.sort();
@@ -304,7 +315,10 @@ fn const_args_closed(tcx: &seal_ty::TyCtxt, args: SubstsId) -> bool {
             GenericArg::Const(value) => match value {
                 ConstArg::Value { ty, .. } => type_closed(tcx, ty),
                 ConstArg::Error => true,
-                _ => false,
+                ConstArg::Param(_)
+                | ConstArg::Unevaluated { .. }
+                | ConstArg::Hole { .. }
+                | ConstArg::Infer(_) => false,
             },
         })
 }
@@ -321,7 +335,10 @@ fn type_closed(tcx: &seal_ty::TyCtxt, ty: TyId) -> bool {
                 && match length {
                     ConstArg::Value { ty, .. } => type_closed(tcx, ty),
                     ConstArg::Error => true,
-                    _ => false,
+                    ConstArg::Param(_)
+                    | ConstArg::Unevaluated { .. }
+                    | ConstArg::Hole { .. }
+                    | ConstArg::Infer(_) => false,
                 }
         }
         TyKind::Tuple(tuple) => tcx
@@ -336,7 +353,10 @@ fn type_closed(tcx: &seal_ty::TyCtxt, ty: TyId) -> bool {
                 GenericArg::Const(value) => match value {
                     ConstArg::Value { ty, .. } => type_closed(tcx, ty),
                     ConstArg::Error => true,
-                    _ => false,
+                    ConstArg::Param(_)
+                    | ConstArg::Unevaluated { .. }
+                    | ConstArg::Hole { .. }
+                    | ConstArg::Infer(_) => false,
                 },
             }),
         TyKind::Projection { .. } => tcx

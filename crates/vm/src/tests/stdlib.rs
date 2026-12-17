@@ -174,8 +174,16 @@ impl StdFixture {
             packages: entries,
             primary,
         };
-        let hir = seal_hir::lower_package(&plan, &loaded, &dcx, &interner, target().c_abi());
-        let typeck = seal_typeck::check(&hir, &dcx, &interner, 64);
+        let host = target();
+        let hir = seal_hir::lower_package_with_pointer_width(
+            &plan,
+            &loaded,
+            &dcx,
+            &interner,
+            host.c_abi(),
+            host.pointer_width(),
+        );
+        let typeck = seal_typeck::check(&hir, &dcx, &interner, host.pointer_width());
         let mut mir = seal_mir::lower(&hir, &typeck);
         seal_mir::elaborate_drops(&hir, &mut mir)
             .expect("drop elaboration preserves its invariants");

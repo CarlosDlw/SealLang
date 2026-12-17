@@ -57,27 +57,46 @@ pub(crate) fn declarations(
     hir: &Hir,
     hir_dependency: Dependency,
 ) -> Option<Declarations> {
-    let key = QueryKey::new(QueryKind::Signature, format!("declarations:{unit_key}"));
+    let width = session.target().pointer_width();
+    let key = QueryKey::new(
+        QueryKind::Signature,
+        format!("declarations:{unit_key}:{width}"),
+    );
     let output = session.queries().query(key.clone(), [hir_dependency], || {
-        let (results, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
-            let width = session.target().pointer_width();
-            let silent = DiagCtxt::new(
-                Box::new(seal_diagnostics::SilentEmitter::new()),
-                Arc::clone(session.source_map()),
-            );
-            let structural =
-                seal_typeck::check_declarations_structural(hir, &silent, session.interner(), width);
-            let query =
-                seal_const_query::ConstQuery::new(hir, dcx, session.interner(), width, &structural);
-            seal_typeck::check_declarations_with_evaluator(
-                hir,
-                dcx,
-                session.interner(),
-                width,
-                &query,
-            )
-        });
-        let fingerprint = seal_typeck::declarations_fingerprint(&results);
+        let ((results, const_fingerprint), diagnostics) =
+            query_cache::with_diagnostics(session, |dcx| {
+                let silent = DiagCtxt::new(
+                    Box::new(seal_diagnostics::SilentEmitter::new()),
+                    Arc::clone(session.source_map()),
+                );
+                let structural = seal_typeck::check_declarations_structural(
+                    hir,
+                    &silent,
+                    session.interner(),
+                    width,
+                );
+                let query = seal_const_query::ConstQuery::new(
+                    hir,
+                    dcx,
+                    session.interner(),
+                    width,
+                    &structural,
+                );
+                let results = seal_typeck::check_declarations_with_evaluator(
+                    hir,
+                    dcx,
+                    session.interner(),
+                    width,
+                    &query,
+                );
+                (results, query.fingerprint())
+            });
+        let fingerprint = stable_hash_of(&(
+            seal_typeck::declarations_fingerprint(&results),
+            const_fingerprint,
+            width,
+            session.options().target_fingerprint(),
+        ));
         Ok(QueryOutput::new(
             Cached::new(Arc::new(results), diagnostics),
             fingerprint,
@@ -112,10 +131,11 @@ pub(crate) fn typeck_body(
     query: &seal_const_query::ConstQuery<'_>,
 ) -> Option<(TypeckResults, Dependency)> {
     let session = unit.session;
+    let width = session.target().pointer_width();
     let structure = body_structure(unit.hir, body);
     let body_input = match session.queries().set_input(
         InputKind::Source,
-        format!("body:{}:{}", unit.unit_key, body.index()),
+        format!("body:{}:{width}:{}", unit.unit_key, body.index()),
         structure.as_u128().to_be_bytes(),
     ) {
         Ok(input) => input,
@@ -133,7 +153,7 @@ pub(crate) fn typeck_body(
     };
     let key = QueryKey::new(
         QueryKind::TypeckBody,
-        format!("typeck-body:{}:{}", unit.unit_key, body.index()),
+        format!("typeck-body:{}:{width}:{}", unit.unit_key, body.index()),
     );
     let output = session.queries().query(
         key.clone(),
@@ -158,6 +178,8 @@ pub(crate) fn typeck_body(
                 unit.declarations.fingerprint,
                 structure,
                 query.fingerprint(),
+                width,
+                session.options().target_fingerprint(),
             ));
             Ok(QueryOutput::new(
                 Cached::new(results, diagnostics),
@@ -191,11 +213,17 @@ pub(crate) fn mir_body(
     typeck_dependency: Dependency,
 ) -> Option<(Body, Dependency)> {
     let session = unit.session;
+    let width = session.target().pointer_width();
     let structure = body_structure(unit.hir, body);
-    let fingerprint = stable_hash_of(&(structure, typeck_dependency.fingerprint()));
+    let fingerprint = stable_hash_of(&(
+        structure,
+        typeck_dependency.fingerprint(),
+        width,
+        session.options().target_fingerprint(),
+    ));
     let key = QueryKey::new(
         QueryKind::MirBody,
-        format!("mir-body:{}:{}", unit.unit_key, body.index()),
+        format!("mir-body:{}:{width}:{}", unit.unit_key, body.index()),
     );
     let output = session.queries().query(
         key.clone(),
@@ -332,6 +360,51 @@ mod tests {
             checked += 1;
         }
         checked
+    }
+
+    #[test]
+    fn const_declaration_edits_invalidate_declarations_and_bodies() {
+        let cases = [
+            (
+                "const initializer",
+                "const LEN: usize = 2;\nfunc value() -> [u8; LEN] { [0; LEN] }\n",
+                "const LEN: usize = 3;\nfunc value() -> [u8; LEN] { [0; LEN] }\n",
+            ),
+            (
+                "anonymous const expression",
+                "func value() -> [u8; { 1 + 1 }] { [0; { 1 + 1 }] }\n",
+                "func value() -> [u8; { 2 + 1 }] { [0; { 2 + 1 }] }\n",
+            ),
+        ];
+        for (name, before, after) in cases {
+            let session =
+                Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                    .expect("session");
+            let unit_key = "incremental-const-bodies";
+            let first = lower(&session, unit_key, before, Generation::First);
+            check_bodies(&session, unit_key, &first);
+
+            session.queries().reset_stats();
+            let second = lower(&session, unit_key, after, Generation::Next);
+            check_bodies(&session, unit_key, &second);
+
+            let stats = session.queries().stats();
+            let declarations = &stats.by_kind[&QueryKind::Signature];
+            assert_eq!(
+                declarations.misses, 1,
+                "a {name} edit recomputes declarations: {stats:?}"
+            );
+            let typeck = &stats.by_kind[&QueryKind::TypeckBody];
+            assert!(
+                typeck.misses >= 1 && typeck.hits == 0,
+                "a {name} edit invalidates dependent bodies: {stats:?}"
+            );
+            let hir = &stats.by_kind[&QueryKind::ModuleItems];
+            assert_eq!(
+                hir.backdated, 0,
+                "the declaration fingerprint changes with a {name}: {stats:?}"
+            );
+        }
     }
 
     #[test]

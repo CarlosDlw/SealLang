@@ -422,6 +422,74 @@ fn a_leftover_const_parameter_is_rejected() {
     );
 }
 
+#[test]
+fn leftover_const_holes_inferences_and_expressions_are_rejected() {
+    let (fixture, hir, _mir, program) = collect_clean(
+        "func identity<const N: usize>() -> usize { N }\n\
+         func main() -> usize { identity::<3>() }",
+    );
+    let owner = hir
+        .definitions()
+        .iter_enumerated()
+        .find(|(_, data)| {
+            data.kind == seal_def::DefKind::Function && fixture.symbol(data.name) == "identity"
+        })
+        .map(|(id, _)| id)
+        .expect("identity is declared");
+    let tcx = hir.ty_ctxt();
+    let usize_ty = tcx.uint_ty(UintTy::Usize);
+    let u8_ty = tcx.uint_ty(UintTy::U8);
+    let cases = [
+        (ConstArg::Hole { ty: usize_ty }, "hole", true),
+        (
+            ConstArg::Infer(seal_ty::ConstInferId::from_usize(0)),
+            "inference",
+            true,
+        ),
+        (
+            ConstArg::Unevaluated {
+                def: owner,
+                args: tcx.empty_substs(),
+            },
+            "unevaluated expression",
+            false,
+        ),
+        (
+            ConstArg::Param(
+                hir.flattened_generics(owner)
+                    .iter()
+                    .find_map(|generic| generic.const_param())
+                    .expect("identity has a const parameter"),
+            ),
+            "const parameter",
+            false,
+        ),
+    ];
+    for (argument, name, inference) in cases {
+        let mut mono = instance(&program, "identity<3>", &hir, fixture.interner());
+        mono.body.locals[Body::return_local()].ty = tcx.array_ty_with(u8_ty, argument);
+        let malformed = program_with(mono);
+        let error = malformed
+            .validate(&hir)
+            .expect_err("a leftover const argument must be rejected");
+        if inference {
+            assert!(
+                matches!(
+                    error,
+                    MonoValidationError::InferenceVariable { .. }
+                        | MonoValidationError::Body(ValidationError::InferredType { .. })
+                ),
+                "a leftover {name} maps to an inference error: {error:?}"
+            );
+        } else {
+            assert!(
+                matches!(error, MonoValidationError::TypeParameter { .. }),
+                "a leftover {name} maps to a parameter error: {error:?}"
+            );
+        }
+    }
+}
+
 /// Returns the first call target in a mutable body.
 fn first_call_target(mono: &mut MonoMir) -> &mut CallTarget {
     for block in &mut mono.body.blocks {

@@ -243,6 +243,31 @@ impl Options {
     pub fn tracked_fingerprint(&self) -> Fingerprint {
         let mut hasher = StableHasher::new();
         self.crate_name.stable_hash(&mut hasher);
+        self.target_fingerprint().stable_hash(&mut hasher);
+        hasher.write_u8(self.opt_level.as_u8());
+        self.debug_info.stable_hash(&mut hasher);
+        self.language_version.major().stable_hash(&mut hasher);
+        self.language_version.minor().stable_hash(&mut hasher);
+        self.edition.year().stable_hash(&mut hasher);
+        self.allow_unstable.stable_hash(&mut hasher);
+        hash_lint_names(&self.allow_lints, &mut hasher);
+        hash_lint_names(&self.deny_lints, &mut hasher);
+        hasher.write_usize(self.remap_prefixes.len());
+        for spec in &self.remap_prefixes {
+            spec.stable_hash(&mut hasher);
+        }
+        self.max_errors.stable_hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Returns a fingerprint of the target triple and every tracked target
+    /// property that can change compilation.
+    ///
+    /// The value is shared by the in-memory query keys and the persistent caches,
+    /// so two targets that share a triple but differ in pointer width, data layout,
+    /// or C ABI never reuse each other's results.
+    pub fn target_fingerprint(&self) -> Fingerprint {
+        let mut hasher = StableHasher::new();
         self.target.as_str().stable_hash(&mut hasher);
         if let Some(spec) = &self.target_spec {
             spec.triple().as_str().stable_hash(&mut hasher);
@@ -270,20 +295,25 @@ impl Options {
                 .map(|path| path.to_string_lossy())
                 .unwrap_or_default()
                 .stable_hash(&mut hasher);
+        } else {
+            // A session without an explicit specification still resolves the
+            // built-in target from the triple. Include the resolved pointer
+            // width so the key matches an equivalent explicit specification.
+            let spec = self.target.spec();
+            hasher.write_u8(spec.pointer_width());
+            spec.data_layout()
+                .unwrap_or_default()
+                .stable_hash(&mut hasher);
+            hasher.write_u8(match spec.endianness() {
+                seal_target::Endianness::Little => 0,
+                seal_target::Endianness::Big => 1,
+            });
+            let abi = spec.c_abi();
+            abi.char_signed().stable_hash(&mut hasher);
+            abi.long_width().stable_hash(&mut hasher);
+            abi.wchar_width().stable_hash(&mut hasher);
+            abi.wchar_signed().stable_hash(&mut hasher);
         }
-        hasher.write_u8(self.opt_level.as_u8());
-        self.debug_info.stable_hash(&mut hasher);
-        self.language_version.major().stable_hash(&mut hasher);
-        self.language_version.minor().stable_hash(&mut hasher);
-        self.edition.year().stable_hash(&mut hasher);
-        self.allow_unstable.stable_hash(&mut hasher);
-        hash_lint_names(&self.allow_lints, &mut hasher);
-        hash_lint_names(&self.deny_lints, &mut hasher);
-        hasher.write_usize(self.remap_prefixes.len());
-        for spec in &self.remap_prefixes {
-            spec.stable_hash(&mut hasher);
-        }
-        self.max_errors.stable_hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -369,6 +399,38 @@ mod tests {
         let mut lints = base.clone();
         lints.deny_lints = vec!["deprecated".to_owned()];
         assert_ne!(base.tracked_fingerprint(), lints.tracked_fingerprint());
+    }
+
+    #[test]
+    fn target_fingerprint_tracks_pointer_width_and_backend_properties() {
+        let wide = Options::default();
+        let narrow = Options {
+            target: TargetTriple::parse("wasm32-unknown-unknown").expect("valid target"),
+            ..Options::default()
+        };
+        assert_ne!(
+            wide.target_fingerprint(),
+            narrow.target_fingerprint(),
+            "a 32-bit target cannot share a cache identity with a 64-bit target"
+        );
+
+        let explicit = Options {
+            target_spec: Some(
+                seal_target::TargetDefinition {
+                    triple: wide.target.as_str().to_owned(),
+                    pointer_width: Some(32),
+                    ..seal_target::TargetDefinition::default()
+                }
+                .resolve()
+                .expect("the override spec resolves"),
+            ),
+            ..Options::default()
+        };
+        assert_ne!(
+            wide.target_fingerprint(),
+            explicit.target_fingerprint(),
+            "a pointer-width override for the same triple is a different target"
+        );
     }
 
     #[test]

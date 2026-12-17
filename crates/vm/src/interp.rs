@@ -1912,7 +1912,13 @@ impl<'a> Machine<'a> {
                     seal_ty::ConstScalar::Char(value) => Ok(ConstValue::Char(value)),
                     seal_ty::ConstScalar::Int(bits) => Ok(ConstValue::Int { bits, ty }),
                 },
-                _ => Err(self.unsupported("const argument was not specialized", span)),
+                seal_ty::ConstArg::Param(_)
+                | seal_ty::ConstArg::Unevaluated { .. }
+                | seal_ty::ConstArg::Hole { .. }
+                | seal_ty::ConstArg::Infer(_)
+                | seal_ty::ConstArg::Error => {
+                    Err(self.unsupported("const argument was not specialized", span))
+                }
             },
         }
     }

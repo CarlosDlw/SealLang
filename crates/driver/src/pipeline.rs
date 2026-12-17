@@ -474,9 +474,10 @@ fn compile_input(
     dependencies.push(dependency);
 
     let unit_key = format!(
-        "{}:{}:{:?}:{}",
+        "{}:{}:{:032x}:{:?}:{}",
         input.display(),
         session.target().triple(),
+        session.options().target_fingerprint().as_u128(),
         stdlib_mode(arguments),
         arguments.no_prelude
     );
@@ -608,7 +609,7 @@ fn compile_package(
     all_dependencies.append(&mut dependencies);
 
     let unit_key = format!(
-        "{}:{}:{:?}:{}",
+        "{}:{}:{:032x}:{:?}:{}",
         arguments
             .inputs
             .iter()
@@ -616,6 +617,7 @@ fn compile_package(
             .collect::<Vec<_>>()
             .join(","),
         session.target().triple(),
+        session.options().target_fingerprint().as_u128(),
         stdlib_mode(arguments),
         arguments.no_prelude
     );
@@ -1006,9 +1008,10 @@ fn compile_plan_file(
         .unwrap_or_default();
     let entry_key = plan.entry.as_deref().unwrap_or("");
     let unit_key = format!(
-        "plan:{}:{}:{entry_key}:{primary_sources}:{stdlib_key}:{}",
+        "plan:{}:{}:{:032x}:{entry_key}:{primary_sources}:{stdlib_key}:{}",
         plan.target,
         plan.primary,
+        session.options().target_fingerprint().as_u128(),
         plan.packages
             .iter()
             .map(|package| format!("{}:{}", package.name, package.edition))

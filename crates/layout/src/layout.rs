@@ -2012,10 +2012,24 @@ mod tests {
 
         let usize_ty = ctxt.uint_ty(seal_ty::UintTy::Usize);
         let param = ctxt.push_const_param(def(60), def(61), 0, interner.intern("N"), usize_ty);
-        let symbolic = ctxt.array_ty_with(u8_ty, seal_ty::ConstArg::Param(param));
-        assert_eq!(
-            layouts.layout_of(symbolic),
-            Err(LayoutError::DependentConst(symbolic))
-        );
+        let cases = [
+            seal_ty::ConstArg::Param(param),
+            seal_ty::ConstArg::Unevaluated {
+                def: def(62),
+                args: ctxt.empty_substs(),
+            },
+            seal_ty::ConstArg::Hole { ty: usize_ty },
+            seal_ty::ConstArg::Infer(
+                seal_ty::ConstInferId::from_u32(0).expect("zero is representable"),
+            ),
+        ];
+        for argument in cases {
+            let symbolic = ctxt.array_ty_with(u8_ty, argument);
+            assert_eq!(
+                layouts.layout_of(symbolic),
+                Err(LayoutError::DependentConst(symbolic)),
+                "layout must reject the unresolved length {argument:?}"
+            );
+        }
     }
 }

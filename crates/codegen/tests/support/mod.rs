@@ -24,7 +24,6 @@ use seal_hir::{
 use seal_index::Idx;
 use seal_session::{OptLevel, Options, Session};
 use seal_span::{FileId, FileName};
-use seal_ty::CAbiProperties;
 use seal_version::Edition;
 
 static NEXT_OUTPUT: AtomicU32 = AtomicU32::new(0);
@@ -299,18 +298,27 @@ fn compile_for_target_with_runtime_and_links(
                 let mut plan = PackagePlan::single(session.interner().intern("app"), file);
                 plan.packages[0].cfg = cfg.clone();
                 (
-                    seal_hir::lower_package(
+                    seal_hir::lower_package_with_pointer_width(
                         &plan,
                         &[(file, ast)],
                         session.diag(),
                         session.interner(),
-                        CAbiProperties::default(),
+                        session.target().c_abi(),
+                        session.target().pointer_width(),
                     ),
                     file,
                 )
             } else {
+                let plan = PackagePlan::single(session.interner().intern("main"), file);
                 (
-                    seal_hir::lower(&ast, session.diag(), session.interner()),
+                    seal_hir::lower_package_with_pointer_width(
+                        &plan,
+                        &[(file, ast)],
+                        session.diag(),
+                        session.interner(),
+                        session.target().c_abi(),
+                        session.target().pointer_width(),
+                    ),
                     file,
                 )
             }
@@ -334,12 +342,13 @@ fn compile_for_target_with_runtime_and_links(
             }
             let plan = package_plan(session.interner(), &[core_ptr_file, core_mem_file], file);
             (
-                seal_hir::lower_package(
+                seal_hir::lower_package_with_pointer_width(
                     &plan,
                     &asts,
                     session.diag(),
                     session.interner(),
-                    CAbiProperties::default(),
+                    session.target().c_abi(),
+                    session.target().pointer_width(),
                 ),
                 file,
             )

@@ -1884,7 +1884,25 @@ pub fn lower_package(
     interner: &Interner,
     c_abi: CAbiProperties,
 ) -> Hir {
-    lower_package_headers(plan, asts, dcx, interner, c_abi).finish()
+    lower_package_with_pointer_width(plan, asts, dcx, interner, c_abi, 64)
+}
+
+/// Lowers a package plan with an explicit target pointer width.
+///
+/// `pointer_width` controls the range of `isize` and `usize` const generic
+/// literals and defaults evaluated during lowering. It must be 32 or 64; the
+/// driver reads it from the session target, and tests that model a 32-bit
+/// target pass it explicitly.
+pub fn lower_package_with_pointer_width(
+    plan: &PackagePlan,
+    asts: &[(FileId, Ast)],
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    c_abi: CAbiProperties,
+    pointer_width: u8,
+) -> Hir {
+    lower_package_headers_with_pointer_width(plan, asts, dcx, interner, c_abi, pointer_width)
+        .finish()
 }
 
 /// Lowers every file of a package plan into the header phase of one HIR.
@@ -1902,7 +1920,29 @@ pub fn lower_package_headers<'a>(
     interner: &'a Interner,
     c_abi: CAbiProperties,
 ) -> PackageHeaders<'a> {
-    lower::lower_package_headers(plan, asts, dcx, interner, TyCtxt::with_c_abi(c_abi))
+    lower_package_headers_with_pointer_width(plan, asts, dcx, interner, c_abi, 64)
+}
+
+/// Lowers a package plan into the header phase with an explicit pointer width.
+///
+/// The pointer width is installed on the type context before lowering, so a
+/// const generic literal in a declaration is checked against the target the
+/// package is compiled for instead of the host default.
+pub fn lower_package_headers_with_pointer_width<'a>(
+    plan: &PackagePlan,
+    asts: &'a [(FileId, Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    c_abi: CAbiProperties,
+    pointer_width: u8,
+) -> PackageHeaders<'a> {
+    lower::lower_package_headers(
+        plan,
+        asts,
+        dcx,
+        interner,
+        TyCtxt::with_c_abi_and_pointer_width(c_abi, pointer_width),
+    )
 }
 
 /// Lowers a package plan into the header phase of an existing type arena.

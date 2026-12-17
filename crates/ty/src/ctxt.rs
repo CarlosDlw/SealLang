@@ -236,6 +236,13 @@ pub struct TyCtxt {
     drop_impls: RefCell<DropImpls>,
     /// The C ABI facts used to resolve the C scalar type names.
     c_abi: CAbiProperties,
+    /// The target pointer width in bits, or `None` for the default width.
+    ///
+    /// Only `isize` and `usize` depend on this value. Compiler phases that
+    /// lower or evaluate a value for a real target install the target's width;
+    /// `None` preserves the 64-bit default used by tests and tools that do
+    /// not select a target.
+    pointer_width: Option<u8>,
     /// Source-like spelling of each lowered type-level const expression.
     ///
     /// The spelling is diagnostic metadata only: it never takes part in type
@@ -268,10 +275,38 @@ impl TyCtxt {
         }
     }
 
+    /// Creates an empty context for `c_abi` and a target pointer width.
+    ///
+    /// `pointer_width` is the width of `isize` and `usize` in bits. It must be
+    /// 32 or 64, the widths the target layer accepts; the constructor rejects
+    /// any other value so a literal range check can never shift by an
+    /// unsupported width.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `pointer_width` is not 32 or 64.
+    pub fn with_c_abi_and_pointer_width(c_abi: CAbiProperties, pointer_width: u8) -> Self {
+        assert!(
+            matches!(pointer_width, 32 | 64),
+            "unsupported pointer width `{pointer_width}`"
+        );
+        Self {
+            c_abi,
+            pointer_width: Some(pointer_width),
+            ..Self::default()
+        }
+    }
+
     /// Returns the C ABI facts used to resolve the C scalar names.
     #[inline]
     pub fn c_abi(&self) -> CAbiProperties {
         self.c_abi
+    }
+
+    /// Returns the width of `isize` and `usize` in bits.
+    #[inline]
+    pub fn pointer_width(&self) -> u8 {
+        self.pointer_width.unwrap_or(64)
     }
 
     /// Records the source-like spelling of a type-level const expression.
@@ -383,7 +418,8 @@ impl TyCtxt {
                         (GenericArg::Const(pattern), GenericArg::Const(argument)) => {
                             self.unify_const_public(&mut unifier, pattern, argument)
                         }
-                        _ => false,
+                        (GenericArg::Type(_), GenericArg::Const(_))
+                        | (GenericArg::Const(_), GenericArg::Type(_)) => false,
                     })
             {
                 continue;

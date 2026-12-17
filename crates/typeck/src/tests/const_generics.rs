@@ -3,9 +3,89 @@
 use seal_hir::ExprKind;
 
 use super::support::{
-    check_clean, check_errors, expr_ty, function, let_binding, local_ty, statements, tail,
-    ty_text_with,
+    check_clean, check_errors, check_errors_with_width, check_with_width, expr_ty, function,
+    let_binding, local_ty, statements, tail, ty_text_with,
 };
+
+#[test]
+fn type_level_pointer_literals_follow_the_target_pointer_width() {
+    let unsigned = "func count<const N: usize>() -> usize { N } \
+         func main() { let _x = count::<5000000000>(); }";
+    let (wide, _, _) = check_with_width(unsigned, 64);
+    wide.assert_clean();
+    let (narrow, _, _) = check_errors_with_width(unsigned, 32);
+    narrow.expect(
+        "E3155",
+        "the const value `5000000000` does not fit in `usize`",
+    );
+
+    let boundary = "func count<const N: usize>() -> usize { N } \
+         func main() { let _x = count::<4294967295>(); }";
+    let (wide, _, _) = check_with_width(boundary, 64);
+    wide.assert_clean();
+    let (narrow, _, _) = check_with_width(boundary, 32);
+    narrow.assert_clean();
+
+    let over_boundary = "func count<const N: usize>() -> usize { N } \
+         func main() { let _x = count::<4294967296>(); }";
+    let (wide, _, _) = check_with_width(over_boundary, 64);
+    wide.assert_clean();
+    let (narrow, _, _) = check_errors_with_width(over_boundary, 32);
+    narrow.expect(
+        "E3155",
+        "the const value `4294967296` does not fit in `usize`",
+    );
+
+    let signed = "func count<const N: isize>() -> isize { N } \
+         func main() { let _x = count::<-3000000000>(); }";
+    let (wide, _, _) = check_with_width(signed, 64);
+    wide.assert_clean();
+    let (narrow, _, _) = check_errors_with_width(signed, 32);
+    narrow.expect(
+        "E3155",
+        "the const value `-3000000000` does not fit in `isize`",
+    );
+
+    let max = "func count<const N: isize>() -> isize { N } \
+         func main() { let _x = count::<2147483647>(); }";
+    let (narrow, _, _) = check_with_width(max, 32);
+    narrow.assert_clean();
+
+    let too_large = "func count<const N: isize>() -> isize { N } \
+         func main() { let _x = count::<2147483648>(); }";
+    let (wide, _, _) = check_with_width(too_large, 64);
+    wide.assert_clean();
+    let (narrow, _, _) = check_errors_with_width(too_large, 32);
+    narrow.expect(
+        "E3155",
+        "the const value `2147483648` does not fit in `isize`",
+    );
+
+    let defaulted = "struct S<const N: usize = 5000000000> { marker: u8 } \
+         func main() { let _x: S = S { marker: 0 }; }";
+    let (wide, _, _) = check_with_width(defaulted, 64);
+    wide.assert_clean();
+    let (narrow, _, _) = check_errors_with_width(defaulted, 32);
+    narrow.expect(
+        "E3155",
+        "the const value `5000000000` does not fit in `usize`",
+    );
+}
+
+#[test]
+fn a_negative_const_literal_suffix_must_match_the_parameter_type() {
+    let (fixture, _, _) = check_errors(
+        "func count<const N: i32>() -> i32 { N } \
+         func main() { let _x = count::<-1i64>(); }",
+    );
+    fixture.expect("E3155", "the const argument has type `i64`, expected `i32`");
+
+    let (fixture, _, _) = check_errors(
+        "func count<const N: i32>() -> i32 { N } \
+         func main() { let _x = count::<-2147483648i32>(); }",
+    );
+    fixture.assert_clean();
+}
 
 #[test]
 fn concrete_const_arguments_instantiate_distinct_types_and_infer() {

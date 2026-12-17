@@ -58,7 +58,7 @@ pub(crate) struct Cache {
     cap: u64,
     /// The compiler build that writes and reads the entries.
     compiler: Fingerprint,
-    /// The target triple the entries were produced for.
+    /// The target triple and target properties the entries were produced for.
     target: String,
 }
 
@@ -72,7 +72,11 @@ impl Cache {
             directory: options.macro_cache.clone()?,
             cap: options.macro_cache_bytes,
             compiler: compiler_fingerprint(options),
-            target: options.target.as_str().to_owned(),
+            target: format!(
+                "{}:{:032x}",
+                options.target.as_str(),
+                options.target_fingerprint().as_u128()
+            ),
         })
     }
 

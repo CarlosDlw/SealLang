@@ -41,12 +41,25 @@ pub(crate) fn specialize(
 ) -> seal_mono::SpecializedBody {
     let session = context.session;
     let hir = context.hir;
-    let base_fingerprint = seal_mono::instance_hash(hir, instance);
+    let width = session.target().pointer_width();
+    let target_fingerprint = session.options().target_fingerprint();
+    let base_fingerprint = seal_hash::stable_hash_of(&(
+        seal_mono::instance_hash(hir, instance),
+        width,
+        target_fingerprint,
+    ));
     let body_fingerprint = body_fingerprint(body);
     let body_input = match session.queries().set_input(
         InputKind::Source,
-        format!("mono-body:{}:{}", context.unit_key, owner.index()),
-        body_fingerprint.as_u128().to_be_bytes(),
+        format!(
+            "mono-body:{}:{width}:{:032x}:{}",
+            context.unit_key,
+            target_fingerprint.as_u128(),
+            owner.index()
+        ),
+        seal_hash::stable_hash_of(&(body_fingerprint, width, target_fingerprint))
+            .as_u128()
+            .to_be_bytes(),
     ) {
         Ok(input) => input,
         Err(error) => {
@@ -93,8 +106,13 @@ pub(crate) fn specialize(
             )
         });
         let fingerprint = match query {
-            Some(query) => seal_hash::stable_hash_of(&(base_fingerprint, query.fingerprint())),
-            None => base_fingerprint,
+            Some(query) => seal_hash::stable_hash_of(&(
+                base_fingerprint,
+                query.fingerprint(),
+                width,
+                target_fingerprint,
+            )),
+            None => seal_hash::stable_hash_of(&(base_fingerprint, width, target_fingerprint)),
         };
         Ok(QueryOutput::new(
             Cached::new(specialized, diagnostics),
