@@ -84,15 +84,8 @@ impl Parser<'_> {
         }
         self.struct_literal_allowed = saved;
         let _ = self.expect(TokenKind::RBrace, "`}` to close the match");
-        if arms.is_empty() {
-            self.error(
-                codes::E1011,
-                self.previous_span(),
-                "a match expression needs at least one arm",
-            )
-            .help("add an arm such as `_ => value`")
-            .emit();
-        }
+        // An empty arm list is valid syntax: type checking accepts it exactly
+        // when the scrutinee type is uninhabited and reports `E3032` otherwise.
 
         self.depth -= 1;
         let span = start.cover(self.previous_span());

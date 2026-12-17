@@ -3359,7 +3359,13 @@ Seal has no fallback that would panic or leave the result undefined. The
 diagnostic lists a value that no arm covers.\n\nAdd an arm for the missing value, or finish with `_ => ...` to handle everything
 not written explicitly. Guards do not make an arm exhaustive, because a guard
 can fail.\n\nSeal checks usefulness rather than just counting arms: alternatives inside one
-arm are considered together, and impossible combinations are ignored.",
+arm are considered together, and impossible combinations are ignored. A match
+with zero arms is accepted only when the scrutinee type is uninhabited, such as
+an empty enum or `never`; an inhabited type reports this error with a witness.\nCoverage uses the instantiated scrutinee type for generic fields, array lengths,
+and slice elements. Integer domains use the exact width, including the full
+`i128`/`u128` range and the target pointer width, and character domains exclude
+the surrogate code points, so witnesses are always valid values of the type.
+Nested or-patterns stay structured and have no fixed combination limit.",
 };
 
 /// A match arm can never be selected.

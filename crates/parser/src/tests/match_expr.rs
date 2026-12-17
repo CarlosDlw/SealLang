@@ -290,10 +290,13 @@ fn a_missing_arm_comma_is_reported_and_recovered() {
 }
 
 #[test]
-fn a_match_needs_at_least_one_arm() {
-    let fixture = Fixture::new("func main() -> i32 { match 1 {} }");
-    let ast = fixture.parse();
-    fixture.expect("E1011", "needs at least one arm");
+fn empty_match_is_valid_syntax() {
+    let (fixture, ast) = parse_clean("func main() -> i32 { match 1 {} }");
     assert_invariants(&fixture, &ast);
     assert!(match_arms(&ast, 0).is_empty());
+
+    let fixture = Fixture::new("func main() -> i32 { match 1 { => 0 } }");
+    let ast = fixture.parse();
+    fixture.expect("E1011", "expected a pattern");
+    assert_invariants(&fixture, &ast);
 }

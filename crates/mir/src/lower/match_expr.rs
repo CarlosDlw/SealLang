@@ -33,6 +33,16 @@ impl BodyLowering<'_> {
         let subject = self.new_temp(ty, span);
         self.lower_expr_into(scrutinee, Some(subject.clone()));
 
+        if arms.is_empty() {
+            // The scrutinee is evaluated once, then a zero-arm match diverges:
+            // type checking only accepts it for an uninhabited type. Ending the
+            // current block with `Unreachable` avoids an unterminated join block.
+            if self.current.is_some() {
+                self.terminate(TerminatorKind::Unreachable, span);
+            }
+            return;
+        }
+
         let start = self
             .current
             .expect("a match expression follows a reachable scrutinee");

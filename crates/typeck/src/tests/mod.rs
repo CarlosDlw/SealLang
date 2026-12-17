@@ -24,6 +24,7 @@ mod entry_return;
 mod enums;
 mod equality;
 mod examples;
+mod exhaustive_patterns;
 mod exports;
 mod ffi;
 mod flow;

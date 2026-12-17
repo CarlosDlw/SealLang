@@ -434,13 +434,22 @@ then applies the subpattern. A literal pattern must have the scrutinee's type.
 A range pattern has two literals of the same ordered scalar type; an exclusive
 range's end must be greater than its start. A string is never a pattern. A
 reference is followed structurally without an explicit dereference. A union
-pattern is a named-field pattern with exactly one field (S72).
+pattern is a named-field pattern with exactly one field (S72). A `match` may
+have zero arms; syntax does not reject it and coverage decides whether the
+scrutinee type is uninhabited.
 
 **S46. Coverage.** Every `match` is exhaustive (`E3032`) and has no unreachable
-arm (`E3033`). Enums and `bool` are exhaustive once every constructor is
-covered. Integer and character ranges partition their domain, so adjacent
-ranges can cover it; floats need a catch-all. Slice patterns partition the
-runtime length domain. A guarded arm never contributes coverage.
+arm (`E3033`). A match with zero arms is accepted exactly when its scrutinee
+type is uninhabited; for an inhabited type it is non-exhaustive and `E3032`
+names an uncovered value. Coverage is computed on the concrete scrutinee type,
+with generic fields, array lengths, and slice elements instantiated. Enums and
+`bool` are exhaustive once every constructor is covered. Integer ranges
+partition the exact width domain, including the full `i128`/`u128` ranges and
+the target pointer width for `usize`/`isize`. Character ranges partition the
+valid Unicode scalar values and exclude surrogate code points. Or-patterns are
+evaluated as structured alternatives without a fixed Cartesian expansion
+limit. Floats need a catch-all. Slice patterns partition the runtime length
+domain. A guarded arm never contributes coverage.
 
 **S47. Pattern bindings.** Each name is bound once in a pattern (`E2040`); every
 alternative of an or-pattern binds the same names with the same types (`E2041`).

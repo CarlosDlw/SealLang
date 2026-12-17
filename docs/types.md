@@ -1120,17 +1120,32 @@ rest after it succeeds.
 
 Coverage uses the usefulness algorithm from the pattern literature: an arm is
 reachable when some value matches it and no earlier unguarded arm, and a match is
-exhaustive when no value escapes every arm. `bool` and enums have finitely many
-constructors, so covering every variant is enough; a struct, tuple, or array is
-a single constructor, so its fields or elements decide coverage, and an unnamed
-field left by `..` is
-a wildcard for that purpose. Integer and character ranges
-partition the value domain at every observed endpoint, which makes adjacent
-ranges exhaustive without a catch-all and reports an uncovered gap as a concrete
-range such as `10..=19`. Floats have no usable constructor order, so a float
-match needs `_` or a binding. A guard never contributes coverage. A missing
-value is `E3032` and names a witness such as `Mode::Off`; an arm that no value
-can reach is `E3033`.
+exhaustive when no value escapes every arm. It works on the concrete scrutinee
+type: generic fields are replaced with the scrutinee's type arguments, arrays
+and slices use their instantiated element and length, and references to
+aggregates stay concrete. `bool` and enums have finitely many constructors, so
+covering every variant is enough; a struct, tuple, or array is a single
+constructor, so its fields or elements decide coverage, and an unnamed field
+left by `..` is a wildcard for that purpose.
+
+Integer ranges partition the exact domain of the type, including the full
+`i128` and `u128` ranges and the active pointer width for `usize` and `isize`.
+Character ranges partition the valid Unicode scalar values, so the surrogate gap
+`U+D800..=U+DFFF` is never queried or named and witnesses such as `'\u{e000}'`
+are valid characters. Adjacent ranges cover the domain without a catch-all,
+overlapping ranges still detect unreachable arms, and an uncovered gap is
+reported as a concrete range such as `10..=19`. Floats have no usable
+constructor order, so a float match needs `_` or a binding. An or-pattern is
+kept as one structured set of alternatives instead of being expanded into a
+Cartesian product, so large nested alternatives have no fixed combination
+limit. A guard never contributes coverage. A missing value is `E3032` and names
+a witness such as `Mode::Off`; an arm that no value can reach is `E3033`.
+
+A `match` may have zero arms. It is accepted when the scrutinee type is
+uninhabited, such as an empty enum or `never`, and the expression diverges after
+evaluating the scrutinee once. For an inhabited type an empty match is rejected
+with `E3032` and an uncovered value witness, just like any other non-exhaustive
+match.
 
 Matching a non-`Copy` scrutinee moves it into the temporary. A `Copy` scrutinee
 is read and remains usable in the enclosing scope. Binding a field of a variant

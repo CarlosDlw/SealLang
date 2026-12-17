@@ -115,3 +115,107 @@ func main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn generic_match_patterns_run_with_instantiated_types() {
+    assert_runs(
+        "generic-pattern-runtime",
+        r#"
+enum Maybe<T> { Just(T), Nothing }
+struct Buffer<const N: usize> { data: [u8; N] }
+struct Wrapper<T> { value: T }
+
+func classify(value: Maybe<u8>) -> i32 {
+  match value {
+    Maybe::Just(0..=255) => 1,
+    Maybe::Nothing => 0,
+  }
+}
+
+func inner(wrapper: Wrapper<u8>) -> i32 {
+  match wrapper {
+    Wrapper { value } => value as i32,
+  }
+}
+
+func total(buffer: Buffer<2>) -> i32 {
+  match buffer {
+    Buffer { data: [left, right] } => left as i32 + right as i32,
+  }
+}
+
+func main() -> i32 {
+  let just: Maybe<u8> = Maybe::<u8>::Just(7);
+  let nothing: Maybe<u8> = Maybe::<u8>::Nothing;
+  if classify(just) != 1 { return 1; }
+  if classify(nothing) != 0 { return 2; }
+  let wrapper: Wrapper<u8> = Wrapper { value: 20 };
+  if inner(wrapper) != 20 { return 3; }
+  let buffer: Buffer<2> = Buffer { data: [19, 23] };
+  if total(buffer) != 42 { return 4; }
+  42
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn char_segments_and_i128_ranges_run() {
+    assert_runs(
+        "char-i128-ranges-runtime",
+        r#"
+func classify_char(letter: char) -> i32 {
+  match letter {
+    '\u{0}'..='\u{d7ff}' => 1,
+    '\u{e000}'..='\u{10ffff}' => 2,
+  }
+}
+
+func classify_i128(value: i128) -> i32 {
+  match value {
+    -170141183460469231731687303715884105728..=-1 => 1,
+    0..=170141183460469231731687303715884105727 => 2,
+  }
+}
+
+func main() -> i32 {
+  if classify_char('A') != 1 { return 1; }
+  if classify_char('\u{d7ff}') != 1 { return 2; }
+  if classify_char('\u{e000}') != 2 { return 3; }
+  if classify_char('\u{10ffff}') != 2 { return 4; }
+  let minimum: i128 = (-170141183460469231731687303715884105727i128) - 1i128;
+  let maximum: i128 = 170141183460469231731687303715884105727i128;
+  if classify_i128(minimum) != 1 { return 5; }
+  if classify_i128(-1) != 1 { return 6; }
+  if classify_i128(0) != 2 { return 7; }
+  if classify_i128(maximum) != 2 { return 8; }
+  42
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn empty_matches_compile_for_uninhabited_types() {
+    assert_runs(
+        "empty-match-uninhabited",
+        r#"
+enum Empty {}
+
+func reject(value: Empty) -> i32 {
+  match value {}
+}
+
+func diverge() -> i32 {
+  match panic("never") {}
+}
+
+func main() -> i32 {
+  42
+}
+"#,
+        42,
+    );
+}

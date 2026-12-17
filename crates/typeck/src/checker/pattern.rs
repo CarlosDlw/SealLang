@@ -9,6 +9,7 @@ use seal_span::Span;
 use seal_ty::{AdtId, RefKind, TyId, TyKind};
 
 use super::Checker;
+use super::exhaustive::domains;
 use super::flow::Flow;
 use crate::results::{BindingMode, PlaceProjection, ResolvedPlace};
 
@@ -703,20 +704,14 @@ impl Checker<'_> {
                     ..
                 },
             ) => match kind {
-                TyKind::Int(_) => {
-                    let start = signed_value(start_negative, start_value);
-                    let end = signed_value(end_negative, end_value);
-                    if inclusive { start > end } else { start >= end }
-                }
-                TyKind::Uint(_) => {
-                    if start_negative || end_negative {
-                        false
-                    } else if inclusive {
-                        start_value > end_value
-                    } else {
-                        start_value >= end_value
-                    }
-                }
+                TyKind::Int(_) | TyKind::Uint(_) => domains::int_range_is_empty(
+                    self.hir.ty_ctxt(),
+                    expected,
+                    (start_negative, start_value),
+                    (end_negative, end_value),
+                    inclusive,
+                    self.pointer_width,
+                ),
                 _ => false,
             },
             (PatternLiteral::Char(start), PatternLiteral::Char(end)) => {
@@ -849,9 +844,4 @@ fn child_pattern_place(
     child.projections.push(projection);
     child.ty = ty;
     Some(child)
-}
-
-fn signed_value(negative: bool, magnitude: u128) -> i128 {
-    let magnitude = magnitude.min(i128::MAX as u128) as i128;
-    if negative { -magnitude } else { magnitude }
 }

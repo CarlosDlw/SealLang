@@ -206,3 +206,56 @@ fn an_exhaustive_match_ends_its_arm_tests_in_an_unreachable_block() {
         "falling past the last arm is unreachable"
     );
 }
+
+#[test]
+fn empty_match_lowering_terminates_after_the_scrutinee() {
+    let (fixture, hir, mir) = lower_clean(
+        "enum Empty {} \
+         func main(value: Empty) -> i32 { match value {} }",
+    );
+    let body = function(&fixture, &hir, &mir, "main");
+    assert!(
+        body.blocks
+            .iter()
+            .any(|block| matches!(&block.terminator.kind, TerminatorKind::Unreachable)),
+        "a zero-arm match ends its block as unreachable"
+    );
+    assert!(
+        body.blocks.iter().all(|block| !block.statements.is_empty()
+            || !matches!(block.terminator.kind, TerminatorKind::Unreachable)),
+        "the terminating block still evaluates the scrutinee"
+    );
+
+    let (fixture, hir, mir) = lower_clean("func main() -> i32 { match panic(\"never\") {} }");
+    let body = function(&fixture, &hir, &mir, "main");
+    assert!(
+        body.blocks
+            .iter()
+            .any(|block| matches!(&block.terminator.kind, TerminatorKind::PanicValue { .. })),
+        "a diverging scrutinee keeps its panic terminator"
+    );
+}
+
+#[test]
+fn generic_patterns_lower_with_instantiated_types() {
+    let (fixture, hir, mir) = lower_clean(
+        "enum Maybe<T> { Just(T), Nothing } \
+         struct Buffer<const N: usize> { data: [u8; N] } \
+         struct Holder<T> { values: *[T] } \
+         func main(maybe: Maybe<u8>, buffer: Buffer<2>, holder: Holder<u8>) -> i32 { \
+           let first = match maybe { \
+             Maybe::Just(value) => value as i32, \
+             Maybe::Nothing => 0, \
+           }; \
+           let second = match buffer { \
+             Buffer { data: [left, right] } => left as i32 + right as i32, \
+           }; \
+           let third = match holder { \
+             Holder { values: [] } => 0, \
+             Holder { values: [element, ..] } => element as i32, \
+           }; \
+           first + second + third \
+         }",
+    );
+    let _ = function(&fixture, &hir, &mir, "main");
+}

@@ -405,9 +405,10 @@ closure-params = closure-param { "," closure-param } [ "," ]
 closure-param  = IDENT [ ":" type ]
 ```
 
-**G27.** A `match` needs at least one arm (`E1011`). An arm body that is a block
-does not need a comma; every other body does. The parser accepts a trailing
-comma.
+**G27.** A `match` may have zero arms. Syntax accepts an empty arm list; type
+checking accepts it only when the scrutinee type is uninhabited and reports
+`E3032` otherwise. An arm body that is a block does not need a comma; every
+other body does. The parser accepts a trailing comma.
 
 **G28.** `if` is an expression. Without `else` its type is `()`; `else if` is an
 `if` expression in the else block. `if let` matches a refutable pattern, and its
@@ -513,7 +514,8 @@ always a binding. Static resolution and fallback are specified by S77.
 
 **G40.** An `if let` or `while let` pattern may be refutable. A `for` pattern
 over a built-in range, array, or slice MUST be irrefutable (`E3034`). A `match`
-pattern may be refutable, and the whole match MUST be exhaustive (`E3032`).
+pattern may be refutable, and the whole match MUST be exhaustive (`E3032`). An
+empty match is exhaustive only for an uninhabited scrutinee type.
 
 ## `cfg` expressions
 
