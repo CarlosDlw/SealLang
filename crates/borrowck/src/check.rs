@@ -290,7 +290,7 @@ fn check_statement(statement: &Statement, context: &Context<'_>, calls: &mut Cal
         }
         Rvalue::Discriminant(place) => {
             unknown |= context.keys_of(place).is_unknown_for_noalias();
-            check_read(place, statement.span, context);
+            check_discriminant_read(place, statement.span, context);
         }
         Rvalue::Ref { place, kind } => {
             unknown |= context.keys_of(place).is_unknown_for_noalias();
@@ -780,6 +780,32 @@ fn check_read(place: &Place, span: seal_span::Span, context: &Context<'_>) {
     match state(context, place) {
         Init::Initialized => {}
         Init::Moved | Init::PartiallyMoved => {
+            let moved = moved_place(context, place);
+            context.reporter.use_of_moved_value(place, &moved, span);
+        }
+        Init::Uninitialized => context.reporter.use_of_uninitialized(place, span),
+    }
+    if !place_is_reported(context, place) {
+        for id in overlapping(context, place) {
+            let loan = context.loan(id);
+            if loan.kind.is_exclusive() {
+                context
+                    .reporter
+                    .read_while_exclusively_borrowed(place, span, loan);
+            }
+        }
+    }
+}
+
+/// Checks a read of a discriminant.
+///
+/// Moving a field out of an enum variant leaves the discriminant intact:
+/// matching the tag, and the drop elaboration's partial-move switch, still read
+/// only the tag. A whole moved or uninitialized enum is still rejected.
+fn check_discriminant_read(place: &Place, span: seal_span::Span, context: &Context<'_>) {
+    match state(context, place) {
+        Init::Initialized | Init::PartiallyMoved => {}
+        Init::Moved => {
             let moved = moved_place(context, place);
             context.reporter.use_of_moved_value(place, &moved, span);
         }

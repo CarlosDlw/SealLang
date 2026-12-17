@@ -1147,15 +1147,23 @@ evaluating the scrutinee once. For an inhabited type an empty match is rejected
 with `E3032` and an uncovered value witness, just like any other non-exhaustive
 match.
 
-Matching a non-`Copy` scrutinee moves it into the temporary. A `Copy` scrutinee
-is read and remains usable in the enclosing scope. Binding a field of a variant
-moves that field when its type is not `Copy`, which is the one way to move part
-of an enum out; the rest of the scrutinee is then unusable. Binding a `Copy`
-field only copies it. `if let` and `while let` follow the same rule: a failed
-match leaves a `Copy` scrutinee available, and a successful `Copy` binding does
-not consume it. Reading a variant field is valid only after the discriminant
-proved that variant active, which is why the projection exists only inside an
-arm.
+Matching is place-based. A scrutinee that denotes a place is tested in place,
+so a wildcard, literal, range, or reference test does not move it. A value
+expression is evaluated once into a temporary owned by the match scope; the
+temporary drops its remaining unmoved data once when the match ends, on an arm
+binding's exit, on an early return, or when the arm diverges. A by-value
+non-`Copy` binding moves only the path it binds: a field of a variant or struct,
+tuple element, or array element. Sibling fields stay initialized and usable;
+using the moved path or moving the whole scrutinee afterward is rejected. A
+`Copy` binding copies and a reference binding borrows without moving. Moving a
+field out of a type that implements `Drop` remains rejected (`E5014`), and a
+union's active-field proof still propagates to a by-value binding and is cleared
+when a loop or merge can change it. `if let` and `while let` follow the same
+place rules: a failed match leaves the scrutinee available, a successful
+non-`Copy` binding moves only its bound path, and a temporary scrutinee drops
+exactly once on failure or after the iteration. Reading a variant field is valid
+only after the discriminant proved that variant active, which is why the
+projection exists only inside an arm.
 
 ### Conditional `if let`
 
@@ -1185,10 +1193,12 @@ The pattern follows the same rules as a match arm, including struct, variant,
 array, slice, reference, range, binding, `@`, and `|` patterns. It may be
 refutable, so no exhaustiveness check applies. Without `else`, the expression
 has type `()` and the then branch must also produce `()`; with `else`, both
-branches must agree on the result type. Matching moves a non-`Copy` field into
-its binding exactly as a match arm does, which means the scrutinee is partially
-or wholly moved afterward. A pattern on a reference follows the reference, so a
-non-`Copy` field binds as `*T` or `*mut T` and is not moved.
+branches must agree on the result type. Matching a non-`Copy` field moves only
+that field into its binding exactly as a match arm does, so the matched path is
+moved afterward while sibling fields stay usable. The failure branch starts from
+the pre-pattern state and can still use the scrutinee. A temporary scrutinee
+drops remaining unmoved fields once. A pattern on a reference follows the
+reference, so a non-`Copy` field binds as `*T` or `*mut T` and is not moved.
 
 ## Tuples
 
@@ -2157,8 +2167,12 @@ the same rules as a match arm, including struct, variant, array, slice,
 reference, range, binding, `@`, and `|` patterns. A successful match binds its
 names only in the body; a failed match exits the loop. There is no `else`
 branch. `continue` returns to the pattern test, so the scrutinee is evaluated
-again, and `break` exits immediately. An irrefutable pattern repeats forever
-unless the body reaches `break` or another diverging expression.
+again, and `break` exits immediately. A non-moving pattern leaves a loop-carried
+scrutinee usable; moving a loop-carried non-`Copy` path on an iteration is
+rejected because the next iteration may test it again. A temporary scrutinee
+drops its remaining unmoved data once per iteration on success or failure. An
+irrefutable pattern repeats forever unless the body reaches `break` or another
+diverging expression.
 
 A `for` source is one of:
 
@@ -2184,7 +2198,10 @@ skipped without binding, and the loop continues with the next `has_next` test.
 The iterable is copied or moved once before the loop; a borrowed array or slice
 is reborrowed element by element with the same shared or exclusive kind, so
 writing through `*mut T` elements is allowed while the source is exclusively
-borrowed. A custom source uses `IntoIterator` first and the direct `Iterator`
+borrowed. For an owned array of non-`Copy` elements, each element is acquired
+once and the pattern moves only the fields it binds; the remaining fields and
+unconsumed elements drop once. The existing behavior for `Copy` and reference
+elements is preserved. A custom source uses `IntoIterator` first and the direct `Iterator`
 fallback second; the cursor's `has_next` tests whether another item exists, and
 `next` moves it into the pattern. An unsupported source is `E3035`; duplicate
 implementations are `E2021`, remaining ambiguous candidates are

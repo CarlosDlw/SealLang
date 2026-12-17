@@ -41,6 +41,7 @@ mod iteration_protocol;
 mod literals;
 mod match_advanced;
 mod match_expr;
+mod match_place;
 mod methods;
 mod offset_of;
 mod operators;

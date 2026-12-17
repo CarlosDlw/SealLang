@@ -458,17 +458,30 @@ binding of a non-`Copy` value MUST NOT contain a by-value binding that moves par
 of the same value (`E2124`). A guard may read only `Copy` bindings, because a
 failed guard must leave the scrutinee available for the next arm (`E2045`). A
 failed guard advances to the next arm, never to another alternative of the same
-arm, so the guard is evaluated at most once for the arm that matched. Matching
-a value moves the scrutinee; binding a non-`Copy` field moves that field out of
-the value. A
+arm, so the guard is evaluated at most once for the arm that matched. Guards
+observe the pre-move state; pattern moves commit only after a guard succeeds.
+Matching tests a place in place, so a wildcard, literal, range, or reference
+test MUST NOT move the scrutinee. A value scrutinee is materialized once in a
+temporary owned by its construct; remaining unmoved data drops once at scope
+exit, arm exit, early return, or divergence. A by-value non-`Copy` binding moves
+only its bound path, so a moved field is unavailable while sibling fields stay
+initialized, and moving the whole value after a partial move is rejected. A
 pattern that matches through a reference does not move the pointee: a `Copy`
 field or element binds by value, and a non-`Copy` one binds as `*T` when any
 reference layer is shared and as `*mut T` only when every layer is exclusive.
-That binding local is `Copy`, so a guard may read it.
+That binding local is `Copy`, so a guard may read it. A `Drop` aggregate field
+cannot move out of the value (`E5014`). An active-field union fact propagates to
+a by-value binding and is cleared on a loop or merge that can change it.
 
 **S48. Loop patterns.** A `for` pattern over a built-in range, array, or slice
 MUST be irrefutable (`E3034`); a custom protocol loop may accept a refutable
-pattern and skip non-matching items.
+pattern and skip non-matching items. A `while let` pattern is tested anew every
+iteration: a failed match leaves the scrutinee intact and drops a temporary
+subject once before exit, while a successful non-`Copy` binding moves only its
+bound path in that iteration. Moving a loop-carried path that a later iteration
+may test is rejected (`E5005`). A `for` pattern over an owned non-`Copy` array
+acquires each element once and moves only the paths it binds; the remaining
+fields drop once, and `Copy` or reference elements keep their existing behavior.
 
 ## `unsafe`, raw pointers, and C interop
 

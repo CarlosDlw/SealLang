@@ -214,16 +214,14 @@ fn empty_match_lowering_terminates_after_the_scrutinee() {
          func main(value: Empty) -> i32 { match value {} }",
     );
     let body = function(&fixture, &hir, &mir, "main");
+    let ending = body
+        .blocks
+        .iter()
+        .find(|block| matches!(&block.terminator.kind, TerminatorKind::Unreachable))
+        .expect("a zero-arm match ends its block as unreachable");
     assert!(
-        body.blocks
-            .iter()
-            .any(|block| matches!(&block.terminator.kind, TerminatorKind::Unreachable)),
-        "a zero-arm match ends its block as unreachable"
-    );
-    assert!(
-        body.blocks.iter().all(|block| !block.statements.is_empty()
-            || !matches!(block.terminator.kind, TerminatorKind::Unreachable)),
-        "the terminating block still evaluates the scrutinee"
+        ending.statements.is_empty(),
+        "matching a place scrutinee reads no copy before diverging"
     );
 
     let (fixture, hir, mir) = lower_clean("func main() -> i32 { match panic(\"never\") {} }");

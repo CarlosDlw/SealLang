@@ -303,3 +303,35 @@ fn moving_a_non_copy_field_through_a_pattern_moves_the_union() {
     let _ = fixture.check(64);
     fixture.expect("E3011", "`value` was moved");
 }
+
+#[test]
+fn union_active_facts_survive_a_by_value_binding() {
+    let (fixture, _, _) = check_clean(
+        "union Inner { value: u32, other: u32 } \
+         union Outer { inner: Inner, tag: u32 } \
+         func main() -> u32 { \
+           let outer = Outer { inner: Inner { value: 5u32 } }; \
+           match outer { \
+             Outer { inner } => match inner { Inner { value } => value } \
+           } \
+         }",
+    );
+    assert!(fixture.diagnostics().is_empty());
+}
+
+#[test]
+fn a_loop_that_changes_a_union_clears_a_pattern_proof() {
+    let fixture = Fixture::new(
+        "union Value { integer: u32, float: f32 } \
+         func main(flag: bool) -> u32 { \
+           let mut value = Value { integer: 1u32 }; \
+           while flag { \
+             match value { Value { integer } => { let _ = integer; } } \
+             value = Value { float: 2.0f32 }; \
+           } \
+           match value { Value { integer } => integer } \
+         }",
+    );
+    let _ = fixture.check(64);
+    fixture.expect("E3110", "the active field is unknown");
+}

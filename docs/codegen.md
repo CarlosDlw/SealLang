@@ -203,7 +203,8 @@ The ABI is defined by the language, not by a C header:
   all query that same instantiation. Non-generic aggregates keep the historical
   `seal.adt.<index>.<name>` type name; each generic instantiation receives a
   unique suffix.
-- `match` lowers to control flow. The scrutinee is moved into a temporary,
+- `match` lowers to control flow. A place scrutinee is tested in place, while a
+  value scrutinee is materialized once in a temporary owned by the match scope;
   `Rvalue::Discriminant` reads the tag into a `u32`, and a chain of `SwitchInt`
   tests selects the arm; a literal pattern compares with `Rvalue::Binary`
   `Eq` and switches on the boolean result, a range pattern compares twice (`Ge`
@@ -221,10 +222,14 @@ The ABI is defined by the language, not by a C header:
   such chain per alternative. A `Copy` binding is a store from the field or
   element place; a non-`Copy` binding reached through a reference is an
   `Rvalue::Ref` of that place, shared when any reference layer is shared and
-  exclusive only when every layer is. Bindings are emitted after the whole
-  pattern matched, and a guard is another `SwitchInt` on its boolean result.
-  Falling past the last arm enters an `Unreachable` block, which exhaustiveness
-  checking already made impossible.
+  exclusive only when every layer is. A wildcard or read-only test emits no
+  move; a by-value non-`Copy` binding moves only its bound path. Temporary
+  subjects drop remaining unmoved fields once when their construct scope ends;
+  a drop flag or discriminant switch drops the remaining fields of a partially
+  moved enum without calling its whole-value glue. Bindings are emitted after
+  the whole pattern matched, and a guard is another `SwitchInt` on its boolean
+  result. Falling past the last arm enters an `Unreachable` block, which
+  exhaustiveness checking already made impossible.
 - Array indexing evaluates the index once, checks it against the length, and
   then emits an inbounds element GEP. The GEP bridge is the audited unsafe
   exception, so the address keeps its provenance and no integer round trip is

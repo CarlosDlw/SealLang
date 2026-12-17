@@ -168,6 +168,10 @@ impl BodyLowering<'_> {
             span,
         );
         let item = self.new_temp(protocol.item_ty, span);
+        let item_owned = item.local_id();
+        if let Some(local) = item_owned {
+            self.hand_over_temp(local);
+        }
         self.lower_protocol_call(
             &protocol.next,
             receiver,
@@ -176,14 +180,25 @@ impl BodyLowering<'_> {
             Some(item.clone()),
             span,
         );
+        let cleanup = item_owned
+            .filter(|local| self.owned_local_needs_drop(*local))
+            .map(|_| self.new_block());
+        let failure_target = cleanup.unwrap_or(condition);
         self.lower_for_pattern(
             parts.pattern,
             item,
             protocol.item_ty,
-            condition,
+            failure_target,
             body_block,
             span,
         );
+        if let Some(cleanup) = cleanup {
+            self.current = Some(cleanup);
+            if let Some(local) = item_owned {
+                self.drop_owned_local(local, span);
+            }
+            self.terminate_goto(condition, span);
+        }
 
         self.current = Some(body_block);
         let depth = self.scopes.len();
@@ -192,7 +207,9 @@ impl BodyLowering<'_> {
             continue_to: condition,
             depth,
         });
-        self.lower_block_with(parts.body, None, parts.bindings.to_vec());
+        let mut scope = Self::owned_scope_local(item_owned);
+        scope.extend(parts.bindings.iter().copied());
+        self.lower_block_with(parts.body, None, scope);
         self.loops.pop();
         if self.current.is_some() {
             self.terminate_goto(condition, span);
@@ -361,7 +378,7 @@ impl BodyLowering<'_> {
         self.current = Some(bind);
         let index_local = index.expect_local();
         let element_place = source.base.clone().index(index_local, None);
-        let subject = match source.reference {
+        let (subject, owned_subject) = match source.reference {
             Some(kind) => {
                 let reference = self.new_temp(source.subject, span);
                 self.assign_rvalue(
@@ -372,18 +389,63 @@ impl BodyLowering<'_> {
                     },
                     span,
                 );
-                reference
+                (reference, None)
             }
-            None => element_place,
+            None if !self
+                .hir
+                .ty_ctxt()
+                .is_copy_with(source.subject, &self.param_env) =>
+            {
+                // An owned array element is moved by copying its bits through
+                // the exclusive borrow into an owned temporary. The pattern
+                // then moves only the fields it binds from that temporary, and
+                // the body drops the remaining fields. The array's index
+                // advances so its exit drops only the elements not consumed.
+                let element = self.new_temp(source.subject, span);
+                let local = element.local_id();
+                if let Some(local) = local {
+                    self.hand_over_temp(local);
+                }
+                let operand = self.place_operand(element_place, source.subject);
+                self.assign_operand(element.clone(), operand, span);
+                (element, local)
+            }
+            None => (element_place, None),
         };
+        let cleanup = owned_subject
+            .filter(|local| self.owned_local_needs_drop(*local))
+            .map(|_| self.new_block());
+        let failure_target = cleanup.unwrap_or(condition);
         self.lower_for_pattern(
             parts.pattern,
             subject,
             source.subject,
-            condition,
+            failure_target,
             body_block,
             span,
         );
+        if let Some(cleanup) = cleanup {
+            self.current = Some(cleanup);
+            if let Some(local) = owned_subject {
+                self.drop_owned_local(local, span);
+            }
+            // The copied element must not be dropped again by the array's
+            // remaining-tail drop, so a failed pattern consumes this index.
+            if owned_subject.is_some() {
+                let one = Operand::Constant(self.constant_one(index_ty));
+                self.assign_rvalue(
+                    index.clone(),
+                    Rvalue::Binary {
+                        op: BinOp::Add,
+                        lhs: Operand::Copy(index.clone()),
+                        rhs: one,
+                        span,
+                    },
+                    span,
+                );
+            }
+            self.terminate_goto(condition, span);
+        }
 
         self.current = Some(body_block);
         // The pattern read the element with the index it was given, and the
@@ -407,7 +469,9 @@ impl BodyLowering<'_> {
             continue_to: condition,
             depth,
         });
-        self.lower_block_with(parts.body, None, parts.bindings.to_vec());
+        let mut scope = Self::owned_scope_local(owned_subject);
+        scope.extend(parts.bindings.iter().copied());
+        self.lower_block_with(parts.body, None, scope);
         self.loops.pop();
         if self.current.is_some() {
             self.terminate_goto(condition, span);

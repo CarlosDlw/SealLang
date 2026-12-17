@@ -21,8 +21,8 @@ fn codes(fixture: &Fixture) -> Vec<String> {
 }
 
 #[test]
-fn matching_moves_the_scrutinee() {
-    let fixture = check_errors(
+fn a_non_moving_match_keeps_the_scrutinee_usable() {
+    check_clean(
         "enum Mode { On, Off } \
          func main() -> i32 { \
            let mode = Mode::On; \
@@ -31,10 +31,18 @@ fn matching_moves_the_scrutinee() {
            first + second \
          }",
     );
-    assert!(
-        codes(&fixture).iter().any(|code| code == "E5005"),
-        "expected the second match to use a moved value, got {:?}",
-        codes(&fixture)
+}
+
+#[test]
+fn a_partial_match_move_keeps_the_sibling_field_usable() {
+    check_clean(
+        "struct Token { value: i32 } \
+         struct Pair { first: Token, second: Token } \
+         func main(pair: Pair) -> i32 { \
+           let mut total = match pair { Pair { first, second: _ } => first.value }; \
+           total += pair.second.value; \
+           total \
+         }",
     );
 }
 
@@ -58,7 +66,7 @@ fn using_the_scrutinee_while_it_is_exclusively_borrowed_is_rejected() {
          func main() -> i32 { \
            let mut mode = Mode::On; \
            let reference = &mut mode; \
-           let value = match mode { _ => 1 }; \
+           let value = match mode { Mode::On => 1, Mode::Off => 0 }; \
            toggle(reference); \
            value \
          }",

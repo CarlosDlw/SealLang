@@ -766,12 +766,17 @@ vtable, heap object, or runtime lookup.
     method is reborrowed as `*T`, lowering to a shared `Rvalue::Ref` of the
     pointee.
 64. **`match` evaluates its scrutinee once and tests it structurally.** Lowering
-    moves the scrutinee into a temporary, reads the tag with
+    tests a place scrutinee in place and materializes a value expression once in
+    a temporary owned by the match scope, reads the tag with
     `Rvalue::Discriminant`, and dispatches with `SwitchInt`; a literal pattern
     compares with `BinOp::Eq`, a range pattern compares with `Ge` and `Le`/`Lt`,
     and struct, tuple, and array patterns project fields, positions, and
     constant indices without
-    testing anything else. Or-patterns expand into one test chain per
+    testing anything else. A wildcard or read-only test never moves a place
+    scrutinee; a by-value non-`Copy` binding moves only its bound path, so
+    partial moves leave sibling fields initialized. Temporary subjects drop
+    remaining unmoved fields once, and partial enum drops select the active
+    variant's remaining fields. Or-patterns expand into one test chain per
     alternative, bindings are stored only after the whole pattern matched, and
     `Copy` bindings are stored before a guard while values moved by a binding
     follow it (`E2045`). A non-`Copy` field or element reached through a
@@ -791,8 +796,12 @@ vtable, heap object, or runtime lookup.
     aggregate. `if let` reuses the same pattern tests for one refutable pattern;
     failure jumps to the else block, or to a unit value when there is no else,
     while success binds the pattern before lowering the then block. `while let`
-    performs the same tests at the loop head, binds on success, and adds a
-    backedge from the body to the head; failure exits the loop.
+    performs the same tests at the loop head, binds on success, drops the
+    iteration's temporary subject once on success or failure, and adds a
+    backedge from the body to the head; failure exits the loop. `for` patterns
+    lower against the acquired element place; an owned non-`Copy` array element
+    is copied into a per-iteration element temporary so the pattern moves only
+    its bound fields and the residual fields drop once.
 65. **Trait objects are unsized and object safety is checked when they form.**
     `dyn Trait` is a `TyKind` whose pointee has no layout; `*dyn Trait` and
     `*mut dyn Trait` are two-word fat pointers. Forming the type runs object

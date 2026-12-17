@@ -24,8 +24,8 @@ impl BodyLowering<'_> {
         span: Span,
     ) {
         let ty = self.expr_ty(scrutinee);
-        let subject = self.new_temp(ty, span);
-        self.lower_expr_into(scrutinee, Some(subject.clone()));
+        let subject = self.lower_scrutinee_place(scrutinee, span);
+        self.push_scope(Self::owned_scope_local(subject.owned));
 
         let join = self.new_block();
         let failure = self.new_block();
@@ -50,7 +50,13 @@ impl BodyLowering<'_> {
                 let fail = failures.get(position).copied().unwrap_or(failure);
                 let mut bindings = Vec::new();
                 self.current = Some(entry);
-                self.lower_flat_pattern(&alternative, subject.clone(), ty, fail, &mut bindings);
+                self.lower_flat_pattern(
+                    &alternative,
+                    subject.place.clone(),
+                    ty,
+                    fail,
+                    &mut bindings,
+                );
                 self.bind_all(&bindings, span);
                 self.lower_block_with(then_branch, dest.clone(), owned.clone());
                 if self.current.is_some() {
@@ -71,5 +77,6 @@ impl BodyLowering<'_> {
         }
 
         self.current = Some(join);
+        self.pop_scope(span);
     }
 }

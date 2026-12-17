@@ -133,7 +133,9 @@ fn check_stmt(checker: &mut Checker<'_>, statement: HirStmtId, mut flow: Flow) -
             let scrutinee_ty = checker.infer_expr(scrutinee, None, &mut flow);
             let mut body_flow = flow.clone();
             let place = checker.results.place(checker.body(), scrutinee).cloned();
-            checker.check_pattern(pattern, scrutinee_ty, &mut body_flow, place.as_ref());
+            let moves =
+                checker.check_pattern(pattern, scrutinee_ty, &mut body_flow, place.as_ref());
+            checker.apply_pattern_moves(&mut body_flow, &moves);
             let outcome = checker.check_block(body, None, body_flow);
             flow.keep_agreed_union_facts(&outcome.flow);
         }

@@ -4,6 +4,7 @@ mod for_loop;
 mod if_let;
 mod match_expr;
 mod pattern;
+mod scrutinee;
 mod try_expr;
 mod while_let;
 

@@ -27,15 +27,24 @@ impl BodyLowering<'_> {
         self.current = Some(condition);
 
         let ty = self.expr_ty(scrutinee);
-        let subject = self.new_temp(ty, span);
-        self.lower_expr_into(scrutinee, Some(subject.clone()));
-        // Every iteration binds the names again, so the body block owns them:
-        // leaving the body drops the values the iteration produced.
+        let subject = self.lower_scrutinee_place(scrutinee, span);
+        let owned_subject = subject.owned;
+        let subject_needs_drop =
+            owned_subject.is_some_and(|local| self.owned_local_needs_drop(local));
+        // Every iteration owns the scrutinee temporary and the pattern
+        // bindings, so leaving the body from anywhere drops that iteration's
+        // values. A failed pattern drops the temporary before the exit.
         let owned = self.declare_pattern_bindings(pattern);
+        let cleanup = if subject_needs_drop {
+            Some(self.new_block())
+        } else {
+            None
+        };
+        let failure_target = cleanup.unwrap_or(exit);
 
         let mut alternatives = self.expand_pattern(pattern);
         if alternatives.is_empty() {
-            self.terminate_goto(exit, span);
+            self.terminate_goto(failure_target, span);
         } else {
             let mut entry = self
                 .current
@@ -47,25 +56,41 @@ impl BodyLowering<'_> {
             }
 
             for (position, alternative) in alternatives.drain(..).enumerate() {
-                let fail = failures.get(position).copied().unwrap_or(exit);
+                let fail = failures.get(position).copied().unwrap_or(failure_target);
                 let mut bindings = Vec::new();
                 self.current = Some(entry);
-                self.lower_flat_pattern(&alternative, subject.clone(), ty, fail, &mut bindings);
+                self.lower_flat_pattern(
+                    &alternative,
+                    subject.place.clone(),
+                    ty,
+                    fail,
+                    &mut bindings,
+                );
                 self.bind_all(&bindings, span);
 
+                let mut scope = Self::owned_scope_local(owned_subject);
+                scope.extend(owned.iter().copied());
                 let depth = self.scopes.len();
                 self.loops.push(super::LoopTargets {
                     break_to: exit,
                     continue_to: condition,
                     depth,
                 });
-                self.lower_block_with(body, None, owned.clone());
+                self.lower_block_with(body, None, scope);
                 self.loops.pop();
                 if self.current.is_some() {
                     self.terminate_goto(condition, span);
                 }
                 entry = fail;
             }
+        }
+
+        if let Some(cleanup) = cleanup {
+            self.current = Some(cleanup);
+            if let Some(local) = owned_subject {
+                self.drop_owned_local(local, span);
+            }
+            self.terminate_goto(exit, span);
         }
 
         self.current = Some(exit);

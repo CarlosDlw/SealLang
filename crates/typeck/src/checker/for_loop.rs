@@ -52,7 +52,8 @@ impl Checker<'_> {
         let mut body_flow = flow.clone();
         // A `for` element is produced by the loop, not addressed by a place, so
         // no active-field fact can be proven for it.
-        self.check_pattern(pattern, element_ty, &mut body_flow, None);
+        let moves = self.check_pattern(pattern, element_ty, &mut body_flow, None);
+        self.apply_pattern_moves(&mut body_flow, &moves);
         if !self.for_pattern_is_irrefutable(pattern, element_ty) {
             let pattern_span = self.body().pattern(pattern).span;
             self.error(

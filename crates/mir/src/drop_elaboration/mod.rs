@@ -39,9 +39,9 @@ use seal_def::DefId;
 use seal_hir::Hir;
 use seal_index::Idx;
 use seal_span::Span;
-use seal_ty::TyId;
+use seal_ty::{AdtKind, TyId, TyKind, UintTy, VariantIdx};
 
-use crate::body::{BasicBlock, Body, LocalKind};
+use crate::body::{BasicBlock, Body, LocalDecl, LocalKind};
 use crate::id::{BasicBlockId, LocalId};
 use crate::init::{self, Init, InitInfo};
 use crate::mir::Mir;
@@ -132,7 +132,14 @@ fn elaborate_body(hir: &Hir, body: &mut Body) -> Result<(), ElaborationError> {
     // the original blocks are captured before the entry flags are prepended.
     let originals: Vec<BasicBlock> = body.blocks.iter().cloned().collect();
     let entry_prefix = entry_flag_assignments(body, &flags);
-    rewrite_body(body, &originals, &entry_prefix, &plan.statements, &flags)
+    rewrite_body(
+        hir,
+        body,
+        &originals,
+        &entry_prefix,
+        &plan.statements,
+        &flags,
+    )
 }
 
 /// Returns whether elaboration already ran over this body.
@@ -183,6 +190,14 @@ struct FlagRequest {
 enum Action {
     /// A drop site: the statement is replaced by these drops.
     Site(Vec<PlannedDrop>),
+    /// A drop site of a partially moved enum: its active variant selects the
+    /// remaining fields to drop. Each variant entry lists the drops of that
+    /// variant's unmoved fields.
+    EnumSite {
+        place: Place,
+        variants: Vec<Vec<PlannedDrop>>,
+        span: Span,
+    },
     /// A statement that stays, preceded by these drops.
     Keep { drops: Vec<PlannedDrop> },
 }
@@ -261,6 +276,11 @@ fn plan_statement(
             if *kind == DropKind::Overwrite {
                 return Ok(Action::Keep { drops: Vec::new() });
             }
+            if let Some(action) = plan_enum_partial_drop(
+                hir, body, before, block, position, statement, place, *kind, requests,
+            )? {
+                return Ok(action);
+            }
             let mut drops = Vec::new();
             for node in tree::drop_nodes(hir, body, place) {
                 if let Some(planned) = plan_place(
@@ -304,6 +324,84 @@ fn plan_statement(
         StatementKind::DropInPlace { .. } => Ok(Action::Keep { drops: Vec::new() }),
         StatementKind::DropRemaining { .. } => Ok(Action::Keep { drops: Vec::new() }),
     }
+}
+
+/// Plans a drop of a partially moved enum without calling its whole-value glue.
+///
+/// The enum drop glue drops every field of the active variant, so calling it
+/// after one field was moved would drop that field twice. A switch on the
+/// discriminant selects the active variant, and each variant block drops only
+/// the fields still present. Fully initialized enums keep the whole-value
+/// glue, and an enum with a declared destructor cannot be partially moved.
+#[allow(clippy::too_many_arguments)]
+fn plan_enum_partial_drop(
+    hir: &Hir,
+    body: &Body,
+    before: &[seal_ty::InitPaths<LocalId>],
+    block: usize,
+    position: usize,
+    statement: &Statement,
+    place: &Place,
+    kind: DropKind,
+    requests: &mut Vec<FlagRequest>,
+) -> Result<Option<Action>, ElaborationError> {
+    let Some(state) = before.get(position) else {
+        return Err(ElaborationError::MissingInitState {
+            owner: body.owner,
+            block: BasicBlockId::from_usize(block),
+        });
+    };
+    let ty = crate::validate::place_ty(hir, body, place);
+    let TyKind::Adt { adt, args, .. } = hir.ty_ctxt().kind(ty) else {
+        return Ok(None);
+    };
+    let definition = hir.ty_ctxt().adt(adt);
+    if !matches!(definition.kind, AdtKind::Enum) || hir.ty_ctxt().drop_method(adt).is_some() {
+        return Ok(None);
+    }
+    let root = root_ty(hir, body, place)?;
+    if init::state_of(state, place, hir.ty_ctxt(), root) != Init::PartiallyMoved {
+        return Ok(None);
+    }
+    let mut variants = Vec::with_capacity(definition.variants.len());
+    for index in 0..definition.variants.len() {
+        let variant_index = VariantIdx::from_usize(index);
+        let Some(variant) = definition.variant(variant_index) else {
+            continue;
+        };
+        let mut drops = Vec::new();
+        for field in &variant.fields {
+            let field_ty = hir.ty_ctxt().substitute(field.ty, args);
+            if !hir.ty_ctxt().needs_drop(field_ty) {
+                continue;
+            }
+            let field_place = place.clone().variant_field(variant_index, field.def);
+            for node in tree::drop_nodes(hir, body, &field_place) {
+                if let Some(planned) = plan_place(
+                    hir,
+                    body,
+                    before,
+                    block,
+                    position,
+                    statement.span,
+                    &node,
+                    kind,
+                    requests,
+                )? {
+                    drops.push(planned);
+                }
+            }
+        }
+        variants.push(drops);
+    }
+    if variants.iter().all(Vec::is_empty) {
+        return Ok(Some(Action::Site(Vec::new())));
+    }
+    Ok(Some(Action::EnumSite {
+        place: place.clone(),
+        variants,
+        span: statement.span,
+    }))
 }
 
 /// Returns whether `previous` already drops `place` for the assignment.
@@ -395,6 +493,7 @@ fn entry_flag_assignments(body: &Body, flags: &Flags) -> Vec<Statement> {
 /// continuation block to the end of the body. Existing block IDs never change,
 /// so every terminator that already pointed at a block still does.
 fn rewrite_body(
+    hir: &Hir,
     body: &mut Body,
     originals: &[BasicBlock],
     entry_prefix: &[Statement],
@@ -433,6 +532,76 @@ fn rewrite_body(
                     if let StatementKind::Drop { place, .. } = &statement.kind {
                         clear_flags(flags, place, statement.span, &mut pending);
                     }
+                }
+                Action::EnumSite {
+                    place,
+                    variants,
+                    span,
+                } => {
+                    let u32_ty = hir
+                        .ty_ctxt()
+                        .lookup(TyKind::Uint(UintTy::U32))
+                        .expect("MIR lowering interns the discriminant type");
+                    let discriminant = body.locals.push(LocalDecl {
+                        ty: u32_ty,
+                        name: None,
+                        kind: LocalKind::Temp,
+                        span: *span,
+                    });
+                    pending.push(Statement::assign(
+                        Place::local(discriminant),
+                        Rvalue::Discriminant(place.clone()),
+                        *span,
+                    ));
+                    let continuation = body.blocks.push(BasicBlock {
+                        statements: Vec::new(),
+                        terminator: Terminator {
+                            kind: TerminatorKind::Unreachable,
+                            span: *span,
+                        },
+                    });
+                    let mut targets = Vec::with_capacity(variants.len());
+                    for (index, variant_drops) in variants.iter().enumerate() {
+                        let variant_block = body.blocks.push(BasicBlock {
+                            statements: Vec::new(),
+                            terminator: Terminator {
+                                kind: TerminatorKind::Unreachable,
+                                span: *span,
+                            },
+                        });
+                        targets.push(SwitchTarget {
+                            value: index as u128,
+                            target: variant_block,
+                        });
+                        let mut variant_pending = Vec::new();
+                        let mut variant_current = variant_block;
+                        for planned in variant_drops {
+                            emit_drop(
+                                body,
+                                flags,
+                                planned,
+                                &mut variant_pending,
+                                &mut variant_current,
+                            )?;
+                        }
+                        clear_flags(flags, place, *span, &mut variant_pending);
+                        body.blocks[variant_current].statements =
+                            std::mem::take(&mut variant_pending);
+                        body.blocks[variant_current].terminator = Terminator {
+                            kind: TerminatorKind::Goto(continuation),
+                            span: *span,
+                        };
+                    }
+                    body.blocks[current].statements = std::mem::take(&mut pending);
+                    body.blocks[current].terminator = Terminator {
+                        kind: TerminatorKind::SwitchInt {
+                            discriminant: Operand::Copy(Place::local(discriminant)),
+                            targets,
+                            otherwise: continuation,
+                        },
+                        span: *span,
+                    };
+                    current = continuation;
                 }
                 Action::Keep { drops } => {
                     for planned in drops {

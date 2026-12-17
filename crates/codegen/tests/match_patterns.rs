@@ -219,3 +219,290 @@ func main() -> i32 {
         42,
     );
 }
+
+const TOKEN: &str = "\
+struct Token { tag: i32 } \
+impl Drop for Token { \
+    func drop(self: *mut Token) { \
+        unsafe { COUNT = COUNT * 10 + (*self).tag; } \
+    } \
+} \
+static mut COUNT: i32 = 0;";
+
+#[test]
+fn non_moving_matches_keep_a_drop_value_usable() {
+    let source = format!(
+        "{TOKEN} \
+         func check() -> i32 {{ \
+           let token = Token {{ tag: 7 }}; \
+           let first = match token {{ _ => 1 }}; \
+           let second = match token {{ _ => 2 }}; \
+           let tag = token.tag; \
+           if first != 1 {{ return 100; }} \
+           if second != 2 {{ return 101; }} \
+           tag \
+         }} \
+         func main() -> i32 {{ \
+           if check() != 7 {{ return 1; }} \
+           if unsafe {{ COUNT }} != 7 {{ return 2; }} \
+           42 \
+         }}"
+    );
+    assert_runs("match-place-non-moving", &source, 42);
+}
+
+#[test]
+fn literal_matches_read_a_copy_local_without_moving() {
+    assert_runs(
+        "match-place-copy-literal",
+        r#"
+func pick(value: i32) -> i32 {
+  let matched = match value {
+    0 => 10,
+    _ => 20,
+  };
+  value + matched
+}
+
+func main() -> i32 {
+  if pick(0) != 10 { return 1; }
+  if pick(3) != 23 { return 2; }
+  42
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_partial_struct_match_drops_each_field_once() {
+    let source = format!(
+        "{TOKEN} \
+         struct Pair {{ first: Token, second: Token }} \
+         func check() -> i32 {{ \
+           let pair = Pair {{ first: Token {{ tag: 1 }}, second: Token {{ tag: 2 }} }}; \
+           let moved = match pair {{ Pair {{ first, second: _ }} => first }}; \
+           let kept = pair.second.tag; \
+           if kept != 2 {{ return 99; }} \
+           moved.tag + kept \
+         }} \
+         func main() -> i32 {{ \
+           if check() != 3 {{ return 1; }} \
+           if unsafe {{ COUNT }} != 12 {{ return 2; }} \
+           42 \
+         }}"
+    );
+    assert_runs("match-place-partial-struct", &source, 42);
+}
+
+#[test]
+fn an_enum_variant_partial_move_drops_remaining_fields() {
+    let source = format!(
+        "{TOKEN} \
+         enum Choice {{ Pack {{ first: Token, second: Token }}, Empty }} \
+         func check() -> i32 {{ \
+           let choice = Choice::Pack {{ \
+             first: Token {{ tag: 1 }}, \
+             second: Token {{ tag: 2 }}, \
+           }}; \
+           let moved = match choice {{ \
+             Choice::Pack {{ first, second: _ }} => first, \
+             Choice::Empty => Token {{ tag: 9 }}, \
+           }}; \
+           let tag = moved.tag; \
+           if tag != 1 {{ return 99; }} \
+           tag \
+         }} \
+         func main() -> i32 {{ \
+           if check() != 1 {{ return 1; }} \
+           if unsafe {{ COUNT }} != 12 {{ return 2; }} \
+           42 \
+         }}"
+    );
+    assert_runs("match-place-enum-partial", &source, 42);
+}
+
+#[test]
+fn temporary_match_subjects_and_bindings_drop_once() {
+    let source = format!(
+        "{TOKEN} \
+         struct Pair {{ first: Token, second: Token }} \
+         func make_pair() -> Pair {{ \
+           Pair {{ first: Token {{ tag: 1 }}, second: Token {{ tag: 2 }} }} \
+         }} \
+         func inspect_temporary() -> i32 {{ \
+           match make_pair() {{ \
+             Pair {{ first, second: _ }} => {{ \
+               if first.tag != 1 {{ return 99; }} \
+             }}, \
+           }} \
+           unsafe {{ COUNT }} \
+         }} \
+         func early(pair: Pair) -> i32 {{ \
+           match pair {{ \
+             Pair {{ first, second: _ }} => {{ \
+               return first.tag + 6; \
+             }}, \
+           }} \
+           0 \
+         }} \
+         func main() -> i32 {{ \
+           if inspect_temporary() != 12 {{ return 1; }} \
+           unsafe {{ COUNT = 0; }} \
+           let pair = Pair {{ \
+             first: Token {{ tag: 1 }}, \
+             second: Token {{ tag: 2 }}, \
+           }}; \
+           if early(pair) != 7 {{ return 2; }} \
+           if unsafe {{ COUNT }} != 12 {{ return 3; }} \
+           42 \
+         }}"
+    );
+    assert_runs("match-place-temporary-drops", &source, 42);
+}
+
+#[test]
+fn failed_and_successful_if_let_drop_once() {
+    let source = format!(
+        "{TOKEN} \
+         enum Maybe {{ Some(Token), None(Token) }} \
+         enum Choice {{ Pack {{ first: Token, second: Token }}, Empty }} \
+         func make_pack() -> Choice {{ \
+           Choice::Pack {{ first: Token {{ tag: 1 }}, second: Token {{ tag: 2 }} }} \
+         }} \
+         func failed() -> i32 {{ \
+           let value = Maybe::None(Token {{ tag: 5 }}); \
+           if let Maybe::Some(token) = value {{ \
+             return token.tag; \
+           }} \
+           0 \
+         }} \
+         func succeeded() -> i32 {{ \
+           if let Choice::Pack {{ first, second: _ }} = make_pack() {{ \
+             let value = first.tag; \
+             if value != 1 {{ return 99; }} \
+           }} else {{ \
+             return 98; \
+           }} \
+           0 \
+         }} \
+         func main() -> i32 {{ \
+           if failed() != 0 {{ return 1; }} \
+           if unsafe {{ COUNT }} != 5 {{ return 2; }} \
+           unsafe {{ COUNT = 0; }} \
+           if succeeded() != 0 {{ return 3; }} \
+           if unsafe {{ COUNT }} != 12 {{ return 4; }} \
+           42 \
+         }}"
+    );
+    assert_runs("match-place-if-let-drops", &source, 42);
+}
+
+#[test]
+fn a_non_moving_while_let_keeps_the_loop_value_usable() {
+    let source = format!(
+        "{TOKEN} \
+         enum Option {{ None, Some(Token) }} \
+         func check() -> i32 {{ \
+           let option = Option::Some(Token {{ tag: 4 }}); \
+           let mut iterations = 0; \
+           while let Option::Some(_) = option {{ \
+             iterations += 1; \
+             break; \
+           }} \
+           let tag = match option {{ \
+             Option::Some(token) => token.tag, \
+             Option::None => 0, \
+           }}; \
+           if iterations != 1 {{ return 99; }} \
+           tag \
+         }} \
+         func main() -> i32 {{ \
+           if check() != 4 {{ return 1; }} \
+           if unsafe {{ COUNT }} != 4 {{ return 2; }} \
+           42 \
+         }}"
+    );
+    assert_runs("match-place-while-let", &source, 42);
+}
+
+#[test]
+fn a_for_pattern_over_an_owned_array_drops_each_field_once() {
+    let source = format!(
+        "{TOKEN} \
+         struct Pair {{ first: Token, second: Token }} \
+         func check() -> i32 {{ \
+           let pairs = [ \
+             Pair {{ first: Token {{ tag: 1 }}, second: Token {{ tag: 2 }} }}, \
+             Pair {{ first: Token {{ tag: 3 }}, second: Token {{ tag: 4 }} }}, \
+           ]; \
+           let mut total = 0; \
+           for Pair {{ first, second: _ }} in pairs {{ \
+             total += first.tag; \
+           }} \
+           total \
+         }} \
+         func main() -> i32 {{ \
+           if check() != 4 {{ return 1; }} \
+           if unsafe {{ COUNT }} != 1234 {{ return 2; }} \
+           42 \
+         }}"
+    );
+    assert_runs("match-place-for-array-partial", &source, 42);
+}
+
+#[test]
+fn a_while_let_temporary_drops_once_per_iteration() {
+    let source = format!(
+        "{TOKEN} \
+         enum Option {{ None, Some(Token) }} \
+         static mut LEFT: i32 = 2; \
+         func next() -> Option {{ \
+           let remaining = unsafe {{ LEFT }}; \
+           if remaining == 0 {{ \
+             return Option::None; \
+           }} \
+           unsafe {{ LEFT = remaining - 1; }} \
+           Option::Some(Token {{ tag: remaining }}) \
+         }} \
+         func check() -> i32 {{ \
+           let mut total = 0; \
+           while let Option::Some(token) = next() {{ \
+             total += token.tag; \
+           }} \
+           total \
+         }} \
+         func main() -> i32 {{ \
+           if check() != 3 {{ return 1; }} \
+           if unsafe {{ COUNT }} != 21 {{ return 2; }} \
+           42 \
+         }}"
+    );
+    assert_runs("match-place-while-let-drop", &source, 42);
+}
+
+#[test]
+fn a_break_in_a_partial_for_pattern_drops_current_and_remaining_once() {
+    let source = format!(
+        "{TOKEN} \
+         struct Pair {{ first: Token, second: Token }} \
+         func check() -> i32 {{ \
+           let pairs = [ \
+             Pair {{ first: Token {{ tag: 1 }}, second: Token {{ tag: 2 }} }}, \
+             Pair {{ first: Token {{ tag: 3 }}, second: Token {{ tag: 4 }} }}, \
+           ]; \
+           let mut total = 0; \
+           for Pair {{ first, second: _ }} in pairs {{ \
+             total += first.tag; \
+             break; \
+           }} \
+           total \
+         }} \
+         func main() -> i32 {{ \
+           if check() != 1 {{ return 1; }} \
+           if unsafe {{ COUNT }} != 1234 {{ return 2; }} \
+           42 \
+         }}"
+    );
+    assert_runs("match-place-for-array-break", &source, 42);
+}

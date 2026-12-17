@@ -30,8 +30,7 @@ impl BodyLowering<'_> {
         span: Span,
     ) {
         let ty = self.expr_ty(scrutinee);
-        let subject = self.new_temp(ty, span);
-        self.lower_expr_into(scrutinee, Some(subject.clone()));
+        let subject = self.lower_scrutinee_place(scrutinee, span);
 
         if arms.is_empty() {
             // The scrutinee is evaluated once, then a zero-arm match diverges:
@@ -43,6 +42,10 @@ impl BodyLowering<'_> {
             return;
         }
 
+        // A value scrutinee is owned by the whole match, so it drops after the
+        // arm bindings and their body locals on every path that reaches the
+        // join. A place scrutinee owns no temporary.
+        self.push_scope(Self::owned_scope_local(subject.owned));
         let start = self
             .current
             .expect("a match expression follows a reachable scrutinee");
@@ -81,7 +84,7 @@ impl BodyLowering<'_> {
                 self.push_scope(owned.clone());
                 self.lower_flat_pattern(
                     &alternative,
-                    subject.clone(),
+                    subject.place.clone(),
                     ty,
                     pattern_fail,
                     &mut bindings,
@@ -95,7 +98,6 @@ impl BodyLowering<'_> {
                     self.bind_all(&bindings, arm.span);
                 }
                 self.lower_arm_body(arm.body, dest.clone(), join, arm.span);
-                self.pop_scope(arm.span);
 
                 alternative_entry = pattern_fail;
             }
@@ -105,9 +107,16 @@ impl BodyLowering<'_> {
         }
 
         self.current = Some(join);
+        self.pop_scope(span);
     }
 
-    /// Lowers one arm body and routes it to the join block.
+    /// Lowers one arm body, drops its bindings on the fallthrough path, and
+    /// routes it to the join block.
+    ///
+    /// The binding scope is popped while the fallthrough block is still open;
+    /// popping after the jump would see no current block and leak the bindings
+    /// on normal arm exit. A diverging path already dropped its scopes where
+    /// it left.
     fn lower_arm_body(
         &mut self,
         body: seal_hir::HirExprId,
@@ -116,6 +125,7 @@ impl BodyLowering<'_> {
         span: Span,
     ) {
         self.lower_expr_into(body, dest);
+        self.pop_scope(span);
         if self.current.is_some() {
             self.terminate_goto(join, span);
         }

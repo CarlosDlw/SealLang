@@ -6,7 +6,7 @@ use seal_error_codes as codes;
 use seal_hash::FxHashSet;
 use seal_hir::{HirExprId, HirPatternId, MatchArm, PatternKind};
 use seal_span::Span;
-use seal_ty::{AdtId, RefKind, TyId, TyKind};
+use seal_ty::{AdtId, PathElem, RefKind, TyId, TyKind};
 
 use super::Checker;
 use super::exhaustive::domains;
@@ -37,15 +37,17 @@ impl Checker<'_> {
         for arm in arms {
             let mut arm_flow = start.clone();
             let place = self.results.place(self.body(), scrutinee).cloned();
-            self.check_pattern(arm.pattern, scrutinee_ty, &mut arm_flow, place.as_ref());
+            let moves =
+                self.check_pattern(arm.pattern, scrutinee_ty, &mut arm_flow, place.as_ref());
 
             if let Some(guard) = arm.guard {
-                let mut moves = FxHashSet::default();
-                self.collect_noncopy_bindings(arm.pattern, &mut moves);
-                let previous = self.guard_moves.replace(moves);
+                let mut guard_moves = FxHashSet::default();
+                self.collect_noncopy_bindings(arm.pattern, &mut guard_moves);
+                let previous = self.guard_moves.replace(guard_moves);
                 self.check_condition(guard, &mut arm_flow);
                 self.guard_moves = previous;
             }
+            self.apply_pattern_moves(&mut arm_flow, &moves);
 
             let body_ty = match result_expected {
                 Some(expected) => {
@@ -108,8 +110,30 @@ impl Checker<'_> {
         expected: TyId,
         flow: &mut Flow,
         place: Option<&ResolvedPlace>,
-    ) {
-        self.check_pattern_with_mode(pattern, expected, flow, place, BindingMode::Value);
+    ) -> Vec<PatternMove> {
+        let target = place
+            .filter(|place| place.root.is_local() && !place.contains_deref())
+            .map(|place| (place.root.def(), place.path()));
+        let mut moves = Vec::new();
+        self.check_pattern_with_mode(
+            pattern,
+            expected,
+            flow,
+            place,
+            BindingMode::Value,
+            target,
+            &mut moves,
+        );
+        moves
+    }
+
+    /// Applies the source paths a successful pattern moves out of the checked
+    /// place. Guards run before these moves are committed, and `if let` applies
+    /// them only to the matched branch so the failure flow keeps its state.
+    pub(super) fn apply_pattern_moves(&self, flow: &mut Flow, moves: &[PatternMove]) {
+        for moved in moves {
+            flow.move_out(moved.root, &moved.path);
+        }
     }
 
     /// Checks a pattern with the binding mode inherited from enclosing patterns.
@@ -117,6 +141,7 @@ impl Checker<'_> {
     /// A shared or exclusive reference makes non-`Copy` payloads bind by
     /// reference. `Copy` payloads keep their by-value binding, so existing
     /// patterns observe exactly the same values.
+    #[allow(clippy::too_many_arguments)]
     fn check_pattern_with_mode(
         &mut self,
         pattern: HirPatternId,
@@ -124,6 +149,8 @@ impl Checker<'_> {
         flow: &mut Flow,
         place: Option<&ResolvedPlace>,
         mode: BindingMode,
+        target: Option<(DefId, Vec<PathElem>)>,
+        moves: &mut Vec<PatternMove>,
     ) {
         let (span, kind) = {
             let pattern = self.body().pattern(pattern);
@@ -145,6 +172,15 @@ impl Checker<'_> {
                 self.results.record_local(def, local_ty);
                 self.results.record_binding_mode(def, binding_mode);
                 flow.assign(def, &[]);
+                if binding_mode == BindingMode::Value
+                    && !self.is_copy(expected)
+                    && let Some((root, path)) = &target
+                {
+                    moves.push(PatternMove {
+                        root: *root,
+                        path: path.clone(),
+                    });
+                }
                 // A by-value binding holds the matched value, so an active
                 // union field proven in the matched place is proven here too.
                 // A reference binding observes borrowed storage and carries no
@@ -155,7 +191,15 @@ impl Checker<'_> {
                     self.bind_active_facts(flow, place, def);
                 }
                 if let Some(pattern) = pattern {
-                    self.check_pattern_with_mode(pattern, expected, flow, place, mode);
+                    self.check_pattern_with_mode(
+                        pattern,
+                        expected,
+                        flow,
+                        place,
+                        mode,
+                        target.clone(),
+                        moves,
+                    );
                     // An outer by-value non-`Copy` binding moves the whole
                     // matched place. A nested by-value non-`Copy` binding would
                     // move a part of that same place, leaving the outer binding
@@ -232,12 +276,19 @@ impl Checker<'_> {
                         PlaceProjection::Field(field.def),
                         field_ty,
                     );
+                    let child_target = if through_reference.is_none() {
+                        extend_target(&target, PathElem::Field(field.def))
+                    } else {
+                        None
+                    };
                     self.check_pattern_with_mode(
                         field_pattern,
                         field_ty,
                         flow,
                         child_place.as_ref(),
                         child_mode,
+                        child_target,
+                        moves,
                     );
                 }
             }
@@ -300,23 +351,42 @@ impl Checker<'_> {
                             flow,
                             span,
                         );
+                    let child_target = if through_reference.is_none() {
+                        extend_target(
+                            &target,
+                            if is_union {
+                                PathElem::UnionField(field.def)
+                            } else {
+                                PathElem::Field(field.def)
+                            },
+                        )
+                    } else {
+                        None
+                    };
                     self.check_pattern_with_mode(
                         field_pattern,
                         field_ty,
                         flow,
                         child_place.as_ref(),
                         child_mode,
+                        child_target,
+                        moves,
                     );
                     if union_move
                         && let Some(place) = child_place.as_ref()
                         && place.root.is_local()
                     {
-                        flow.move_out(place.root.def(), &place.path());
+                        moves.push(PatternMove {
+                            root: place.root.def(),
+                            path: place.path(),
+                        });
                     }
                 }
             }
             PatternKind::Tuple(elements) => {
-                self.check_tuple_pattern(&elements, expected, flow, span, place, mode);
+                self.check_tuple_pattern(
+                    &elements, expected, flow, span, place, mode, target, moves,
+                );
             }
             PatternKind::Array {
                 prefix,
@@ -331,7 +401,9 @@ impl Checker<'_> {
                 };
                 if let TyKind::Slice { element } = self.hir.ty_ctxt().kind(expected) {
                     for pattern in prefix.iter().chain(suffix.iter()) {
-                        self.check_pattern_with_mode(*pattern, element, flow, None, child_mode);
+                        self.check_pattern_with_mode(
+                            *pattern, element, flow, None, child_mode, None, moves,
+                        );
                     }
                     return;
                 }
@@ -340,7 +412,7 @@ impl Checker<'_> {
                     TyKind::Error => {
                         for pattern in prefix.iter().chain(suffix.iter()) {
                             self.check_pattern_with_mode(
-                                *pattern, expected, flow, None, child_mode,
+                                *pattern, expected, flow, None, child_mode, None, moves,
                             );
                         }
                         return;
@@ -360,7 +432,9 @@ impl Checker<'_> {
                         }
                         let error = self.error_ty();
                         for pattern in prefix.iter().chain(suffix.iter()) {
-                            self.check_pattern_with_mode(*pattern, error, flow, None, child_mode);
+                            self.check_pattern_with_mode(
+                                *pattern, error, flow, None, child_mode, None, moves,
+                            );
                         }
                         return;
                     }
@@ -392,13 +466,60 @@ impl Checker<'_> {
                         .emit();
                     }
                 }
-                for element in prefix.iter().chain(suffix.iter()) {
-                    self.check_pattern_with_mode(*element, element_ty, flow, None, child_mode);
+                for (position, element) in prefix.iter().enumerate() {
+                    let child_target = if through_reference.is_none()
+                        && length.is_some_and(|length| (position as u64) < length)
+                    {
+                        extend_target(&target, PathElem::Index(position as u64))
+                    } else {
+                        None
+                    };
+                    self.check_pattern_with_mode(
+                        *element,
+                        element_ty,
+                        flow,
+                        None,
+                        child_mode,
+                        child_target,
+                        moves,
+                    );
+                }
+                for (position, element) in suffix.iter().enumerate() {
+                    let child_target = if through_reference.is_none() {
+                        length.and_then(|length| {
+                            let offset = length.checked_sub(suffix.len() as u64)?;
+                            let index = offset.checked_add(position as u64)?;
+                            if index < length {
+                                extend_target(&target, PathElem::Index(index))
+                            } else {
+                                None
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    self.check_pattern_with_mode(
+                        *element,
+                        element_ty,
+                        flow,
+                        None,
+                        child_mode,
+                        child_target,
+                        moves,
+                    );
                 }
             }
             PatternKind::Or(alternatives) => {
                 for alternative in alternatives {
-                    self.check_pattern_with_mode(alternative, expected, flow, place, mode);
+                    self.check_pattern_with_mode(
+                        alternative,
+                        expected,
+                        flow,
+                        place,
+                        mode,
+                        target.clone(),
+                        moves,
+                    );
                 }
             }
         }
@@ -522,6 +643,7 @@ impl Checker<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_tuple_pattern(
         &mut self,
         elements: &[HirPatternId],
@@ -530,6 +652,8 @@ impl Checker<'_> {
         span: Span,
         place: Option<&ResolvedPlace>,
         mode: BindingMode,
+        target: Option<(DefId, Vec<PathElem>)>,
+        moves: &mut Vec<PatternMove>,
     ) {
         let (expected, through_reference) = self.deref_pattern_expected(expected);
         let child_mode = match through_reference {
@@ -542,7 +666,9 @@ impl Checker<'_> {
             TyKind::Error => {
                 let error = self.error_ty();
                 for element in elements {
-                    self.check_pattern_with_mode(*element, error, flow, None, child_mode);
+                    self.check_pattern_with_mode(
+                        *element, error, flow, None, child_mode, None, moves,
+                    );
                 }
                 return;
             }
@@ -559,7 +685,9 @@ impl Checker<'_> {
                 .emit();
                 let error = self.error_ty();
                 for element in elements {
-                    self.check_pattern_with_mode(*element, error, flow, None, child_mode);
+                    self.check_pattern_with_mode(
+                        *element, error, flow, None, child_mode, None, moves,
+                    );
                 }
                 return;
             }
@@ -590,12 +718,19 @@ impl Checker<'_> {
                 PlaceProjection::TupleField(position as u32),
                 element_ty,
             );
+            let child_target = if through_reference.is_none() {
+                extend_target(&target, PathElem::TupleField(position as u32))
+            } else {
+                None
+            };
             self.check_pattern_with_mode(
                 *element,
                 element_ty,
                 flow,
                 child_place.as_ref(),
                 child_mode,
+                child_target,
+                moves,
             );
         }
     }
@@ -827,6 +962,28 @@ impl Checker<'_> {
             | PatternKind::Error => {}
         }
     }
+}
+
+/// A source path that a successful pattern moves out of the scrutinee.
+///
+/// The move is applied only after an arm guard runs, and only to the matched
+/// branch of an `if let`, because a failed guard or pattern leaves the source
+/// untouched.
+#[derive(Clone, Debug)]
+pub(super) struct PatternMove {
+    root: DefId,
+    path: Vec<PathElem>,
+}
+
+fn extend_target(
+    target: &Option<(DefId, Vec<PathElem>)>,
+    element: PathElem,
+) -> Option<(DefId, Vec<PathElem>)> {
+    target.as_ref().map(|(root, path)| {
+        let mut extended = path.clone();
+        extended.push(element);
+        (*root, extended)
+    })
 }
 
 /// Projects the pattern's place into a child place, when the parent place is

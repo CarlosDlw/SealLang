@@ -1,34 +1,48 @@
 //! Borrow checking `if let` expressions.
 
-use super::support::{check_clean, check_errors};
+use super::support::check_clean;
 
 #[test]
-fn an_if_let_binding_moves_the_payload_and_ends_the_scrutinee() {
-    let fixture = check_errors(
+fn an_if_let_failure_branch_keeps_the_scrutinee_usable() {
+    check_clean(
         "struct Payload { value: i32 } \
          enum Option { None, Some(Payload) } \
-         func consume(option: Option) -> i32 { 0 } \
          func main(option: Option) -> i32 { \
-           if let Option::Some(payload) = option { let copied = payload.value; } \
-           consume(option) \
+           if let Option::Some(payload) = option { \
+             payload.value \
+           } else { \
+             match option { Option::None => 0, Option::Some(_) => 1 } \
+           } \
          }",
     );
-    fixture.expect("E5005", "moved");
+}
+
+#[test]
+fn a_partial_if_let_move_keeps_a_sibling_field_usable() {
+    check_clean(
+        "struct Payload { value: i32 } \
+         enum Option { None, Some(Payload) } \
+         struct Wrapper { option: Option, extra: i32 } \
+         func main(wrapper: Wrapper) -> i32 { \
+           let mut total = wrapper.extra; \
+           if let Wrapper { option: Option::Some(payload), extra: _ } = wrapper { \
+             total += payload.value; \
+           } \
+           total + wrapper.extra \
+         }",
+    );
 }
 
 #[test]
 fn an_unqualified_variant_pattern_moves_its_payload_like_the_qualified_form() {
-    let fixture = check_errors(
+    check_clean(
         "use root::Option::Some; \
          struct Payload { value: i32 } \
          enum Option { None, Some(Payload) } \
-         func consume(option: Option) -> i32 { 0 } \
          func main(option: Option) -> i32 { \
-           if let Some(payload) = option { let copied = payload.value; } \
-           consume(option) \
+           if let Some(payload) = option { payload.value } else { 0 } \
          }",
     );
-    fixture.expect("E5005", "moved");
 }
 
 #[test]

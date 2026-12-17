@@ -1811,7 +1811,8 @@ impl Checker<'_> {
         let start = flow.clone();
         let mut matched = start.clone();
         let place = self.results.place(self.body(), scrutinee).cloned();
-        self.check_pattern(pattern, scrutinee_ty, &mut matched, place.as_ref());
+        let moves = self.check_pattern(pattern, scrutinee_ty, &mut matched, place.as_ref());
+        self.apply_pattern_moves(&mut matched, &moves);
 
         let Some(else_branch) = else_branch else {
             let then_out = self.check_block(then_branch, None, matched);
