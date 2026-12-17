@@ -587,6 +587,18 @@ fn trait_const_arguments_enforce_supertraits_and_object_safety() {
 }
 
 #[test]
+fn block_scope_constants_size_local_arrays() {
+    let (fixture, _, _) = check_clean(
+        "func main() -> i32 { \
+           const SIZE: usize = 30; \
+           let content: [i32; SIZE] = [0; SIZE]; \
+           content[29] + content[0] \
+         }",
+    );
+    let _ = fixture;
+}
+
+#[test]
 fn symbolic_arrays_support_copy_unsize_and_repeat() {
     let (fixture, _, _) = check_clean(
         "func copy_identity<const N: usize>(a: [u8; N]) -> [u8; N] { \

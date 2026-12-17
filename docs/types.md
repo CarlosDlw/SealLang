@@ -763,8 +763,9 @@ func example() -> i32 {
 }
 ```
 
-A block-scope `const` is visible from its declaration to the end of the block and
-is not visible in its own initializer. Both local forms are evaluated
+A block-scope `const` is visible from its declaration to the end of the block,
+including later type-level constant expressions and array lengths, and is not
+visible in its own initializer. Both local forms are evaluated
 compile-time values: their type and initializer cannot capture the enclosing
 function's parameters or bindings, and cannot mention its type parameters or
 `Self` (`E3060`). A block-scope `static` has a single allocation shared by every
@@ -1198,9 +1199,9 @@ decide whether a future destructor is needed.
 
 A fixed-size array is written `[T; N]`: one element type and one non-negative
 length. The length is an integer literal, unsuffixed or suffixed `usize`, a
-const generic parameter in scope, or a braced constant expression `{ ... }`
-evaluated in a constant context, and cannot exceed `u32::MAX` (LLVM's array
-length limit). The length is part of the type: `[i32; 2]` and `[i32; 3]` never
+const generic parameter or visible `const` item in scope, or a braced constant
+expression `{ ... }` evaluated in a constant context, and cannot exceed
+`u32::MAX` (LLVM's array length limit). The length is part of the type: `[i32; 2]` and `[i32; 3]` never
 unify. In `struct Buffer<const N: usize> { data: [u8; N] }`, the length stays
 symbolic in the declaration and every field type is computed for each concrete
 `Buffer<k>` instance. A negative length or one above the limit is `E3158`; a

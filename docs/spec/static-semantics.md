@@ -345,7 +345,8 @@ the corresponding literal/call form.
 **S36. Arrays, slices, and indexing.** An array literal's elements unify to one
 element type. `[value; N]` requires `value: Copy`, checked even when `N == 0`;
 `[]` needs an expected array type (`E3019`). An array type length is a `usize`
-literal, const parameter, or braced constant expression (`E3155`, `E3158`);
+literal, visible `const` item or const parameter, or braced constant expression
+(`E3155`, `E3158`);
 a symbolic length resolves at each concrete instantiation and must fit the
 target address space (`E3023`). A symbolic repeat count is legal in a generic
 body, and an inferred `_` length takes its value from the expected type or the

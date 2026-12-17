@@ -182,6 +182,26 @@ fn value_cycles_report_e4007() {
 }
 
 #[test]
+fn block_scope_constants_are_evaluated_in_type_level_expressions() {
+    let fixture = Fixture::new(
+        "func main() { const SIZE: usize = 30; \
+         let _x: [i32; SIZE] = [0; SIZE]; \
+         let _y: [i32; { SIZE + 2 }] = [0; 32]; }",
+        64,
+    );
+    let outcome = fixture.evaluate();
+    let ConstEvalOutcome::Value(ConstArg::Value { ty, value }) = outcome else {
+        panic!("expected a concrete value, got {outcome:?}");
+    };
+    assert!(matches!(
+        fixture.hir.ty_ctxt().kind(ty),
+        seal_ty::TyKind::Uint(seal_ty::UintTy::Usize)
+    ));
+    assert_eq!(value, ConstScalar::Int(30));
+    assert!(fixture.codes().is_empty(), "{:?}", fixture.codes());
+}
+
+#[test]
 fn evaluation_uses_the_target_pointer_width() {
     let source = "func main() { let _x: [u8; { 3000000000 + 2000000000 }] = [0; 5]; }";
     let wide = Fixture::new(source, 64);

@@ -6,6 +6,8 @@
 
 mod support;
 
+use std::process::Command;
+
 use support::{SourceFile, reject};
 
 /// Requires exactly one diagnostic, with `code`, and returns the output.
@@ -127,6 +129,34 @@ func main() -> i32 { let _x: [u8; { loop() }] = [0; 1]; 0 }
 "#,
         "E4009",
         "call-depth limit",
+    );
+}
+
+#[test]
+fn block_scope_constants_work_in_local_array_types_and_repeats() {
+    let file = SourceFile::new(
+        "block-scope-const",
+        "func main() -> i32 { \
+           const SIZE: usize = 30; \
+           let content: [i32; SIZE] = [7; SIZE]; \
+           content[29] + content[0] - 14 \
+         }",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+        .arg("run")
+        .arg(file.path())
+        .output()
+        .expect("the compiler runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

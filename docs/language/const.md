@@ -63,10 +63,12 @@ not itself a type-level argument; use it inside a braced expression.
 
 An array length or a const generic argument may be a braced constant expression
 `{ ... }`. The expression is checked in a constant context with the enclosing
-const parameters in scope: arithmetic, comparisons, logic, casts, field and
-index reads, paths, associated constants, and calls to `const func` functions
-are accepted, while operations rejected in any constant context keep their
-existing diagnostics. A braced expression must produce the expected scalar
+const parameters and any block-scope `const` declarations visible at that point
+in scope: arithmetic, comparisons, logic, casts, field and index reads, paths,
+associated constants, and calls to `const func` functions are accepted, while
+operations rejected in any constant context keep their existing diagnostics.
+Block-scope `let` bindings, parameters, and local `static` items remain outside
+constant expressions. A braced expression must produce the expected scalar
 type (`E3155`), and an array length must fit the `u32::MAX` limit (`E3158`).
 
 The complete runnable example is

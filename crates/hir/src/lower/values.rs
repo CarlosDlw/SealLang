@@ -125,8 +125,8 @@ impl Lowering<'_> {
     ///
     /// The body is owned by the enclosing item's generic environment and has
     /// the expected scalar type as its return type. It is checked as a constant
-    /// initializer, with the enclosing const parameters visible and no runtime
-    /// locals or captures in scope.
+    /// initializer, with the enclosing const parameters and visible block-scope
+    /// constants in scope and no runtime locals or captures in scope.
     pub(super) fn lower_const_expr_body(
         &mut self,
         init: AstExprId,
@@ -210,8 +210,6 @@ impl Lowering<'_> {
             .set_param_env(definition, inherited_env);
         let saved_function = self.function.replace(definition);
         let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
-        let saved_scopes = std::mem::take(&mut self.scopes);
-        let saved_capture = self.capture.take();
         let saved_closures = std::mem::take(&mut self.closure_env);
         let previous_used = self
             .const_expr_used_params
@@ -239,8 +237,6 @@ impl Lowering<'_> {
             self.const_expr_used_params.replace(Some(outer));
         }
         self.closure_env = saved_closures;
-        self.capture = saved_capture;
-        self.scopes = saved_scopes;
         self.loop_depth = saved_loop_depth;
         self.function = saved_function;
 

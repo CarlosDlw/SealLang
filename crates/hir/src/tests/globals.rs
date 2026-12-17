@@ -306,3 +306,44 @@ fn a_local_static_may_read_a_file_scope_constant() {
         Res::Const(resolved) if resolved == base
     ));
 }
+
+#[test]
+fn a_type_level_const_expression_may_read_a_block_scope_constant() {
+    let (fixture, hir) = lower_clean(
+        "func main() { const SIZE: usize = 30; \
+         let content: [i32; SIZE] = [0; SIZE]; content[0]; }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let declaration = body.block(body.root).statements[0];
+    let (local, _) = declaration_body(&hir, body, declaration);
+    let mut found = 0;
+    for const_body in hir
+        .bodies()
+        .iter()
+        .filter(|body| body.kind == BodyKind::ConstExpr)
+    {
+        if let ExprKind::Path {
+            res: Res::Const(resolved),
+            ..
+        } = const_body.expr(tail(const_body)).kind
+        {
+            assert_eq!(resolved, local);
+            found += 1;
+        }
+    }
+    assert_eq!(
+        found, 1,
+        "the shared length body resolves to the block const"
+    );
+    assert!(fixture.codes().is_empty(), "{:?}", fixture.codes());
+}
+
+#[test]
+fn a_runtime_local_blocks_a_module_constant_in_a_const_expression() {
+    let fixture = Fixture::new(
+        "const SIZE: usize = 4; \
+         func main() { let SIZE: usize = 2; let _a: [u8; SIZE] = [0; 1]; }",
+    );
+    fixture.lower();
+    fixture.expect("E2002", "cannot find `SIZE` in this scope");
+}

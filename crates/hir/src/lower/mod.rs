@@ -1398,7 +1398,24 @@ impl<'a> Lowering<'a> {
                     return None;
                 }
             }
-            let res = match self.hir.definitions().kind(definition) {
+            let kind = self.hir.definitions().kind(definition);
+            if self.const_expr_used_params.borrow().is_some() && kind != DefKind::Const {
+                // Only block-scope constants are compile-time values a type-level
+                // expression may name. A runtime binding or local static still
+                // shadows an outer name, so it does not fall through to the module.
+                self.error(
+                    codes::E2002,
+                    span,
+                    format!(
+                        "cannot find `{}` in this scope",
+                        self.interner.resolve(name)
+                    ),
+                )
+                .help("declare it with `let` or define a function with `func`")
+                .emit();
+                return None;
+            }
+            let res = match kind {
                 DefKind::Const => Res::Const(definition),
                 DefKind::Static => Res::Static(definition),
                 DefKind::Param | DefKind::Binding => match self.capture_value(definition, span) {
