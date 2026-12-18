@@ -4,7 +4,7 @@ use seal_ast::{
     AssocConstDecl, AssocTypeDecl, Ast, AstBuilder, Attribute, CaptureKind, ConstDecl, EnumDecl,
     ExprId, ExprKind, FieldDeclId, FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Literal,
     Modifiers, ParamId, StaticDecl, TraitDecl, TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl,
-    TypeId, TypeKind, UnaryOp, UnionDecl, VariantDeclId, VariantFieldList,
+    TypeId, TypeKind, TypePath, UnaryOp, UnionDecl, VariantDeclId, VariantFieldList,
 };
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -821,11 +821,86 @@ impl<'a> Parser<'a> {
         )
     }
 
-    /// Parses one ordinary parameter: a name, `:`, and its type.
+    /// Parses one parameter: a typed `name: Type`, or a `self` receiver
+    /// shorthand (`self`, `*self`, `*mut self`, `*'a self`, ...).
+    ///
+    /// Shorthand desugars to an ordinary parameter named `self` whose type is
+    /// the same pointer spelling written over `Self`. The synthetic `Self` path
+    /// shares the `self` token span, so diagnostics and editor features can
+    /// tell shorthand from the typed form.
     pub(crate) fn parse_param(&mut self) -> ParamId {
+        if self.self_shorthand_ahead() {
+            return self.parse_self_shorthand();
+        }
         let (name, name_span, name_ctx) = self.expect_name("a parameter name");
         let _ = self.expect(TokenKind::Colon, "`:` after the parameter name");
         let ty = self.parse_type();
+        let span = name_span.cover(self.builder.ast().ty(ty).span);
+        self.builder.push_param(name, name_span, name_ctx, ty, span)
+    }
+
+    /// Returns whether the current parameter begins with a receiver shorthand.
+    fn self_shorthand_ahead(&self) -> bool {
+        if self.at_name("self") {
+            return self.peek_kind() != Some(TokenKind::Colon);
+        }
+        if !self.at(TokenKind::Star) {
+            return false;
+        }
+        let mut offset = 1;
+        if self.nth_name(offset, "raw") {
+            offset += 1;
+        }
+        if matches!(self.nth_kind(offset), Some(TokenKind::Lifetime(_))) {
+            offset += 1;
+        }
+        if matches!(self.nth_kind(offset), Some(TokenKind::Mut)) {
+            offset += 1;
+        }
+        if matches!(self.nth_kind(offset), Some(TokenKind::Lifetime(_))) {
+            offset += 1;
+        }
+        self.nth_name(offset, "self")
+    }
+
+    /// Parses one receiver shorthand into a normal parameter.
+    fn parse_self_shorthand(&mut self) -> ParamId {
+        let start = self.current_span();
+        let prefix = if self.eat(TokenKind::Star) {
+            Some(self.parse_pointer_prefix(start))
+        } else {
+            None
+        };
+        let (name, name_span, name_ctx) = self.expect_name("a parameter name");
+        let self_name = self.interner.intern("Self");
+        let self_ty = self.builder.push_type(
+            TypeKind::Path(TypePath {
+                name: self_name,
+                name_span,
+                args: None,
+                ctx: name_ctx,
+            }),
+            name_span,
+        );
+        let ty = match prefix {
+            None => self_ty,
+            Some(prefix) => {
+                let span = start.cover(name_span);
+                let kind = if prefix.raw {
+                    TypeKind::RawPointer {
+                        pointee: self_ty,
+                        mutable: prefix.mutable,
+                    }
+                } else {
+                    TypeKind::Pointer {
+                        region: prefix.region,
+                        pointee: self_ty,
+                        mutable: prefix.mutable,
+                    }
+                };
+                self.builder.push_type(kind, span)
+            }
+        };
         let span = name_span.cover(self.builder.ast().ty(ty).span);
         self.builder.push_param(name, name_span, name_ctx, ty, span)
     }

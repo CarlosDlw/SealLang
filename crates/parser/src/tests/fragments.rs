@@ -700,7 +700,13 @@ fn a_variant_fragment_parses_unit_tuple_and_named_variants() {
 
 #[test]
 fn a_param_fragment_parses_self_and_ordinary_parameters() {
-    for (source, expected) in [("self: Cursor", "self"), ("value: i32", "value")] {
+    for (source, expected) in [
+        ("self: Cursor", "self"),
+        ("self", "self"),
+        ("*self", "self"),
+        ("*mut self", "self"),
+        ("value: i32", "value"),
+    ] {
         let (fixture, fragment) = fragment_with_fixture(source, FragmentKind::Param);
         let FragmentRoot::Param(id) = fragment.root else {
             panic!("{source} is a parameter");
@@ -708,6 +714,23 @@ fn a_param_fragment_parses_self_and_ordinary_parameters() {
         let param = fragment.ast.param(id);
         assert_eq!(fixture.symbol(param.name), expected);
     }
+
+    let (_, fragment) = fragment_with_fixture("*mut self", FragmentKind::Param);
+    let FragmentRoot::Param(id) = fragment.root else {
+        panic!("the shorthand is a parameter");
+    };
+    let param = fragment.ast.param(id);
+    let seal_ast::TypeKind::Pointer {
+        pointee, mutable, ..
+    } = &fragment.ast.ty(param.ty).kind
+    else {
+        panic!("the shorthand is a mutable reference");
+    };
+    assert!(*mutable);
+    let seal_ast::TypeKind::Path(path) = &fragment.ast.ty(*pointee).kind else {
+        panic!("the pointee is `Self`");
+    };
+    assert_eq!(path.name_span, param.name_span);
 }
 
 #[test]

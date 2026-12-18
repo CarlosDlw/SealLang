@@ -318,6 +318,105 @@ fn tail_of<'a>(ast: &'a seal_ast::Ast, declaration: &seal_ast::FnDecl) -> &'a se
 }
 
 #[test]
+fn receiver_shorthand_desugars_to_ordinary_self_parameters() {
+    let (fixture, ast) = parse_clean(
+        "struct Counter { hits: i32 } \
+         trait Read { func read(self) -> i32; } \
+         impl Counter { \
+             func value(self) -> i32 { 0 } \
+             func peek(*self) -> i32 { 0 } \
+             func bump(*mut self) {} \
+             func tie(*'a self) -> i32 { 0 } \
+             func retie(*mut 'a self) -> i32 { 0 } \
+             func raw(*raw self) -> i32 { 0 } \
+             func raw_mut(*raw mut self) -> i32 { 0 } \
+         } \
+         impl Read for Counter { func read(self) -> i32 { 0 } }",
+    );
+    let cases = [
+        ("value", "self"),
+        ("peek", "*self"),
+        ("bump", "*mut self"),
+        ("tie", "*'a self"),
+        ("retie", "*mut 'a self"),
+        ("raw", "*raw self"),
+        ("raw_mut", "*raw mut self"),
+    ];
+    let ItemKind::Impl(implementation) = &ast.item(ast.program().items()[2]).kind else {
+        panic!("expected an impl block");
+    };
+    assert_eq!(implementation.functions.len(), cases.len());
+    for (function_id, (name, spelling)) in implementation.functions.iter().zip(cases) {
+        let ItemKind::Func(function) = &ast.item(*function_id).kind else {
+            panic!("impl members must be functions");
+        };
+        assert_eq!(fixture.symbol(function.name), name);
+        let param = ast.param(function.params[0]);
+        assert_eq!(fixture.symbol(param.name), "self");
+        assert_eq!(fixture.text(param.span), spelling, "{name}");
+        assert_eq!(fixture.text(param.name_span), "self", "{name}");
+        let mut ty = param.ty;
+        match &ast.ty(ty).kind {
+            TypeKind::Path(path) => {
+                assert_eq!(fixture.symbol(path.name), "Self");
+                assert_eq!(path.name_span, param.name_span);
+            }
+            TypeKind::Pointer {
+                pointee,
+                mutable,
+                region,
+            } => {
+                assert_eq!(*mutable, spelling.starts_with("*mut"));
+                assert_eq!(region.is_some(), spelling.contains("'a"));
+                if let Some(region) = region {
+                    assert_eq!(fixture.symbol(region.name), "a");
+                    assert_eq!(fixture.text(region.span), "'a");
+                }
+                ty = *pointee;
+                let TypeKind::Path(path) = &ast.ty(ty).kind else {
+                    panic!("the shorthand pointee is `Self`");
+                };
+                assert_eq!(fixture.symbol(path.name), "Self");
+                assert_eq!(path.name_span, param.name_span);
+            }
+            TypeKind::RawPointer { pointee, mutable } => {
+                assert_eq!(*mutable, spelling.starts_with("*raw mut"));
+                ty = *pointee;
+                let TypeKind::Path(path) = &ast.ty(ty).kind else {
+                    panic!("the shorthand pointee is `Self`");
+                };
+                assert_eq!(fixture.symbol(path.name), "Self");
+                assert_eq!(path.name_span, param.name_span);
+            }
+            other => panic!("unexpected shorthand type {other:?}"),
+        }
+    }
+    let ItemKind::Trait(declaration) = &ast.item(ast.program().items()[1]).kind else {
+        panic!("expected a trait item");
+    };
+    let ItemKind::TraitMethod(read) = &ast.item(declaration.methods[0]).kind else {
+        panic!("expected a trait method");
+    };
+    let param = ast.param(read.params[0]);
+    assert_eq!(fixture.symbol(param.name), "self");
+    let TypeKind::Path(path) = &ast.ty(param.ty).kind else {
+        panic!("the shorthand trait receiver is `Self`");
+    };
+    assert_eq!(fixture.symbol(path.name), "Self");
+
+    let fixture = Fixture::new(
+        "struct Counter { hits: i32 } \
+         impl Counter { \
+             func a(*'a mut self) {} \
+             func b(*raw 'a self) {} \
+         }",
+    );
+    let _ = fixture.parse();
+    fixture.expect("E1002", "write the region after `mut`");
+    fixture.expect("E3148", "raw pointer cannot carry a region");
+}
+
+#[test]
 fn impl_target_is_not_parsed_as_a_primitive() {
     let (fixture, ast) =
         parse_clean("struct Marker {} impl Marker { func make() -> Marker { Marker {} } }");

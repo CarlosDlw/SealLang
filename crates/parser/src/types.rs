@@ -1,13 +1,68 @@
 //! Type syntax.
 
-use seal_ast::{CaptureKind, PathSegment, PrimitiveType, TraitPath, TypeId, TypeKind, TypePath};
+use seal_ast::{
+    CaptureKind, PathSegment, PrimitiveType, Region, TraitPath, TypeId, TypeKind, TypePath,
+};
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
 use seal_symbol::Symbol;
 
 use crate::parser::{MAX_DEPTH, Parser};
 
+/// The pointer prefix after `*`: raw or reference kind, mutability, and region.
+pub(crate) struct PointerPrefix {
+    pub(crate) raw: bool,
+    pub(crate) mutable: bool,
+    pub(crate) region: Option<Region>,
+}
+
 impl Parser<'_> {
+    /// Parses the prefix after a consumed `*`: `raw`, region, and `mut` in any
+    /// accepted order, reporting misplaced regions and raw regions.
+    pub(crate) fn parse_pointer_prefix(&mut self, start: seal_span::Span) -> PointerPrefix {
+        let raw = self.at_contextual("raw");
+        if raw {
+            self.bump();
+        }
+        // The canonical spelling puts the region after the reference kind:
+        // `*'a T` and `*mut 'a T`. A region before `mut` is accepted with a
+        // diagnostic so one misplaced token does not cascade, and a raw
+        // pointer never takes one.
+        let leading_region = if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+            Some(self.parse_region())
+        } else {
+            None
+        };
+        let mutable = self.eat(TokenKind::Mut);
+        let region = if leading_region.is_some() {
+            if mutable {
+                let span = start.cover(self.previous_span());
+                self.error(codes::E1002, span, "write the region after `mut`")
+                    .help("use `*mut 'a T` instead of `*'a mut T`")
+                    .emit();
+            }
+            leading_region
+        } else if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+            Some(self.parse_region())
+        } else {
+            None
+        };
+        if raw && let Some(region) = &region {
+            self.error(
+                codes::E3148,
+                region.span,
+                "a raw pointer cannot carry a region",
+            )
+            .help("remove the region; the unsafe layer does not track its loans")
+            .emit();
+        }
+        PointerPrefix {
+            raw,
+            mutable,
+            region,
+        }
+    }
+
     /// Parses a type: a primitive, reference, tuple, array, slice, named path,
     /// or trait object such as `dyn Shape`.
     pub(crate) fn parse_type(&mut self) -> TypeId {
@@ -35,42 +90,11 @@ impl Parser<'_> {
         self.depth += 1;
 
         let result = if self.eat(TokenKind::Star) {
-            let raw = self.at_contextual("raw");
-            if raw {
-                self.bump();
-            }
-            // The canonical spelling puts the region after the reference kind:
-            // `*'a T` and `*mut 'a T`. A region before `mut` is accepted with a
-            // diagnostic so one misplaced token does not cascade, and a raw
-            // pointer never takes one.
-            let leading_region = if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
-                Some(self.parse_region())
-            } else {
-                None
-            };
-            let mutable = self.eat(TokenKind::Mut);
-            let region = if leading_region.is_some() {
-                if mutable {
-                    let span = start.cover(self.previous_span());
-                    self.error(codes::E1002, span, "write the region after `mut`")
-                        .help("use `*mut 'a T` instead of `*'a mut T`")
-                        .emit();
-                }
-                leading_region
-            } else if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
-                Some(self.parse_region())
-            } else {
-                None
-            };
-            if raw && let Some(region) = region {
-                self.error(
-                    codes::E3148,
-                    region.span,
-                    "a raw pointer cannot carry a region",
-                )
-                .help("remove the region; the unsafe layer does not track its loans")
-                .emit();
-            }
+            let PointerPrefix {
+                raw,
+                mutable,
+                region,
+            } = self.parse_pointer_prefix(start);
             if raw && self.at_contextual("extern") {
                 // A C function pointer is always read-only: the pointer value
                 // names code, not mutable storage. Reject `mut` and recover as
@@ -669,7 +693,7 @@ impl Parser<'_> {
     ///
     /// Contextual keywords are reserved in exactly one grammar position and
     /// remain ordinary identifiers elsewhere, so `raw` stays a valid name.
-    fn at_contextual(&self, keyword: &str) -> bool {
+    pub(crate) fn at_contextual(&self, keyword: &str) -> bool {
         match self.current_kind() {
             TokenKind::Ident(symbol) => self.interner.resolve(symbol) == keyword,
             _ => false,
