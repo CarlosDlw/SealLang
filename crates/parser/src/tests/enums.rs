@@ -134,3 +134,34 @@ fn an_unclosed_enum_is_diagnosed() {
     let _ = fixture.parse();
     fixture.expect("E1002", "close the enum");
 }
+
+#[test]
+fn variant_literals_accept_shorthand_field_initializers() {
+    let (fixture, ast) = parse_clean(
+        "enum Shape { Circle { radius: i32 } } \
+         func make(radius: i32) -> Shape { Shape::Circle { radius } }",
+    );
+    let declaration = function(&ast, 1);
+    let ExprKind::Variant { fields, .. } = &ast
+        .expr(body(&ast, declaration).tail.expect("tail exists"))
+        .kind
+    else {
+        panic!("expected a variant literal");
+    };
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fixture.symbol(fields[0].name), "radius");
+    assert_eq!(fixture.text(fields[0].span), "radius");
+    let value = ast.expr(fields[0].value);
+    assert_eq!(value.span, fields[0].name_span);
+    let ExprKind::Path {
+        name,
+        name_span,
+        args: None,
+        ..
+    } = &value.kind
+    else {
+        panic!("a shorthand field value is a plain path");
+    };
+    assert_eq!(*name, fields[0].name);
+    assert_eq!(*name_span, fields[0].name_span);
+}

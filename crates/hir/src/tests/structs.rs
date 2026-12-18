@@ -4,7 +4,7 @@ use seal_def::DefId;
 use seal_ty::TyKind;
 
 use super::support::{Fixture, function, lower_clean, tail};
-use crate::{ExprKind, Hir, Projection};
+use crate::{ExprKind, Hir, Projection, Res};
 
 fn struct_def(fixture: &Fixture, hir: &Hir, name: &str) -> DefId {
     hir.definitions()
@@ -81,6 +81,78 @@ fn unknown_and_repeated_fields_are_rejected() {
     let fixture = Fixture::new("struct Point { x: i32 } func main() { Point { x: 1, x: 2 } }");
     let _ = fixture.lower();
     fixture.expect("E2008", "specified twice");
+}
+
+#[test]
+fn shorthand_field_initializers_lower_as_value_paths() {
+    let (fixture, hir) = lower_clean(
+        "struct Person { name: i32, age: i32 } \
+         func main(name: i32, age: i32) -> Person { Person { name, age: age } }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Struct { fields, .. } = body.expr(tail(body)).kind.clone() else {
+        panic!("expected a struct literal");
+    };
+    assert_eq!(fields.len(), 2);
+    let ExprKind::Path {
+        res: Res::Local(name),
+        ..
+    } = body.expr(fields[0].1).kind.clone()
+    else {
+        panic!("a shorthand field value resolves to a local");
+    };
+    assert_eq!(name, body.params[0].def);
+    let ExprKind::Path {
+        res: Res::Local(age),
+        ..
+    } = body.expr(fields[1].1).kind.clone()
+    else {
+        panic!("the explicit value resolves to its local");
+    };
+    assert_eq!(age, body.params[1].def);
+}
+
+#[test]
+fn shorthand_field_diagnostics_match_explicit_initializers() {
+    let explicit = Fixture::new(
+        "struct Person { name: i32 } \
+         func main() { Person { missing: missing } }",
+    );
+    let _ = explicit.lower();
+    let shorthand = Fixture::new(
+        "struct Person { name: i32 } \
+         func main() { Person { missing } }",
+    );
+    let _ = shorthand.lower();
+    assert_eq!(shorthand.codes(), explicit.codes());
+    shorthand.expect("E2007", "no field `missing`");
+    shorthand.expect("E2002", "cannot find `missing`");
+
+    let explicit = Fixture::new(
+        "struct Person { name: i32, age: i32 } \
+         func main(name: i32) { Person { name: name } }",
+    );
+    let _ = explicit.lower();
+    let shorthand = Fixture::new(
+        "struct Person { name: i32, age: i32 } \
+         func main(name: i32) { Person { name } }",
+    );
+    let _ = shorthand.lower();
+    assert_eq!(shorthand.codes(), explicit.codes());
+    shorthand.expect("E2009", "missing fields");
+
+    let explicit = Fixture::new(
+        "struct Person { name: i32 } \
+         func main(name: i32) { Person { name: name, name: name } }",
+    );
+    let _ = explicit.lower();
+    let shorthand = Fixture::new(
+        "struct Person { name: i32 } \
+         func main(name: i32) { Person { name, name } }",
+    );
+    let _ = shorthand.lower();
+    assert_eq!(shorthand.codes(), explicit.codes());
+    shorthand.expect("E2008", "specified twice");
 }
 
 #[test]

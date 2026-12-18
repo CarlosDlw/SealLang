@@ -916,6 +916,45 @@ mod tests {
     }
 
     #[test]
+    fn shorthand_field_initializers_stay_property_tokens() {
+        const SOURCE: &str = "struct Point { x: i32, y: i32 }\n\
+            enum Shape { Circle { radius: i32 } }\n\
+            func main(x: i32, radius: i32) -> i32 {\n\
+                let point = Point { x, y: 1 };\n\
+                let shape = Shape::Circle { radius };\n\
+                point.x + match shape { Shape::Circle { radius } => radius }\n\
+            }\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+        assert_eq!(
+            at(SOURCE, &tokens, "x, y: 1").kind,
+            SemanticTokenKind::Property
+        );
+        assert_eq!(
+            at(SOURCE, &tokens, "y: 1").kind,
+            SemanticTokenKind::Property
+        );
+        assert_eq!(
+            at(SOURCE, &tokens, "radius };").kind,
+            SemanticTokenKind::Property
+        );
+        assert_eq!(
+            at(SOURCE, &tokens, "radius } => radius").kind,
+            SemanticTokenKind::Property
+        );
+        assert_eq!(
+            at(SOURCE, &tokens, "radius } => radius").modifiers,
+            TokenModifiers::NONE
+        );
+        assert!(
+            tokens
+                .windows(2)
+                .all(|pair| pair[0].range.end <= pair[1].range.start),
+            "{tokens:?}"
+        );
+    }
+
+    #[test]
     fn members_and_qualified_paths_use_their_syntactic_role() {
         const SOURCE: &str = "struct Point { x: i32 }\n\
             enum Shape { Circle }\n\

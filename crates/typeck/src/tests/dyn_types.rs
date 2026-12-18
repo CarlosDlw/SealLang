@@ -779,6 +779,60 @@ fn a_default_method_stays_dispatchable_through_a_trait_object() {
 }
 
 #[test]
+fn iterator_count_dispatches_through_a_trait_object() {
+    let source = "\
+        struct Cursor { next: i32 } \
+        impl Iterator for Cursor { \
+            type Item = i32; \
+            func has_next(self: *Cursor) -> bool { (*self).next < 3 } \
+            func next(self: *mut Cursor) -> i32 { let value = (*self).next; (*self).next += 1; value } \
+        } \
+        func count_all(cursor: *mut dyn Iterator<Item = i32>) -> usize { cursor.count() }";
+    let (fixture, hir, results) = check_clean(source);
+    let (_, body) = function(&fixture, &hir, "count_all");
+    let resolved = results
+        .method(body, tail(body))
+        .expect("count dispatches dynamically");
+    assert!(matches!(resolved.kind, MethodKind::Dynamic { .. }));
+    assert_eq!(ty_text_with(&fixture, &hir, resolved.ret_ty), "usize");
+}
+
+#[test]
+fn sized_gated_iterator_methods_are_rejected_on_trait_objects() {
+    let source = "\
+        struct Cursor { next: i32 } \
+        impl Iterator for Cursor { \
+            type Item = i32; \
+            func has_next(self: *Cursor) -> bool { (*self).next < 3 } \
+            func next(self: *mut Cursor) -> i32 { 0 } \
+        } \
+        func check(cursor: *mut dyn Iterator<Item = i32>) -> bool { \
+            cursor.all(|value: i32| value > 0) \
+        }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3027", "requires `Self: Sized`");
+}
+
+#[test]
+fn a_sized_gated_trait_method_keeps_the_trait_object_safe() {
+    let source = "\
+        trait Shape { \
+            func area(self: *Self) -> i32; \
+            func scaled(self: *Self, factor: i32) -> i32 where Self: Sized { self.area() * factor } \
+        } \
+        struct Circle { radius: i32 } \
+        impl Shape for Circle { func area(self: *Circle) -> i32 { (*self).radius } } \
+        func area(object: *dyn Shape) -> i32 { object.area() } \
+        func scaled(object: *dyn Shape) -> i32 { object.scaled(2) }";
+    let (fixture, _, _) = check_errors(source);
+    fixture.expect("E3027", "requires `Self: Sized`");
+    assert!(
+        !fixture.codes().iter().any(|code| code == "E2065"),
+        "the trait itself remains object safe"
+    );
+}
+
+#[test]
 fn dynamic_call_records_no_concrete_instance() {
     let source = format!("{SHAPE} func area(object: *dyn Shape) -> i32 {{ object.area() }}");
     let (fixture, hir, results) = check_clean(&source);

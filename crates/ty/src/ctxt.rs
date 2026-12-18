@@ -16,7 +16,7 @@ use crate::drop::DropImpls;
 use crate::fn_ptr::FnPtrDef;
 use crate::fn_sig::FnSigDef;
 use crate::generics::{
-    AssocConstDef, AssocTypeDef, ConstParam, GenericParamDef, Generics, ParamEnv, ParamTy,
+    AssocConstDef, AssocTypeDef, Bound, ConstParam, GenericParamDef, Generics, ParamEnv, ParamTy,
     Sizedness, TraitDef, TraitImplDef, TraitRef,
 };
 use crate::id::{
@@ -256,6 +256,14 @@ pub struct TyCtxt {
     deferred_const_bodies: RefCell<FxHashSet<DefId>>,
     /// The return type resolved for each deferred const expression body.
     deferred_const_rets: RefCell<FxHashMap<DefId, TyId>>,
+    /// The normalized declared return type of each body, recorded by type
+    /// checking after const expressions in signatures are evaluated.
+    ///
+    /// Later phases read the declared type through [`seal_hir::Hir`] instead of
+    /// repeating the evaluator, so a constant or static whose type contains a
+    /// const expression reaches layout, evaluation, and code generation with a
+    /// concrete type.
+    normalized_declared_rets: RefCell<FxHashMap<DefId, TyId>>,
 }
 
 impl TyCtxt {
@@ -342,6 +350,16 @@ impl TyCtxt {
         self.deferred_const_rets.borrow().get(&def).copied()
     }
 
+    /// Records the normalized declared return type of one checked body.
+    pub fn record_declared_ret(&self, def: DefId, ty: TyId) {
+        self.normalized_declared_rets.borrow_mut().insert(def, ty);
+    }
+
+    /// Returns the normalized declared return type of a checked body.
+    pub fn declared_ret(&self, def: DefId) -> Option<TyId> {
+        self.normalized_declared_rets.borrow().get(&def).copied()
+    }
+
     /// Clears the declaration registries of a previous HIR unit while keeping
     /// the interned type arena.
     ///
@@ -354,6 +372,7 @@ impl TyCtxt {
         self.const_expr_texts.borrow_mut().clear();
         self.deferred_const_bodies.borrow_mut().clear();
         self.deferred_const_rets.borrow_mut().clear();
+        self.normalized_declared_rets.borrow_mut().clear();
         self.generics.borrow_mut().clear();
         self.param_envs.borrow_mut().clear();
         self.trait_defs.borrow_mut().clear();
@@ -987,6 +1006,32 @@ impl TyCtxt {
             .get(&owner)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Returns whether `method` is excluded from dynamic dispatch because its
+    /// `where` clause requires `Self: Sized`.
+    ///
+    /// The bound lives in the method's parameter environment, keyed by the
+    /// declaring trait's implicit `Self` parameter. Such a method cannot be
+    /// called through a trait object, so it takes no vtable slot and does not
+    /// make the trait dyn-incompatible.
+    pub fn method_requires_sized_self(&self, trait_def: DefId, method: DefId) -> bool {
+        let Some(definition) = self.trait_def(trait_def) else {
+            return false;
+        };
+        let Some(self_param) = definition
+            .generics
+            .params
+            .iter()
+            .find(|parameter| parameter.is_self)
+            .and_then(GenericParamDef::ty_param)
+        else {
+            return false;
+        };
+        self.param_env(method)
+            .bounds(self_param)
+            .iter()
+            .any(|bound| matches!(bound, Bound::Sized { relaxed: false }))
     }
 
     /// Records a semantic trait declaration.

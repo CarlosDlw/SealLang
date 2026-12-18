@@ -680,7 +680,8 @@ impl Hir {
     /// reads it, so the resolved type takes precedence over the body field.
     pub fn body_ret(&self, owner: DefId) -> Option<TyId> {
         self.ty_ctxt
-            .deferred_const_ret(owner)
+            .declared_ret(owner)
+            .or_else(|| self.ty_ctxt.deferred_const_ret(owner))
             .or_else(|| self.body_of(owner).and_then(|body| body.ret))
     }
 
@@ -1014,6 +1015,11 @@ impl Hir {
     /// Returns `true` when `def` is a function trait declaration.
     pub fn is_fn_trait(&self, def: DefId) -> bool {
         self.fn_trait_kind(def).is_some()
+    }
+
+    /// Returns the definition IDs of the compiler-provided function traits.
+    pub(crate) fn function_traits(&self) -> &builtin::fn_traits::FnTraits {
+        &self.builtin_traits().fn_traits
     }
 
     /// Returns the call method declared by the function trait `kind`.

@@ -1,5 +1,7 @@
 //! Struct literals, field access, and initialization of projected places.
 
+use seal_hir::ExprKind;
+
 use crate::PlaceProjection;
 
 use super::support::{
@@ -232,6 +234,35 @@ fn assignment_results_are_unit_typed() {
         ty_text_with(&fixture, &hir, expr_ty(&results, body, expr)),
         "()"
     );
+}
+
+#[test]
+fn shorthand_field_initializers_type_as_the_binding_values() {
+    let (fixture, hir, results) = check_clean(
+        "struct Point { x: i32, y: i32 } \
+         func main(x: i32, y: i32) -> Point { Point { x, y } }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let literal = tail(body);
+    let ExprKind::Struct { fields, .. } = body.expr(literal).kind.clone() else {
+        panic!("expected a struct literal");
+    };
+    assert_eq!(fields.len(), 2);
+    for (_, value) in fields {
+        assert_eq!(
+            ty_text_with(&fixture, &hir, expr_ty(&results, body, value)),
+            "i32"
+        );
+    }
+    assert_eq!(
+        ty_text_with(&fixture, &hir, expr_ty(&results, body, literal)),
+        "Point"
+    );
+
+    let fixture =
+        Fixture::new("struct Point { x: i32 } func main(x: bool) { let p = Point { x }; }");
+    let _ = fixture.check(64);
+    fixture.expect("E3001", "mismatched types");
 }
 
 #[test]

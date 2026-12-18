@@ -56,6 +56,46 @@ fn a_captured_expression_is_lowered_at_the_call() {
 }
 
 #[test]
+fn a_shorthand_field_inside_a_macro_uses_the_field_token_context() {
+    let source = "struct Point { x: i32, twice: i32 }\n\
+                  macro make -> expr {\n\
+                    () => {\n\
+                      let x = 21;\n\
+                      let twice = x + x;\n\
+                      Point { x, twice }\n\
+                    }\n\
+                  }\n\
+                  func main() -> Point { make!() }";
+    let (fixture, hir) = lower_clean(source);
+
+    let (_, main) = function(&fixture, &hir, "main");
+    let ExprKind::Block(block) = main.expr(tail(main)).kind.clone() else {
+        panic!("the template expands to a block");
+    };
+    let block = main.block(block);
+    let ExprKind::Struct { fields, .. } = main
+        .expr(block.tail.expect("the block ends in a literal"))
+        .kind
+        .clone()
+    else {
+        panic!("the template tail is a struct literal");
+    };
+    assert_eq!(fields.len(), 2);
+    for (_, value) in fields {
+        assert!(
+            matches!(
+                main.expr(value).kind,
+                ExprKind::Path {
+                    res: Res::Local(_),
+                    ..
+                }
+            ),
+            "the shorthand value resolves the template local"
+        );
+    }
+}
+
+#[test]
 fn a_repetition_expands_once_per_captured_element() {
     let source = "macro array -> expr { ($($element:expr),*) => [$($element),*] }\n\
                   func main() -> i32 { let values = array!(1, 2, 3); 0 }";

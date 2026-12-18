@@ -356,7 +356,10 @@ not make later statements unreachable for type checking.
 
 **S35. Struct and enum construction.** A struct literal MUST initialize every
 field exactly once; unknown, missing, and duplicate fields are
-`E2006`–`E2009`. A positional variant receives exactly one argument per field in
+`E2006`–`E2009`. A bare field initializer `field` is equivalent to
+`field: field`: it evaluates one path value in source order and uses the same
+name resolution, type checking, and diagnostics as the explicit form. A
+positional variant receives exactly one argument per field in
 declaration order (`E2038`). Field visibility is checked at the literal. A
 unit variant is a path value; a named or positional variant is constructed with
 the corresponding literal/call form. Inside an impl of a concrete aggregate,
@@ -738,8 +741,8 @@ or target-dependent default.
 
 **S70. Initialization.** A union literal names exactly one field and evaluates
 its initializer once (`E2111`); zero fields or several fields is rejected, and
-there is no functional-update form. A literal initializes the union with that
-field active. A field assignment initializes that field, replaces the stored
+there is no functional-update form. A bare field uses the shorthand from S35. A
+literal initializes the union with that field active. A field assignment initializes that field, replaces the stored
 value, and makes it the active field; the previous field is not read or dropped.
 A whole-union assignment replaces the complete value.
 

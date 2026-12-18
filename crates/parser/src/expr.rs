@@ -1127,12 +1127,35 @@ impl Parser<'_> {
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
             let before = self.index;
             let (field_name, field_name_span) = self.expect_ident("a field name");
-            let _ = self.expect(TokenKind::Colon, "`:` after the field name");
-            let allowed = self.struct_literal_allowed;
-            self.struct_literal_allowed = true;
-            let value = self.parse_expr(0);
-            self.struct_literal_allowed = allowed;
-            let span = field_name_span.cover(self.builder.ast().expr(value).span);
+            let (value, span) = if self.eat(TokenKind::Colon) {
+                let allowed = self.struct_literal_allowed;
+                self.struct_literal_allowed = true;
+                let value = self.parse_expr(0);
+                self.struct_literal_allowed = allowed;
+                let span = field_name_span.cover(self.builder.ast().expr(value).span);
+                (value, span)
+            } else if field_name != Symbol::EMPTY
+                && matches!(
+                    self.current_kind(),
+                    TokenKind::Comma | TokenKind::RBrace | TokenKind::Eof
+                )
+            {
+                // A bare field name abbreviates `name: name`; the synthetic
+                // value path shares the field token's name, span, and context.
+                let value = self.path_expr(field_name, field_name_span, None);
+                debug_assert_eq!(self.builder.ast().expr(value).span, field_name_span);
+                (value, field_name_span)
+            } else {
+                // Preserve the existing recovery when the field name or `:` is
+                // missing: report the missing colon and still parse the value.
+                let _ = self.expect(TokenKind::Colon, "`:` after the field name");
+                let allowed = self.struct_literal_allowed;
+                self.struct_literal_allowed = true;
+                let value = self.parse_expr(0);
+                self.struct_literal_allowed = allowed;
+                let span = field_name_span.cover(self.builder.ast().expr(value).span);
+                (value, span)
+            };
             fields.push(FieldInit {
                 name: field_name,
                 name_span: field_name_span,

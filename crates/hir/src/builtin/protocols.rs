@@ -13,6 +13,8 @@ use seal_symbol::Interner;
 use seal_ty::{Bound, IntTy, RefKind, TraitMethodReceiver, TraitRef, TyCtxt, TyId, TyKind};
 
 use super::control_flow::{self, ControlFlowDefs};
+use super::fn_traits::FnTraits;
+use super::iterator;
 use super::try_protocol;
 use super::{
     build_method, create_assoc_type, create_region_trait, create_trait, install_assoc_type,
@@ -105,6 +107,16 @@ pub enum ProtocolMethod {
     HasNext,
     /// `Iterator::next`.
     Next,
+    /// `Iterator::all`.
+    All,
+    /// `Iterator::any`.
+    Any,
+    /// `Iterator::count`.
+    Count,
+    /// `Iterator::fold`.
+    Fold,
+    /// `Iterator::for_each`.
+    ForEach,
     /// `IntoIterator::iter`.
     Iter,
     /// `Index::index`.
@@ -127,6 +139,11 @@ impl ProtocolMethod {
             Self::FromResidual => "from_residual",
             Self::HasNext => "has_next",
             Self::Next => "next",
+            Self::All => "all",
+            Self::Any => "any",
+            Self::Count => "count",
+            Self::Fold => "fold",
+            Self::ForEach => "for_each",
             Self::Iter => "iter",
             Self::Index => "index",
             Self::IndexMut => "index_mut",
@@ -154,6 +171,11 @@ pub struct ProtocolDefs {
     index_output: DefId,
     has_next: DefId,
     next: DefId,
+    all: DefId,
+    any: DefId,
+    count: DefId,
+    fold: DefId,
+    for_each: DefId,
     iter: DefId,
     index_fn: DefId,
     index_mut_fn: DefId,
@@ -224,6 +246,11 @@ impl ProtocolDefs {
             (Protocol::FromResidual, ProtocolMethod::FromResidual) => self.from_residual,
             (Protocol::Iterator, ProtocolMethod::HasNext) => self.has_next,
             (Protocol::Iterator, ProtocolMethod::Next) => self.next,
+            (Protocol::Iterator, ProtocolMethod::All) => self.all,
+            (Protocol::Iterator, ProtocolMethod::Any) => self.any,
+            (Protocol::Iterator, ProtocolMethod::Count) => self.count,
+            (Protocol::Iterator, ProtocolMethod::Fold) => self.fold,
+            (Protocol::Iterator, ProtocolMethod::ForEach) => self.for_each,
             (Protocol::IntoIterator, ProtocolMethod::Iter) => self.iter,
             (Protocol::Index, ProtocolMethod::Index) => self.index_fn,
             (Protocol::IndexMut, ProtocolMethod::IndexMut) => self.index_mut_fn,
@@ -253,6 +280,11 @@ impl ProtocolDefs {
             (Protocol::FromResidual, ProtocolMethod::FromResidual),
             (Protocol::Iterator, ProtocolMethod::HasNext),
             (Protocol::Iterator, ProtocolMethod::Next),
+            (Protocol::Iterator, ProtocolMethod::All),
+            (Protocol::Iterator, ProtocolMethod::Any),
+            (Protocol::Iterator, ProtocolMethod::Count),
+            (Protocol::Iterator, ProtocolMethod::Fold),
+            (Protocol::Iterator, ProtocolMethod::ForEach),
             (Protocol::IntoIterator, ProtocolMethod::Iter),
             (Protocol::Index, ProtocolMethod::Index),
             (Protocol::IndexMut, ProtocolMethod::IndexMut),
@@ -278,10 +310,14 @@ pub(crate) fn is_builtin_sequence(ty_ctxt: &TyCtxt, ty: TyId) -> bool {
 }
 
 /// Installs `ControlFlow` and every protocol trait into an empty HIR.
-pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, ControlFlowDefs) {
+pub(crate) fn install(
+    hir: &mut Hir,
+    interner: &Interner,
+    fn_traits: &FnTraits,
+) -> (ProtocolDefs, ControlFlowDefs) {
     let control_flow = control_flow::install(hir, interner);
     let try_protocol = try_protocol::install(hir, interner);
-    let iterator = install_iterator(hir, interner);
+    let iterator = iterator::install(hir, interner, fn_traits);
     let into_iterator = install_into_iterator(hir, interner, iterator.trait_def, iterator.item);
     let index = install_index(hir, interner);
     let index_mut = install_index_mut(hir, interner, index.trait_def, index.output);
@@ -305,6 +341,11 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
             index_output: index.output,
             has_next: iterator.has_next,
             next: iterator.next,
+            all: iterator.all,
+            any: iterator.any,
+            count: iterator.count,
+            fold: iterator.fold,
+            for_each: iterator.for_each,
             iter: into_iterator.iter,
             index_fn: index.index,
             index_mut_fn: index_mut.index_mut,
@@ -318,13 +359,6 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> (ProtocolDefs, Cont
         },
         control_flow,
     )
-}
-
-struct IteratorDefs {
-    trait_def: DefId,
-    item: DefId,
-    has_next: DefId,
-    next: DefId,
 }
 
 struct IntoIteratorDefs {
@@ -359,55 +393,6 @@ struct DerefMutDefs {
 struct EntryReturnDefs {
     trait_def: DefId,
     into_exit_code: DefId,
-}
-
-fn install_iterator(hir: &mut Hir, interner: &Interner) -> IteratorDefs {
-    let (trait_def, generics) = create_trait(hir, interner, Protocol::Iterator.name(), &[]);
-    let self_ty = param_ty(hir, trait_def, 0);
-    let item = create_assoc_type(hir, interner, trait_def, "Item", Vec::new());
-    let item_ty = hir
-        .ty_ctxt()
-        .projection_ty(item.def, self_ty, hir.ty_ctxt().empty_substs());
-    let bool_ty = hir.ty_ctxt().bool_ty();
-    let (has_next, has_next_def) = build_method(
-        hir,
-        interner,
-        trait_def,
-        "has_next",
-        Some(TraitMethodReceiver {
-            reference: Some(RefKind::Shared),
-        }),
-        Vec::new(),
-        bool_ty,
-    );
-    let (next, next_def) = build_method(
-        hir,
-        interner,
-        trait_def,
-        "next",
-        Some(TraitMethodReceiver {
-            reference: Some(RefKind::Exclusive),
-        }),
-        Vec::new(),
-        item_ty,
-    );
-    install_trait_definition(
-        hir,
-        interner,
-        Protocol::Iterator.name(),
-        trait_def,
-        generics,
-        Vec::new(),
-        vec![has_next_def, next_def],
-    );
-    install_assoc_type(hir, trait_def, item.clone());
-
-    IteratorDefs {
-        trait_def,
-        item: item.def,
-        has_next,
-        next,
-    }
 }
 
 fn install_into_iterator(

@@ -52,7 +52,11 @@ with private fields that implements `Iterator` for its item type:
 Every cursor borrows the source string and keeps its loan for as long as it is
 used. No cursor allocates, and advancing one reads only bytes inside the
 string: the byte cursor is O(1), and the scalar cursors decode the next UTF-8
-scalar at the current boundary.
+scalar at the current boundary. Every cursor inherits the `Iterator` defaults:
+`all`, `any`, `count`, `fold`, `for_each`, and, when the core `Option` type is
+available, `find`, `find_map`, `position`, `last`, `nth`, and `reduce`. For
+example, `text.bytes().find(|byte: *u8| *byte == 98)` stops at the first
+matching byte while `text.chars().count()` consumes the remaining scalars.
 
 `from_utf8_checked(*[u8]) -> Result<*str, Utf8Error>` validates external bytes
 in place and reports the first invalid position through `valid_up_to` and

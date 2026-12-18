@@ -4,7 +4,9 @@ use seal_hir::{ForSource, HirExprId, StmtKind};
 
 use crate::{MethodKind, ReceiverAdjust};
 
-use super::support::{check_clean, check_errors, function, statements, ty_text_with};
+use super::support::{
+    Fixture, check_clean, check_errors, function, let_binding, local_ty, statements, ty_text_with,
+};
 
 const CHAIN: &str = "\
 struct Source { value: i32 } \
@@ -527,4 +529,157 @@ fn a_reference_layer_supplies_the_iterator_implementation() {
             ..
         }
     ));
+}
+
+#[test]
+fn iterator_default_methods_are_inherited_by_custom_cursors() {
+    let source = format!(
+        "{CHAIN} func main() -> i32 {{ \
+           let mut cursor = Cursor {{ value: 1 }}; \
+           let all_ok = cursor.all(|value: i32| value < 3); \
+           let mut any_cursor = Cursor {{ value: 1 }}; \
+           let any_ok = any_cursor.any(|value: i32| value == 2); \
+           let mut count_cursor = Cursor {{ value: 1 }}; \
+           let remaining = count_cursor.count(); \
+           let mut fold_cursor = Cursor {{ value: 1 }}; \
+           let folded = fold_cursor.fold(10, |acc: i32, value: i32| acc + value); \
+           let mut each_cursor = Cursor {{ value: 1 }}; \
+           let mut sum = 0; \
+           each_cursor.for_each(|value: i32| {{ sum += value; }}); \
+           if all_ok && any_ok && remaining == 1 && folded == 13 && sum == 3 {{ 1 }} else {{ 0 }} \
+         }}"
+    );
+    let (fixture, hir, results) = check_clean(&source);
+    let (_, body) = function(&fixture, &hir, "main");
+    let statements = statements(body);
+    let all_ok = let_binding(body, statements[1]);
+    let remaining = let_binding(body, statements[5]);
+    let folded = let_binding(body, statements[7]);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, local_ty(&results, all_ok)),
+        "bool"
+    );
+    assert_eq!(
+        ty_text_with(&fixture, &hir, local_ty(&results, remaining)),
+        "usize"
+    );
+    assert_eq!(
+        ty_text_with(&fixture, &hir, local_ty(&results, folded)),
+        "i32"
+    );
+}
+
+#[test]
+fn iterator_default_methods_do_not_require_an_impl_override() {
+    let source = format!(
+        "{CHAIN} func main() -> i32 {{ \
+           let mut cursor = Cursor {{ value: 1 }}; \
+           cursor.count() as i32 \
+         }}"
+    );
+    let (fixture, _, _) = check_clean(&source);
+    assert!(!fixture.codes().iter().any(|code| code == "E2022"));
+}
+
+const CORE_OPTION_CURSOR: &str = "\
+    enum Option<T> { Some(T), None } \
+    struct Cursor { value: i32, end: i32 } \
+    impl Iterator for Cursor { \
+        type Item = i32; \
+        func has_next(self: *Cursor) -> bool { (*self).value < (*self).end } \
+        func next(self: *mut Cursor) -> i32 { \
+            let value = (*self).value; \
+            (*self).value += 1; \
+            value \
+        } \
+    }";
+
+#[test]
+fn iterator_option_methods_typecheck_when_core_option_exists() {
+    let source = format!(
+        "{CORE_OPTION_CURSOR} func main() -> i32 {{ \
+           let mut find_cursor = Cursor {{ value: 1, end: 4 }}; \
+           let found = find_cursor.find(|value: *i32| *value == 2); \
+           let mut map_cursor = Cursor {{ value: 1, end: 4 }}; \
+           let mapped = map_cursor.find_map(|value: i32| {{ \
+               if value == 2 {{ Option::Some(value) }} else {{ Option::None }} \
+           }}); \
+           let mut position_cursor = Cursor {{ value: 1, end: 4 }}; \
+           let position = position_cursor.position(|value: *i32| *value == 2); \
+           let mut last_cursor = Cursor {{ value: 1, end: 4 }}; \
+           let last = last_cursor.last(); \
+           let mut nth_cursor = Cursor {{ value: 1, end: 4 }}; \
+           let nth = nth_cursor.nth(1); \
+           let mut reduce_cursor = Cursor {{ value: 1, end: 4 }}; \
+           let reduced = reduce_cursor.reduce(|left: i32, right: i32| left + right); \
+           match found {{ \
+               Option::Some(value) => value, \
+               Option::None => 0, \
+           }} \
+         }}"
+    );
+    let fixture = Fixture::package(&[("main.sl", source.as_str())]);
+    let (hir, results) = fixture.check_in_package("core", 64);
+    fixture.assert_clean();
+    let (_, body) = function(&fixture, &hir, "main");
+    let statements = statements(body);
+    let found = let_binding(body, statements[1]);
+    let mapped = let_binding(body, statements[3]);
+    let position = let_binding(body, statements[5]);
+    let last = let_binding(body, statements[7]);
+    let nth = let_binding(body, statements[9]);
+    let reduced = let_binding(body, statements[11]);
+    assert_eq!(
+        ty_text_with(&fixture, &hir, local_ty(&results, found)),
+        "Option<i32>"
+    );
+    assert_eq!(
+        ty_text_with(&fixture, &hir, local_ty(&results, mapped)),
+        "Option<i32>"
+    );
+    assert_eq!(
+        ty_text_with(&fixture, &hir, local_ty(&results, position)),
+        "Option<usize>"
+    );
+    assert_eq!(
+        ty_text_with(&fixture, &hir, local_ty(&results, last)),
+        "Option<i32>"
+    );
+    assert_eq!(
+        ty_text_with(&fixture, &hir, local_ty(&results, nth)),
+        "Option<i32>"
+    );
+    assert_eq!(
+        ty_text_with(&fixture, &hir, local_ty(&results, reduced)),
+        "Option<i32>"
+    );
+}
+
+#[test]
+fn iterator_option_methods_dispatch_last_and_nth_on_dyn_objects() {
+    let source = format!(
+        "{CORE_OPTION_CURSOR} \
+         func read_last(cursor: *mut dyn Iterator<Item = i32>) -> Option<i32> {{ \
+             cursor.last() \
+         }} \
+         func read_nth(cursor: *mut dyn Iterator<Item = i32>, index: usize) -> Option<i32> {{ \
+             cursor.nth(index) \
+         }}"
+    );
+    let fixture = Fixture::package(&[("main.sl", source.as_str())]);
+    let _ = fixture.check_in_package("core", 64);
+    fixture.assert_clean();
+}
+
+#[test]
+fn gated_iterator_option_method_is_rejected_on_dyn_objects() {
+    let source = format!(
+        "{CORE_OPTION_CURSOR} \
+         func read_find(cursor: *mut dyn Iterator<Item = i32>) -> Option<i32> {{ \
+             cursor.find(|value: *i32| *value > 0) \
+         }}"
+    );
+    let fixture = Fixture::package(&[("main.sl", source.as_str())]);
+    let _ = fixture.check_in_package("core", 64);
+    fixture.expect("E3027", "requires `Self: Sized`");
 }

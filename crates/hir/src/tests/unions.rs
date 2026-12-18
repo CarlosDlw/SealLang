@@ -6,7 +6,7 @@ use seal_ty::{AdtKind, TyKind};
 use crate::CfgEnvironment;
 
 use super::support::{Fixture, function, lower_clean, tail};
-use crate::{ExprKind, Hir};
+use crate::{ExprKind, Hir, Res};
 
 fn union_def(fixture: &Fixture, hir: &Hir, name: &str) -> DefId {
     hir.definitions()
@@ -71,6 +71,34 @@ fn a_generic_union_substitutes_its_field_types() {
     assert_eq!(literal, definition);
     assert_eq!(fields.len(), 1);
     assert_eq!(fixture.symbol(hir.definitions().name(fields[0].0)), "value");
+}
+
+#[test]
+fn union_shorthand_initializers_resolve_the_value_binding() {
+    let (fixture, hir) = lower_clean(
+        "union Value { integer: u32 } \
+         func main(integer: u32) -> Value { Value { integer } }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Struct { fields, .. } = body.expr(tail(body)).kind.clone() else {
+        panic!("expected a union literal");
+    };
+    assert_eq!(fields.len(), 1);
+    let ExprKind::Path {
+        res: Res::Local(resolved),
+        ..
+    } = body.expr(fields[0].1).kind.clone()
+    else {
+        panic!("a shorthand union field value resolves to a local");
+    };
+    assert_eq!(resolved, body.params[0].def);
+
+    let fixture = Fixture::new(
+        "union Value { integer: u32, float: f32 } \
+         func main(integer: u32, float: f32) -> Value { Value { integer, float } }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2111", "initializes 2 field(s)");
 }
 
 #[test]

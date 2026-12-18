@@ -999,6 +999,62 @@ fn opening_a_file_publishes_its_body_error() {
 }
 
 #[test]
+fn shorthand_field_initializers_resolve_through_the_protocol() {
+    const SOURCE: &str = "const LIMIT: i32 = 7;\n\
+        struct Point { x: i32, LIMIT: i32 }\n\
+        func make(x: i32) -> Point {\n\
+          Point { x, LIMIT }\n\
+        }\n";
+    let scratch = Scratch::new("shorthand-fields");
+    scratch.file("main.sl", "func disk() {}\n");
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": SOURCE,
+            }
+        }),
+    );
+
+    let shorthand = position_of(SOURCE, "x, LIMIT", 0);
+    let definition = client.request(
+        2,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(shorthand),
+        }),
+    );
+    assert_eq!(definition["result"]["uri"], json!(main_uri));
+    assert_eq!(
+        definition["result"]["range"]["start"],
+        at(position_of(SOURCE, "x: i32)", 0))
+    );
+    let hover = client.request(
+        3,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(shorthand),
+        }),
+    );
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(value.to_lowercase().contains("parameter"), "{value}");
+
+    finish(&mut client, 4);
+}
+
+#[test]
 fn an_integration_test_file_is_analyzed_in_its_target_view() {
     let scratch = Scratch::new("integration-view");
     scratch.file(

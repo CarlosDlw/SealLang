@@ -144,6 +144,7 @@ mod hosts;
 mod imports;
 mod item_calls;
 mod items;
+mod iterator_core;
 mod macros;
 mod object_safety;
 mod opaque;
@@ -1059,6 +1060,7 @@ impl<'a> Lowering<'a> {
         self.lower_extern_declarations();
         self.mark_compiler_wrappers();
         self.build_trait_definitions();
+        self.install_iterator_core_methods();
         // Aggregate validation reads the sizedness, `Copy`, and drop answers of
         // every field, and an associated type answers from its declaration, so
         // the trait definitions have to exist first.

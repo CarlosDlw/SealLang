@@ -9,7 +9,8 @@ use seal_mir::{AggregateKind, Body, CallTarget, Operand, Rvalue, StatementKind};
 use seal_span::Span;
 use seal_symbol::Interner;
 use seal_ty::{
-    Bound, Instance, SubstsId, TemplateUnifier, TraitImplDef, TraitRef, TyCtxt, TyId, TyKind,
+    Bound, Instance, ParamEnv, SubstsId, TemplateUnifier, TraitImplDef, TraitRef, TyCtxt, TyId,
+    TyKind,
 };
 
 use crate::error::MonoError;
@@ -580,20 +581,31 @@ fn check_param_bounds(
                     }
                 }
                 Bound::Trait(trait_ref) => {
-                    let goal_self = tcx.substitute(trait_ref.self_ty, substs);
+                    let substituted_self = tcx.substitute(trait_ref.self_ty, substs);
+                    let goal_self = tcx.normalize(substituted_self, &ParamEnv::new()).ty;
                     let goal_arguments: Vec<seal_ty::GenericArg> = tcx
                         .substs_args(trait_ref.args)
                         .iter()
                         .map(|argument| match *argument {
                             seal_ty::GenericArg::Type(ty) => {
-                                seal_ty::GenericArg::Type(tcx.substitute(ty, substs))
+                                let substituted = tcx.substitute(ty, substs);
+                                seal_ty::GenericArg::Type(
+                                    tcx.normalize(substituted, &ParamEnv::new()).ty,
+                                )
                             }
                             seal_ty::GenericArg::Const(value) => {
                                 seal_ty::GenericArg::Const(tcx.substitute_const(value, substs))
                             }
                         })
                         .collect();
-                    if !has_impl(hir, trait_ref.trait_def, goal_self, &goal_arguments) {
+                    // Function-trait bounds are proved by the checker against
+                    // closures and safe function pointers, which have no trait
+                    // impl entry. Accept those compiler-proven receivers here.
+                    let proved_fn_trait = hir.fn_trait_kind(trait_ref.trait_def).is_some()
+                        && is_closure_or_safe_fn_ptr(hir, goal_self);
+                    if !proved_fn_trait
+                        && !has_impl(hir, trait_ref.trait_def, goal_self, &goal_arguments)
+                    {
                         return Err(MonoError::MissingBound {
                             implementation: display_def(hir, interner, owner),
                             argument: display_type(tcx, interner, goal_self),
@@ -604,6 +616,21 @@ fn check_param_bounds(
         }
     }
     Ok(())
+}
+
+/// Returns whether `ty` is a closure environment or a safe function pointer.
+///
+/// Both satisfy compiler function-trait bounds without a trait implementation
+/// entry; type checking proved the callable kind and signature.
+fn is_closure_or_safe_fn_ptr(hir: &Hir, ty: TyId) -> bool {
+    match hir.ty_ctxt().kind(ty) {
+        TyKind::Adt { adt, .. } => hir.closure_for_adt(adt).is_some(),
+        TyKind::FnPtr(_) => hir
+            .ty_ctxt()
+            .fn_ptr_parts(ty)
+            .is_some_and(|definition| !definition.is_unsafe),
+        _ => false,
+    }
 }
 
 /// Returns `true` when some impl's header matches the concrete goal.

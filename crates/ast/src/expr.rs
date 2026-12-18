@@ -215,6 +215,11 @@ pub struct ClosureParam {
 }
 
 /// One field initializer in a struct literal.
+///
+/// A shorthand initializer such as `name` in `Person { name }` is represented
+/// as an ordinary initializer whose `value` is a single-segment `Path` with no
+/// type arguments, the same `name` and `name_span` as the field, and a `span`
+/// equal to `name_span`. The field's own `span` is `name_span` as well.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldInit {
     /// The field name.

@@ -13,6 +13,7 @@ pub(crate) mod copy;
 pub(crate) mod drop;
 pub(crate) mod fn_traits;
 pub(crate) mod functions;
+pub(crate) mod iterator;
 pub(crate) mod protocols;
 pub(crate) mod try_protocol;
 pub(crate) mod wrappers;
@@ -48,11 +49,11 @@ pub(crate) struct BuiltinTraits {
 
 /// Installs every compiler-provided trait into an empty HIR.
 pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> BuiltinTraits {
-    let (protocols, control_flow) = protocols::install(hir, interner);
+    let fn_traits = fn_traits::install(hir, interner);
+    let (protocols, control_flow) = protocols::install(hir, interner, &fn_traits);
     let drop = drop::install(hir, interner);
     let copy = copy::install(hir, interner);
     let coerce_unsized = coerce_unsized::install(hir, interner);
-    let fn_traits = fn_traits::install(hir, interner);
     let c_void = install_c_void(hir, interner);
     BuiltinTraits {
         protocols,

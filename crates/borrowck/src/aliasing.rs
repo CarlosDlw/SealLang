@@ -39,11 +39,12 @@ impl ParamKind {
                 has_reference: true,
                 may_write: kind == RefKind::Exclusive,
             },
-            // A type parameter is opaque here: the argument is a value, and
-            // passing it gives the callee no access to the caller's storage.
-            // Treating it as a possible reference would reject every call that
-            // passes a cloned value while a view of the source is still live.
-            TyKind::Param(_) => Self {
+            // A type parameter or associated-type projection is opaque here:
+            // the argument is a value, and passing it gives the callee no
+            // access to the caller's storage. Treating it as a possible
+            // reference would reject every call that passes a cloned value,
+            // or two iterator items, while a view of the source is still live.
+            TyKind::Param(_) | TyKind::Projection { .. } => Self {
                 has_reference: false,
                 may_write: false,
             },

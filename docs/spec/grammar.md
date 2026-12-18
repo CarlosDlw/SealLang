@@ -400,7 +400,7 @@ path = IDENT [ generic-args ] { "::" IDENT [ generic-args ] }
 struct-literal = path "{" [ field-inits ] "}"
 variant-literal = path "::" IDENT "{" [ field-inits ] "}"
 field-inits = field-init { "," field-init } [ "," ]
-field-init = IDENT ":" expression
+field-init = IDENT ":" expression | IDENT
 
 array-literal = "[" "]"
               | "[" expression "]"
@@ -434,9 +434,11 @@ explicit `-> Type` MUST have a block body (`E1002`).
 **G30.** `{}` is a block expression. `();` is the unit literal. `(e)` groups;
 `(e,)` is a one-element tuple.
 
-**G31.** Struct and variant literals use `Name { field: value }`. There is no
-field shorthand in the grammar. A unit variant is written as a path, not with
-braces.
+**G31.** Struct and variant literals use `Name { field: value }`. A bare
+`field` initializer is shorthand for `field: field`: the value is the ordinary
+single-segment path `field` in the field token's syntax context, resolved as a
+value binding or item. Mixed explicit and shorthand initializers are allowed.
+A unit variant is written as a path, not with braces.
 
 **G32.** `[a, b]` is an array literal, `[]` is an empty array, and `[value; N]`
 evaluates `value` once and repeats it. `N` is a `usize` integer literal.
@@ -605,8 +607,8 @@ identifier elsewhere. The ordinary visibility, `cfg`, `deprecated(...)`, and
 (`E1015`) because a C union's active member is not a Seal contract.
 
 **G48.** A union literal uses the `struct-literal` production and names exactly
-one field (`E2111`). There is no field shorthand and no functional-update form:
-`..base` is a syntax error inside a literal.
+one field (`E2111`); the bare field shorthand from G31 applies. There is no
+functional-update form: `..base` is a syntax error inside a literal.
 
 **G49.** A union pattern uses the `IDENT "{" named-pattern-fields "}"`
 production and names exactly one field; zero fields, several fields, and a

@@ -93,10 +93,18 @@ impl Checker<'_> {
             return None;
         };
         let parameters = self.resolve_deep(*parameters);
+        let parameters = self.normalize(parameters);
         let output = self.resolve_deep(*output);
+        let output = self.normalize(output);
         let parameters = match self.hir.ty_ctxt().kind(parameters) {
             TyKind::Unit => Vec::new(),
-            TyKind::Tuple(tuple) => self.hir.ty_ctxt().tuple_elements(tuple),
+            TyKind::Tuple(tuple) => self
+                .hir
+                .ty_ctxt()
+                .tuple_elements(tuple)
+                .into_iter()
+                .map(|parameter| self.normalize(parameter))
+                .collect(),
             _ => return None,
         };
         Some((parameters, output))

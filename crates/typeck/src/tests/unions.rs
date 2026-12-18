@@ -25,6 +25,31 @@ fn a_constructed_field_is_read_safely() {
 }
 
 #[test]
+fn shorthand_union_initializers_check_the_field_type() {
+    let (fixture, hir, results) = check_clean(
+        "union Value { a: u32 } \
+         func main(a: u32) -> u32 { \
+           let value = Value { a }; \
+           value.a \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "main");
+    assert_eq!(
+        super::support::ty_text_with(
+            &fixture,
+            &hir,
+            super::support::expr_ty(&results, body, tail(body))
+        ),
+        "u32"
+    );
+
+    let fixture =
+        Fixture::new("union Value { a: u32 } func main(a: bool) { let bad = Value { a }; }");
+    let _ = fixture.check(64);
+    fixture.expect("E3001", "mismatched types");
+}
+
+#[test]
 fn a_literal_must_initialize_exactly_one_field() {
     let fixture =
         Fixture::new("union Value { a: u32, b: f32 } func main() { let bad = Value {}; }");

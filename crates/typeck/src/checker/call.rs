@@ -515,13 +515,20 @@ impl Checker<'_> {
         }
         let args_ty = self.finish_arguments(&instantiated.generics, &instantiated.args, span)?;
         let substs = self.hir.ty_ctxt().generic_substs(&args_ty);
+        // The substituted signature may name `Self::Name`; normalize every
+        // parameter and the result so the call records the chosen types, not a
+        // projection that monomorphization or borrow checking cannot resolve.
         let params: Vec<TyId> = method
             .signature
             .params
             .iter()
-            .map(|parameter| self.substitute(*parameter, substs))
+            .map(|parameter| {
+                let substituted = self.substitute(*parameter, substs);
+                self.normalize(substituted)
+            })
             .collect();
-        let ret = self.substitute(method.signature.ret, substs);
+        let substituted_ret = self.substitute(method.signature.ret, substs);
+        let ret = self.normalize(substituted_ret);
         self.record_instantiation(expr, Instance::new(method.def, substs));
         Some((params, ret, substs))
     }

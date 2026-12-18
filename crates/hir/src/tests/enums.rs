@@ -192,6 +192,27 @@ fn recursive_and_unsized_variant_fields_are_rejected() {
 }
 
 #[test]
+fn variant_shorthand_fields_resolve_the_value_binding() {
+    let (fixture, hir) = lower_clean(
+        "enum Shape { Circle { radius: i32 } } \
+         func make(radius: i32) -> Shape { Shape::Circle { radius } }",
+    );
+    let (_, body) = function(&fixture, &hir, "make");
+    let ExprKind::Variant { fields, .. } = body.expr(tail(body)).kind.clone() else {
+        panic!("expected a variant literal");
+    };
+    assert_eq!(fields.len(), 1);
+    let ExprKind::Path {
+        res: Res::Local(resolved),
+        ..
+    } = body.expr(fields[0].1).kind.clone()
+    else {
+        panic!("a shorthand variant field value resolves to a local");
+    };
+    assert_eq!(resolved, body.params[0].def);
+}
+
+#[test]
 fn enum_kinds_are_available_to_type_annotations() {
     let (fixture, hir) =
         lower_clean("enum Mode { On, Off } func first(mode: Mode) -> Mode { mode } func main() {}");

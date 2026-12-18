@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use seal_ast::{
     Ast, Attribute, AttributeArg, AttributeValueKind, Block, BlockId, BoundId, BoundKind,
-    CfgExprId, CfgExprKind, Expr, ExprId, ExprKind, FieldDeclId, FnDecl, GenericArgs,
+    CfgExprId, CfgExprKind, Expr, ExprId, ExprKind, FieldDeclId, FieldInit, FnDecl, GenericArgs,
     GenericParamId, GenericParams, ItemId, ItemKind, Modifiers, ParamId, PathFragment, PatternId,
     PatternKind, StmtId, StmtKind, TupleFieldDeclId, TypeId, TypeKind, UsePath, UseSegment,
     VariantDeclId, VariantFieldList, VariantPatternFields, WhereClause,
@@ -1062,9 +1062,7 @@ impl<'a> Reachability<'a> {
                     self.check_generic_args(&args);
                 }
                 for field in fields {
-                    self.assert_span(field.name_span);
-                    self.assert_span(field.span);
-                    self.check_expr(field.value);
+                    self.check_field_init(&field);
                 }
             }
             ExprKind::Variant {
@@ -1080,9 +1078,7 @@ impl<'a> Reachability<'a> {
                     self.check_generic_args(&args);
                 }
                 for field in fields {
-                    self.assert_span(field.name_span);
-                    self.assert_span(field.span);
-                    self.check_expr(field.value);
+                    self.check_field_init(&field);
                 }
             }
             ExprKind::Binary { lhs, rhs, .. } => {
@@ -1248,14 +1244,39 @@ impl<'a> Reachability<'a> {
                     }
                 }
                 for field in fields {
-                    self.assert_span(field.name_span);
-                    self.assert_span(field.span);
-                    self.check_expr(field.value);
+                    self.check_field_init(&field);
                 }
             }
             ExprKind::MacroCall(call) => self.check_macro_call(&call),
             ExprKind::Lit(_) | ExprKind::Error => {}
         }
+    }
+
+    fn check_field_init(&mut self, field: &FieldInit) {
+        self.assert_span(field.name_span);
+        self.assert_span(field.span);
+        if field.name != Symbol::EMPTY {
+            let expr = self.ast.expr(field.value);
+            if let ExprKind::Path {
+                name,
+                name_span,
+                args: None,
+                ..
+            } = &expr.kind
+                && *name == field.name
+                && *name_span == field.name_span
+            {
+                assert_eq!(
+                    expr.span, field.name_span,
+                    "a shorthand value spans only the field name"
+                );
+                assert_eq!(
+                    field.span, field.name_span,
+                    "a shorthand field spans only the field name"
+                );
+            }
+        }
+        self.check_expr(field.value);
     }
 
     fn check_pattern(&mut self, id: PatternId) {

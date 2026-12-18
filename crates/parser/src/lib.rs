@@ -70,6 +70,12 @@
 //! typed form, with the receiver name span on `self` and `Self` in the type
 //! position, so later phases and the IDE consume one representation.
 //!
+//! A struct, variant, or union literal field may omit the value when it names a
+//! binding with the same spelling: `Person { name, age }` is parsed as
+//! `Person { name: name, age: age }`. The synthetic value is a single-segment
+//! `Path` sharing the field name's name, span, and syntax context, so later
+//! phases and the IDE consume the ordinary initializer representation.
+//!
 //! # Recovery
 //!
 //! Parsing never stops at the first error. A malformed item, statement, or

@@ -209,9 +209,12 @@ a `Vec` coerce to a slice view and reach slice methods through autoderef.
 
 `Iter` and `IterMut` are non-allocating and borrow the vector through their
 slice field. `IntoIter` owns the vector and moves one element out on each
-`next`. The `Iterator` protocol in Seal is a cursor, not Rust's `Option`-based
-iterator: it declares `has_next(self: *Self) -> bool` and
-`next(self: *mut Self) -> Item`. A manual loop is:
+`next`. The base `Iterator` protocol in Seal is a cursor, not Rust's
+`Option`-based iterator: it declares `has_next(self: *Self) -> bool` and
+`next(self: *mut Self) -> Item`. Every vector iterator also inherits the
+default cursor methods `all`, `any`, `count`, `fold`, and `for_each`, plus
+`find`, `find_map`, `position`, `last`, `nth`, and `reduce` when the core
+`Option` type is available. A manual loop is:
 
 ```seal
 let mut cursor = values.iter();

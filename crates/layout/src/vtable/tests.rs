@@ -3,8 +3,8 @@
 use seal_def::DefId;
 use seal_symbol::Interner;
 use seal_ty::{
-    GenericParamDef, GenericSignature, Generics, IntTy, TraitDef, TraitMethodDef, TraitRef, TyCtxt,
-    TyId,
+    Bound, GenericParamDef, GenericSignature, Generics, IntTy, TraitDef, TraitMethodDef, TraitRef,
+    TyCtxt, TyId,
 };
 
 use super::{VTABLE_HEADER_SLOTS, VtableEntryKind, VtableLayout, VtableLayoutError, VtableSlot};
@@ -171,6 +171,40 @@ fn principal_shadow_keeps_both_method_slots() {
     assert_eq!(layout.method_count(), 2);
     assert_eq!(layout.slot_of(def(200)), Some(VtableSlot::new(3)));
     assert_eq!(layout.slot_of(def(300)), Some(VtableSlot::new(4)));
+}
+
+#[test]
+fn sized_gated_methods_keep_no_vtable_slot() {
+    let ctxt = TyCtxt::new();
+    let interner = Interner::new();
+    let (shape, self_ty) = insert_trait(
+        &ctxt,
+        &interner,
+        100,
+        "Shape",
+        &[("area", 200), ("gated", 201), ("count", 202)],
+    );
+    let self_param = ctxt
+        .trait_def(shape)
+        .expect("the trait exists")
+        .generics
+        .params[0]
+        .ty_param()
+        .expect("Self");
+    let mut env = ctxt.param_env(def(201));
+    env.insert(self_param, vec![Bound::Sized { relaxed: false }]);
+    ctxt.set_param_env(def(201), env);
+
+    let layout = VtableLayout::new(&ctxt, reference(&ctxt, shape, self_ty))
+        .expect("the gated method is not part of the vtable");
+    let methods: Vec<DefId> = layout
+        .method_entries()
+        .map(|entry| entry.method().expect("a method entry"))
+        .collect();
+    assert_eq!(methods, vec![def(200), def(202)]);
+    assert_eq!(layout.slot_of(def(200)), Some(VtableSlot::new(3)));
+    assert_eq!(layout.slot_of(def(201)), None);
+    assert_eq!(layout.slot_of(def(202)), Some(VtableSlot::new(4)));
 }
 
 #[test]

@@ -203,6 +203,9 @@ impl VtableLayout {
                 .trait_def(trait_ref.trait_def)
                 .ok_or(VtableLayoutError::MissingTrait(trait_ref.trait_def))?;
             for method in &definition.methods {
+                if tcx.method_requires_sized_self(trait_ref.trait_def, method.def) {
+                    continue;
+                }
                 if !seen.insert(method.def) {
                     continue;
                 }

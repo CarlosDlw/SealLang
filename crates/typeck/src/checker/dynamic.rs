@@ -303,6 +303,7 @@ impl Checker<'_> {
     ) -> Option<(TraitRef, TraitMethodDef)> {
         let refs = self.hir.ty_ctxt().dyn_trait_refs(receiver.object);
         let mut candidates: Vec<(TraitRef, TraitMethodDef)> = Vec::new();
+        let mut gated: Option<(TraitRef, TraitMethodDef)> = None;
         for (position, trait_ref) in refs.iter().copied().enumerate() {
             let Some(definition) = self.hir.trait_definition(trait_ref.trait_def) else {
                 continue;
@@ -310,6 +311,16 @@ impl Checker<'_> {
             let Some(method) = definition.method(name) else {
                 continue;
             };
+            if self
+                .hir
+                .ty_ctxt()
+                .method_requires_sized_self(trait_ref.trait_def, method.def)
+            {
+                if gated.is_none() {
+                    gated = Some((trait_ref, method.clone()));
+                }
+                continue;
+            }
             if position == 0 {
                 candidates.clear();
                 candidates.push((trait_ref, method.clone()));
@@ -325,7 +336,11 @@ impl Checker<'_> {
 
         match candidates.len() {
             0 => {
-                self.report_missing_method(receiver.object, name, name_span);
+                if let Some((trait_ref, method)) = gated {
+                    self.report_sized_method(trait_ref.trait_def, method.name, name_span);
+                } else {
+                    self.report_missing_method(receiver.object, name, name_span);
+                }
                 None
             }
             1 => candidates.pop(),
@@ -366,6 +381,23 @@ impl Checker<'_> {
             (_, _, ReceiverKind::Value) => return None,
         };
         Some(adjust)
+    }
+
+    fn report_sized_method(&self, trait_def: seal_def::DefId, name: Symbol, name_span: Span) {
+        let trait_name = self.hir.definitions().name(trait_def);
+        let trait_name = self.interner.resolve(trait_name);
+        let method_name = self.interner.resolve(name);
+        self.error(
+            codes::E3027,
+            name_span,
+            format!(
+                "method `{trait_name}::{method_name}` requires `Self: Sized` and cannot be called through a trait object"
+            ),
+        )
+        .help(
+            "call it on a concrete type, or use one of the trait's dynamically dispatchable methods",
+        )
+        .emit();
     }
 
     fn report_shared_exclusive_dispatch(&self, receiver: HirExprId, name: Symbol, name_span: Span) {

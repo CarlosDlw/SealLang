@@ -225,6 +225,27 @@ fn union_literals_name_their_field_and_checking_is_left_to_lowering() {
 }
 
 #[test]
+fn union_literals_accept_shorthand_field_initializers() {
+    let (fixture, ast) = parse_clean(
+        "union Value { integer: u32 }\n\
+         func main(integer: u32) -> Value { Value { integer } }",
+    );
+    let function = second_function(&ast);
+    let body = ast.block(function.body.expect("the function under test has a body"));
+    let ExprKind::Struct { fields, .. } = &ast.expr(body.tail.expect("tail expression")).kind
+    else {
+        panic!("expected a struct literal");
+    };
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fixture.symbol(fields[0].name), "integer");
+    assert_eq!(fixture.text(fields[0].span), "integer");
+    let value = ast.expr(fields[0].value);
+    assert_eq!(value.span, fields[0].name_span);
+    assert!(matches!(value.kind, ExprKind::Path { args: None, .. }));
+    assert_invariants(&fixture, &ast);
+}
+
+#[test]
 fn union_patterns_parse_as_struct_patterns() {
     let (fixture, ast) = parse_clean(
         "union Value { integer: u32 }\n\

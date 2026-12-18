@@ -163,6 +163,13 @@ impl Lowering<'_> {
             .and_then(seal_ty::GenericParamDef::ty_param);
 
         for method in &definition.methods {
+            if self
+                .hir
+                .ty_ctxt()
+                .method_requires_sized_self(trait_def, method.def)
+            {
+                continue;
+            }
             let span = self.hir.definitions().get(method.def).name_span;
             let name = self.interner.resolve(method.name).to_owned();
             let violation = match self.trait_methods.get(&(trait_def, method.name)) {

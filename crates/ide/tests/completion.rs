@@ -1591,6 +1591,20 @@ func main() {
 }
 
 #[test]
+fn a_shorthand_field_counts_as_written_for_literal_completion() {
+    let result = at(r#"struct Point {
+  x: i32,
+  y: i32,
+}
+func main(x: i32) {
+  let point = Point { x, <|> };
+}
+"#);
+    assert!(!labels(&result).contains(&"x"));
+    assert_eq!(find(&result, "y").kind, CompletionKind::Field);
+}
+
+#[test]
 fn reference_pattern_bindings_bind_locals_in_scope() {
     let result = at(r#"func main(value: *mut i32) -> i32 {
   match value {

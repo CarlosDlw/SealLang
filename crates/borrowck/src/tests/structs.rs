@@ -191,6 +191,23 @@ fn a_borrowed_field_can_be_reassigned_after_its_last_use() {
 }
 
 #[test]
+fn shorthand_field_initializers_move_their_values() {
+    let fixture = check_errors(
+        "struct Payload { value: i32 }\n\
+         struct Pair { first: Payload, second: Payload }\n\
+         func main() {\n\
+           let value = 1;\n\
+           let first = Payload { value };\n\
+           let second = Payload { value };\n\
+           let pair = Pair { first, second };\n\
+           let _ = pair;\n\
+           let _ = first;\n\
+         }\n",
+    );
+    fixture.expect("E5005", "moved");
+}
+
+#[test]
 fn an_aggregate_passed_by_value_keeps_inner_loans_alive() {
     let fixture = check_errors(
         "struct Ref { value: *i32 }\n\

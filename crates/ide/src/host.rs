@@ -1345,6 +1345,60 @@ mod tests {
     }
 
     #[test]
+    fn shorthand_field_init_resolves_the_value_binding_or_const() {
+        const SOURCE: &str = "const LIMIT: i32 = 5;\n\
+            struct Point { x: i32, LIMIT: i32, local: i32 }\n\
+            func main(x: i32) -> Point {\n\
+              let local = 7;\n\
+              Point { x, LIMIT, local }\n\
+            }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/shorthand.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+        let snapshot = host.snapshot();
+        let token = CancellationToken::new();
+
+        let parameter = offset(SOURCE, "x: i32)");
+        let parameter_use = offset(SOURCE, "x, LIMIT");
+        let resolved = snapshot
+            .definition(file, parameter_use, &token)
+            .expect("analysis succeeds")
+            .expect("the shorthand parameter resolves");
+        assert_eq!(resolved.selection_range.start, parameter);
+        let parameter_hover = hover_at_offset(&host, file, parameter_use);
+        assert_eq!(parameter_hover.kind, HoverKind::Parameter);
+        assert!(
+            parameter_hover.headline.contains('x'),
+            "{parameter_hover:?}"
+        );
+
+        let constant = offset(SOURCE, "LIMIT: i32 = 5");
+        let constant_use = offset(SOURCE, "LIMIT, local");
+        let resolved = snapshot
+            .definition(file, constant_use, &token)
+            .expect("analysis succeeds")
+            .expect("the shorthand constant resolves");
+        assert_eq!(resolved.selection_range.start, constant);
+        assert_eq!(
+            hover_at_offset(&host, file, constant_use).kind,
+            HoverKind::Const
+        );
+
+        let local = offset(SOURCE, "local = 7");
+        let local_use = offset(SOURCE, "local }");
+        let resolved = snapshot
+            .definition(file, local_use, &token)
+            .expect("analysis succeeds")
+            .expect("the shorthand local resolves");
+        assert_eq!(resolved.selection_range.start, local);
+        assert_eq!(
+            hover_at_offset(&host, file, local_use).kind,
+            HoverKind::Local
+        );
+    }
+
+    #[test]
     fn a_duplicate_declaration_resolves_to_the_kept_one() {
         const DUP: &str = "module app;\npublic func twice() {}\npublic func twice() {}\n";
         const USE: &str = "use app::twice;\n";

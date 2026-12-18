@@ -1,11 +1,14 @@
 //! The compiler-provided iteration and indexing protocol definitions.
 
 use seal_def::DefKind;
-use seal_ty::{RefKind, Sizedness, TraitDef, TraitMethodDef, TyKind};
+use seal_ty::{
+    Bound, ClosureKind, RefKind, Sizedness, TraitDef, TraitMethodDef, TraitMethodReceiver, TyId,
+    TyKind, UintTy,
+};
 
 use crate::{Hir, Protocol, ProtocolMethod, TraitMethodLookup};
 
-use super::support::{Fixture, function, lower_clean};
+use super::support::{Fixture, PackageSpec, function, lower_clean};
 
 fn trait_def(hir: &Hir, protocol: Protocol) -> TraitDef {
     hir.trait_definition(hir.protocol_trait(protocol))
@@ -34,7 +37,12 @@ fn installs_every_protocol_with_its_methods() {
     let expected = [
         (Protocol::Try, &["branch"][..]),
         (Protocol::FromResidual, &["from_residual"][..]),
-        (Protocol::Iterator, &["has_next", "next"][..]),
+        (
+            Protocol::Iterator,
+            &[
+                "has_next", "next", "all", "any", "count", "fold", "for_each",
+            ][..],
+        ),
         (Protocol::IntoIterator, &["iter"][..]),
         (Protocol::Index, &["index"][..]),
         (Protocol::IndexMut, &["index_mut"][..]),
@@ -94,7 +102,9 @@ fn installs_every_protocol_with_its_methods() {
         for name in names {
             let method = method(&fixture, &definition, name);
             assert_eq!(method.name, fixture.interner.intern(name));
-            assert!(!method.has_body);
+            let default_method = protocol == Protocol::Iterator
+                && matches!(*name, "all" | "any" | "count" | "fold" | "for_each");
+            assert_eq!(method.has_body, default_method);
             assert!(hir.is_builtin_def(method.def));
             assert_eq!(
                 hir.protocol_method_of(method.def),
@@ -110,6 +120,11 @@ fn protocol_method(protocol: Protocol, name: &str) -> ProtocolMethod {
         (Protocol::FromResidual, "from_residual") => ProtocolMethod::FromResidual,
         (Protocol::Iterator, "has_next") => ProtocolMethod::HasNext,
         (Protocol::Iterator, "next") => ProtocolMethod::Next,
+        (Protocol::Iterator, "all") => ProtocolMethod::All,
+        (Protocol::Iterator, "any") => ProtocolMethod::Any,
+        (Protocol::Iterator, "count") => ProtocolMethod::Count,
+        (Protocol::Iterator, "fold") => ProtocolMethod::Fold,
+        (Protocol::Iterator, "for_each") => ProtocolMethod::ForEach,
         (Protocol::IntoIterator, "iter") => ProtocolMethod::Iter,
         (Protocol::Index, "index") => ProtocolMethod::Index,
         (Protocol::IndexMut, "index_mut") => ProtocolMethod::IndexMut,
@@ -165,6 +180,285 @@ fn iterator_signatures_use_references_and_the_item_projection() {
     assert_eq!(assoc, item.def);
     assert_param(&hir, &definition, self_ty, 0);
     assert!(hir.ty_ctxt().substs_args(args).is_empty());
+}
+
+#[test]
+fn iterator_default_methods_declare_receivers_bounds_and_bodies() {
+    let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
+    let definition = trait_def(&hir, Protocol::Iterator);
+    let self_param = definition.generics.params[0]
+        .ty_param()
+        .expect("Iterator has an implicit Self parameter");
+    let item = &definition.assoc_types[0];
+    let item_ty = hir.ty_ctxt().projection_ty(
+        item.def,
+        hir.ty_ctxt().param_ty(self_param),
+        hir.ty_ctxt().empty_substs(),
+    );
+    let bool_ty = hir.ty_ctxt().bool_ty();
+    let unit_ty = hir.ty_ctxt().unit_ty();
+    let usize_ty = hir.ty_ctxt().uint_ty(UintTy::Usize);
+
+    for name in ["all", "any", "count", "fold", "for_each"] {
+        let method = method(&fixture, &definition, name);
+        assert_eq!(
+            method.receiver,
+            Some(TraitMethodReceiver {
+                reference: Some(RefKind::Exclusive),
+            }),
+            "{name} advances the cursor"
+        );
+        assert!(method.has_body, "{name} has a default body");
+        assert!(hir.body_of(method.def).is_some(), "{name} has HIR body");
+        let env = hir.param_env(method.def);
+        let self_bounds = env.bounds(self_param);
+        assert!(
+            self_bounds.iter().any(|bound| matches!(
+                bound,
+                Bound::Trait(trait_ref) if trait_ref.trait_def == definition.def
+            )),
+            "{name} sees Self: Iterator"
+        );
+        let gated = name != "count";
+        assert_eq!(
+            self_bounds
+                .iter()
+                .any(|bound| matches!(bound, Bound::Sized { relaxed: false })),
+            gated,
+            "{name} carries the Self: Sized gate exactly when generic"
+        );
+    }
+
+    let count = method(&fixture, &definition, "count");
+    assert!(count.generics.params.is_empty());
+    assert!(count.signature.params.is_empty());
+    assert_eq!(count.signature.ret, usize_ty);
+
+    let all = method(&fixture, &definition, "all");
+    assert_eq!(all.generics.params.len(), 1);
+    assert_eq!(all.signature.params.len(), 1);
+    assert_eq!(all.signature.ret, bool_ty);
+    let all_p = all.generics.params[0].ty_param().expect("P");
+    assert_eq!(all.signature.params[0], hir.ty_ctxt().param_ty(all_p));
+    assert_fn_mut_bound(&fixture, &hir, all, 0, all_p, &[item_ty], bool_ty);
+
+    let any = method(&fixture, &definition, "any");
+    assert_eq!(any.generics.params.len(), 1);
+    assert_eq!(any.signature.params.len(), 1);
+    assert_eq!(any.signature.ret, bool_ty);
+    let any_p = any.generics.params[0].ty_param().expect("P");
+    assert_eq!(any.signature.params[0], hir.ty_ctxt().param_ty(any_p));
+    assert_fn_mut_bound(&fixture, &hir, any, 0, any_p, &[item_ty], bool_ty);
+
+    let fold = method(&fixture, &definition, "fold");
+    assert_eq!(fold.generics.params.len(), 2);
+    assert_eq!(fold.signature.params.len(), 2);
+    let fold_b = fold.generics.params[0].ty_param().expect("B");
+    let fold_p = fold.generics.params[1].ty_param().expect("P");
+    let fold_b_ty = hir.ty_ctxt().param_ty(fold_b);
+    assert_eq!(fold.signature.params[0], fold_b_ty);
+    assert_eq!(fold.signature.params[1], hir.ty_ctxt().param_ty(fold_p));
+    assert_eq!(fold.signature.ret, fold_b_ty);
+    assert_fn_mut_bound(
+        &fixture,
+        &hir,
+        fold,
+        1,
+        fold_p,
+        &[fold_b_ty, item_ty],
+        fold_b_ty,
+    );
+
+    let for_each = method(&fixture, &definition, "for_each");
+    assert_eq!(for_each.generics.params.len(), 1);
+    assert_eq!(for_each.signature.params.len(), 1);
+    assert_eq!(for_each.signature.ret, unit_ty);
+    let for_each_p = for_each.generics.params[0].ty_param().expect("P");
+    assert_eq!(
+        for_each.signature.params[0],
+        hir.ty_ctxt().param_ty(for_each_p)
+    );
+    assert_fn_mut_bound(&fixture, &hir, for_each, 0, for_each_p, &[item_ty], unit_ty);
+}
+
+#[test]
+fn iterator_option_methods_are_absent_without_core_option() {
+    let (fixture, hir) = lower_clean("func main() -> i32 { 0 }");
+    let definition = trait_def(&hir, Protocol::Iterator);
+    for name in ["find", "find_map", "position", "last", "nth", "reduce"] {
+        assert!(
+            definition.method(fixture.interner.intern(name)).is_none(),
+            "{name} must not be declared without core Option"
+        );
+    }
+}
+
+#[test]
+fn iterator_option_methods_declare_option_returns_and_gates() {
+    let fixture = Fixture::from_packages(&[PackageSpec {
+        name: "core",
+        files: &[("core.sl", "public enum Option<T> { Some(T), None }")],
+        exposed: &[],
+        dependencies: &[],
+    }])
+    .stdlib(0);
+    let hir = fixture.lower_packages();
+    fixture.assert_clean();
+    let definition = trait_def(&hir, Protocol::Iterator);
+    let self_param = definition.generics.params[0]
+        .ty_param()
+        .expect("Iterator has an implicit Self parameter");
+    let item = &definition.assoc_types[0];
+    let item_ty = hir.ty_ctxt().projection_ty(
+        item.def,
+        hir.ty_ctxt().param_ty(self_param),
+        hir.ty_ctxt().empty_substs(),
+    );
+    let usize_ty = hir.ty_ctxt().uint_ty(UintTy::Usize);
+    let bool_ty = hir.ty_ctxt().bool_ty();
+    let shared_item = hir.ty_ctxt().ref_ty(item_ty);
+
+    let last = method(&fixture, &definition, "last");
+    let TyKind::Adt {
+        adt: option_adt,
+        args: option_args,
+        ..
+    } = hir.ty_ctxt().kind(last.signature.ret)
+    else {
+        panic!("last must return Option<Item>");
+    };
+    assert_eq!(hir.ty_ctxt().type_args(option_args), vec![item_ty]);
+    let option_item = last.signature.ret;
+    let args = hir.ty_ctxt().substs(&[usize_ty]);
+    let option_usize = hir.ty_ctxt().adt_ty_with(option_adt, args);
+
+    for name in ["find", "find_map", "position", "last", "nth", "reduce"] {
+        let declared = method(&fixture, &definition, name);
+        assert!(declared.has_body, "{name} has a default body");
+        assert!(hir.body_of(declared.def).is_some(), "{name} has HIR body");
+        assert_eq!(
+            declared.receiver,
+            Some(TraitMethodReceiver {
+                reference: Some(RefKind::Exclusive),
+            })
+        );
+        let env = hir.param_env(declared.def);
+        let self_bounds = env.bounds(self_param);
+        assert!(self_bounds.iter().any(|bound| matches!(
+            bound,
+            Bound::Trait(trait_ref) if trait_ref.trait_def == definition.def
+        )));
+        let gated = matches!(name, "find" | "find_map" | "position" | "reduce");
+        assert_eq!(
+            self_bounds
+                .iter()
+                .any(|bound| matches!(bound, Bound::Sized { relaxed: false })),
+            gated,
+            "{name} carries the Self: Sized gate exactly when generic"
+        );
+    }
+
+    let find = method(&fixture, &definition, "find");
+    assert_eq!(find.signature.ret, option_item);
+    let find_p = find.generics.params[0].ty_param().expect("P");
+    assert_fn_mut_bound(&fixture, &hir, find, 0, find_p, &[shared_item], bool_ty);
+
+    let find_map = method(&fixture, &definition, "find_map");
+    let find_map_b = find_map.generics.params[0].ty_param().expect("B");
+    let find_map_b_ty = hir.ty_ctxt().param_ty(find_map_b);
+    let option_b = hir
+        .ty_ctxt()
+        .adt_ty_with(option_adt, hir.ty_ctxt().substs(&[find_map_b_ty]));
+    assert_eq!(find_map.signature.ret, option_b);
+    let find_map_p = find_map.generics.params[1].ty_param().expect("P");
+    assert_fn_mut_bound(
+        &fixture,
+        &hir,
+        find_map,
+        1,
+        find_map_p,
+        &[item_ty],
+        option_b,
+    );
+
+    let position = method(&fixture, &definition, "position");
+    assert_eq!(position.signature.ret, option_usize);
+    let position_p = position.generics.params[0].ty_param().expect("P");
+    assert_fn_mut_bound(
+        &fixture,
+        &hir,
+        position,
+        0,
+        position_p,
+        &[shared_item],
+        bool_ty,
+    );
+
+    assert!(last.generics.params.is_empty());
+    assert!(last.signature.params.is_empty());
+
+    let nth = method(&fixture, &definition, "nth");
+    assert!(nth.generics.params.is_empty());
+    assert_eq!(nth.signature.params, vec![usize_ty]);
+    assert_eq!(nth.signature.ret, option_item);
+
+    let reduce = method(&fixture, &definition, "reduce");
+    assert_eq!(reduce.signature.ret, option_item);
+    let reduce_p = reduce.generics.params[0].ty_param().expect("P");
+    assert_fn_mut_bound(
+        &fixture,
+        &hir,
+        reduce,
+        0,
+        reduce_p,
+        &[item_ty, item_ty],
+        item_ty,
+    );
+}
+
+fn assert_fn_mut_bound(
+    fixture: &Fixture,
+    hir: &Hir,
+    method: &TraitMethodDef,
+    generic_index: usize,
+    parameter: seal_ty::ParamTyId,
+    argument_tys: &[TyId],
+    output_ty: TyId,
+) {
+    let bounds = hir.param_env(method.def);
+    let bound = bounds
+        .bounds(parameter)
+        .iter()
+        .find_map(|bound| match bound {
+            Bound::Trait(trait_ref)
+                if hir.fn_trait_kind(trait_ref.trait_def) == Some(ClosureKind::FnMut) =>
+            {
+                Some(*trait_ref)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "{} has an FnMut bound",
+                fixture.interner.resolve(method.name)
+            )
+        });
+    let args = hir.ty_ctxt().type_args(bound.args);
+    assert_eq!(args.len(), 2);
+    let parameters = match hir.ty_ctxt().kind(args[0]) {
+        TyKind::Tuple(tuple) => hir.ty_ctxt().tuple_elements(tuple),
+        TyKind::Unit => Vec::new(),
+        other => panic!("FnMut arguments must be a tuple, got {other:?}"),
+    };
+    assert_eq!(parameters, argument_tys);
+    assert_eq!(args[1], output_ty);
+    assert!(
+        method.generics.params[generic_index]
+            .bounds
+            .iter()
+            .any(|candidate| matches!(candidate, Bound::Trait(trait_ref) if *trait_ref == bound)),
+        "the declaration carries the FnMut bound for call-site inference"
+    );
 }
 
 #[test]

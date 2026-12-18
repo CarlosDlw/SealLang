@@ -2308,7 +2308,9 @@ impl Lowering<'_> {
                     continue;
                 };
                 let has_default = if builtin {
-                    false
+                    declaration
+                        .method(*name)
+                        .is_some_and(|method| method.has_body)
                 } else {
                     self.trait_methods
                         .get(&(trait_def, *name))

@@ -146,6 +146,9 @@ let word = Word { integer: 42u32 };
 let other = Word { float: 1.5f32 };
 ```
 
+The struct shorthand applies here too: when a binding named `integer` is in
+scope, `Word { integer }` means `Word { integer: integer }`.
+
 Zero fields or several fields in one literal is `E2111`: two fields would write
 the same bytes twice and leave no single active field; none would leave the
 union uninitialized while the literal claims to produce a value. There is no
@@ -484,6 +487,7 @@ Rules
 
 Construction
   Value { a: 1u32 }                   exactly one field
+  Value { a }                         shorthand for Value { a: a }
   Value { a: 1u32, b: 2.0f32 }        E2111
   Value { a: 1u32, ..base }           parser error
 

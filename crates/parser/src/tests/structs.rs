@@ -2,7 +2,9 @@
 
 use seal_ast::{ExprKind, ItemKind, Literal, PrimitiveType, StmtKind, TypeKind};
 
-use crate::tests::support::{Fixture, body, parse_clean, sole_function};
+use crate::tests::support::{
+    Fixture, assert_invariants, body, function, parse_clean, sole_function,
+};
 
 #[test]
 fn struct_declarations_keep_fields_in_source_order() {
@@ -163,4 +165,114 @@ fn an_unclosed_struct_is_diagnosed() {
     let fixture = Fixture::new("struct Point { x: i32");
     let _ = fixture.parse();
     fixture.expect("E1002", "`}`");
+}
+
+#[test]
+fn field_init_shorthand_desugars_to_a_path_sharing_the_field_span() {
+    let (fixture, ast) = parse_clean(
+        "struct Person { name: str, age: i32 } \
+         func both(name: str, age: i32) -> Person { Person { name, age } } \
+         func mixed(name: str, age: i32) -> Person { Person { name, age: age, } }",
+    );
+
+    let both = function(&ast, 1);
+    let ExprKind::Struct { fields, .. } =
+        &ast.expr(body(&ast, both).tail.expect("tail exists")).kind
+    else {
+        panic!("expected a struct literal");
+    };
+    assert_eq!(fields.len(), 2);
+    for (field, expected) in fields.iter().zip(["name", "age"]) {
+        assert_eq!(fixture.symbol(field.name), expected);
+        assert_eq!(fixture.text(field.name_span), expected);
+        assert_eq!(fixture.text(field.span), expected);
+        let value = ast.expr(field.value);
+        assert_eq!(value.span, field.name_span);
+        let ExprKind::Path {
+            name,
+            name_span,
+            args: None,
+            ..
+        } = &value.kind
+        else {
+            panic!("a shorthand field value is a plain path");
+        };
+        assert_eq!(*name, field.name);
+        assert_eq!(*name_span, field.name_span);
+    }
+
+    let mixed = function(&ast, 2);
+    let ExprKind::Struct { fields, .. } =
+        &ast.expr(body(&ast, mixed).tail.expect("tail exists")).kind
+    else {
+        panic!("expected a struct literal");
+    };
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fixture.text(fields[0].span), "name");
+    assert_eq!(fixture.text(fields[0].name_span), "name");
+    assert_eq!(fixture.text(fields[1].span), "age: age");
+    assert_eq!(fixture.text(fields[1].name_span), "age");
+    let explicit = ast.expr(fields[1].value);
+    let ExprKind::Path { name_span, .. } = &explicit.kind else {
+        panic!("expected a path value");
+    };
+    assert_ne!(*name_span, fields[1].name_span);
+}
+
+#[test]
+fn field_init_shorthand_covers_generic_and_module_qualified_literals() {
+    let (fixture, ast) = parse_clean(
+        "struct Point { x: i32, y: i32 } \
+         func direct(x: i32, y: i32) -> Point { Point::<i32> { x, y } } \
+         func qualified(x: i32, y: i32) -> Point { space::geometry::Point { x, y, } }",
+    );
+    let direct = function(&ast, 1);
+    let ExprKind::Struct { fields, .. } =
+        &ast.expr(body(&ast, direct).tail.expect("tail exists")).kind
+    else {
+        panic!("expected a struct literal");
+    };
+    assert_eq!(fields.len(), 2);
+    for field in fields {
+        let value = ast.expr(field.value);
+        assert_eq!(value.span, field.name_span);
+        assert!(matches!(value.kind, ExprKind::Path { args: None, .. }));
+    }
+
+    let qualified = function(&ast, 2);
+    let ExprKind::StructMulti { fields, .. } = &ast
+        .expr(body(&ast, qualified).tail.expect("tail exists"))
+        .kind
+    else {
+        panic!("expected a module-qualified struct literal");
+    };
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fixture.text(fields[0].span), "x");
+    assert_eq!(fixture.text(fields[1].span), "y");
+}
+
+#[test]
+fn malformed_struct_literals_keep_existing_recovery() {
+    let fixture = Fixture::new(
+        "struct Point { x: i32 } \
+         func missing_colon(x: i32) -> Point { Point { x 1 } } \
+         func missing_name() -> Point { Point { 1 } }",
+    );
+    let ast = fixture.parse();
+    fixture.expect("E1002", "`:` after the field name");
+    fixture.expect("E1005", "field name");
+    assert_invariants(&fixture, &ast);
+
+    let missing_colon = function(&ast, 1);
+    let ExprKind::Struct { fields, .. } = &ast
+        .expr(body(&ast, missing_colon).tail.expect("tail exists"))
+        .kind
+    else {
+        panic!("expected a struct literal");
+    };
+    assert_eq!(fields.len(), 1);
+    assert!(matches!(
+        ast.expr(fields[0].value).kind,
+        ExprKind::Lit(Literal::Int { value: 1, .. })
+    ));
 }

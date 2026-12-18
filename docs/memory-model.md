@@ -481,8 +481,13 @@ type fixes the cursor, which is a local with the same storage and drop rules as
 any other value. `Iterator::Item` fixes the element type. `has_next`
 borrows the cursor shared, `next` borrows it exclusively, and the returned item
 is moved into the loop binding. A non-`Copy` item is therefore consumed once,
-while the cursor and its source remain distinct values. Nothing is allocated by
-the protocol itself, and no hidden heap cursor exists.
+while the cursor and its source remain distinct values. The default iterator
+methods run the same `has_next`/`next` loop in ordinary HIR bodies, so they add
+no storage or allocation beyond the locals and temporaries of their bodies.
+Generic defaults are gated by `Self: Sized` and have no trait-object vtable
+slot; the non-generic defaults `count`, `last`, and `nth` use the ordinary
+vtable slots of `*dyn Iterator`. Nothing is allocated by the protocol itself,
+and no hidden heap cursor exists.
 
 `Index` and `IndexMut` are object-safe because their methods use reference
 receivers and their result names the object's bound `Output` associated type,

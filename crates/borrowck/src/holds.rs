@@ -19,7 +19,9 @@ use std::collections::VecDeque;
 
 use seal_hash::FxHashSet;
 use seal_hir::Hir;
-use seal_mir::{Body, LocalId, Operand, Place, Projection, Rvalue, StatementKind};
+use seal_mir::{
+    Body, CallTarget, LocalId, Operand, Place, PlaceRoot, Projection, Rvalue, StatementKind,
+};
 use seal_ty::TyKind;
 
 use crate::id::LoanId;
@@ -260,6 +262,7 @@ pub(crate) fn analyze(
         const_locals,
         sources,
     };
+    let receiver_loans = callable_receiver_loans(body, loan_at);
 
     let mut in_states: Vec<Option<HoldState>> = vec![None; body.blocks.len()];
     in_states[body.entry.index() as usize] = Some(HoldState::new(local_count));
@@ -274,6 +277,7 @@ pub(crate) fn analyze(
             transfer(
                 statement,
                 loan_at[block.index() as usize][position],
+                receiver_loans[block.index() as usize][position],
                 destination_info(hir, body, statement),
                 facts,
                 &origins.before[block.index() as usize][position],
@@ -308,6 +312,7 @@ pub(crate) fn analyze(
             transfer(
                 statement,
                 loan_at[block_id.index() as usize][position],
+                receiver_loans[block_id.index() as usize][position],
                 destination_info(hir, body, statement),
                 facts,
                 &origins.before[block_id.index() as usize][position],
@@ -319,6 +324,62 @@ pub(crate) fn analyze(
     }
 
     Holds { before, exit }
+}
+
+/// Returns the temporary receiver borrow of each callable call, if any.
+///
+/// Calling an `Fn` or `FnMut` closure borrows the closure storage for the call.
+/// That borrow authorizes the call but is not carried by the result: the
+/// closure's output cannot borrow its own environment storage. Recording the
+/// loan per call lets the transfer discard it while keeping loans captured by
+/// the closure value itself.
+fn callable_receiver_loans(
+    body: &Body,
+    loan_at: &[Vec<Option<LoanId>>],
+) -> Vec<Vec<Option<LoanId>>> {
+    let mut reference_loans: Vec<Option<LoanId>> = vec![None; body.locals.len()];
+    for (block_index, block) in body.blocks.iter().enumerate() {
+        for (position, statement) in block.statements.iter().enumerate() {
+            let StatementKind::Assign { place, rvalue } = &statement.kind else {
+                continue;
+            };
+            if !matches!(rvalue, Rvalue::Ref { .. }) || !place.projections.is_empty() {
+                continue;
+            }
+            let PlaceRoot::Local(local) = place.root else {
+                continue;
+            };
+            reference_loans[local.index() as usize] = loan_at[block_index][position];
+        }
+    }
+    let mut calls = Vec::with_capacity(body.blocks.len());
+    for block in body.blocks.iter() {
+        let mut row = Vec::with_capacity(block.statements.len());
+        for statement in &block.statements {
+            let receiver = match &statement.kind {
+                StatementKind::Assign {
+                    rvalue:
+                        Rvalue::Call {
+                            target: CallTarget::Closure { .. } | CallTarget::FnTrait { .. },
+                            args,
+                            ..
+                        },
+                    ..
+                } => args
+                    .first()
+                    .and_then(Operand::place)
+                    .filter(|place| place.projections.is_empty())
+                    .and_then(|place| match place.root {
+                        PlaceRoot::Local(local) => reference_loans[local.index() as usize],
+                        PlaceRoot::Static(_) | PlaceRoot::Const(_) => None,
+                    }),
+                _ => None,
+            };
+            row.push(receiver);
+        }
+        calls.push(row);
+    }
+    calls
 }
 
 /// What an assignment destination can store, computed once per statement.
@@ -389,6 +450,7 @@ struct Facts<'a> {
 fn transfer(
     statement: &seal_mir::Statement,
     loan: Option<LoanId>,
+    receiver_loan: Option<LoanId>,
     destination: DestinationInfo,
     facts: &Facts<'_>,
     origins_before: &OriginState,
@@ -507,6 +569,9 @@ fn transfer(
                                     ));
                                 }
                             }
+                            if let Some(excluded) = receiver_loan {
+                                assigned.remove(&excluded);
+                            }
                             if !assigned.is_empty() {
                                 state.assign(&field_place(place, &path), assigned);
                             }
@@ -523,6 +588,9 @@ fn transfer(
                             argument,
                         ));
                     }
+                    if let Some(excluded) = receiver_loan {
+                        assigned.remove(&excluded);
+                    }
                     if destination.carries_reference {
                         state.assign(place, assigned);
                     } else {
@@ -532,7 +600,7 @@ fn transfer(
             }
         }
         _ => {
-            let loans = rvalue_loans(
+            let mut loans = rvalue_loans(
                 rvalue,
                 loan,
                 state,
@@ -540,6 +608,9 @@ fn transfer(
                 const_locals,
                 destination.holds_pointer,
             );
+            if let Some(excluded) = receiver_loan {
+                loans.remove(&excluded);
+            }
             if destination.carries_reference {
                 state.assign(place, loans);
             } else {
