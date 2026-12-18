@@ -85,6 +85,8 @@ const CONST_GENERIC_EXAMPLES: [&str; 1] = ["084_const_generics.sl"];
 
 const CONST_EXPR_EXAMPLES: [&str; 1] = ["085_const_exprs.sl"];
 
+const SELF_RECEIVER_SELF_TYPE_EXAMPLES: [&str; 1] = ["086_self_receiver_self_type.sl"];
+
 const MACRO_EXAMPLES: [(&str, i32); 4] = [
     ("078_macros.sl", 45),
     ("079_macro_items.sl", 42),
@@ -110,6 +112,33 @@ fn check_examples(names: &[&str]) {
         assert!(
             output.stderr.is_empty(),
             "{name} reported a diagnostic: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn self_receiver_self_type_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&SELF_RECEIVER_SELF_TYPE_EXAMPLES);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/086_self_receiver_self_type.sl");
+    for level in ["0", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("run")
+            .arg(&path)
+            .arg("-O")
+            .arg(level)
+            .output()
+            .expect("the compiler runs");
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "-O{level}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }

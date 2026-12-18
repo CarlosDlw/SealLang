@@ -114,6 +114,11 @@ layouts built from expressions. It exits `42`.
 [`083_env.sl`](083_env.sl) is the process-environment tour: the arguments after
 the program path, one variable through `var`, the full table through `vars`, and
 the `set_var`/`remove_var` round trip. It exits `0`.
+[`086_self_receiver_self_type.sl`](086_self_receiver_self_type.sl) is the
+receiver-shorthand and concrete-`Self` tour: `self`/`*self`/`*mut self`
+receivers, `Self { ... }` and `Self::Variant` construction, `Self::` patterns,
+associated constants and functions, and a generic `Self` constructor. It exits
+`42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

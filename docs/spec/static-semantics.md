@@ -90,7 +90,8 @@ never as a local of the enclosing body.
 function owns one body; a trait default owns one body; a constant and a static
 own one initializer. Items are unique per module and namespace. Inherent methods
 and associated functions share one namespace per type (`E2017`). `self` is only
-a receiver name and MUST be the first parameter when present (`E2016`).
+a receiver name and MUST be the first parameter when present (`E2016`); the
+receiver shorthand and its typed equivalent are defined in S22.
 
 **S12. Item constraints.** A `func` has a body; a trait method has a body or
 `;`; an `extern` function has no body or generics. `const` is never `mut`;
@@ -233,13 +234,31 @@ per implementation (S79–S86); it is a type, not a parameter, so it is never
 written in a declaration's parameter list. See
 [`../types.md`](../types.md#inference-and-explicit-arguments).
 
-**S22. `Self`.** `Self` is the implementing type in a trait or impl. It is
-rejected in a free function (`E2025`). A trait receiver uses `Self`, `*Self`, or
-`*mut Self`; an impl writes the concrete type. `Self` in a non-receiver
-parameter or return type is allowed only for static dispatch; a bare `Self`
-there prevents the trait from being object-safe. A projection rooted at `Self`
-such as `Self::Item` is different: it is dispatchable because the trait object
-binds the associated type (S84).
+**S22. `Self` and receiver shorthand.** `Self` is the implementing type in a
+trait or impl. It is rejected outside both (`E2059`). A receiver may be written
+in the shorthand `self`, `*self`, `*mut self`, `*'a self`, `*mut 'a self`,
+`*raw self`, or `*raw mut self`; it denotes exactly `self: Self`, `self: *Self`,
+`self: *mut Self`, `self: *'a Self`, `self: *mut 'a Self`, `self: *raw Self`, or
+`self: *raw mut Self` with the same receiver kind, region placement, and
+validation (`E1002`, `E3148`, `E2016`). A trait receiver uses `Self`, `*Self`, or
+`*mut Self` or the shorthand for those forms; an impl receiver names the concrete
+self type or uses the shorthand for it.
+
+Inside an impl whose self type names a concrete struct, enum, or union after
+alias expansion and generic substitution, `Self` also constructs and matches
+that aggregate: `Self { ... }`, `Self::Variant`, `Self::Variant(...)`, and
+`Self::Variant { ... }` follow the concrete type's construction and pattern
+rules with the impl's type and region arguments. `Self::CONST` and
+`Self::func(...)` resolve associated members of the concrete self type, using
+the current trait implementation for a non-nominal self type and primitive
+associated members for a primitive. A trait default body has no concrete
+aggregate, so constructing or pattern-matching `Self` there is `E2128`, while
+`Self::CONST` and `Self::func(...)` keep their symbolic trait meaning. `Self`
+with explicit type arguments is `E2053`. `Self` in a non-receiver parameter or
+return type is allowed only for static dispatch; a bare `Self` there prevents
+the trait from being object-safe. A projection rooted at `Self` such as
+`Self::Item` is different: it is dispatchable because the trait object binds the
+associated type (S84).
 
 ## Traits and implementations
 
@@ -340,7 +359,11 @@ field exactly once; unknown, missing, and duplicate fields are
 `E2006`–`E2009`. A positional variant receives exactly one argument per field in
 declaration order (`E2038`). Field visibility is checked at the literal. A
 unit variant is a path value; a named or positional variant is constructed with
-the corresponding literal/call form.
+the corresponding literal/call form. Inside an impl of a concrete aggregate,
+`Self { ... }` and `Self::Variant...` name the same constructor as the written
+self type with the impl's type and region arguments (S22); a trait default or a
+non-aggregate self type reports `E2128`, and `Self` outside a trait or impl is
+`E2059`.
 
 **S36. Arrays, slices, and indexing.** An array literal's elements unify to one
 element type. `[value; N]` requires `value: Copy`, checked even when `N == 0`;
@@ -444,9 +467,13 @@ or `&mut` through a shared or immutable layer is `E2127`. `&` and `&mut` stop
 automatic dereferencing at that layer; the inner pattern resumes normal rules.
 A struct, tuple, variant, or array pattern follows references structurally
 without an explicit dereference; a binding pattern still matches the reference
-value itself unless an explicit `&` peels it. A union pattern is a named-field
-pattern with exactly one field (S72). A `match` may have zero arms; syntax does
-not reject it and coverage decides whether the scrutinee type is uninhabited.
+value itself unless an explicit `&` peels it. `Self` struct and variant patterns
+resolve to the concrete self type inside an impl (S22), with the same field,
+arity, and coverage rules as the written type; a trait default or non-aggregate
+self type reports `E2128`, and `Self` outside a trait or impl is `E2059`. A union
+pattern is a named-field pattern with exactly one field (S72). A `match` may have
+zero arms; syntax does not reject it and coverage decides whether the scrutinee
+type is uninhabited.
 
 **S46. Coverage.** Every `match` is exhaustive (`E3032`) and has no unreachable
 arm (`E3033`). A match with zero arms is accepted exactly when its scrutinee
@@ -1475,10 +1502,10 @@ names the qualified form of S110. A name no member of the type owns is `E2018`.
 
 **S109. Bound-rooted reads and `Self`.** `T::NAME` resolves through the bounds
 visible at that position and their supertraits; zero candidates and several
-candidates are `E2018`. `Self::NAME` is legal inside a trait body, where it
-denotes the projection for the current self type. Outside a trait body it is
-`E2018`: an implementation names the type directly, because the type is already
-known there.
+candidates are `E2018`. `Self::NAME` in a trait body denotes the projection for
+the current self type. In an impl body it resolves as the concrete self type's
+`Type::NAME` (S108), including an associated constant implemented for that type.
+`Self::NAME` outside a trait or impl is `E2059`.
 
 **S110. Qualified reads and trait objects.** `<Type as Trait>::NAME` selects the
 declaration of `Trait` for `Type`; a base that does not implement the trait, or

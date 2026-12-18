@@ -95,7 +95,9 @@ function-item = function-qualifiers "func" IDENT generic-params
                 "(" [ params ] ")" [ "->" type ] where-clause block
 function-qualifiers = [ "const" ] [ "unsafe" ] | [ "unsafe" ] [ "const" ]
 params        = param { "," param } [ "," ]
-param         = IDENT ":" type
+param         = IDENT ":" type | receiver
+receiver      = "self" | "*" [ "raw" ] [ "mut" ] [ region ] "self"
+region        = "'" IDENT
 
 const-item    = "const" IDENT ":" type "=" expression ";"
 static-item   = "static" [ "mut" ] IDENT ":" type "=" expression ";"
@@ -263,7 +265,14 @@ qualified-type = "<" type "as" trait-path ">" "::" IDENT [ generic-args ]
 **G18.** `*T` is a shared reference, `*mut T` an exclusive reference, `*raw T`
 a shared raw pointer, and `*raw mut T` an exclusive raw pointer. `raw` is
 contextual and only recognized immediately after `*`; it remains an identifier
-elsewhere.
+elsewhere. A parameter may write the receiver shorthand `self`, `*self`,
+`*mut self`, `*'a self`, `*mut 'a self`, `*raw self`, or `*raw mut self`; it
+means exactly the typed spelling with `Self` in place of the receiver name
+(`self: Self`, `self: *Self`, `self: *mut Self`, `self: *'a Self`,
+`self: *mut 'a Self`, `self: *raw Self`, `self: *raw mut Self`). A misplaced
+region such as `*'a mut self` is `E1002` and a raw-pointer region such as
+`*raw 'a self` is `E3148`, with the same recovery as the typed form. Raw
+receivers still fail receiver validation (`E2016`).
 
 **G19.** `(T)` is a parenthesized type, not a one-element tuple. A one-element
 tuple is `(T,)`. `()` is the unit type. An array length is a scalar literal, a
@@ -287,7 +296,11 @@ because function traits are not object-safe.
 **G22.** Primitive type names are identifiers in the grammar, not reserved
 words: `i32`, `bool`, `str`, `c_int`, and so on. They are resolved by name
 before ordinary type paths. `Self` is an identifier with the special meaning in
-trait and impl signatures.
+trait and impl signatures: in a trait it is the symbolic implementing type, and
+in an impl it is the concrete self type. Inside an impl of a struct, enum, or
+union, `Self` also names that aggregate in construction and patterns
+(`Self { ... }`, `Self::Variant...`); `Self` outside a trait or impl is `E2059`,
+and `Self` with type arguments is `E2053`.
 
 ## Expressions
 
@@ -821,8 +834,9 @@ trait name itself is `E2027`; selecting a constant through a trait object is
 `E3143` (S110).
 
 **G65.** A constant read is `Type::Name`, `Type::<args>::Name`,
-`T::Name`, `Self::Name`, or the qualified form of G64. A type argument list on a
-read in expression position requires the turbofish spelling; `Pair<i32>::SIZE`
+`T::Name`, `Self::Name`, or the qualified form of G64. `Self::Name` is a
+concrete type read in an impl and a trait projection in a trait body; outside a
+trait or impl it is `E2059`. A type argument list on a read in expression position requires the turbofish spelling; `Pair<i32>::SIZE`
 is the comparison `Pair < i32 > ::SIZE` and is rejected as an expression
 (`E1003`).
 

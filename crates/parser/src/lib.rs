@@ -29,7 +29,8 @@
 //!            | "impl" generics? type ("for" type)? "{" item* "}"
 //!            | "trait" IDENT generics? (":" bound ("," bound)*)? "{" item* "}"
 //! params     = param ("," param)* ","?
-//! param      = IDENT ":" type
+//! param      = IDENT ":" type | receiver
+//! receiver   = "self" | "*" ("raw")? ("mut")? ("'" IDENT)? "self"
 //! type       = "*" type | PRIMITIVE | IDENT ("::" IDENT)* generic_args?
 //! block      = "{" statement* expr? "}"
 //! statement  = "let" "mut"? IDENT (":" type)? ("=" expr)? ";"
@@ -62,6 +63,12 @@
 //!
 //! Bindings are immutable unless `mut` is written; the AST records the flag, so
 //! the checker never has to infer mutability from how a name is used.
+//!
+//! A method receiver may use the shorthand spellings `self`, `*self`,
+//! `*mut self`, `*'a self`, and `*mut 'a self` (plus raw-pointer spellings that
+//! receiver validation rejects). The parser records the same `Param` as the
+//! typed form, with the receiver name span on `self` and `Self` in the type
+//! position, so later phases and the IDE consume one representation.
 //!
 //! # Recovery
 //!

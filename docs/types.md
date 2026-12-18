@@ -157,7 +157,14 @@ impl<T: Copy> Convert<T> for Labeled<T> {
   as a type argument, but the instantiation is rejected (`E3108`) when a safe
   `*T` or `*mut T` would point at it; a `*raw T` stays legal.
 - `Self` is the implicit first parameter of a trait and the concrete self type
-  in an impl; it is rejected in a free function.
+  in an impl; it is rejected in a free function. Inside an impl of a struct,
+  enum, or union, `Self` also names that concrete aggregate in construction and
+  patterns (`Self { ... }`, `Self::Variant`, `Self::Variant(...)`,
+  `Self::Variant { ... }`), and `Self::NAME` / `Self::func(...)` access
+  associated constants and functions; generic arguments and regions come from
+  the impl header. Construction or patterns where no concrete aggregate exists
+  are `E2128`, `Self` outside a trait or impl is `E2059`, and `Self<T>` is
+  `E2053`.
 - A method inside an impl or trait inherits its parent's parameters; it may
   declare its own after them.
 - Type parameters are `Sized` by default. `?Sized` relaxes that requirement;
@@ -1615,8 +1622,13 @@ accepted because the temporary's storage does not outlive the call.
 An `impl` block attaches functions to one nominal struct declared in the same
 module. A function whose first parameter is named `self` is an instance method;
 its receiver type is written explicitly and must be the struct, `*Struct`, or
-`*mut Struct`. A function without `self` is associated and is called through the
-type with `Struct::name(...)`.
+`*mut Struct`. The shorthand `self`, `*self`, `*mut self`, and region forms
+`*'a self` and `*mut 'a self` write the same receiver without repeating the
+type: they mean `self: Self`, `self: *Self`, `self: *mut Self`, `self: *'a Self`,
+and `self: *mut 'a Self`, with the same receiver and region rules. Raw-pointer
+shorthand (`*raw self`, `*raw mut self`) parses the same way and is rejected by
+receiver validation (`E2016`). A function without `self` is associated and is
+called through the type with `Struct::name(...)`.
 
 ```seal
 struct Point {
@@ -1646,12 +1658,26 @@ func main() -> i32 {
 }
 ```
 
-A value receiver (`self: Point`) moves or copies the receiver as an ordinary
-argument. A shared receiver (`self: *Point`) borrows it shared; an exclusive
-receiver (`self: *mut Point`) borrows it exclusively and requires a writable
-place. When the receiver expression already has the declared reference type it
-is passed unchanged; otherwise a receiver of the struct type is borrowed
-automatically. A receiver of another type is `E3031`.
+A value receiver (`self` or `self: Point`) moves or copies the receiver as an
+ordinary argument. A shared receiver (`*self` or `self: *Point`) borrows it
+shared; an exclusive receiver (`*mut self` or `self: *mut Point`) borrows it
+exclusively and requires a writable place. When the receiver expression already
+has the declared reference type it is passed unchanged; otherwise a receiver of
+the struct type is borrowed automatically. A receiver of another type is
+`E3031`.
+
+Inside an `impl`, `Self` is the concrete self type. `Self { ... }` constructs a
+struct or union, `Self::Variant`, `Self::Variant(...)`, and
+`Self::Variant { ... }` construct enum variants, and the same paths match
+values in patterns; field, arity, visibility, and exhaustiveness checks are the
+same as for the written type. `Self::CONST` and `Self::func(...)` read
+associated constants and call associated functions, including through a trait
+implemented for the self type. Generic impls substitute their own type and
+region arguments, and an impl through a type alias uses the underlying
+declaration. A trait default body has no concrete self type, so constructing or
+matching `Self` there is `E2128`; `Self::CONST` and `Self::func(...)` keep their
+symbolic trait meaning. A primitive impl reaches associated functions on the
+primitive, such as `Self::default()`, but cannot construct an aggregate.
 
 Methods and associated functions share one namespace per type, so two impls may
 not define the same name and a function may not be both associated and an
@@ -1668,6 +1694,9 @@ sees the automatic receiver borrow as a real loan, so a live conflicting loan is
 A trait declares a set of methods, each with a signature and optionally a
 default body. `Self` in a signature stands for the implementing struct,
 including in the receiver, so one declaration describes every implementor.
+A default body may use `Self::Item`, `Self::CONST`, and `Self::func(...)` for
+the trait's associated members, but it cannot construct or pattern-match `Self`
+as an aggregate (`E2128`).
 `impl Trait for Struct` supplies a function for each required method; a method
 with a default body may be omitted, and the implementation then inherits that
 body.
@@ -1770,16 +1799,17 @@ Implementing a trait is checked as a complete contract. Every declared method
 without a default body must be present (`E2022`), nothing else may appear in the
 block (`E2023`), and the receiver, parameter types, and return type must match
 the declaration after `Self` and the trait arguments are replaced (`E2024`). A
-trait receiver uses one of the three `Self` forms (`E2016`), while an impl writes
-the concrete type. A type implements a trait once: an identical header is
+trait receiver uses one of the three `Self` forms or their shorthand (`self`,
+`*self`, `*mut self`; `E2016`), while an impl writes the concrete type or the
+same shorthand. A type implements a trait once: an identical header is
 `E2021`, and two headers that can describe the same instance are rejected as
 overlapping (`E2058`), with the unifying substitution in the message. Bounds on
 an impl do not make it disjoint, so `impl<T: Copy> Trait for Pair<T, T>`
 overlaps `impl<T> Trait for Pair<T, T>`. A trait name is neither a type nor a
-value (`E2027`), and `Self` outside a trait signature is `E2025`.
+value (`E2027`), and `Self` outside a trait or impl is `E2059`.
 
-A method that declares `self: *Struct` can also be called through a
-`*mut Struct` receiver: the compiler reborrows it as `*Struct`, a shared loan of
+A method that declares `self: *Struct` (or the shorthand `*self`) can also be
+called through a `*mut Struct` receiver: the compiler reborrows it as `*Struct`, a shared loan of
 the pointee, so the borrow checker sees the same access a written `&*reference`
 would create. The conversion is one-way; a `*Struct` never reaches an exclusive
 receiver (`E3031`). A trait may declare an associated function with no receiver,

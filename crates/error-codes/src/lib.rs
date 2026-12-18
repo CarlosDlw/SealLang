@@ -809,15 +809,15 @@ concrete struct name. Adjust the receiver, parameters, return type, and `unsafe`
 marker to match the declaration.",
 };
 
-/// `Self` appears outside a trait method signature.
+/// `Self` appears where only a trait declaration was expected.
 pub const E2025: ErrorCode = ErrorCode {
     code: "E2025",
-    title: "`Self` used outside a trait declaration",
+    title: "`Self` used outside a trait or impl",
     explanation: "\
-`Self` names the type that implements a trait. It only has a meaning inside a
-trait method signature, where it is replaced with the concrete type when an impl
-is checked. Free functions, inherent impls, struct fields, and local annotations
-have no implementing type, so `Self` there has nothing to name.\n\nWrite the concrete type instead: `Point::new()` or `self: *Point`.",
+`Self` names the implementing type of a trait or impl. It has no meaning in a
+free function, struct field, or unrelated declaration, where no implementing
+type exists.\n\nWrite the concrete type instead, or move the declaration into an
+trait or impl: `Point::new()` or `self: *Point`.",
 };
 
 /// One trait declaration lists the same method name twice.

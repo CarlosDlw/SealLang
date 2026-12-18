@@ -385,9 +385,13 @@ instantiation; because an exclusive reference to a declared parameter is
 treated conservatively, such a parameter never receives the attribute, while a
 concrete reference type that closes the proof does.
 
-A user method declares its receiver explicitly. `self: T` moves or copies the
-receiver, `self: *T` borrows it shared, and `self: *mut T` borrows it exclusive.
-When the receiver expression is a `T` place and the method expects a reference,
+A user method declares its receiver explicitly or with the equivalent
+shorthand. `self` / `self: T` moves or copies the receiver, `*self` /
+`self: *T` borrows it shared, and `*mut self` / `self: *mut T` borrows it
+exclusive; region forms such as `*'a self` and `*mut 'a self` name the same
+borrow with an explicit region. The shorthand lowers to the same receiver type
+and reference kind, so the borrow checker creates the same loan as the typed
+spelling. When the receiver expression is a `T` place and the method expects a reference,
 the compiler creates the same loan a written `&receiver` or `&mut receiver`
 would create; the borrow checker therefore sees no special case. A `*mut T`
 receiver passed to a method that declares `self: *T` is reborrowed as `*T`, a
@@ -436,8 +440,8 @@ A dynamic call does not discover the concrete type at runtime. Type checking
 selects the vtable slot, monomorphization collects the concrete method instance,
 and the backend loads the pointer from the vtable second word and calls it
 indirectly. The extracted data pointer is passed according to the selected
-method's receiver form: `self: *Self` receives `*T`, while `self: *mut Self`
-receives `*mut T`; a shared receiver reached through an exclusive object is
+method's receiver form: `self: *Self` (or `*self`) receives `*T`, while
+`self: *mut Self` (or `*mut self`) receives `*mut T`; a shared receiver reached through an exclusive object is
 reborrowed as shared, so the callee cannot write while that loan is live.
 Calling an exclusive method through `*dyn Trait` is `E3029`.
 

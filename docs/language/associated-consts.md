@@ -149,9 +149,11 @@ trait Limit {
 }
 ```
 
-`Self` is not available in an implementation body: the type is already known
-there, so name it directly (`Counter::MAX`). A `Self::NAME` outside a trait body
-is `E2018` with the help to name the value through a concrete type.
+Inside an implementation body, `Self` is the concrete self type, so `Self::NAME`
+resolves exactly like `Type::NAME` for that type: an inherent constant first,
+then the constants a trait implemented for the type declares. Ambiguity and a
+missing member keep their ordinary diagnostics. `Self::NAME` outside a trait or
+impl is `E2059`.
 
 ### The qualified form
 
@@ -255,7 +257,8 @@ Every surface a module-scope constant has, an associated constant has too:
 |------|---------|-------------|
 | `E2027` | a trait name is used as a type | name a type that implements the trait |
 | `E2028` | several traits declare the name | use `<Type as Trait>::NAME` |
-| `E2018` | no member owns the name, `Self` outside a trait body, or no bound declares it | declare the constant, a bound, or name the type directly |
+| `E2018` | no member owns the name or no bound declares it | declare the constant or name the type directly |
+| `E2059` | `Self` is used outside a trait or impl | move the read into a trait, impl, or concrete type path |
 | `E3057` | the constant's type is not `Sized` | store a reference instead |
 | `E3138` | a required constant has no definition in this impl | define it, or give the trait a default |
 | `E3139` | this impl defines a constant the trait does not declare | remove it, or declare it in the trait |
@@ -334,9 +337,9 @@ func main() -> i32 {
 
 - A constant is never a place: there is no address, no `const` item reference,
   and no way to take a pointer to one, so `&Type::NAME` is `E3013`.
-- `Self::NAME` is available in trait bodies only. An implementation names the
-  type directly, because the type is already known there and `Self` in an
-  implementation body is reserved for the receiver's type in signatures.
+- `Self::NAME` works in trait defaults as a projection and in implementations
+  as the concrete type's associated constant (or through a trait implemented
+  for it), matching `Type::NAME`; `Self` outside a trait or impl is `E2059`.
 - Reading a constant through a trait object is an error rather than a vtable
   read, so an object's constants are not part of its dynamic interface.
 - A constant has no visibility of its own, no parameter list, and no `unsafe`
