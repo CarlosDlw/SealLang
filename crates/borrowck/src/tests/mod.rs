@@ -31,6 +31,7 @@ mod payloads;
 mod raw_view_matrix;
 mod reference_patterns;
 mod returns;
+mod self_type;
 mod slices;
 mod sources;
 mod str_views;

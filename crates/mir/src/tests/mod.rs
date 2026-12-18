@@ -37,6 +37,7 @@ mod pattern_expansion;
 mod raw_pointers;
 mod raw_views;
 mod reference_patterns;
+mod self_type;
 mod sharing;
 mod slice_patterns;
 mod slices;

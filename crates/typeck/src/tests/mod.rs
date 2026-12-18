@@ -55,6 +55,7 @@ mod raw_methods;
 mod raw_pointers;
 mod raw_views;
 mod reference_patterns;
+mod self_type;
 mod sized;
 mod slice_patterns;
 mod slices;
