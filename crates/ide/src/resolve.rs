@@ -453,6 +453,7 @@ fn reference_name_at(ast: &Ast, offset: u32) -> Option<(Symbol, TextRange)> {
                 name, name_span, ..
             } => hit(*name_span).map(|range| (*name, range)),
             PatternKind::Binding { .. }
+            | PatternKind::Reference { .. }
             | PatternKind::Wildcard
             | PatternKind::Literal(_)
             | PatternKind::Range { .. }

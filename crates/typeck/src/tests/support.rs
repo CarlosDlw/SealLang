@@ -433,6 +433,7 @@ pub(crate) fn first_binding(body: &Body, pattern: HirPatternId) -> Option<DefId>
         PatternKind::Or(alternatives) => alternatives
             .iter()
             .find_map(|pattern| first_binding(body, *pattern)),
+        PatternKind::Reference { pattern, .. } => first_binding(body, *pattern),
         PatternKind::Wildcard
         | PatternKind::Literal(_)
         | PatternKind::Range { .. }

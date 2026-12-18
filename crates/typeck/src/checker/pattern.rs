@@ -1,6 +1,6 @@
 //! Match expressions and pattern checking.
 
-use seal_ast::{Literal, PatternLiteral};
+use seal_ast::{BindingRef, Literal, PatternLiteral};
 use seal_def::DefId;
 use seal_error_codes as codes;
 use seal_hash::FxHashMap;
@@ -166,11 +166,126 @@ impl Checker<'_> {
 
         match kind {
             PatternKind::Wildcard | PatternKind::Error => {}
-            PatternKind::Binding { def, pattern, .. } => {
-                let binding_mode = if self.is_copy(expected) {
-                    BindingMode::Value
-                } else {
-                    mode
+            PatternKind::Reference { mutable, pattern } => {
+                let peeled = match self.hir.ty_ctxt().kind(expected) {
+                    TyKind::Ref { kind, pointee, .. } => Some((kind, pointee)),
+                    _ => None,
+                };
+                match peeled {
+                    Some((kind, pointee)) => {
+                        if mutable {
+                            if !kind.is_exclusive() {
+                                self.error(
+                                    codes::E2127,
+                                    span,
+                                    format!(
+                                        "a `&mut` pattern needs an exclusive reference, found `{}`",
+                                        self.ty_text(expected)
+                                    ),
+                                )
+                                .help("use `&` to match a shared reference, or make the reference exclusive")
+                                .emit();
+                            } else if mode == BindingMode::Ref(RefKind::Shared) {
+                                self.error(
+                                    codes::E2127,
+                                    span,
+                                    "a `&mut` pattern cannot match through a shared reference",
+                                )
+                                .help("use `&` for shared access, or match through a `*mut T` reference")
+                                .emit();
+                            }
+                            let child_mode = if kind.is_exclusive()
+                                && mode != BindingMode::Ref(RefKind::Shared)
+                            {
+                                mode.through(RefKind::Exclusive)
+                            } else {
+                                mode.through(RefKind::Shared)
+                            };
+                            self.check_pattern_with_mode(
+                                pattern, pointee, flow, None, child_mode, None, moves,
+                            );
+                        } else {
+                            let child_mode = mode.through(RefKind::Shared);
+                            self.check_pattern_with_mode(
+                                pattern, pointee, flow, None, child_mode, None, moves,
+                            );
+                        }
+                    }
+                    None => {
+                        if !self.is_error(expected) {
+                            let text = if mutable { "&mut" } else { "&" };
+                            self.error(
+                                codes::E2126,
+                                span,
+                                format!(
+                                    "a `{text}` pattern needs a reference, found `{}`",
+                                    self.ty_text(expected)
+                                ),
+                            )
+                            .help("remove the `&`, or match a reference value")
+                            .emit();
+                        }
+                        let error = self.error_ty();
+                        let child_mode = mode.through(RefKind::Shared);
+                        self.check_pattern_with_mode(
+                            pattern, error, flow, None, child_mode, None, moves,
+                        );
+                    }
+                }
+            }
+            PatternKind::Binding {
+                def,
+                by_ref,
+                pattern,
+                ..
+            } => {
+                let binding_mode = match by_ref {
+                    Some(BindingRef::Shared) => BindingMode::Ref(RefKind::Shared),
+                    Some(BindingRef::Exclusive) => {
+                        let shared_path = mode == BindingMode::Ref(RefKind::Shared);
+                        let immutable_place = match mode {
+                            BindingMode::Value => match place {
+                                None => false,
+                                Some(place) if place.contains_deref() => !place.exclusive_deref,
+                                Some(place) => !self.root_is_writable(place.root),
+                            },
+                            BindingMode::Ref(_) => false,
+                        };
+                        let name = self.def_name(def).to_owned();
+                        if shared_path {
+                            self.error(
+                                codes::E2127,
+                                span,
+                                format!(
+                                    "the `ref mut` binding `{name}` needs exclusive access, but this pattern matches through a shared reference"
+                                ),
+                            )
+                            .help("use `ref` for a shared binding, or match through a `*mut T` reference")
+                            .emit();
+                        } else if immutable_place {
+                            let text = place.map_or_else(
+                                || "this place".to_owned(),
+                                |place| self.place_text(place),
+                            );
+                            self.error(
+                                codes::E2127,
+                                span,
+                                format!(
+                                    "the `ref mut` binding `{name}` cannot borrow `{text}` as mutable"
+                                ),
+                            )
+                            .help("declare the place with `let mut`, match a `*mut T` reference, or use `ref`")
+                            .emit();
+                        }
+                        BindingMode::Ref(RefKind::Exclusive)
+                    }
+                    None => {
+                        if self.is_copy(expected) {
+                            BindingMode::Value
+                        } else {
+                            mode
+                        }
+                    }
                 };
                 let local_ty = match binding_mode {
                     BindingMode::Value => expected,
@@ -242,12 +357,18 @@ impl Checker<'_> {
                     }
                 }
             }
-            PatternKind::Literal(literal) => self.check_pattern_literal(literal, expected, span),
+            PatternKind::Literal(literal) => {
+                let (expected, _) = self.deref_pattern_expected(expected);
+                self.check_pattern_literal(literal, expected, span);
+            }
             PatternKind::Range {
                 start,
                 end,
                 inclusive,
-            } => self.check_pattern_range(start, end, inclusive, expected, span),
+            } => {
+                let (expected, _) = self.deref_pattern_expected(expected);
+                self.check_pattern_range(start, end, inclusive, expected, span);
+            }
             PatternKind::Variant {
                 adt,
                 variant,
@@ -527,9 +648,11 @@ impl Checker<'_> {
                 }
             }
             PatternKind::Or(alternatives) => {
-                for alternative in alternatives {
+                let mut first: FxHashMap<DefId, (TyId, Option<BindingMode>)> = FxHashMap::default();
+                for (index, alternative) in alternatives.iter().enumerate() {
+                    let alt_defs = self.pattern_binding_defs(*alternative);
                     self.check_pattern_with_mode(
-                        alternative,
+                        *alternative,
                         expected,
                         flow,
                         place,
@@ -537,6 +660,44 @@ impl Checker<'_> {
                         target.clone(),
                         moves,
                     );
+                    for (def, def_span) in &alt_defs {
+                        let ty = self.local_type(*def);
+                        let recorded_mode = self.results.binding_mode(*def);
+                        if index == 0 {
+                            first.insert(*def, (ty, recorded_mode));
+                        } else if let Some((first_ty, first_mode)) = first.get(def) {
+                            let types_differ = ty != *first_ty;
+                            let modes_differ = recorded_mode != *first_mode;
+                            if types_differ || modes_differ {
+                                let name = self.def_name(*def).to_owned();
+                                let detail = match (types_differ, modes_differ) {
+                                    (true, true) => "types or binding modes",
+                                    (true, false) => "types",
+                                    (false, true) => "binding modes",
+                                    (false, false) => unreachable!(),
+                                };
+                                self.error(
+                                    codes::E2041,
+                                    *def_span,
+                                    format!(
+                                        "the alternatives of this pattern bind `{name}` with different {detail}"
+                                    ),
+                                )
+                                .help("bind the same names with the same types and binding modes in every alternative")
+                                .emit();
+                            }
+                        }
+                    }
+                    if index > 0 {
+                        for (def, _) in &alt_defs {
+                            if let Some((ty, recorded_mode)) = first.get(def) {
+                                self.results.record_local(*def, *ty);
+                                if let Some(mode) = recorded_mode {
+                                    self.results.record_binding_mode(*def, *mode);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -643,6 +804,7 @@ impl Checker<'_> {
         match &self.body().pattern(pattern).kind {
             PatternKind::Wildcard | PatternKind::Error => false,
             PatternKind::Binding { .. } => true,
+            PatternKind::Reference { pattern, .. } => self.pattern_reads_value(*pattern),
             PatternKind::Literal(_) | PatternKind::Range { .. } => true,
             PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => fields
                 .iter()
@@ -773,6 +935,7 @@ impl Checker<'_> {
     fn pattern_binds_anything(&self, pattern: HirPatternId) -> bool {
         match &self.body().pattern(pattern).kind {
             PatternKind::Binding { .. } => true,
+            PatternKind::Reference { pattern, .. } => self.pattern_binds_anything(*pattern),
             PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => fields
                 .iter()
                 .any(|(_, pattern)| self.pattern_binds_anything(*pattern)),
@@ -904,6 +1067,54 @@ impl Checker<'_> {
         self.mismatch(span, expected, ty);
     }
 
+    /// Collects the binding definitions of one pattern alternative.
+    fn pattern_binding_defs(&self, pattern: HirPatternId) -> Vec<(DefId, Span)> {
+        fn walk(body: &seal_hir::Body, pattern: HirPatternId, out: &mut Vec<(DefId, Span)>) {
+            let (span, kind) = {
+                let pattern = body.pattern(pattern);
+                (pattern.span, pattern.kind.clone())
+            };
+            match kind {
+                PatternKind::Binding { def, pattern, .. } => {
+                    if !out.iter().any(|(existing, _)| *existing == def) {
+                        out.push((def, span));
+                    }
+                    if let Some(pattern) = pattern {
+                        walk(body, pattern, out);
+                    }
+                }
+                PatternKind::Reference { pattern, .. } => walk(body, pattern, out),
+                PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => {
+                    for (_, field) in fields {
+                        walk(body, field, out);
+                    }
+                }
+                PatternKind::Tuple(elements) => {
+                    for element in elements {
+                        walk(body, element, out);
+                    }
+                }
+                PatternKind::Array { prefix, suffix, .. } => {
+                    for element in prefix.iter().chain(suffix.iter()) {
+                        walk(body, *element, out);
+                    }
+                }
+                PatternKind::Or(alternatives) => {
+                    for alternative in alternatives {
+                        walk(body, alternative, out);
+                    }
+                }
+                PatternKind::Wildcard
+                | PatternKind::Literal(_)
+                | PatternKind::Range { .. }
+                | PatternKind::Error => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(self.body(), pattern, &mut out);
+        out
+    }
+
     /// Returns `true` when `pattern` contains a by-value non-`Copy` binding.
     ///
     /// The caller has already checked the subpattern, so every inner binding
@@ -921,6 +1132,7 @@ impl Checker<'_> {
                 }
                 pattern.is_some_and(|pattern| self.pattern_has_moving_binding(pattern))
             }
+            PatternKind::Reference { pattern, .. } => self.pattern_has_moving_binding(*pattern),
             PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => fields
                 .iter()
                 .any(|(_, pattern)| self.pattern_has_moving_binding(*pattern)),

@@ -81,6 +81,9 @@ impl BodyLowering<'_> {
                     self.collect_binding_defs(*pattern, out);
                 }
             }
+            PatternKind::Reference { pattern, .. } => {
+                self.collect_binding_defs(*pattern, out);
+            }
             PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => {
                 for (_, field) in fields {
                     self.collect_binding_defs(*field, out);

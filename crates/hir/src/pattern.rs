@@ -4,7 +4,7 @@
 //! struct, and field is resolved and every binding has a definition. Later
 //! phases only walk the tree; they never look a name up again.
 
-use seal_ast::PatternLiteral;
+use seal_ast::{BindingRef, PatternLiteral};
 use seal_def::DefId;
 use seal_span::Span;
 use seal_symbol::Symbol;
@@ -32,8 +32,17 @@ pub enum PatternKind {
         name: Symbol,
         /// The binding's definition, which carries its scope and mutability.
         def: DefId,
+        /// An explicit `ref` or `ref mut` modifier, if any.
+        by_ref: Option<BindingRef>,
         /// The subpattern after `@`, if any.
         pattern: Option<HirPatternId>,
+    },
+    /// A reference pattern such as `&pattern` or `&mut pattern`.
+    Reference {
+        /// `true` for `&mut pattern`, `false` for `&pattern`.
+        mutable: bool,
+        /// The pattern matched against the pointee.
+        pattern: HirPatternId,
     },
     /// A scalar literal compared by value.
     Literal(PatternLiteral),

@@ -50,6 +50,7 @@ mod needs_drop;
 mod offset_of;
 mod owned_views;
 mod packages;
+mod pattern_bindings;
 mod prelude;
 mod protocols;
 mod raw_views;

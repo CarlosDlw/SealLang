@@ -29,6 +29,7 @@ mod owned_view_matrix;
 mod owned_views;
 mod payloads;
 mod raw_view_matrix;
+mod reference_patterns;
 mod returns;
 mod slices;
 mod sources;

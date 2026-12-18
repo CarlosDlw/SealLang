@@ -6,7 +6,7 @@
 //! Enum field patterns recurse through the same entry point.
 
 use seal_ast::{
-    CaptureKind, ExprId, ExprKind, MatchArm, NamedPatternField, PathSegment, PatternId,
+    BindingRef, CaptureKind, ExprId, ExprKind, MatchArm, NamedPatternField, PathSegment, PatternId,
     PatternKind, PatternLiteral, VariantPatternFields,
 };
 use seal_error_codes as codes;
@@ -160,6 +160,40 @@ impl Parser<'_> {
                 self.bump();
                 self.builder.push_pattern(PatternKind::Wildcard, token.span)
             }
+            TokenKind::Ident(symbol)
+                if self.interner.resolve(symbol) == "ref" && self.ref_modifier_ahead() =>
+            {
+                self.parse_modified_binding_pattern()
+            }
+            TokenKind::Mut => self.parse_modified_binding_pattern(),
+            TokenKind::Amp => {
+                self.bump();
+                let mutable = self.eat(TokenKind::Mut);
+                let pattern = self.parse_primary_pattern();
+                let span = token.span.cover(self.builder.ast().pattern(pattern).span);
+                self.builder
+                    .push_pattern(PatternKind::Reference { mutable, pattern }, span)
+            }
+            TokenKind::AndAnd => {
+                self.bump();
+                let inner_mutable = self.eat(TokenKind::Mut);
+                let inner = self.parse_primary_pattern();
+                let inner_span = token.span.cover(self.builder.ast().pattern(inner).span);
+                let inner = self.builder.push_pattern(
+                    PatternKind::Reference {
+                        mutable: inner_mutable,
+                        pattern: inner,
+                    },
+                    inner_span,
+                );
+                self.builder.push_pattern(
+                    PatternKind::Reference {
+                        mutable: false,
+                        pattern: inner,
+                    },
+                    inner_span,
+                )
+            }
             TokenKind::Ident(symbol) => {
                 let _ = self.check_hole(
                     symbol,
@@ -240,6 +274,8 @@ impl Parser<'_> {
                         PatternKind::Binding {
                             name: symbol,
                             ctx: token.ctx,
+                            mutable: false,
+                            by_ref: None,
                             pattern: Some(subpattern),
                         },
                         span,
@@ -634,15 +670,42 @@ impl Parser<'_> {
                 break;
             }
             let before = self.index;
+            let modifiers = self.parse_binding_modifiers();
             let (field_name, field_name_span) = self.expect_ident("a field name");
             let pattern = if self.eat(TokenKind::Colon) {
+                if let Some((_, _, span)) = modifiers {
+                    self.error(
+                        codes::E2125,
+                        span,
+                        "binding modifiers apply to a shorthand field, not to `field: pattern`",
+                    )
+                    .help("move the modifier into the field pattern, as in `field: ref value`")
+                    .emit();
+                }
                 self.parse_match_pattern()
             } else {
                 let field_ctx = self.previous_ctx;
+                let (mutable, by_ref) = modifiers
+                    .map(|(mutable, by_ref, _)| (mutable, by_ref))
+                    .unwrap_or((false, None));
+                if self.at(TokenKind::At) {
+                    let span = self.current_span();
+                    self.error(
+                        codes::E2125,
+                        span,
+                        "a shorthand field binding cannot have an `@` subpattern",
+                    )
+                    .help("write `field: name @ pattern` instead")
+                    .emit();
+                    self.bump();
+                    let _ = self.parse_primary_pattern();
+                }
                 self.builder.push_pattern(
                     PatternKind::Binding {
                         name: field_name,
                         ctx: field_ctx,
+                        mutable,
+                        by_ref,
                         pattern: None,
                     },
                     field_name_span,
@@ -821,6 +884,144 @@ impl Parser<'_> {
     }
 }
 
+impl Parser<'_> {
+    /// Returns `true` when the current `ref` identifier starts a binding
+    /// modifier rather than a binding named `ref`.
+    fn ref_modifier_ahead(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            Some(TokenKind::Ident(_)) | Some(TokenKind::Mut)
+        )
+    }
+
+    /// Parses the modifier sequence of a binding.
+    ///
+    /// The valid forms are `mut`, `ref`, and `ref mut`. Every other
+    /// combination is reported once with a focused diagnostic, and recovery
+    /// still produces a usable binding mode.
+    fn parse_binding_modifiers(&mut self) -> Option<(bool, Option<BindingRef>, Span)> {
+        let start = self.current_span();
+        #[derive(Clone, Copy)]
+        enum Modifier {
+            Mut,
+            Ref,
+        }
+        let mut sequence = Vec::new();
+        loop {
+            if self.at(TokenKind::Mut) {
+                sequence.push(Modifier::Mut);
+                self.bump();
+            } else if self.at_ref_keyword() && self.ref_modifier_ahead() {
+                sequence.push(Modifier::Ref);
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        if sequence.is_empty() {
+            return None;
+        }
+        let span = start.cover(self.previous_span());
+        let mut mutable = false;
+        let mut by_ref = None;
+        let valid = match sequence.as_slice() {
+            [Modifier::Mut] => {
+                mutable = true;
+                true
+            }
+            [Modifier::Ref] => {
+                by_ref = Some(BindingRef::Shared);
+                true
+            }
+            [Modifier::Ref, Modifier::Mut] => {
+                by_ref = Some(BindingRef::Exclusive);
+                true
+            }
+            _ => false,
+        };
+        if !valid {
+            let written = sequence
+                .iter()
+                .map(|modifier| match modifier {
+                    Modifier::Mut => "mut",
+                    Modifier::Ref => "ref",
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let has_ref = sequence.iter().any(|m| matches!(m, Modifier::Ref));
+            let has_mut = sequence.iter().any(|m| matches!(m, Modifier::Mut));
+            if has_ref && has_mut {
+                by_ref = Some(BindingRef::Exclusive);
+            } else if has_ref {
+                by_ref = Some(BindingRef::Shared);
+            } else if has_mut {
+                mutable = true;
+            }
+            let help = if has_ref && has_mut {
+                "write `ref mut name` for an exclusive reference binding, or `mut name` for a mutable local"
+            } else {
+                "use `mut name`, `ref name`, or `ref mut name`"
+            };
+            self.error(
+                codes::E2125,
+                span,
+                format!("invalid binding modifier combination `{written}`"),
+            )
+            .help(help)
+            .emit();
+        }
+        Some((mutable, by_ref, span))
+    }
+
+    /// Reports whether the current token is the contextual `ref` keyword.
+    fn at_ref_keyword(&self) -> bool {
+        matches!(self.current_kind(), TokenKind::Ident(symbol) if self.interner.resolve(symbol) == "ref")
+    }
+
+    /// Parses `mut name`, `ref name`, `ref mut name`, and their `@` forms.
+    fn parse_modified_binding_pattern(&mut self) -> PatternId {
+        let start = self.current_span();
+        let (mutable, by_ref, _) = self
+            .parse_binding_modifiers()
+            .expect("a modified binding starts with a modifier");
+        let token = self.current();
+        if let TokenKind::Ident(name) = token.kind
+            && self.interner.resolve(name) != "_"
+        {
+            self.bump();
+            let pattern = if self.eat(TokenKind::At) {
+                Some(self.parse_primary_pattern())
+            } else {
+                None
+            };
+            let span = start.cover(self.previous_span());
+            return self.builder.push_pattern(
+                PatternKind::Binding {
+                    name,
+                    ctx: token.ctx,
+                    mutable,
+                    by_ref,
+                    pattern,
+                },
+                span,
+            );
+        }
+        if matches!(token.kind, TokenKind::Ident(_)) {
+            self.bump();
+        }
+        let found = self.describe(token.kind);
+        self.error(
+            codes::E2125,
+            token.span,
+            format!("a binding modifier must be followed by a binding name, found {found}"),
+        )
+        .help("write a name after the modifier, as in `mut value` or `ref value`")
+        .emit();
+        let span = start.cover(self.previous_span());
+        self.builder.push_pattern(PatternKind::Error, span)
+    }
+}
+
 fn is_pattern_stop(kind: TokenKind) -> bool {
     matches!(
         kind,
@@ -846,6 +1047,9 @@ fn can_start_pattern(kind: TokenKind) -> bool {
             | TokenKind::Minus
             | TokenKind::LParen
             | TokenKind::LBracket
+            | TokenKind::Amp
+            | TokenKind::AndAnd
+            | TokenKind::Mut
             | TokenKind::Str(_)
             | TokenKind::Error
     )

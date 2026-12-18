@@ -1,7 +1,9 @@
 // Struct and variant patterns match through references without an explicit
 // dereference. A `Copy` field binds by value. A non-`Copy` field binds by
 // reference instead of moving out of storage the reference only borrows: a
-// shared reference binds `*T` and an exclusive one binds `*mut T`.
+// shared reference binds `*T` and an exclusive one binds `*mut T`. Binding
+// modifiers (`mut`, `ref`, `ref mut`) and explicit `&`/`&mut` patterns control
+// local mutability and borrow kind without changing that default.
 
 struct Point {
   x: i32,
@@ -16,7 +18,7 @@ enum Shape {
 
 func manhattan(point: *Point) -> i32 {
   match point {
-    Point { x, y } => x + y,
+    Point { x: ref horizontal, y } => *horizontal + y,
   }
 }
 
@@ -46,12 +48,12 @@ func token_value(value: *MaybeToken) -> i32 {
   }
 }
 
-// An exclusive reference binds `*mut Token`, so the payload can be written
-// through the binding.
+// Explicit `&mut` peels the outer reference, and `ref mut` binds the payload
+// exclusively so it can be written through the binding.
 func replace_token(value: *mut MaybeToken, next: i32) -> i32 {
   match value {
-    MaybeToken::Empty => 0,
-    MaybeToken::Full(token) => {
+    &mut MaybeToken::Empty => 0,
+    &mut MaybeToken::Full(ref mut token) => {
       (*token).value = next;
       (*token).value
     }
@@ -71,6 +73,13 @@ func main() -> i32 {
   let pair = Shape::Pair(17, 10);
   let label = Shape::Label { value: 5 };
   let mut maybe = MaybeToken::Full(Token { value: 10 });
+  let chosen = match true {
+    mut selected => {
+      selected = false;
+      selected
+    },
+  };
+  if chosen { return 0; }
   manhattan(&point)
     + shape_value(&pair)
     + shape_value(&label)

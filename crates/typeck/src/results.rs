@@ -162,6 +162,12 @@ pub struct ResolvedPlace {
     ///
     /// Writing through `*raw mut T` is allowed; `*raw T` is read-only.
     pub raw_deref: Option<RawPtrKind>,
+    /// Whether every dereference projection grants exclusive access.
+    ///
+    /// A place with no dereference is exclusive. A shared reference,
+    /// read-only raw pointer, `Index`, or shared protocol dereference anywhere
+    /// in the projections makes the whole path shared.
+    pub exclusive_deref: bool,
 }
 
 impl ResolvedPlace {

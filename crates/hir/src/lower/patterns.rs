@@ -7,8 +7,8 @@
 //! public, fully resolved pattern tree built.
 
 use seal_ast::{
-    NamedPatternField, PathSegment, PatternId as AstPatternId, PatternKind as AstPatternKind,
-    PatternLiteral, VariantPatternFields,
+    BindingRef, NamedPatternField, PathSegment, PatternId as AstPatternId,
+    PatternKind as AstPatternKind, PatternLiteral, VariantPatternFields,
 };
 use seal_def::{DefData, DefId, DefKind, ModuleId};
 use seal_error_codes as codes;
@@ -34,7 +34,13 @@ pub(super) enum RawPatternKind {
         name: Symbol,
         ctx: seal_symbol::SyntaxContextId,
         span: Span,
+        mutable: bool,
+        by_ref: Option<BindingRef>,
         pattern: Option<Box<RawPattern>>,
+    },
+    Reference {
+        mutable: bool,
+        pattern: Box<RawPattern>,
     },
     Literal(PatternLiteral),
     Range {
@@ -74,6 +80,15 @@ pub(super) enum RawPatternKind {
     Error,
 }
 
+/// One binding collected from a raw pattern.
+#[derive(Clone, Copy)]
+struct BindingInfo {
+    name: Symbol,
+    span: Span,
+    ctx: seal_symbol::SyntaxContextId,
+    mutable: bool,
+}
+
 /// Source spans of a variant pattern's two name parts.
 #[derive(Clone, Copy)]
 struct VariantSpans {
@@ -104,17 +119,17 @@ impl Lowering<'_> {
         self.collect_pattern_bindings(&raw, &mut bindings, &mut seen);
 
         let mut context = ArmBindings::default();
-        for (name, name_span, ctx) in bindings {
+        for binding in bindings {
             let definition = self.define(DefData::new(
                 DefKind::Binding,
-                name,
-                name_span,
+                binding.name,
+                binding.span,
                 raw.span,
                 self.function,
-                false,
+                binding.mutable,
             ));
-            context.visible.insert(name, definition);
-            self.scopes.insert_in(name, ctx, definition);
+            context.visible.insert(binding.name, definition);
+            self.scopes.insert_in(binding.name, binding.ctx, definition);
         }
 
         self.instantiate_pattern(&raw, &mut context)
@@ -127,11 +142,23 @@ impl Lowering<'_> {
         };
         let kind = match kind {
             AstPatternKind::Wildcard => RawPatternKind::Wildcard,
-            AstPatternKind::Binding { name, ctx, pattern } => RawPatternKind::Binding {
+            AstPatternKind::Binding {
+                name,
+                ctx,
+                mutable,
+                by_ref,
+                pattern,
+            } => RawPatternKind::Binding {
                 name,
                 ctx,
                 span,
+                mutable,
+                by_ref,
                 pattern: pattern.map(|pattern| Box::new(self.build_raw_pattern(pattern))),
+            },
+            AstPatternKind::Reference { mutable, pattern } => RawPatternKind::Reference {
+                mutable,
+                pattern: Box::new(self.build_raw_pattern(pattern)),
             },
             AstPatternKind::Path {
                 name,
@@ -230,6 +257,8 @@ impl Lowering<'_> {
                 name,
                 ctx,
                 span: name_span,
+                mutable: false,
+                by_ref: None,
                 pattern: None,
             };
         }
@@ -258,6 +287,8 @@ impl Lowering<'_> {
                 name,
                 ctx,
                 span: name_span,
+                mutable: false,
+                by_ref: None,
                 pattern: None,
             };
         }
@@ -1012,7 +1043,7 @@ impl Lowering<'_> {
     fn collect_pattern_bindings(
         &mut self,
         pattern: &RawPattern,
-        out: &mut Vec<(Symbol, Span, seal_symbol::SyntaxContextId)>,
+        out: &mut Vec<BindingInfo>,
         seen: &mut FxHashSet<Symbol>,
     ) {
         match &pattern.kind {
@@ -1022,10 +1053,17 @@ impl Lowering<'_> {
                 name,
                 ctx,
                 span,
+                mutable,
+                by_ref: _,
                 pattern,
             } => {
                 if seen.insert(*name) {
-                    out.push((*name, *span, *ctx));
+                    out.push(BindingInfo {
+                        name: *name,
+                        span: *span,
+                        ctx: *ctx,
+                        mutable: *mutable,
+                    });
                 } else {
                     self.error(
                         codes::E2040,
@@ -1041,6 +1079,9 @@ impl Lowering<'_> {
                 if let Some(pattern) = pattern {
                     self.collect_pattern_bindings(pattern, out, seen);
                 }
+            }
+            RawPatternKind::Reference { pattern, .. } => {
+                self.collect_pattern_bindings(pattern, out, seen);
             }
             RawPatternKind::Variant { fields, .. } | RawPatternKind::Struct { fields, .. } => {
                 for (_, field) in fields {
@@ -1072,33 +1113,63 @@ impl Lowering<'_> {
                 let Some(first) = collected.first().cloned() else {
                     return;
                 };
-                let first_names: FxHashSet<Symbol> = first.iter().map(|(name, ..)| *name).collect();
-                let consistent = collected.iter().skip(1).all(|names| {
-                    let names: FxHashSet<Symbol> = names.iter().map(|(name, ..)| *name).collect();
-                    names == first_names
-                });
+                let first_by_name: FxHashMap<Symbol, BindingInfo> = first
+                    .iter()
+                    .map(|binding| (binding.name, *binding))
+                    .collect();
+                let mut consistent = true;
+                let mut modifier_mismatch: Option<Symbol> = None;
+                for names in collected.iter().skip(1) {
+                    let names_by_name: FxHashMap<Symbol, BindingInfo> = names
+                        .iter()
+                        .map(|binding| (binding.name, *binding))
+                        .collect();
+                    if names_by_name.len() != first_by_name.len()
+                        || names_by_name
+                            .keys()
+                            .any(|name| !first_by_name.contains_key(name))
+                    {
+                        consistent = false;
+                        continue;
+                    }
+                    for (name, first_binding) in &first_by_name {
+                        let Some(other) = names_by_name.get(name) else {
+                            consistent = false;
+                            continue;
+                        };
+                        if other.mutable != first_binding.mutable {
+                            consistent = false;
+                            if modifier_mismatch.is_none() {
+                                modifier_mismatch = Some(*name);
+                            }
+                        }
+                    }
+                }
                 if !consistent {
-                    self.error(
-                        codes::E2041,
-                        pattern.span,
-                        "the alternatives of this pattern bind different names",
-                    )
+                    let message = match modifier_mismatch {
+                        Some(name) => format!(
+                            "the alternatives of this pattern bind `{}` with different modifiers",
+                            self.interner.resolve(name)
+                        ),
+                        None => "the alternatives of this pattern bind different names".to_owned(),
+                    };
+                    self.error(codes::E2041, pattern.span, message)
                     .help(
-                        "bind the same names in every alternative, and use `_` for ignored values",
+                        "bind the same names with the same modifiers in every alternative, and use `_` for ignored values",
                     )
                     .emit();
                 }
 
-                for (name, span, ctx) in first {
-                    if seen.insert(name) {
-                        out.push((name, span, ctx));
+                for binding in first {
+                    if seen.insert(binding.name) {
+                        out.push(binding);
                     } else {
                         self.error(
                             codes::E2040,
-                            span,
+                            binding.span,
                             format!(
                                 "the name `{name}` is bound twice in one pattern",
-                                name = self.interner.resolve(name)
+                                name = self.interner.resolve(binding.name)
                             ),
                         )
                         .help("rename one binding, or replace it with `_`")
@@ -1120,13 +1191,20 @@ impl Lowering<'_> {
                 name,
                 ctx: _,
                 span,
+                mutable: _,
+                by_ref,
                 pattern: subpattern,
             } => PatternKind::Binding {
                 name: *name,
                 def: self.binding_def(*name, *span, bindings),
+                by_ref: *by_ref,
                 pattern: subpattern
                     .as_deref()
                     .map(|pattern| self.instantiate_pattern(pattern, bindings)),
+            },
+            RawPatternKind::Reference { mutable, pattern } => PatternKind::Reference {
+                mutable: *mutable,
+                pattern: self.instantiate_pattern(pattern, bindings),
             },
             RawPatternKind::Literal(literal) => PatternKind::Literal(*literal),
             RawPatternKind::Range {

@@ -196,6 +196,25 @@ fn an_on_demand_body_matches_the_batch_body() {
 }
 
 #[test]
+fn reference_pattern_bindings_render_deterministically() {
+    let fixture = Fixture::new(
+        "func main(value: *mut i32) -> i32 { match value { &mut ref mut owned => *owned } }",
+    );
+    let hir = fixture.lower();
+    let owner = def_named(&fixture, &hir, DefKind::Function, "main");
+    let body = hir.body_of(owner).expect("the function has a body");
+    let rendered = Rendering::new(&fixture, &hir).body(body);
+    assert!(
+        rendered.contains("Reference(mutable=true, "),
+        "the reference pattern renders its kind: {rendered}"
+    );
+    assert!(
+        rendered.contains("ref=Some(Exclusive)"),
+        "the binding renders its resolved modifier: {rendered}"
+    );
+}
+
+#[test]
 fn only_independent_owners_are_lowered_alone() {
     let fixture = package();
     let (plan, asts) = fixture.package_plan(&[]);

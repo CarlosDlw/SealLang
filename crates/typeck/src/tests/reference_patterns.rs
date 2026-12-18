@@ -1,6 +1,8 @@
 //! Struct and variant patterns that match through references.
 
-use super::support::{Fixture, check_clean, first_binding, function, match_arms, ty_text_with};
+use super::support::{
+    Fixture, check_clean, check_errors, first_binding, function, match_arms, ty_text_with,
+};
 
 #[test]
 fn a_struct_pattern_matches_through_a_reference() {
@@ -221,14 +223,179 @@ fn a_shared_reference_reads_copy_fields() {
 }
 
 #[test]
-fn a_literal_pattern_still_needs_the_value_itself() {
-    let fixture = Fixture::new("func f(value: *i32) -> i32 { match value { 0 => 0, _ => 1 } }");
-    let _ = fixture.check(64);
-    assert!(
-        fixture.codes().iter().any(|code| code == "E3001"),
-        "expected E3001, got {:?}",
-        fixture.codes()
+fn a_literal_pattern_dereferences_the_reference_value() {
+    let (_, _, _) = check_clean("func f(value: *i32) -> i32 { match value { 0 => 0, _ => 1 } }");
+    let (_, _, _) =
+        check_clean("func f(value: **i32) -> i32 { match value { 0 => 0, 1..=9 => 1, _ => 2 } }");
+    let (_, _, _) =
+        check_clean("func f(value: **bool) -> i32 { match value { true => 1, false => 0 } }");
+}
+
+#[test]
+fn a_reference_pattern_peels_exactly_one_layer() {
+    let (fixture, hir, results) =
+        check_clean("func f(value: *i32) -> i32 { match value { &x => x } }");
+    let (_, body) = function(&fixture, &hir, "f");
+    let binding = first_binding(body, match_arms(body)[0].pattern).expect("the binding exists");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "i32"
     );
+
+    let (fixture, hir, results) =
+        check_clean("func f(value: *i32) -> i32 { match value { x => *x } }");
+    let (_, body) = function(&fixture, &hir, "f");
+    let binding = first_binding(body, match_arms(body)[0].pattern).expect("the binding exists");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*i32"
+    );
+
+    check_clean(
+        "struct Token { value: i32 } \
+         func f(token: *Token) -> i32 { match token { &Token { value } => value } }",
+    );
+    check_clean(
+        "struct Token { value: i32 } \
+         func f(token: *mut Token) -> i32 { match token { &mut Token { value } => value } }",
+    );
+}
+
+#[test]
+fn a_shared_reference_pattern_binds_non_copy_payloads_shared() {
+    let (fixture, hir, results) = check_clean(
+        "struct Token { value: i32 } \
+         func f(token: *Token) -> i32 { \
+           match token { &whole @ Token { value: _ } => (*whole).value } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "f");
+    let binding = first_binding(body, match_arms(body)[0].pattern).expect("the binding exists");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*Token"
+    );
+
+    let (fixture, hir, results) = check_clean(
+        "struct Token { value: i32 } \
+         func f(token: *mut Token) -> i32 { \
+           match token { &mut whole @ Token { value: _ } => (*whole).value } \
+         }",
+    );
+    let (_, body) = function(&fixture, &hir, "f");
+    let binding = first_binding(body, match_arms(body)[0].pattern).expect("the binding exists");
+    assert_eq!(
+        ty_text_with(
+            &fixture,
+            &hir,
+            results.local_ty(binding).expect("binding type")
+        ),
+        "*mut Token"
+    );
+}
+
+#[test]
+fn reference_patterns_reject_non_references_and_shared_exclusive_layers() {
+    let (fixture, _, _) = check_errors("func f(value: i32) -> i32 { match value { &x => x } }");
+    fixture.expect("E2126", "needs a reference");
+    fixture.expect_help("E2126", "remove the `&`");
+
+    let (fixture, _, _) = check_errors("func f(value: i32) -> i32 { match value { &mut x => x } }");
+    fixture.expect("E2126", "needs a reference");
+
+    let (fixture, _, _) =
+        check_errors("func f(value: *i32) -> i32 { match value { &mut x => x } }");
+    fixture.expect("E2127", "needs an exclusive reference");
+
+    let (fixture, _, _) =
+        check_errors("func f(value: *mut *mut i32) -> i32 { match value { & &mut x => x } }");
+    fixture.expect("E2127", "cannot match through a shared reference");
+
+    check_clean("func f(value: *mut i32) -> i32 { match value { &x => x } }");
+    check_clean("func f(value: *mut i32) -> i32 { match value { &mut x => x } }");
+    check_clean("func f(value: *mut *mut i32) -> i32 { match value { &mut &mut x => x } }");
+}
+
+#[test]
+fn literals_and_ranges_auto_dereference_after_an_explicit_reference_pattern() {
+    check_clean("func f(value: **i32) -> i32 { match value { &0 => 1, &1..=9 => 2, _ => 0 } }");
+    check_clean(
+        "func f(value: *i32) -> i32 { match value { &(1 | 2) => 1, &3 | &4 => 2, _ => 0 } }",
+    );
+    check_clean(
+        "struct Point { x: *i32 } \
+         func f(point: Point) -> i32 { match point { Point { x: 0 } => 1, _ => 0 } }",
+    );
+}
+
+#[test]
+fn or_pattern_alternatives_must_agree_on_reference_binding_modes() {
+    check_clean("func f(value: i32) -> i32 { match value { ref x | ref x => *x } }");
+
+    let (fixture, _, _) =
+        check_errors("func f(value: i32) -> i32 { match value { ref x | x => 0 } }");
+    fixture.expect("E2041", "types or binding modes");
+
+    let (fixture, _, _) =
+        check_errors("func f(value: i32) -> i32 { match value { mut x | x => { x = 1; x } } }");
+    fixture.expect("E2041", "different modifiers");
+
+    let (fixture, _, _) = check_errors(
+        "struct Point { x: i32 } \
+         func f(value: *mut Point) -> i32 { \
+           match value { Point { ref x } | Point { x } => x } \
+         }",
+    );
+    fixture.expect("E2041", "types or binding modes");
+}
+
+#[test]
+fn guard_rules_apply_to_reference_pattern_bindings() {
+    check_clean(
+        "func f(value: *mut i32) -> i32 { \
+           match value { &mut x if x > 0 => x, _ => 0 } \
+         }",
+    );
+    check_clean(
+        "func f(value: *mut i32) -> i32 { \
+           match value { &mut ref mut x if *x > 0 => *x, _ => 0 } \
+         }",
+    );
+    check_clean(
+        "func f(value: *mut i32) -> i32 { \
+           match value { \
+             &mut ref mut x if { let alias = x; true } => *x, \
+             _ => 0, \
+           } \
+         }",
+    );
+
+    let (fixture, _, _) = check_errors(
+        "func f(value: *mut i32) -> i32 { \
+           match value { &mut ref mut x if { *x = 1; true } => *x, _ => 0 } \
+         }",
+    );
+    fixture.expect("E2045", "cannot write");
+
+    let (fixture, _, _) = check_errors(
+        "func takes(pointer: *mut i32) -> bool { (*pointer) > 0 } \
+         func f(value: *mut i32) -> i32 { \
+           match value { &mut ref mut x if takes(&mut *x) => *x, _ => 0 } \
+         }",
+    );
+    fixture.expect("E2045", "cannot borrow");
 }
 
 #[test]

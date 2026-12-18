@@ -430,13 +430,23 @@ implement `Drop` at most once and only for a nominal aggregate. `Copy` and
 
 **S45. Pattern typing.** A pattern is checked against the scrutinee type. A
 binding introduces a new local; a `@` pattern binds the whole matched value and
-then applies the subpattern. A literal pattern must have the scrutinee's type.
-A range pattern has two literals of the same ordered scalar type; an exclusive
-range's end must be greater than its start. A string is never a pattern. A
-reference is followed structurally without an explicit dereference. A union
-pattern is a named-field pattern with exactly one field (S72). A `match` may
-have zero arms; syntax does not reject it and coverage decides whether the
-scrutinee type is uninhabited.
+then applies the subpattern. Binding modifiers are `mut name`, `ref name`, and
+`ref mut name`; any other combination or placement is `E2125`. A literal
+pattern must have the scrutinee's type, or a reference to it, because literal
+and range patterns dereference every reference layer. A range pattern has two
+literals of the same ordered scalar type; an exclusive range's end must be
+greater than its start. A string is never a pattern. A reference pattern `&p`
+accepts `*T` or `*mut T`, peels exactly one layer with shared access, and gives
+the inner pattern shared access; `&mut p` accepts only `*mut T` reached through
+exclusive access and gives the inner pattern exclusive access. A reference
+pattern applied to a non-reference value is `E2126`, and an exclusive modifier
+or `&mut` through a shared or immutable layer is `E2127`. `&` and `&mut` stop
+automatic dereferencing at that layer; the inner pattern resumes normal rules.
+A struct, tuple, variant, or array pattern follows references structurally
+without an explicit dereference; a binding pattern still matches the reference
+value itself unless an explicit `&` peels it. A union pattern is a named-field
+pattern with exactly one field (S72). A `match` may have zero arms; syntax does
+not reject it and coverage decides whether the scrutinee type is uninhabited.
 
 **S46. Coverage.** Every `match` is exhaustive (`E3032`) and has no unreachable
 arm (`E3033`). A match with zero arms is accepted exactly when its scrutinee
@@ -452,17 +462,26 @@ limit. Floats need a catch-all. Slice patterns partition the runtime length
 domain. A guarded arm never contributes coverage.
 
 **S47. Pattern bindings.** Each name is bound once in a pattern (`E2040`); every
-alternative of an or-pattern binds the same names with the same types (`E2041`).
-An `@` binding applies to every alternative of its subpattern. An outer by-value
-binding of a non-`Copy` value MUST NOT contain a by-value binding that moves part
-of the same value (`E2124`). A guard may read, copy, or shared-borrow any
-pattern binding and call shared methods on it, but it MUST NOT move a binding,
-write through it, take an exclusive borrow, or consume it by value (`E2045`),
-because a failed guard must leave the scrutinee available for the next arm. A
-failed guard advances to the next arm, never to another alternative of the same
-arm, so the guard is evaluated at most once for the arm that matched. Guards
-observe the pre-move state; binding reads lower through the matched source place
-without materializing a binding local, and all pattern moves commit only in the
+alternative of an or-pattern binds the same names with the same types, resolved
+binding modes, and mutability (`E2041`). An `@` binding applies to every
+alternative of its subpattern. An outer by-value binding of a non-`Copy` value
+MUST NOT contain a by-value binding that moves part of the same value (`E2124`).
+`mut name` affects only the local's mutability. `ref name` binds a shared `*T`
+even for a `Copy` value. `ref mut name` binds `*mut T` and requires exclusive
+access at every layer; a shared layer, immutable item, or non-mutable place
+rejects it (`E2127`), while an owned temporary may be borrowed mutably for the
+arm's lifetime. A guard may read, copy, or shared-borrow any pattern binding and
+call shared methods on it, but it MUST NOT move a binding, write through it,
+take an exclusive borrow, or consume it by value (`E2045`), because a failed
+guard must leave the scrutinee available for the next arm. A `ref` or `ref mut`
+binding holds a `Copy` pointer whose value the guard may read or copy; writing
+through that pointer or taking an exclusive borrow of the matched place is
+rejected (`E2045`), while internal materialization of an exclusive reference
+binding's pointer value during the guard is allowed. A failed guard advances to
+the next arm, never to another alternative of the same arm, so the guard is
+evaluated at most once for the arm that matched. Guards observe the pre-move
+state; binding reads lower through the matched source place without
+materializing a binding local, and all pattern moves commit only in the
 guard-success block.
 Matching tests a place in place, so a wildcard, literal, range, or reference
 test MUST NOT move the scrutinee. A value scrutinee is materialized once in a
@@ -479,14 +498,18 @@ cannot move out of the value (`E5014`). An active-field union fact propagates to
 a by-value binding and is cleared on a loop or merge that can change it.
 
 **S48. Loop patterns.** A `for` pattern over a built-in range, array, or slice
-MUST be irrefutable (`E3034`); a custom protocol loop may accept a refutable
-pattern and skip non-matching items. A `while let` pattern is tested anew every
-iteration: a failed match leaves the scrutinee intact and drops a temporary
-subject once before exit, while a successful non-`Copy` binding moves only its
-bound path in that iteration. Moving a loop-carried path that a later iteration
-may test is rejected (`E5005`). A `for` pattern over an owned non-`Copy` array
-acquires each element once and moves only the paths it binds; the remaining
-fields drop once, and `Copy` or reference elements keep their existing behavior.
+MUST be irrefutable (`E3034`), including its binding modifiers and reference
+patterns; a custom protocol loop may accept a refutable pattern and skip
+non-matching items. A `while let` pattern is tested anew every iteration: a
+failed match leaves the scrutinee intact and drops a temporary subject once
+before exit, while a successful non-`Copy` binding moves only its bound path in
+that iteration. Moving a loop-carried path that a later iteration may test is
+rejected (`E5005`). A `for` pattern over an owned non-`Copy` array acquires each
+element once and moves only the paths it binds; the remaining fields drop once,
+and `Copy` or reference elements keep their existing behavior. Reference
+patterns and `ref`/`ref mut` bindings follow S45 and S47 in loop patterns:
+shared layers reject exclusive access, and a loop-carried reference must not
+escape a temporary iteration scrutinee.
 
 ## `unsafe`, raw pointers, and C interop
 

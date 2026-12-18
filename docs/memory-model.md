@@ -1099,17 +1099,30 @@ transfer primitives now follow this dependency order:
     `max(prefix_align, tail_align)`; the prefix offsets stay static, while a
     `dyn` tail offset comes from the vtable.
 12. `match` binds each name once (`E2040`), and or-pattern alternatives bind
-    the same names (`E2041`). A guard may read, copy, or shared-borrow any
-    pattern binding, but it cannot move a binding, write through it, take an
-    exclusive borrow, or consume it by value (`E2045`); no binding local is
-    materialized before the guard, and all bindings are materialized only in
-    the guard-success block. A guarded arm never contributes coverage, every
-    match is exhaustive (`E3032`), and no arm is unreachable (`E3033`). Matching
-    a value moves the scrutinee; a non-`Copy` field binding moves that field out
-    of the value. Matching through a reference does not move: the non-`Copy`
-    field or element binds as `*T` when any layer is shared and as `*mut T` only
-    when every layer is exclusive. The binding local is `Copy`, so a guard may
-    read or copy it without moving the pointee.
+    the same names, types, resolved binding modes, and mutability (`E2041`).
+    `mut name` changes only the binding local's mutability; `ref name` and
+    `ref mut name` create shared or exclusive borrows of the matched place, and
+    `ref mut` requires exclusive access at every layer (`E2127`). An explicit
+    `&pattern` peels one reference layer with shared access, and `&mut pattern`
+    peels one exclusive layer; both create a loan with the same conflict rules
+    as any other borrow, including rejecting a reference that escapes a
+    temporary scrutinee. A guard may read, copy, or shared-borrow any pattern
+    binding, but it cannot move a binding, write through it, take an exclusive
+    borrow, or consume it by value (`E2045`); a `ref` or `ref mut` binding's
+    `Copy` pointer value may be read or copied, while writing through it or
+    taking an exclusive borrow of the matched place is rejected. Internal
+    materialization of an exclusive reference binding's pointer value during the
+    guard is allowed. No binding local is materialized before the guard, and all
+    bindings are materialized only in the guard-success block. A guarded arm
+    never contributes coverage, every match is exhaustive (`E3032`), and no arm
+    is unreachable (`E3033`). Matching a value moves the scrutinee; a non-`Copy`
+    field binding moves that field out of the value. Matching through a
+    reference does not move: a `Copy` field or element binds by value, and a
+    non-`Copy` one binds as `*T` when any layer is shared and as `*mut T` only
+    when every layer is exclusive. Literal and range patterns dereference all
+    reference layers; a binding pattern still matches the reference value
+    itself unless an explicit `&` peels a layer. The binding local is `Copy`, so
+    a guard may read or copy it without moving the pointee.
 13. `dyn Trait` is unsized and never a value. `*dyn Trait` and `*mut dyn Trait`
     are exactly two pointer-sized words, data first and vtable second, and the
     reference kind is preserved by every coercion and reborrow.

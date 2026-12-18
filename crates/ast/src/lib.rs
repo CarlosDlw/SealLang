@@ -69,7 +69,8 @@ pub use macro_syntax::{
 pub use modifiers::{Modifiers, Visibility};
 pub use module::{ModuleDecl, UseDecl, UseItem, UsePath, UseRoot, UseSegment};
 pub use pattern::{
-    MatchArm, NamedPatternField, Pattern, PatternKind, PatternLiteral, VariantPatternFields,
+    BindingRef, MatchArm, NamedPatternField, Pattern, PatternKind, PatternLiteral,
+    VariantPatternFields,
 };
 pub use program::{Ast, AstBuilder, Program};
 pub use region::{Region, RegionOutlives};

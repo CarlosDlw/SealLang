@@ -49,6 +49,18 @@ pub enum PatternLiteral {
     Bool(bool),
 }
 
+/// The reference kind a binding modifier requests explicitly.
+///
+/// `ref name` binds a shared reference and `ref mut name` binds an exclusive
+/// reference, regardless of whether the matched type is `Copy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingRef {
+    /// `ref name`, which binds `*T`.
+    Shared,
+    /// `ref mut name`, which binds `*mut T`.
+    Exclusive,
+}
+
 /// The kinds of pattern.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PatternKind {
@@ -60,8 +72,19 @@ pub enum PatternKind {
         name: Symbol,
         /// The syntax context the name was written in.
         ctx: SyntaxContextId,
+        /// Whether the binding local is declared mutable with `mut`.
+        mutable: bool,
+        /// An explicit `ref` or `ref mut` modifier, if any.
+        by_ref: Option<BindingRef>,
         /// The subpattern after `@`, if any.
         pattern: Option<PatternId>,
+    },
+    /// A reference pattern such as `&pattern` or `&mut pattern`.
+    Reference {
+        /// `true` for `&mut pattern`, `false` for `&pattern`.
+        mutable: bool,
+        /// The pattern matched against the pointee.
+        pattern: PatternId,
     },
     /// A bare path such as `value`, `None`, or `Some(value)`.
     ///

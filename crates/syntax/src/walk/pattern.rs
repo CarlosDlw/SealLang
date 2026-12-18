@@ -9,6 +9,7 @@ impl Collector<'_> {
         let detail = match &pattern.kind {
             PatternKind::Wildcard => "wildcard",
             PatternKind::Binding { .. } => "binding",
+            PatternKind::Reference { .. } => "reference",
             PatternKind::Path { .. } => "path",
             PatternKind::Literal(_) => "literal",
             PatternKind::Range { .. } => "range",
@@ -33,6 +34,7 @@ impl Collector<'_> {
                 pattern: Some(inner),
                 ..
             } => self.walk_pattern(*inner),
+            PatternKind::Reference { pattern, .. } => self.walk_pattern(*pattern),
             PatternKind::Path { fields, .. } | PatternKind::Variant { fields, .. } => {
                 match fields {
                     seal_ast::VariantPatternFields::Unit => {}

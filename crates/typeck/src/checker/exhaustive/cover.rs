@@ -188,16 +188,27 @@ impl Checker<'_> {
                 Some(pattern) => self.cover_pattern(*pattern, ty),
                 None => Cover::Wildcard,
             },
+            PatternKind::Reference { pattern, .. } => {
+                let tcx = self.hir.ty_ctxt();
+                let pointee = match tcx.kind(ty) {
+                    TyKind::Ref { pointee, .. } => pointee,
+                    _ => ty,
+                };
+                self.cover_pattern(*pattern, pointee)
+            }
             PatternKind::Literal(literal) => {
-                self.cover_literal(*literal, ty).unwrap_or(Cover::Error)
+                let base = strip_refs(self.hir.ty_ctxt(), ty);
+                self.cover_literal(*literal, base).unwrap_or(Cover::Error)
             }
             PatternKind::Range {
                 start,
                 end,
                 inclusive,
-            } => self
-                .cover_range(*start, *end, *inclusive, ty)
-                .unwrap_or(Cover::Error),
+            } => {
+                let base = strip_refs(self.hir.ty_ctxt(), ty);
+                self.cover_range(*start, *end, *inclusive, base)
+                    .unwrap_or(Cover::Error)
+            }
             PatternKind::Variant {
                 adt,
                 variant,

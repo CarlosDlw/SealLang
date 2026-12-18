@@ -476,6 +476,15 @@ pub enum ValidationError {
         /// The number of source places.
         sources: usize,
     },
+    /// A guard region's source and exclusive-reference lists have different lengths.
+    GuardRegionSourceModeMismatch {
+        /// The region index.
+        region: usize,
+        /// The number of source places.
+        sources: usize,
+        /// The number of exclusive-reference entries.
+        modes: usize,
+    },
     /// Guard evaluation touches a binding local before the success block.
     GuardBindingUsedBeforeSuccess {
         /// The region index.
@@ -851,6 +860,14 @@ impl fmt::Display for ValidationError {
                 f,
                 "guard region {region} lists {bindings} binding(s) but {sources} source place(s)"
             ),
+            Self::GuardRegionSourceModeMismatch {
+                region,
+                sources,
+                modes,
+            } => write!(
+                f,
+                "guard region {region} lists {sources} source place(s) but {modes} exclusive-reference mode(s)"
+            ),
             Self::GuardBindingUsedBeforeSuccess {
                 region,
                 block,
@@ -1079,10 +1096,20 @@ fn check_guard_place(
             block,
         }),
         GuardPlaceAccess::Borrow(RefKind::Exclusive) => {
-            Err(ValidationError::GuardSourceBorrowedExclusively {
-                region: region_index,
-                block,
-            })
+            let materializes_reference_binding = region
+                .sources
+                .iter()
+                .zip(&region.exclusive_reference_sources)
+                .filter(|(source, _)| guard_places_overlap(source, place))
+                .all(|(_, exclusive)| *exclusive);
+            if materializes_reference_binding {
+                Ok(())
+            } else {
+                Err(ValidationError::GuardSourceBorrowedExclusively {
+                    region: region_index,
+                    block,
+                })
+            }
         }
     }
 }
@@ -1320,9 +1347,12 @@ fn check_guard_statement(
 ///
 /// A guard path may read or share-borrow source places, but it may not move,
 /// write, or exclusively borrow them because a failed guard must leave the
-/// scrutinee untouched for the next arm. Binding locals are not assigned until
-/// the success block, so the guard path may not reference them, and every
-/// binding must be assigned in the success block.
+/// scrutinee untouched for the next arm. The one exception is an exclusive
+/// reference binding: copying its pointer value materializes that binding's
+/// reference to the source place, which reads the pointer without changing the
+/// scrutinee. Binding locals are not assigned until the success block, so the
+/// guard path may not reference them, and every binding must be assigned in
+/// the success block.
 fn validate_guard_regions(hir: Option<&Hir>, body: &Body) -> Result<(), ValidationError> {
     for (region_index, region) in body.guard_regions.iter().enumerate() {
         for block in [region.start, region.success, region.failure] {
@@ -1343,6 +1373,13 @@ fn validate_guard_regions(hir: Option<&Hir>, body: &Body) -> Result<(), Validati
                 region: region_index,
                 bindings: region.bindings.len(),
                 sources: region.sources.len(),
+            });
+        }
+        if region.exclusive_reference_sources.len() != region.sources.len() {
+            return Err(ValidationError::GuardRegionSourceModeMismatch {
+                region: region_index,
+                sources: region.sources.len(),
+                modes: region.exclusive_reference_sources.len(),
             });
         }
         for &local in &region.bindings {

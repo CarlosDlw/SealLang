@@ -86,6 +86,7 @@ impl Checker<'_> {
                 ty: value_ty,
                 deref: None,
                 raw_deref: None,
+                exclusive_deref: true,
             },
         );
 
@@ -171,6 +172,7 @@ impl Checker<'_> {
                     ty: value_ty,
                     deref: None,
                     raw_deref: None,
+                    exclusive_deref: true,
                 };
                 if self.is_error(value_ty)
                     || self.place_state(&place, flow) == InitState::Initialized

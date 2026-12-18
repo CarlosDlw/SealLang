@@ -156,16 +156,45 @@ impl Checker<'_> {
     /// here.
     fn refresh_direct_bindings(&mut self, pattern: HirPatternId, ty: TyId) {
         let kind = self.body().pattern(pattern).kind.clone();
-        if let PatternKind::Binding {
-            def,
-            pattern: subpattern,
-            ..
-        } = kind
-        {
-            self.results.record_local(def, ty);
-            if let Some(subpattern) = subpattern {
-                self.refresh_direct_bindings(subpattern, ty);
+        match kind {
+            PatternKind::Binding {
+                def,
+                by_ref,
+                pattern: subpattern,
+                ..
+            } => {
+                let local_ty = match by_ref {
+                    Some(seal_ast::BindingRef::Shared) => {
+                        self.hir.ty_ctxt().ref_ty_with(seal_ty::RefKind::Shared, ty)
+                    }
+                    Some(seal_ast::BindingRef::Exclusive) => self
+                        .hir
+                        .ty_ctxt()
+                        .ref_ty_with(seal_ty::RefKind::Exclusive, ty),
+                    None => ty,
+                };
+                self.results.record_local(def, local_ty);
+                if let Some(subpattern) = subpattern {
+                    self.refresh_direct_bindings(subpattern, ty);
+                }
             }
+            PatternKind::Reference {
+                mutable: false,
+                pattern: subpattern,
+            } => {
+                if let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(ty) {
+                    self.refresh_direct_bindings(subpattern, pointee);
+                }
+            }
+            PatternKind::Reference {
+                mutable: true,
+                pattern: subpattern,
+            } => {
+                if let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(ty) {
+                    self.refresh_direct_bindings(subpattern, pointee);
+                }
+            }
+            _ => {}
         }
     }
 

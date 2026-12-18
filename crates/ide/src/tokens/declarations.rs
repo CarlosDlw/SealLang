@@ -956,6 +956,9 @@ impl Collector<'_> {
                     self.pattern(ast, *subpattern, scope);
                 }
             }
+            PatternKind::Reference { pattern, .. } => {
+                self.pattern(ast, *pattern, scope);
+            }
             PatternKind::Path {
                 name,
                 name_span,

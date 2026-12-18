@@ -47,6 +47,7 @@ mod methods;
 mod offset_of;
 mod operators;
 mod owned_views;
+mod pattern_bindings;
 mod pattern_overlap;
 mod raw_casts;
 mod raw_deref;

@@ -86,7 +86,11 @@ pub struct BasicBlock {
 /// scrutinee, and branches to `success` or `failure`. All `bindings` are
 /// assigned only in `success`, and each one reads from the corresponding
 /// place in `sources`. Validation uses this record to prove that no guard
-/// path moves, writes, or exclusively borrows a source place.
+/// path moves, writes, or exclusively borrows a source place. A source whose
+/// `exclusive_reference_sources` entry is `true` backs an explicit `ref mut`
+/// or inherited exclusive reference binding: reading that binding's pointer
+/// value in the guard materializes the reference to its source place without
+/// writing through it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GuardRegion {
     /// The block where guard evaluation begins.
@@ -99,6 +103,9 @@ pub struct GuardRegion {
     pub bindings: Vec<LocalId>,
     /// The scrutinee places the bindings read from.
     pub sources: Vec<Place>,
+    /// Whether each source backs an exclusive reference binding, aligned
+    /// with `sources`.
+    pub exclusive_reference_sources: Vec<bool>,
 }
 
 /// The MIR of one function.

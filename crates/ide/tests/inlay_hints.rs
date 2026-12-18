@@ -223,6 +223,22 @@ fn pattern_bindings_get_type_hints() {
 }
 
 #[test]
+fn reference_pattern_bindings_get_inferred_type_hints() {
+    let source = r#"func choose(value: *mut i32) -> i32 {
+  match value {
+    &mut ref mut alias => *alias,
+  }
+}
+"#;
+    let result = hints(source);
+    assert!(
+        has(&result.hints, InlayHintCategory::Type, ": *mut i32"),
+        "the explicit reference binding is inferred: {:?}",
+        result.hints
+    );
+}
+
+#[test]
 fn macro_generated_bindings_and_calls_are_not_hinted() {
     let source = r#"macro two_bindings -> stmt { () => { let left = 3; let right = 4; } }
 macro run -> stmt { () => { identity(2); } }

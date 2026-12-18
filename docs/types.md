@@ -1057,6 +1057,11 @@ func classify(command: Command) -> i32 {
 |---------|---------|
 | `_` | any value, binding nothing |
 | `name` | any value, binding it under `name` |
+| `mut name` | binds like `name`, with a mutable local |
+| `ref name` | any value, binding a shared `*T` to the matched place |
+| `ref mut name` | a place with exclusive access, binding `*mut T` |
+| `&p` | a reference value, peeling one layer with shared access |
+| `&mut p` | an exclusive reference reached through exclusive access, peeling one layer |
 | `0`, `-1`, `2.5`, `'x'`, `true` | a scalar equal to the literal |
 | `Enum::Variant` | a unit variant |
 | `Enum::Variant(p, q)` | a positional variant, one pattern per field |
@@ -1069,11 +1074,16 @@ func classify(command: Command) -> i32 {
 | the same forms on `*[T]` | a slice; without `..` the pattern tests the exact runtime length |
 | `p \| q` | either alternative |
 
-A pattern name is always a binding: an enum variant is written with its enum
-(`Mode::On`), never bare. Strings are not patterns (`E1011`), because comparing
-borrowed text would need a runtime operation the language does not define. A
-name may be bound once per pattern (`E2040`), and every alternative of `|` must
-bind the same names, because the arm body runs once for all of them (`E2041`). A
+An unmodified pattern name is always a binding: an enum variant is written with
+its enum (`Mode::On`), never bare. `mut`, `ref`, and `ref mut` are binding
+modifiers: `mut name` makes only the local mutable, `ref name` binds a shared
+reference even for a `Copy` value, and `ref mut name` binds an exclusive
+reference and requires exclusive access at every layer (`E2127`). Any other
+combination or placement is `E2125`. Strings are not patterns (`E1011`), because
+comparing borrowed text would need a runtime operation the language does not
+define. A name may be bound once per pattern (`E2040`), and every alternative of
+`|` must bind the same names with the same types, binding modes, and mutability,
+because the arm body runs once for all of them (`E2041`). A
 pattern mirrors the declaration: fields cannot be written on a unit
 variant (`E2042`), a positional variant needs exactly one pattern per field
 (`E2043`), and a named pattern must use declared field names, written in any
@@ -1106,9 +1116,21 @@ references (`*T`, `*mut T`): the pattern reads the tag and the fields or
 elements through the reference. A `Copy` field or element binds by value. A
 non-`Copy` one binds by reference instead of moving out of borrowed storage: a
 shared layer anywhere in the path binds `*T`, and only an entirely exclusive
-path binds `*mut T`. Literal, range, and binding patterns still match the
-reference value itself, so dereference explicitly when the value you compare is
-behind it.
+path binds `*mut T`. Literal and range patterns also match through any number of
+references by comparing the dereferenced scalar value. A binding pattern
+matches the reference value itself, so write `&name` to peel one layer and bind
+the pointee.
+
+A reference pattern matches a reference value and peels exactly one reference
+layer: `&p` accepts `*T` or `*mut T` and gives the inner pattern shared access,
+while `&mut p` accepts only `*mut T` reached through exclusive access and
+preserves exclusive access. `&` and `&mut` stop automatic dereferencing at that
+layer; the inner pattern then follows the normal rules, including automatic
+dereferencing of any remaining reference layers. Applying a reference pattern to
+a non-reference value is `E2126`, and using `&mut` or `ref mut` through a shared
+or immutable layer is `E2127`. Nested reference patterns write `&&p`, and `&`
+binds tighter than `|`, so `&1 | &2` has two reference alternatives while
+`&(1 | 2)` peels one layer and then tries both alternatives.
 
 A guard is an `if` expression after the pattern. It must have type `bool`
 (`E3003`). It runs on the pre-move state: a guard may read any pattern binding,
@@ -1117,9 +1139,11 @@ methods with a shared receiver, but it cannot move a binding, write through it,
 take an exclusive borrow, or consume it by value (`E2045`), because a failed
 guard must leave the scrutinee available for the next arm. A non-`Copy` payload
 bound through a reference has reference type, so it is `Copy` and may be read
-or copied in a guard. Bindings are materialized only after the whole pattern
-matched: no binding local is assigned before the guard, and all bindings are
-assigned only after it succeeds.
+or copied in a guard. A `ref` or `ref mut` binding holds a `Copy` pointer; the
+guard may read or copy that pointer value, but writing through it or taking an
+exclusive borrow of the matched place is rejected (`E2045`). Bindings are
+materialized only after the whole pattern matched: no binding local is assigned
+before the guard, and all bindings are assigned only after it succeeds.
 
 Coverage uses the usefulness algorithm from the pattern literature: an arm is
 reachable when some value matches it and no earlier unguarded arm, and a match is

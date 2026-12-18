@@ -189,6 +189,9 @@ impl Checker<'_> {
                             }
                         });
                         place.raw_deref = None;
+                        place.exclusive_deref &= chain.iter().all(|call| {
+                            call.method.receiver_adjust == ReceiverAdjust::ExclusiveBorrow
+                        });
                         self.record_place(expr, place);
                     }
                     if mode == PlaceMode::Read
@@ -216,6 +219,10 @@ impl Checker<'_> {
                         place.ty = ty;
                         place.deref = if raw.is_some() { None } else { deref };
                         place.raw_deref = raw;
+                        place.exclusive_deref &= match raw {
+                            Some(kind) => kind.is_mut(),
+                            None => deref.is_some_and(seal_ty::RefKind::is_exclusive),
+                        };
                         self.record_place(expr, place);
                     }
                     // A raw pointer dereference moves a non-`Copy` value; only
@@ -502,6 +509,7 @@ impl Checker<'_> {
                         ty,
                         deref: None,
                         raw_deref: None,
+                        exclusive_deref: true,
                     },
                 );
                 if !self.checking_place_base && mode.requires_initialized() && !self.is_error(ty) {
@@ -531,6 +539,7 @@ impl Checker<'_> {
                         ty,
                         deref: None,
                         raw_deref: None,
+                        exclusive_deref: true,
                     },
                 );
                 ty
@@ -633,6 +642,7 @@ impl Checker<'_> {
                         ty,
                         deref: None,
                         raw_deref: None,
+                        exclusive_deref: true,
                     },
                 );
                 ty
@@ -965,6 +975,7 @@ impl Checker<'_> {
         if !steps.is_empty() {
             place.deref = Some(access);
             place.raw_deref = None;
+            place.exclusive_deref &= access.is_exclusive();
         }
         if !calls.is_empty() {
             self.record_deref_chain(expr, calls);
@@ -1587,6 +1598,7 @@ impl Checker<'_> {
             if let Some(kind) = auto_deref {
                 place.projections.push(PlaceProjection::Deref);
                 place.deref = Some(kind);
+                place.exclusive_deref &= kind.is_exclusive();
             }
             let length = length.unwrap_or_else(|| self.hir.ty_ctxt().usize_const(0));
             place.projections.push(PlaceProjection::Index {

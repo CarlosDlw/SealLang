@@ -39,6 +39,9 @@ enum FlatPatternKind {
         def: DefId,
         pattern: Option<Box<FlatPattern>>,
     },
+    Reference {
+        pattern: Box<FlatPattern>,
+    },
     Literal(PatternLiteral),
     Range {
         start: PatternLiteral,

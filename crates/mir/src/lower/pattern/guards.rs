@@ -75,6 +75,7 @@ impl BodyLowering<'_> {
         );
         let mut binding_locals = Vec::with_capacity(bindings.len());
         let mut sources = Vec::with_capacity(bindings.len());
+        let mut exclusive_reference_sources = Vec::with_capacity(bindings.len());
         for (definition, place) in bindings {
             let local = *self
                 .local_of
@@ -82,6 +83,11 @@ impl BodyLowering<'_> {
                 .expect("every pattern binding received a MIR local");
             binding_locals.push(local);
             sources.push(place.clone());
+            let exclusive = matches!(
+                self.typeck.binding_mode(*definition),
+                Some(BindingMode::Ref(seal_ty::RefKind::Exclusive))
+            );
+            exclusive_reference_sources.push(exclusive);
         }
         self.guard_regions.push(GuardRegion {
             start,
@@ -89,6 +95,7 @@ impl BodyLowering<'_> {
             failure: fail,
             bindings: binding_locals,
             sources,
+            exclusive_reference_sources,
         });
         self.current = Some(pass);
         self.bind_all(bindings, span);

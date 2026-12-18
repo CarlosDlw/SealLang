@@ -162,6 +162,28 @@ mod extent {
     }
 
     #[test]
+    fn reference_pattern_nodes_record_their_walker_detail() {
+        let fixture = Fixture::new(
+            "func f(value: *mut i32) -> i32 { match value { &mut ref mut named => named } }",
+        );
+        let tree = fixture.tree();
+        let details: Vec<String> = nodes(&tree)
+            .into_iter()
+            .filter(|id| tree.kind(*id) == Some(NodeKind::Pattern))
+            .filter_map(|id| tree.detail(id))
+            .map(|detail| fixture.interner.resolve(detail).to_owned())
+            .collect();
+        assert!(
+            details.iter().any(|detail| detail == "reference"),
+            "the reference pattern node is recorded: {details:?}"
+        );
+        assert!(
+            details.iter().any(|detail| detail == "binding"),
+            "the inner binding node is recorded: {details:?}"
+        );
+    }
+
+    #[test]
     fn a_function_fixture_exposes_every_construct() {
         let fixture = Fixture::new("func f(a: i32) -> i32 { let b = a + 1; match b { _ => 0 } }");
         let tree = fixture.tree();

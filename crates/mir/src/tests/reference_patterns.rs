@@ -4,7 +4,7 @@ use seal_ty::RefKind;
 
 use crate::operand::Operand;
 use crate::place::Projection;
-use crate::rvalue::Rvalue;
+use crate::rvalue::{BinOp, Rvalue};
 
 use super::support::{assignment, assignments, function, local_named, lower_clean};
 
@@ -122,4 +122,122 @@ fn a_struct_field_pattern_reads_through_a_reference() {
         deref_field,
         "the binding reads a field of the dereferenced scrutinee"
     );
+}
+
+#[test]
+fn an_explicit_reference_pattern_dereferences_once_before_binding() {
+    let (fixture, hir, mir) = lower_clean("func f(value: *i32) -> i32 { match value { &x => x } }");
+    let body = function(&fixture, &hir, &mir, "f");
+    let x = local_named(&fixture, body, "x");
+    assert_eq!(fixture.ty_text(&hir, body.local(x).ty), "i32");
+    let (_, rvalue) = assignments(body)
+        .into_iter()
+        .find(|(place, _)| place.local_id() == Some(x))
+        .expect("the binding is assigned");
+    let Rvalue::Use(Operand::Copy(place)) = rvalue else {
+        panic!("a value binding copies its matched place, got {rvalue:?}");
+    };
+    assert!(matches!(place.projections(), [Projection::Deref]));
+}
+
+#[test]
+fn an_explicit_ref_mut_binding_borrows_through_the_reference_pattern() {
+    let (fixture, hir, mir) = lower_clean(
+        "func f(value: *mut i32) -> i32 { \
+           match value { &mut ref mut x => { *x = 1; *x } } \
+         }",
+    );
+    let body = function(&fixture, &hir, &mir, "f");
+    let x = local_named(&fixture, body, "x");
+    assert_eq!(fixture.ty_text(&hir, body.local(x).ty), "*mut i32");
+    let (_, rvalue) = assignments(body)
+        .into_iter()
+        .find(|(place, _)| place.local_id() == Some(x))
+        .expect("the binding is assigned");
+    let Rvalue::Ref {
+        place,
+        kind: RefKind::Exclusive,
+    } = rvalue
+    else {
+        panic!("an explicit `&mut` binding borrows exclusively, got {rvalue:?}");
+    };
+    assert!(matches!(place.projections(), [Projection::Deref]));
+}
+
+#[test]
+fn a_ref_binding_of_a_copy_value_borrows_shared() {
+    let (fixture, hir, mir) =
+        lower_clean("func f(value: i32) -> i32 { match value { ref x => *x } }");
+    let body = function(&fixture, &hir, &mir, "f");
+    let x = local_named(&fixture, body, "x");
+    assert_eq!(fixture.ty_text(&hir, body.local(x).ty), "*i32");
+    let (_, rvalue) = assignments(body)
+        .into_iter()
+        .find(|(place, _)| place.local_id() == Some(x))
+        .expect("the binding is assigned");
+    assert!(matches!(
+        rvalue,
+        Rvalue::Ref {
+            kind: RefKind::Shared,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_literal_pattern_dereferences_every_reference_layer() {
+    let (fixture, hir, mir) =
+        lower_clean("func f(value: **i32) -> i32 { match value { 0 => 0, _ => 1 } }");
+    let body = function(&fixture, &hir, &mir, "f");
+    let mut compared_through_two_derefs = false;
+    for (_, rvalue) in assignments(body) {
+        let Rvalue::Binary {
+            op: BinOp::Eq,
+            lhs: Operand::Copy(place),
+            ..
+        } = rvalue
+        else {
+            continue;
+        };
+        let derefs = place
+            .projections()
+            .iter()
+            .filter(|projection| matches!(projection, Projection::Deref))
+            .count();
+        if derefs == 2 {
+            compared_through_two_derefs = true;
+        }
+    }
+    assert!(
+        compared_through_two_derefs,
+        "the literal test must dereference both reference layers"
+    );
+}
+
+#[test]
+fn a_guard_reading_an_exclusive_reference_binding_materializes_its_pointer() {
+    let (fixture, hir, mir) = lower_clean(
+        "func f(pointer: *mut i32) -> i32 { \
+           match *pointer { \
+             ref mut x if { let alias = x; true } => *x, \
+             _ => 0, \
+           } \
+         }",
+    );
+    let body = function(&fixture, &hir, &mir, "f");
+    let region = &body.guard_regions[0];
+    assert_eq!(region.exclusive_reference_sources, vec![true]);
+    let x = local_named(&fixture, body, "x");
+    let (binding_place, binding_rvalue) = assignments(body)
+        .into_iter()
+        .find(|(place, _)| place.local_id() == Some(x))
+        .expect("the binding is assigned");
+    assert_eq!(binding_place.local_id(), Some(x));
+    assert!(matches!(
+        binding_rvalue,
+        Rvalue::Ref {
+            kind: RefKind::Exclusive,
+            ..
+        }
+    ));
 }

@@ -655,6 +655,7 @@ impl Checker<'_> {
             } else {
                 RefKind::Shared
             });
+            place.exclusive_deref &= protocol == Protocol::IndexMut;
             self.record_place(expr, place);
         }
 

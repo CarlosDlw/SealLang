@@ -1261,6 +1261,7 @@ impl Reachability<'_> {
                     self.check_pattern(pattern);
                 }
             }
+            PatternKind::Reference { pattern, .. } => self.check_pattern(pattern),
             PatternKind::Variant { fields, .. } => {
                 for (_, field) in fields {
                     self.check_pattern(field);

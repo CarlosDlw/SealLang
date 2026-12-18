@@ -171,6 +171,7 @@ fn a_plain_name_is_a_path_candidate_and_an_at_pattern_is_a_binding() {
         name: symbol,
         ctx: _,
         pattern: Some(_),
+        ..
     } = &ast.pattern(arms[1].pattern).kind
     else {
         panic!("expected an `@` binding pattern");

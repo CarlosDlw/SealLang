@@ -195,6 +195,7 @@ impl Checker<'_> {
                     ty: binding.ty,
                     deref: None,
                     raw_deref: None,
+                    exclusive_deref: true,
                 });
             if info.exclusive || info.storage == CaptureStorage::Exclusive {
                 self.report_guard_violation(

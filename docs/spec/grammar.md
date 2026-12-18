@@ -474,8 +474,9 @@ Without parentheses the `{` starts the body/arm list.
 
 ```text
 pattern        = pattern-alt { "|" pattern-alt }
-pattern-alt    = "_"
-               | IDENT [ "@" pattern-alt ]
+pattern-alt    = "&" [ "mut" ] pattern-alt
+               | [ binding-modifier ] IDENT [ "@" pattern-alt ]
+               | "_"
                | scalar-literal [ range-op scalar-literal ]
                | "(" ")"
                | "(" pattern ")"
@@ -491,7 +492,8 @@ range-op       = ".." | "..="
 variant-pattern-fields = "(" [ pattern { "," pattern } [ "," ] ] ")"
                        | "{" [ named-pattern-fields ] "}"
 named-pattern-fields = named-pattern-field { "," named-pattern-field } [ "," ] [ ".." [ "," ] ]
-named-pattern-field = IDENT [ ":" pattern ]
+named-pattern-field = [ binding-modifier ] IDENT [ ":" pattern ]
+binding-modifier = "mut" | "ref" | "ref mut"
 ```
 
 **G37.** `|` binds loosest, so `A | B` is one alternative list. `@` binds
@@ -510,12 +512,22 @@ name, or no name, is a binding. `Ident(...)` is a positional variant pattern
 candidate and MUST resolve to a variant (`E2032`). A struct pattern is
 `Struct { ... }`; a named variant pattern remains `Enum::Variant { ... }`.
 Named field shorthand `Point { x }` binds `x`, and `Ident @ subpattern` is
-always a binding. Static resolution and fallback are specified by S77.
+always a binding. `mut name`, `ref name`, and `ref mut name` are binding
+modifiers; any other combination or placement is `E2125`. `ref` is contextual:
+it is a modifier only when followed by a binding name or `mut`, and otherwise
+remains an ordinary identifier. A shorthand field may carry a modifier
+(`Point { ref x }`), while a modifier before an explicit `field: pattern` is
+`E2125`. An `&pattern` or `&mut pattern` is a reference pattern that peels one
+reference layer, binds tighter than `|` and `@`, and rejects a non-reference
+value (`E2126`); `&&pattern` is two nested shared reference patterns. Static
+resolution and fallback are specified by S77 and S47.
 
-**G40.** An `if let` or `while let` pattern may be refutable. A `for` pattern
-over a built-in range, array, or slice MUST be irrefutable (`E3034`). A `match`
-pattern may be refutable, and the whole match MUST be exhaustive (`E3032`). An
-empty match is exhaustive only for an uninhabited scrutinee type.
+**G40.** An `if let` or `while let` pattern may be refutable, including
+reference patterns and binding modifiers. A `for` pattern over a built-in range,
+array, or slice MUST be irrefutable (`E3034`); binding modifiers and reference
+patterns in it obey the same rule. A `match` pattern may be refutable, and the
+whole match MUST be exhaustive (`E3032`). An empty match is exhaustive only for
+an uninhabited scrutinee type.
 
 ## `cfg` expressions
 

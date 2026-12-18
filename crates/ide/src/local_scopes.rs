@@ -645,14 +645,21 @@ impl Builder<'_> {
             PatternKind::Binding {
                 name,
                 ctx,
+                mutable,
                 pattern: subpattern,
+                ..
             } => {
+                let modifiers = if *mutable {
+                    TokenModifiers::NONE
+                } else {
+                    TokenModifiers::READONLY
+                };
                 self.bind(
                     *name,
                     pattern.span,
                     *ctx,
                     SemanticTokenKind::Variable,
-                    TokenModifiers::READONLY,
+                    modifiers,
                     true,
                     pattern.span.hi().to_u32(),
                     None,
@@ -661,6 +668,7 @@ impl Builder<'_> {
                     self.pattern(*subpattern);
                 }
             }
+            PatternKind::Reference { pattern, .. } => self.pattern(*pattern),
             PatternKind::Path {
                 name,
                 name_span,

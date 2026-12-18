@@ -1299,6 +1299,7 @@ impl<'a> Reachability<'a> {
                     self.check_pattern(pattern);
                 }
             }
+            PatternKind::Reference { pattern, .. } => self.check_pattern(pattern),
             PatternKind::Or(alternatives) => {
                 for alternative in alternatives {
                     self.check_pattern(alternative);

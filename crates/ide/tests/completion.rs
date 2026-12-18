@@ -1591,6 +1591,17 @@ func main() {
 }
 
 #[test]
+fn reference_pattern_bindings_bind_locals_in_scope() {
+    let result = at(r#"func main(value: *mut i32) -> i32 {
+  match value {
+    &mut ref mut alias => *alias + <|>
+  }
+}
+"#);
+    assert_eq!(find(&result, "alias").kind, CompletionKind::Variable);
+}
+
+#[test]
 fn a_match_pattern_offers_the_scrutinee_variants() {
     let result = at(r#"enum Shape {
   Circle { radius: i32 },

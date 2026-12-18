@@ -506,3 +506,56 @@ fn a_break_in_a_partial_for_pattern_drops_current_and_remaining_once() {
     );
     assert_runs("match-place-for-array-break", &source, 42);
 }
+
+#[test]
+fn binding_and_reference_patterns_mutate_at_runtime() {
+    assert_runs(
+        "binding-reference-runtime",
+        r#"
+struct Point { x: i32, y: i32 }
+
+func replace(pointer: *mut i32, value: i32) -> i32 {
+  match pointer {
+    &mut ref mut slot => {
+      *slot = value;
+      *slot
+    },
+  }
+}
+
+func main() -> i32 {
+  let mut point = Point { x: 1, y: 2 };
+  let total = match point {
+    Point { ref mut x, ref mut y } => {
+      *x = 20;
+      *y = 22;
+      *x + *y
+    },
+  };
+  if total != 42 { return 1; }
+  if point.x != 20 { return 2; }
+  if point.y != 22 { return 3; }
+
+  let selected = match true {
+    mut value => {
+      value = false;
+      value
+    },
+  };
+  if selected { return 4; }
+
+  let mut number = 1;
+  if replace(&mut number, 42) != 42 { return 5; }
+  if number != 42 { return 6; }
+
+  let shared = &number;
+  let read = match shared {
+    &ref value => *value,
+  };
+  if read != 42 { return 7; }
+  42
+}
+"#,
+        42,
+    );
+}

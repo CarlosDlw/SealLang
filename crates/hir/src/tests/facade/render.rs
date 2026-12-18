@@ -125,11 +125,21 @@ impl<'a> Rendering<'a> {
         let pattern = body.pattern(id);
         let kind = match &pattern.kind {
             PatternKind::Wildcard => "Wildcard".to_owned(),
-            PatternKind::Binding { name, def, pattern } => format!(
-                "Binding({} {} sub={})",
+            PatternKind::Binding {
+                name,
+                def,
+                by_ref,
+                pattern,
+            } => format!(
+                "Binding({} {} ref={:?} sub={})",
                 self.symbol(*name),
                 self.def(*def),
+                by_ref,
                 pattern.map_or_else(|| "-".to_owned(), |sub| self.pattern(body, sub)),
+            ),
+            PatternKind::Reference { mutable, pattern } => format!(
+                "Reference(mutable={mutable}, {})",
+                self.pattern(body, *pattern)
             ),
             PatternKind::Literal(literal) => format!("Literal({literal:?})"),
             PatternKind::Range {

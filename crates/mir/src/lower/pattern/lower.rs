@@ -34,7 +34,14 @@ impl BodyLowering<'_> {
                     self.lower_flat_pattern(pattern, place, ty, fail, bindings);
                 }
             }
+            FlatPatternKind::Reference { pattern: inner } => match self.hir.ty_ctxt().kind(ty) {
+                TyKind::Ref { pointee, .. } => {
+                    self.lower_flat_pattern(inner, place.deref(), pointee, fail, bindings);
+                }
+                _ => self.current = Some(fail),
+            },
             FlatPatternKind::Literal(literal) => {
+                let (place, ty) = self.deref_pattern_value(place, ty);
                 self.emit_comparison(place, BinOp::Eq, *literal, ty, fail, pattern.span);
             }
             FlatPatternKind::Range {
@@ -42,6 +49,7 @@ impl BodyLowering<'_> {
                 end,
                 inclusive,
             } => {
+                let (place, ty) = self.deref_pattern_value(place, ty);
                 self.emit_comparison(place.clone(), BinOp::Ge, *start, ty, fail, pattern.span);
                 let op = if *inclusive { BinOp::Le } else { BinOp::Lt };
                 self.emit_comparison(place, op, *end, ty, fail, pattern.span);
@@ -170,13 +178,20 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// Removes the references a struct or variant pattern matches through.
-    fn deref_pattern_place(&self, mut place: Place, mut ty: TyId) -> Place {
+    /// Removes the references a struct, variant, literal, range, or
+    /// structural-const pattern matches through, returning the place and its
+    /// pointee type.
+    fn deref_pattern_value(&self, mut place: Place, mut ty: TyId) -> (Place, TyId) {
         while let TyKind::Ref { pointee, .. } = self.hir.ty_ctxt().kind(ty) {
             place = place.deref();
             ty = pointee;
         }
-        place
+        (place, ty)
+    }
+
+    /// Removes the references a struct or variant pattern matches through.
+    fn deref_pattern_place(&self, place: Place, ty: TyId) -> Place {
+        self.deref_pattern_value(place, ty).0
     }
 
     /// The type a variant or struct field has once the matched aggregate's type

@@ -44,6 +44,7 @@ fn struct_patterns_ranges_bindings_and_blocks_parse() {
         name,
         ctx: _,
         pattern,
+        ..
     } = &ast.pattern(fields[1].pattern).kind
     else {
         panic!("expected an @ binding");

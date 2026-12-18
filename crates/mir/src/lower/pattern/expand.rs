@@ -42,6 +42,16 @@ impl BodyLowering<'_> {
                     })
                     .collect(),
             },
+            PatternKind::Reference { pattern, .. } => self
+                .expand_pattern(*pattern)
+                .into_iter()
+                .map(|inner| FlatPattern {
+                    kind: FlatPatternKind::Reference {
+                        pattern: Box::new(inner),
+                    },
+                    span,
+                })
+                .collect(),
             PatternKind::Literal(literal) => vec![FlatPattern {
                 kind: FlatPatternKind::Literal(*literal),
                 span,
