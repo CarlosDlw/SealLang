@@ -10,10 +10,13 @@
 //! into that array and no conversion is needed to apply it.
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 
 use lsp_types::{SemanticTokenModifier, SemanticTokenType, SemanticTokensLegend};
-use seal_ide::SemanticTokenKind;
+use seal_ide::{SemanticToken, SemanticTokenKind};
+use seal_vfs::{LineIndex, PositionEncoding};
 
+use crate::budget::{SEMANTIC_TOKEN_MAX_BYTES, SEMANTIC_TOKEN_MAX_COUNT};
 use crate::freshness::FreshnessStamp;
 
 /// The token types, in legend order.
@@ -127,6 +130,191 @@ pub(crate) const MAX_TOKEN_CACHE_BYTES: usize = 4 * 1024 * 1024;
 /// How many files that are no longer open may keep a token entry.
 pub(crate) const MAX_CLOSED_TOKEN_FILES: usize = 16;
 
+/// A wire-ready semantic-token array: five packed `u32` fields per token.
+///
+/// The cache and the prepared response path both keep this representation.
+/// Serialization writes the flat array directly, so no intermediate
+/// `Vec<SemanticToken>` or string-array conversion is needed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PackedTokens {
+    data: Vec<u32>,
+}
+
+impl PackedTokens {
+    /// Wraps an existing flat array.
+    #[cfg(test)]
+    pub(crate) fn from_data(data: Vec<u32>) -> Self {
+        debug_assert_eq!(data.len() % TOKEN_FIELDS, 0, "a token is five fields");
+        Self { data }
+    }
+
+    /// Returns the flat fields.
+    pub(crate) fn data(&self) -> &[u32] {
+        &self.data
+    }
+
+    /// Returns the number of wire tokens.
+    #[cfg(test)]
+    pub(crate) fn token_count(&self) -> usize {
+        self.data.len() / TOKEN_FIELDS
+    }
+
+    /// Returns the stored array bytes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.data.len() * std::mem::size_of::<u32>()
+    }
+}
+
+/// Why a token array was rejected by a payload cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TokenCapExceeded {
+    /// Tokens seen when the cap tripped.
+    pub(crate) tokens: usize,
+    /// Estimated wire bytes seen when the cap tripped.
+    pub(crate) bytes: usize,
+}
+
+/// Packs semantic tokens directly into the wire representation under the caps.
+///
+/// Returns `Err` as soon as either the token count or the estimated wire
+/// payload crosses its limit; the caller then answers with a controlled empty
+/// token result carrying the request's stamp and result id.
+pub(crate) fn pack_tokens(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    tokens: &[SemanticToken],
+) -> Result<PackedTokens, TokenCapExceeded> {
+    pack_tokens_bounded(
+        index,
+        encoding,
+        tokens,
+        SEMANTIC_TOKEN_MAX_COUNT,
+        SEMANTIC_TOKEN_MAX_BYTES,
+    )
+}
+
+/// Packs tokens with explicit limits; tests use small values to hit the caps.
+pub(crate) fn pack_tokens_bounded(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    tokens: &[SemanticToken],
+    max_tokens: usize,
+    max_bytes: usize,
+) -> Result<PackedTokens, TokenCapExceeded> {
+    let mut data = Vec::new();
+    let mut previous_line = 0u32;
+    let mut previous_start = 0u32;
+    let mut count = 0usize;
+    let mut wire_bytes = 64usize;
+    for token in tokens {
+        for (line, start, length) in crate::convert::line_segments(index, encoding, token.range) {
+            if length == 0 {
+                continue;
+            }
+            let delta_line = line.saturating_sub(previous_line);
+            let delta_start = if delta_line == 0 {
+                start.saturating_sub(previous_start)
+            } else {
+                start
+            };
+            let token_type = token_type(token.kind);
+            let modifiers = token.modifiers.bits();
+            count = count.saturating_add(1);
+            for value in [delta_line, delta_start, length, token_type, modifiers] {
+                wire_bytes = wire_bytes
+                    .saturating_add(decimal_bytes(value))
+                    .saturating_add(1);
+            }
+            if count > max_tokens || wire_bytes > max_bytes {
+                return Err(TokenCapExceeded {
+                    tokens: count,
+                    bytes: wire_bytes,
+                });
+            }
+            data.extend_from_slice(&[delta_line, delta_start, length, token_type, modifiers]);
+            previous_line = line;
+            previous_start = start;
+        }
+    }
+    Ok(PackedTokens { data })
+}
+
+fn decimal_bytes(value: u32) -> usize {
+    match value {
+        0..=9 => 1,
+        10..=99 => 2,
+        100..=999 => 3,
+        1_000..=9_999 => 4,
+        10_000..=99_999 => 5,
+        100_000..=999_999 => 6,
+        1_000_000..=9_999_999 => 7,
+        10_000_000..=99_999_999 => 8,
+        100_000_000..=999_999_999 => 9,
+        _ => 10,
+    }
+}
+
+/// Writes a full semantic-tokens result body directly from packed fields.
+pub(crate) fn full_result_json(result_id: Option<&str>, data: &PackedTokens) -> String {
+    let mut output = String::with_capacity(data.data.len().saturating_mul(3) + 64);
+    if let Some(result_id) = result_id {
+        output.push_str("{\"resultId\":");
+        output.push_str(&json_string(result_id));
+        output.push_str(",\"data\":[");
+    } else {
+        output.push_str("{\"data\":[");
+    }
+    let fields = data.data();
+    for (index, value) in fields.iter().enumerate() {
+        if index > 0 {
+            output.push(',');
+        }
+        write!(&mut output, "{value}").expect("writing to a String cannot fail");
+    }
+    output.push_str("]}");
+    output
+}
+
+/// Writes a semantic-tokens delta result body directly from edits.
+pub(crate) fn delta_result_json(result_id: Option<&str>, edits: &[TokenEdit]) -> String {
+    let mut output = String::with_capacity(128);
+    output.push('{');
+    if let Some(result_id) = result_id {
+        output.push_str("\"resultId\":");
+        output.push_str(&json_string(result_id));
+        output.push(',');
+    }
+    output.push_str("\"edits\":[");
+    for (position, edit) in edits.iter().enumerate() {
+        if position > 0 {
+            output.push(',');
+        }
+        write!(
+            &mut output,
+            "{{\"start\":{},\"deleteCount\":{}",
+            edit.start, edit.delete_count
+        )
+        .expect("writing to a String cannot fail");
+        if !edit.data.is_empty() {
+            output.push_str(",\"data\":[");
+            for (index, value) in edit.data.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                write!(&mut output, "{value}").expect("writing to a String cannot fail");
+            }
+            output.push(']');
+        }
+        output.push('}');
+    }
+    output.push_str("]}");
+    output
+}
+
+fn json_string(value: &str) -> String {
+    serde_json::to_string(value).expect("serializing a string cannot fail")
+}
+
 /// The last token array emitted for one file.
 ///
 /// `result_id` names the revision the array was computed at. A delta is served
@@ -139,13 +327,13 @@ pub(crate) struct TokenCache {
     pub(crate) stamp: FreshnessStamp,
     /// The id the client echoes.
     pub(crate) result_id: String,
-    /// The flat protocol array.
-    pub(crate) data: Vec<u32>,
+    /// The packed protocol array.
+    pub(crate) data: PackedTokens,
 }
 
 impl TokenCache {
     /// Creates the entry of one stamped state.
-    pub(crate) fn new(stamp: FreshnessStamp, result_id: String, data: Vec<u32>) -> Self {
+    pub(crate) fn new(stamp: FreshnessStamp, result_id: String, data: PackedTokens) -> Self {
         Self {
             stamp,
             result_id,
@@ -155,7 +343,7 @@ impl TokenCache {
 
     /// Returns the bytes the array occupies.
     pub(crate) fn bytes(&self) -> usize {
-        self.data.len() * std::mem::size_of::<u32>()
+        self.data.bytes()
     }
 }
 
@@ -261,6 +449,7 @@ mod tests {
     use std::sync::Arc;
 
     use lsp_types::SemanticTokenType;
+    use seal_ide::SemanticToken;
     use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
 
     use super::{MAX_CLOSED_TOKEN_FILES, MAX_TOKEN_CACHE_BYTES, TokenCache, delta, evict};
@@ -321,7 +510,11 @@ mod tests {
         let mut entries = HashMap::new();
         let mut bytes = 0;
         for id in &ids {
-            let cache = TokenCache::new(stamp(*id, 0), "t1:0".to_owned(), vec![0; 5]);
+            let cache = TokenCache::new(
+                stamp(*id, 0),
+                "t1:0".to_owned(),
+                super::PackedTokens::from_data(vec![0; 5]),
+            );
             bytes += cache.bytes();
             entries.insert(*id, cache);
             order.push_back(*id);
@@ -339,7 +532,11 @@ mod tests {
         let mut entries = HashMap::new();
         let mut bytes = 0;
         for id in &ids {
-            let cache = TokenCache::new(stamp(*id, 0), "t1:0".to_owned(), vec![0; 70_000]);
+            let cache = TokenCache::new(
+                stamp(*id, 0),
+                "t1:0".to_owned(),
+                super::PackedTokens::from_data(vec![0; 70_000]),
+            );
             bytes += cache.bytes();
             entries.insert(*id, cache);
             order.push_back(*id);
@@ -363,7 +560,11 @@ mod tests {
     fn the_entry_keeps_its_stamp_and_result_id() {
         let file = files(1)[0];
         let stamp = stamp(file, 7);
-        let cache = TokenCache::new(stamp, "t1:7".to_owned(), vec![1, 2, 3, 4, 5]);
+        let cache = TokenCache::new(
+            stamp,
+            "t1:7".to_owned(),
+            super::PackedTokens::from_data(vec![1, 2, 3, 4, 5]),
+        );
         assert_eq!(cache.stamp, stamp);
         assert_eq!(cache.result_id, "t1:7");
         assert_eq!(cache.bytes(), 5 * 4);
@@ -564,5 +765,88 @@ mod tests {
                 .position(|name| *name == "defaultLibrary")
                 .expect("defaultLibrary is in the legend")
         );
+    }
+
+    #[test]
+    fn packed_tokens_match_the_protocol_array_and_delta() {
+        use seal_vfs::LineIndex;
+        let index =
+            LineIndex::new(Arc::from("func f() { let x = 1; }\n")).expect("the line index builds");
+        let tokens = vec![
+            SemanticToken {
+                range: seal_vfs::TextRange::new(0, 4),
+                kind: SemanticTokenKind::Function,
+                modifiers: TokenModifiers::DECLARATION,
+            },
+            SemanticToken {
+                range: seal_vfs::TextRange::new(9, 10),
+                kind: SemanticTokenKind::Variable,
+                modifiers: TokenModifiers::NONE,
+            },
+        ];
+        let packed =
+            super::pack_tokens(&index, PositionEncoding::Utf8, &tokens).expect("under the cap");
+        let old_single =
+            crate::convert::semantic_token_data(&index, PositionEncoding::Utf8, &tokens[..1]);
+        assert_eq!(packed.token_count(), 2);
+        assert_eq!(packed.data().len(), 10);
+        assert_eq!(old_single, packed.data()[..5]);
+        let mut old = packed.data().to_vec();
+        old[9] = 1;
+        let edits = delta(&old, packed.data()).expect("small delta");
+        assert_eq!(apply(&old, &edits[0]), packed.data());
+        let json = super::full_result_json(Some("t1:1"), &packed);
+        assert!(json.starts_with("{\"resultId\":\"t1:1\",\"data\":["));
+        assert!(json.ends_with("]}"));
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(
+            parsed["data"].as_array().expect("data array").len(),
+            packed.data().len()
+        );
+        let delta_json = super::delta_result_json(Some("t1:1"), &edits);
+        let parsed: serde_json::Value = serde_json::from_str(&delta_json).expect("valid JSON");
+        assert_eq!(parsed["edits"][0]["start"], edits[0].start);
+        assert!(
+            parsed["edits"][0]["data"]
+                .as_array()
+                .expect("edit data")
+                .len()
+                == edits[0].data.len()
+        );
+    }
+
+    #[test]
+    fn packed_tokens_trip_the_token_and_byte_caps() {
+        use seal_vfs::LineIndex;
+        let index =
+            LineIndex::new(Arc::from("let a = 1;\nlet b = 2;\n")).expect("the line index builds");
+        let tokens = vec![
+            SemanticToken {
+                range: seal_vfs::TextRange::new(0, 3),
+                kind: SemanticTokenKind::Keyword,
+                modifiers: TokenModifiers::NONE,
+            },
+            SemanticToken {
+                range: seal_vfs::TextRange::new(11, 14),
+                kind: SemanticTokenKind::Keyword,
+                modifiers: TokenModifiers::NONE,
+            },
+        ];
+        let overflow =
+            super::pack_tokens_bounded(&index, PositionEncoding::Utf8, &tokens, 1, 1024 * 1024)
+                .unwrap_err();
+        assert_eq!(overflow.tokens, 2);
+        let overflow = super::pack_tokens_bounded(&index, PositionEncoding::Utf8, &tokens, 100, 10)
+            .unwrap_err();
+        assert!(overflow.bytes > 10);
+    }
+
+    #[test]
+    fn full_result_json_omits_an_absent_result_id() {
+        use seal_vfs::LineIndex;
+        let index = LineIndex::new(Arc::from("")).expect("the line index builds");
+        let packed =
+            super::pack_tokens(&index, PositionEncoding::Utf8, &[]).expect("empty is valid");
+        assert_eq!(super::full_result_json(None, &packed), "{\"data\":[]}");
     }
 }

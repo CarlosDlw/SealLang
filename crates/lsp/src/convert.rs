@@ -1,18 +1,28 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+#[cfg(test)]
+use lsp_types::Diagnostic as LspDiagnostic;
 use lsp_types::{
-    CodeAction, CodeActionKind, Diagnostic as LspDiagnostic, DiagnosticRelatedInformation,
-    DiagnosticSeverity, DiagnosticTag as LspDiagnosticTag, DocumentChanges,
-    DocumentSymbol as LspDocumentSymbol, Location, MarkupKind, NumberOrString, OneOf,
+    CodeAction, CodeActionKind, DiagnosticSeverity, DocumentChanges,
+    DocumentSymbol as LspDocumentSymbol, MarkupKind, OneOf,
     OptionalVersionedTextDocumentIdentifier, Position, Range, SymbolKind as LspSymbolKind,
     TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
+#[cfg(test)]
+use seal_ide::SemanticToken;
 use seal_ide::{
-    Applicability, Diagnostic, DiagnosticTag, DocumentSymbol, FoldingKind, FoldingRange, Hover,
-    HoverDeprecation, HoverFact, HoverSection, SemanticToken, Severity, SymbolKind,
+    Applicability, Diagnostic, DocumentSymbol, FoldingKind, FoldingRange, Hover, HoverDeprecation,
+    HoverFact, Severity, SymbolKind,
 };
+use seal_metrics::{Counter, increment};
 use seal_vfs::{FileId, LineIndex, PositionEncoding, TextRange, Vfs};
+
+use crate::budget::{
+    Budget, CODE_ACTION_MAX_COUNT, CODE_ACTION_TOTAL_MAX_BYTES, HOVER_MAX_BYTES as HOVER_CAP,
+    STRUCTURAL_MAX_ITEMS, STRUCTURAL_TOTAL_MAX_BYTES,
+};
+use crate::diagnostics as diagnostics_conversion;
 
 /// Converts a byte offset into a protocol position.
 pub(crate) fn position(index: &LineIndex, offset: u32, encoding: PositionEncoding) -> Position {
@@ -29,6 +39,7 @@ pub(crate) fn range(index: &LineIndex, range: TextRange, encoding: PositionEncod
 }
 
 /// Converts a document symbol and its children.
+#[cfg(test)]
 #[allow(deprecated)]
 pub(crate) fn document_symbol(
     index: &LineIndex,
@@ -63,6 +74,7 @@ pub(crate) fn document_symbol(
 /// type and modifiers, because the protocol cannot express a multi-line token.
 /// Lengths are measured in the negotiated encoding, so a client using UTF-16
 /// receives code-unit columns even when the text contains astral characters.
+#[cfg(test)]
 pub(crate) fn semantic_tokens(
     index: &LineIndex,
     encoding: PositionEncoding,
@@ -100,6 +112,7 @@ pub(crate) fn semantic_tokens(
 ///
 /// The delta cache stores this form, because an edit is an index into the
 /// array the client already holds.
+#[cfg(test)]
 pub(crate) fn semantic_token_data(
     index: &LineIndex,
     encoding: PositionEncoding,
@@ -157,22 +170,8 @@ pub(crate) fn selection_range(
     parent.map(|selection| *selection)
 }
 
-/// Rebuilds protocol tokens from the flat encoding.
-pub(crate) fn protocol_tokens(data: &[u32]) -> Vec<lsp_types::SemanticToken> {
-    debug_assert_eq!(data.len() % 5, 0, "a token is five fields");
-    data.chunks_exact(5)
-        .map(|fields| lsp_types::SemanticToken {
-            delta_line: fields[0],
-            delta_start: fields[1],
-            length: fields[2],
-            token_type: fields[3],
-            token_modifiers_bitset: fields[4],
-        })
-        .collect()
-}
-
 /// Splits a byte range into one `(line, start, length)` per line.
-fn line_segments(
+pub(crate) fn line_segments(
     index: &LineIndex,
     encoding: PositionEncoding,
     range: TextRange,
@@ -203,88 +202,144 @@ fn line_segments(
     segments
 }
 
-/// Converts a diagnostic and every location it carries.
-///
-/// The protocol carries one message per diagnostic, so the primary label is
-/// folded in on its own line before the notes and the helps. An editor then
-/// shows the detail that the command line prints under the headline.
-///
-/// Returns `None` when the primary file has no line index, because no protocol
-/// range can be produced without the current text.
+/// Converts a diagnostic and every location it carries within the limits.
+#[cfg(test)]
 pub(crate) fn diagnostic(
     vfs: &Vfs,
     file: FileId,
     encoding: PositionEncoding,
     diagnostic: &Diagnostic,
 ) -> Option<LspDiagnostic> {
-    let index = vfs.line_index(file)?;
-    let mut message = diagnostic.message.clone();
-    let label = diagnostic.label.trim();
-    if !label.is_empty() {
-        message.push('\n');
-        message.push_str(label);
-    }
-    for note in &diagnostic.notes {
-        message.push_str("\n\n");
-        message.push_str(note);
-    }
-    for help in &diagnostic.helps {
-        message.push_str("\n\n");
-        message.push_str(help);
-    }
-    let mut related_information = Vec::new();
-    for related in &diagnostic.related {
-        if let Some(information) = related_information_of(vfs, encoding, related) {
-            related_information.push(information);
+    diagnostics_conversion::ide_diagnostic(vfs, file, encoding, diagnostic).diagnostic
+}
+
+/// Converts a document-symbol tree under the structural caps.
+pub(crate) fn document_symbols(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    symbols: &[DocumentSymbol],
+) -> (Vec<LspDocumentSymbol>, bool) {
+    let mut budget = Budget::new(STRUCTURAL_TOTAL_MAX_BYTES, STRUCTURAL_MAX_ITEMS);
+    let mut output = Vec::new();
+    let mut truncated = false;
+    for symbol in symbols {
+        match convert_symbol_bounded(index, encoding, symbol, &mut budget, 0) {
+            Some(converted) => output.push(converted),
+            None => {
+                truncated = true;
+                break;
+            }
+        }
+        if budget.truncated() {
+            truncated = true;
+            break;
         }
     }
-    if let Some(expansion) = &diagnostic.expansion
-        && let Some(information) = related_information_of(vfs, encoding, &expansion.call_site)
-    {
-        related_information.push(information);
+    if truncated || budget.truncated() {
+        increment(Counter::DocumentSymbolTruncations);
     }
-    let tags: Vec<LspDiagnosticTag> = diagnostic
-        .tags
-        .iter()
-        .map(|tag| match tag {
-            DiagnosticTag::Deprecated => LspDiagnosticTag::DEPRECATED,
-            DiagnosticTag::Unnecessary => LspDiagnosticTag::UNNECESSARY,
-        })
-        .collect();
-    Some(LspDiagnostic {
-        range: range(&index, diagnostic.range, encoding),
-        severity: Some(severity(diagnostic.severity)),
-        code: diagnostic.code.clone().map(NumberOrString::String),
-        code_description: None,
-        source: Some("seal".to_owned()),
-        message,
-        related_information: (!related_information.is_empty()).then_some(related_information),
-        tags: (!tags.is_empty()).then_some(tags),
-        data: diagnostic
-            .code
-            .as_ref()
-            .map(|code| serde_json::json!({ "code": code })),
+    (output, truncated)
+}
+
+fn convert_symbol_bounded(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    symbol: &DocumentSymbol,
+    budget: &mut Budget,
+    depth: usize,
+) -> Option<LspDocumentSymbol> {
+    if depth >= 128 || budget.remaining_items() == 0 {
+        budget.mark_omitted();
+        return None;
+    }
+    let bytes = symbol.name.len() + symbol.detail.as_ref().map_or(0, String::len) + 144;
+    if !budget.take(bytes) {
+        return None;
+    }
+    let mut truncated = false;
+    let mut children = Vec::new();
+    for child in &symbol.children {
+        match convert_symbol_bounded(index, encoding, child, budget, depth + 1) {
+            Some(converted) => children.push(converted),
+            None => {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    if truncated {
+        budget.mark_truncated();
+    }
+    #[allow(deprecated)]
+    Some(LspDocumentSymbol {
+        name: symbol.name.clone(),
+        detail: symbol.detail.clone(),
+        kind: symbol_kind(symbol.kind),
+        tags: None,
+        deprecated: None,
+        range: range(index, symbol.range, encoding),
+        selection_range: range(index, symbol.selection_range, encoding),
+        children: (!children.is_empty()).then_some(children),
     })
 }
 
-fn related_information_of(
-    vfs: &Vfs,
+/// Converts folding ranges under the structural caps.
+pub(crate) fn folding_ranges(
+    index: &LineIndex,
     encoding: PositionEncoding,
-    related: &seal_ide::RelatedDiagnostic,
-) -> Option<DiagnosticRelatedInformation> {
-    let path = vfs.path(related.file)?;
-    let uri = Uri::from_str(&path.to_uri()?).ok()?;
-    let index = vfs.line_index(related.file)?;
-    Some(DiagnosticRelatedInformation {
-        location: Location::new(uri, range(&index, related.range, encoding)),
-        message: related.message.clone(),
-    })
+    ranges: &[FoldingRange],
+) -> (Vec<lsp_types::FoldingRange>, bool) {
+    let mut budget = Budget::new(STRUCTURAL_TOTAL_MAX_BYTES, STRUCTURAL_MAX_ITEMS);
+    let mut output = Vec::new();
+    let mut truncated = false;
+    for folding in ranges {
+        if !budget.take(64) {
+            truncated = true;
+            break;
+        }
+        output.push(folding_range(index, encoding, folding));
+    }
+    if truncated || budget.truncated() {
+        increment(Counter::FoldingTruncations);
+    }
+    (output, truncated)
+}
+
+/// Converts selection chains under the structural caps.
+pub(crate) fn selection_ranges(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    chains: &[Vec<TextRange>],
+) -> (Vec<lsp_types::SelectionRange>, bool) {
+    let mut budget = Budget::new(STRUCTURAL_TOTAL_MAX_BYTES, STRUCTURAL_MAX_ITEMS);
+    let mut output = Vec::new();
+    let mut truncated = false;
+    let fallback = [TextRange::new(0, 0)];
+    for chain in chains {
+        let chain = if chain.is_empty() {
+            &fallback[..]
+        } else {
+            chain.as_slice()
+        };
+        let bytes = chain.len().saturating_mul(64).saturating_add(64);
+        if !budget.take(bytes) {
+            truncated = true;
+            break;
+        }
+        output.push(selection_range(index, encoding, chain).expect("a chain converts"));
+    }
+    if truncated || budget.truncated() {
+        increment(Counter::SelectionTruncations);
+    }
+    (output, truncated)
 }
 
 /// Builds the quick fixes that intersect a request range.
 ///
 /// A suggestion is kept only when every file edit can be mapped; a partial fix
-/// would silently change only part of what the compiler proposed.
+/// would silently change only part of what the compiler proposed. Diagnostics
+/// without a line index or with a range outside the file are skipped before
+/// conversion, and the response is bounded by the action count and byte caps.
 pub(crate) fn code_actions(
     vfs: &Vfs,
     file: FileId,
@@ -292,12 +347,31 @@ pub(crate) fn code_actions(
     encoding: PositionEncoding,
     diagnostics: &[Diagnostic],
 ) -> Vec<CodeAction> {
+    let Some(text) = vfs.text(file) else {
+        return Vec::new();
+    };
+    let length = text.len() as u32;
+    if vfs.line_index(file).is_none() {
+        return Vec::new();
+    }
     let mut actions = Vec::new();
-    for entry in diagnostics {
+    let mut budget = Budget::new(CODE_ACTION_TOTAL_MAX_BYTES, CODE_ACTION_MAX_COUNT);
+    let mut truncated = false;
+    'entries: for entry in diagnostics {
         if entry.range.start > request.end || request.start > entry.range.end {
             continue;
         }
-        let Some(converted) = diagnostic(vfs, file, encoding, entry) else {
+        if entry.range.start > entry.range.end
+            || entry.range.end > length
+            || entry.range.start > length
+        {
+            continue;
+        }
+        let converted = diagnostics_conversion::ide_diagnostic(vfs, file, encoding, entry);
+        if converted.truncated {
+            truncated = true;
+        }
+        let Some(converted) = converted.diagnostic else {
             continue;
         };
         for suggestion in &entry.suggestions {
@@ -309,6 +383,36 @@ pub(crate) fn code_actions(
             } else {
                 suggestion.message.clone()
             };
+            let edit_bytes = edit.document_changes.as_ref().map_or(0, |changes| {
+                if let DocumentChanges::Edits(edits) = changes {
+                    edits
+                        .iter()
+                        .map(|edit| {
+                            let TextDocumentEdit { edits, .. } = edit;
+                            edits
+                                .iter()
+                                .map(|change| match change {
+                                    OneOf::Left(edit) => edit.new_text.len() + 64,
+                                    OneOf::Right(_) => 64,
+                                })
+                                .sum::<usize>()
+                        })
+                        .sum()
+                } else {
+                    0
+                }
+            });
+            let bytes = title.len()
+                + edit_bytes
+                + converted.message.len()
+                + converted.related_information.as_ref().map_or(0, |related| {
+                    related.iter().map(|item| item.message.len() + 64).sum()
+                })
+                + 192;
+            if !budget.take(bytes) {
+                truncated = true;
+                break 'entries;
+            }
             actions.push(CodeAction {
                 title,
                 kind: Some(CodeActionKind::QUICKFIX),
@@ -320,6 +424,9 @@ pub(crate) fn code_actions(
                 data: None,
             });
         }
+    }
+    if truncated || budget.truncated() {
+        increment(Counter::CodeActionTruncations);
     }
     actions
 }
@@ -385,7 +492,7 @@ pub(crate) fn severity(severity: Severity) -> DiagnosticSeverity {
 }
 
 /// The protocol cap for one hover value.
-pub(crate) const MAX_HOVER_BYTES: usize = 100 * 1024;
+pub(crate) const MAX_HOVER_BYTES: usize = HOVER_CAP;
 
 /// A rendered hover and whether the cap truncated it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,6 +506,10 @@ pub(crate) struct RenderedHover {
 }
 
 /// Renders a hover model for the negotiated content format.
+///
+/// The body and the action block stream into their budgets. The action block
+/// is capped at half the value so a huge list of actions can never displace
+/// the body or push the final value over the protocol cap.
 pub(crate) fn render_hover(
     model: &Hover,
     format: &MarkupKind,
@@ -406,79 +517,319 @@ pub(crate) fn render_hover(
     encoding: PositionEncoding,
     command_links: bool,
 ) -> RenderedHover {
-    let (body, actions) = match format {
-        MarkupKind::Markdown => render_markdown(model, vfs, encoding, command_links),
-        MarkupKind::PlainText => render_plaintext(model, vfs, encoding, command_links),
+    let action_limit = MAX_HOVER_BYTES / 2;
+    let (block, action_count, actions_truncated) = if command_links {
+        action_block_streamed(format, model, vfs, encoding, action_limit)
+    } else {
+        (String::new(), 0, false)
     };
-    if actions.is_empty() {
-        return cap_hover(body, MAX_HOVER_BYTES);
+    let block_bytes = block.len().min(MAX_HOVER_BYTES);
+    let body_limit = MAX_HOVER_BYTES.saturating_sub(block_bytes);
+    let (mut body, body_truncated) = match format {
+        MarkupKind::Markdown => render_markdown_bounded(model, body_limit),
+        MarkupKind::PlainText => render_plaintext_bounded(model, body_limit),
+    };
+    if body_truncated {
+        body = add_hover_truncation_marker(body, body_limit);
     }
-    let block = action_block(format, &actions);
-    let budget = MAX_HOVER_BYTES.saturating_sub(block.len() + 2);
-    let mut rendered = cap_hover(body, budget);
-    rendered.value.push_str(&block);
-    rendered.actions = actions.len();
-    rendered
+    let mut truncated = body_truncated || actions_truncated;
+    body.push_str(&block);
+    let value = truncate_hover_value(body, &mut truncated);
+    RenderedHover {
+        value,
+        truncated,
+        actions: action_count,
+    }
 }
 
-fn action_block(format: &MarkupKind, actions: &[String]) -> String {
-    let mut block = String::from("\n\n");
-    block.push_str(match format {
-        MarkupKind::Markdown => "**Actions:**\n",
-        MarkupKind::PlainText => "Actions:\n",
-    });
-    for action in actions {
-        block.push_str(action);
-        block.push('\n');
+/// Guarantees the rendered hover fits the protocol cap exactly.
+fn truncate_hover_value(mut value: String, truncated: &mut bool) -> String {
+    if value.len() <= MAX_HOVER_BYTES {
+        return value;
     }
-    block
+    let (bounded, shortened) =
+        crate::budget::truncate_text(&value, MAX_HOVER_BYTES, "… (hover truncated)");
+    *truncated |= shortened;
+    value = bounded;
+    value
 }
 
-fn render_markdown(
+fn add_hover_truncation_marker(mut value: String, limit: usize) -> String {
+    let marker = "\n\n… (hover truncated)";
+    let mut budget = limit.saturating_sub(marker.len() + 4);
+    while budget > 0 && !value.is_char_boundary(budget) {
+        budget -= 1;
+    }
+    if value.len() > budget {
+        value.truncate(budget);
+    }
+    if let Some(fence) = open_fence(&value) {
+        value.push('\n');
+        value.push_str(&"`".repeat(fence));
+    }
+    value.push_str(marker);
+    value
+}
+
+fn action_block_streamed(
+    format: &MarkupKind,
     model: &Hover,
     vfs: &Vfs,
     encoding: PositionEncoding,
-    command_links: bool,
-) -> (String, Vec<String>) {
-    let mut output = format!("{}\n\n", inline_code(&model.headline));
-    if let Some(signature) = &model.signature {
-        let fence = fence_for(&signature.text);
-        output.push_str(&fence);
-        output.push_str(signature.language);
-        output.push('\n');
-        output.push_str(signature.text.trim());
-        output.push('\n');
-        output.push_str(&fence);
-        output.push_str("\n\n");
-    }
-    if let Some(docs) = &model.docs {
-        let docs = sanitize_markdown(&docs.markdown);
-        if !docs.is_empty() {
-            output.push_str(&docs);
-            output.push_str("\n\n");
+    limit: usize,
+) -> (String, usize, bool) {
+    let marker = "…";
+    let content_limit = limit.saturating_sub(marker.len());
+    let mut block = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    let mut saw_available = false;
+    for action in &model.actions {
+        if !action_available(action) {
+            continue;
         }
-    }
-    for fact in &model.facts {
-        if let Some(line) = markdown_fact(fact) {
-            output.push_str(&line);
-            output.push('\n');
+        saw_available = true;
+        if block.is_empty() {
+            block.push_str("\n\n");
+            block.push_str(match format {
+                MarkupKind::Markdown => "**Actions:**\n",
+                MarkupKind::PlainText => "Actions:\n",
+            });
         }
+        let remaining = content_limit.saturating_sub(block.len());
+        let Some(line) =
+            render_action_line(action, format, vfs, encoding, remaining.saturating_sub(1))
+        else {
+            truncated = true;
+            break;
+        };
+        block.push_str(&line);
+        block.push('\n');
+        count += 1;
     }
-    for section in &model.sections {
-        if let Some(lines) = markdown_section(section) {
-            if !output.ends_with("\n\n") {
-                output.push('\n');
+    if !saw_available {
+        return (String::new(), 0, false);
+    }
+    if truncated && block.len() + marker.len() <= limit {
+        block.push_str(marker);
+    }
+    (block, count, truncated)
+}
+
+fn render_action_line(
+    action: &seal_ide::HoverAction,
+    format: &MarkupKind,
+    vfs: &Vfs,
+    encoding: PositionEncoding,
+    budget: usize,
+) -> Option<String> {
+    if budget == 0 {
+        return None;
+    }
+    let file = action.file?;
+    match format {
+        MarkupKind::PlainText => {
+            if action.label.len() > budget.saturating_sub(2) {
+                return None;
             }
-            output.push_str(&lines);
-            output.push('\n');
+            Some(format!("- {}", action.label))
+        }
+        MarkupKind::Markdown => {
+            if action.label.len() > budget.saturating_sub(96) {
+                return None;
+            }
+            let path = vfs.path(file)?;
+            let uri = path.to_uri().and_then(|uri| Uri::from_str(&uri).ok())?;
+            let index = vfs.line_index(file)?;
+            let position = position(&index, action.range.start, encoding);
+            let arguments = serde_json::json!([{
+                "uri": uri.as_str(),
+                "line": position.line,
+                "character": position.character,
+            }]);
+            let encoded = crate::document::percent_encode(&arguments.to_string());
+            Some(format!(
+                "- [{}](command:seal.showLocation?{encoded})",
+                action.label
+            ))
         }
     }
-    let actions = if command_links {
-        markdown_actions(model, vfs, encoding)
+}
+
+fn render_markdown_bounded(model: &Hover, limit: usize) -> (String, bool) {
+    let mut output = String::new();
+    let mut truncated = false;
+    'body: {
+        let (headline, headline_truncated) =
+            crate::budget::truncate_text(&model.headline, limit.min(8 * 1024), "…");
+        truncated |= headline_truncated;
+        let heading = format!("{}\n\n", inline_code(&headline));
+        if !push_hover_piece(&mut output, &heading, limit, &mut truncated) {
+            break 'body;
+        }
+        if let Some(signature) = &model.signature {
+            let remaining = limit.saturating_sub(output.len()).max(1);
+            let (signature_text, signature_truncated) =
+                crate::budget::truncate_text(signature.text.trim(), remaining, "…");
+            truncated |= signature_truncated;
+            let fence = fence_for(&signature_text);
+            for piece in [
+                fence.as_str(),
+                signature.language,
+                "\n",
+                &signature_text,
+                "\n",
+                fence.as_str(),
+                "\n\n",
+            ] {
+                if !push_hover_piece(&mut output, piece, limit, &mut truncated) {
+                    break 'body;
+                }
+            }
+            if signature_truncated {
+                break 'body;
+            }
+        }
+        if let Some(docs) = &model.docs {
+            let remaining = limit.saturating_sub(output.len());
+            let (docs, docs_truncated) = sanitize_markdown_bounded(&docs.markdown, remaining);
+            truncated |= docs_truncated;
+            if !docs.is_empty() {
+                if !push_hover_piece(&mut output, &docs, limit, &mut truncated) {
+                    break 'body;
+                }
+                if !push_hover_piece(&mut output, "\n\n", limit, &mut truncated) {
+                    break 'body;
+                }
+            }
+            if docs_truncated {
+                break 'body;
+            }
+        }
+        for fact in &model.facts {
+            let Some(line) = markdown_fact(fact) else {
+                continue;
+            };
+            let remaining = limit.saturating_sub(output.len()).max(1);
+            let (line, line_truncated) =
+                crate::budget::truncate_text(line.trim_end(), remaining, "…");
+            truncated |= line_truncated;
+            if !push_hover_piece(&mut output, &line, limit, &mut truncated) {
+                break 'body;
+            }
+            if !push_hover_piece(&mut output, "\n", limit, &mut truncated) {
+                break 'body;
+            }
+            if line_truncated {
+                break 'body;
+            }
+        }
+        for section in &model.sections {
+            if section.entries.is_empty() {
+                continue;
+            }
+            if !output.ends_with("\n\n")
+                && !push_hover_piece(&mut output, "\n", limit, &mut truncated)
+            {
+                break 'body;
+            }
+            let title = format!("**{}:**\n", section.title.label());
+            if !push_hover_piece(&mut output, &title, limit, &mut truncated) {
+                break 'body;
+            }
+            for entry in &section.entries {
+                let remaining = limit.saturating_sub(output.len()).max(1);
+                let (label, label_truncated) = crate::budget::truncate_text(
+                    &entry.label,
+                    remaining.saturating_sub(32).min(4096),
+                    "…",
+                );
+                truncated |= label_truncated;
+                let mut line = format!("- {label}");
+                if let Some(kind) = entry.kind {
+                    line.push_str(&format!(" ({})", kind.label()));
+                }
+                if !push_hover_piece(&mut output, &line, limit, &mut truncated)
+                    || !push_hover_piece(&mut output, "\n", limit, &mut truncated)
+                {
+                    break 'body;
+                }
+                if label_truncated {
+                    break 'body;
+                }
+            }
+        }
+    }
+    (trim_hover_text(output), truncated)
+}
+
+fn push_hover_piece(output: &mut String, piece: &str, limit: usize, truncated: &mut bool) -> bool {
+    if piece.is_empty() {
+        return true;
+    }
+    if crate::budget::append_bounded(output, piece, limit) {
+        true
     } else {
-        Vec::new()
-    };
-    (output.trim_end().to_owned(), actions)
+        *truncated = true;
+        false
+    }
+}
+
+fn trim_hover_text(mut text: String) -> String {
+    let len = text.trim_end().len();
+    text.truncate(len);
+    text
+}
+
+fn sanitize_markdown_bounded(text: &str, limit: usize) -> (String, bool) {
+    let mut output = String::new();
+    let mut fence = None;
+    let mut truncated = false;
+    let mut first = true;
+    for raw_line in text.split('\n') {
+        if limit == 0 {
+            truncated = true;
+            break;
+        }
+        let remaining = limit.saturating_sub(output.len());
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let (line, line_truncated) = crate::budget::truncate_text(line, remaining, "");
+        if line_truncated {
+            truncated = true;
+        }
+        let trimmed = line.trim_start();
+        let ticks = trimmed.bytes().take_while(|byte| *byte == b'`').count();
+        let piece = if ticks >= 3 {
+            if let Some(open) = fence {
+                if ticks >= open {
+                    fence = None;
+                }
+            } else {
+                fence = Some(ticks);
+            }
+            line
+        } else if fence.is_some() {
+            line
+        } else {
+            sanitize_links(&strip_html(&line))
+        };
+        if !first && !push_hover_piece(&mut output, "\n", limit, &mut truncated) {
+            break;
+        }
+        first = false;
+        if !push_hover_piece(&mut output, &piece, limit, &mut truncated) {
+            break;
+        }
+        if line_truncated {
+            break;
+        }
+    }
+    if let Some(ticks) = fence {
+        let closing = "`".repeat(ticks);
+        let _ = push_hover_piece(&mut output, "\n", limit, &mut truncated);
+        let _ = push_hover_piece(&mut output, &closing, limit, &mut truncated);
+    }
+    (trim_hover_text(output), truncated)
 }
 
 /// Wraps `text` in an inline code span that cannot be closed by its content.
@@ -505,58 +856,109 @@ fn inline_code(text: &str) -> String {
     }
 }
 
-fn render_plaintext(
-    model: &Hover,
-    vfs: &Vfs,
-    encoding: PositionEncoding,
-    command_links: bool,
-) -> (String, Vec<String>) {
-    let mut lines = vec![model.headline.clone()];
-    if let Some(signature) = &model.signature {
-        lines.push(String::new());
-        lines.push(signature.text.trim().to_owned());
-    }
-    if let Some(docs) = &model.docs {
-        let docs = docs.markdown.trim();
-        if !docs.is_empty() {
-            lines.push(String::new());
-            lines.push(docs.to_owned());
+fn render_plaintext_bounded(model: &Hover, limit: usize) -> (String, bool) {
+    let mut output = String::new();
+    let mut truncated = false;
+    'body: {
+        let (headline, headline_truncated) =
+            crate::budget::truncate_text(&model.headline, limit.min(8 * 1024), "…");
+        truncated |= headline_truncated;
+        if !push_hover_piece(&mut output, &headline, limit, &mut truncated) {
+            break 'body;
         }
-    }
-    for fact in &model.facts {
-        if let Some((label, value)) = plain_fact(fact) {
-            lines.push(format!("{label}: {value}"));
+        if headline_truncated {
+            break 'body;
         }
-    }
-    for section in &model.sections {
-        if section.entries.is_empty() {
-            continue;
-        }
-        lines.push(String::new());
-        lines.push(format!("{}:", section.title.label()));
-        for entry in &section.entries {
-            let mut value = entry.label.clone();
-            if let Some(kind) = entry.kind {
-                value.push_str(&format!(" ({})", kind.label()));
+        if let Some(signature) = &model.signature {
+            if !push_hover_piece(&mut output, "\n\n", limit, &mut truncated) {
+                break 'body;
             }
-            if let Some(visibility) = entry.visibility {
-                value.push_str(&format!(", {}", visibility.as_str()));
+            let remaining = limit.saturating_sub(output.len()).max(1);
+            let (signature_text, signature_truncated) =
+                crate::budget::truncate_text(signature.text.trim(), remaining, "…");
+            truncated |= signature_truncated;
+            if !push_hover_piece(&mut output, &signature_text, limit, &mut truncated) {
+                break 'body;
             }
-            lines.push(format!("- {value}"));
+            if signature_truncated {
+                break 'body;
+            }
+        }
+        if let Some(docs) = &model.docs {
+            let docs = docs.markdown.trim();
+            if !docs.is_empty() {
+                if !push_hover_piece(&mut output, "\n\n", limit, &mut truncated) {
+                    break 'body;
+                }
+                let remaining = limit.saturating_sub(output.len()).max(1);
+                let (docs, docs_truncated) = crate::budget::truncate_text(docs, remaining, "…");
+                truncated |= docs_truncated;
+                if !push_hover_piece(&mut output, &docs, limit, &mut truncated) {
+                    break 'body;
+                }
+                if docs_truncated {
+                    break 'body;
+                }
+            }
+        }
+        for fact in &model.facts {
+            let Some((label, value)) = plain_fact(fact) else {
+                continue;
+            };
+            if !push_hover_piece(&mut output, "\n", limit, &mut truncated) {
+                break 'body;
+            }
+            let remaining = limit.saturating_sub(output.len()).max(1);
+            let line = format!("{label}: {value}");
+            let (line, line_truncated) = crate::budget::truncate_text(&line, remaining, "…");
+            truncated |= line_truncated;
+            if !push_hover_piece(&mut output, &line, limit, &mut truncated) {
+                break 'body;
+            }
+            if line_truncated {
+                break 'body;
+            }
+        }
+        for section in &model.sections {
+            if section.entries.is_empty() {
+                continue;
+            }
+            if !push_hover_piece(&mut output, "\n\n", limit, &mut truncated) {
+                break 'body;
+            }
+            let title = format!("{}:", section.title.label());
+            if !push_hover_piece(&mut output, &title, limit, &mut truncated) {
+                break 'body;
+            }
+            for entry in &section.entries {
+                if !push_hover_piece(&mut output, "\n", limit, &mut truncated) {
+                    break 'body;
+                }
+                let remaining = limit.saturating_sub(output.len()).max(1);
+                let (label, label_truncated) = crate::budget::truncate_text(
+                    &entry.label,
+                    remaining.saturating_sub(64).min(4096),
+                    "…",
+                );
+                truncated |= label_truncated;
+                let mut value = label;
+                if let Some(kind) = entry.kind {
+                    value.push_str(&format!(" ({})", kind.label()));
+                }
+                if let Some(visibility) = entry.visibility {
+                    value.push_str(&format!(", {}", visibility.as_str()));
+                }
+                let line = format!("- {value}");
+                if !push_hover_piece(&mut output, &line, limit, &mut truncated) {
+                    break 'body;
+                }
+                if label_truncated {
+                    break 'body;
+                }
+            }
         }
     }
-    let actions = if command_links {
-        model
-            .actions
-            .iter()
-            .filter(|action| action_available(action))
-            .map(|action| format!("- {}", action.label))
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let _ = (vfs, encoding);
-    (lines.join("\n").trim_end().to_owned(), actions)
+    (trim_hover_text(output), truncated)
 }
 
 fn markdown_fact(fact: &HoverFact) -> Option<String> {
@@ -659,22 +1061,6 @@ fn deprecation(value: &HoverDeprecation) -> String {
     parts.join("; ")
 }
 
-fn markdown_section(section: &HoverSection) -> Option<String> {
-    if section.entries.is_empty() {
-        return None;
-    }
-    let mut output = format!("**{}:**\n", section.title.label());
-    for entry in &section.entries {
-        output.push_str("- ");
-        output.push_str(&entry.label);
-        if let Some(kind) = entry.kind {
-            output.push_str(&format!(" ({})", kind.label()));
-        }
-        output.push('\n');
-    }
-    Some(output.trim_end().to_owned())
-}
-
 fn action_supported(kind: seal_ide::HoverActionKind) -> bool {
     matches!(
         kind,
@@ -684,39 +1070,6 @@ fn action_supported(kind: seal_ide::HoverActionKind) -> bool {
 
 fn action_available(action: &seal_ide::HoverAction) -> bool {
     action_supported(action.kind) && action.file.is_some()
-}
-
-fn markdown_actions(model: &Hover, vfs: &Vfs, encoding: PositionEncoding) -> Vec<String> {
-    let mut lines = Vec::new();
-    for action in &model.actions {
-        if !action_available(action) {
-            continue;
-        }
-        let Some(file) = action.file else {
-            continue;
-        };
-        let Some(path) = vfs.path(file) else {
-            continue;
-        };
-        let Some(uri) = path.to_uri().and_then(|uri| Uri::from_str(&uri).ok()) else {
-            continue;
-        };
-        let Some(index) = vfs.line_index(file) else {
-            continue;
-        };
-        let position = position(&index, action.range.start, encoding);
-        let arguments = serde_json::json!([{
-            "uri": uri.as_str(),
-            "line": position.line,
-            "character": position.character,
-        }]);
-        let encoded = crate::document::percent_encode(&arguments.to_string());
-        lines.push(format!(
-            "- [{}](command:seal.showLocation?{encoded})",
-            action.label
-        ));
-    }
-    lines
 }
 
 pub(crate) fn sanitize_markdown(text: &str) -> String {
@@ -815,32 +1168,6 @@ fn strip_html(line: &str) -> String {
     }
     output.push_str(rest);
     output
-}
-
-fn cap_hover(mut value: String, limit: usize) -> RenderedHover {
-    if value.len() <= limit {
-        return RenderedHover {
-            value,
-            truncated: false,
-            actions: 0,
-        };
-    }
-    let marker = "\n\n… (hover truncated)";
-    let mut budget = limit.saturating_sub(marker.len() + 4);
-    while budget > 0 && !value.is_char_boundary(budget) {
-        budget -= 1;
-    }
-    value.truncate(budget);
-    if let Some(fence) = open_fence(&value) {
-        value.push('\n');
-        value.push_str(&"`".repeat(fence));
-    }
-    value.push_str(marker);
-    RenderedHover {
-        value,
-        truncated: true,
-        actions: 0,
-    }
 }
 
 #[cfg(test)]
@@ -1427,5 +1754,152 @@ mod tests {
         assert!(rendered.value.contains("A function."));
         assert!(!rendered.value.contains("<b>"));
         assert!(rendered.value.contains("<T>"), "code fences are preserved");
+    }
+
+    #[test]
+    fn oversized_action_blocks_never_saturate_the_hover_cap() {
+        let (vfs, file) = file("func main() {}\n");
+        let mut hover = hover_with_docs("The body must survive the actions.".to_owned());
+        hover.actions = (0..600)
+            .map(|index| HoverAction {
+                kind: HoverActionKind::Definition,
+                label: format!("Action {index} {}", "x".repeat(240)),
+                target: HoverSubject::Import,
+                file: Some(file),
+                range: TextRange::new(0, 4),
+            })
+            .collect();
+        for format in [MarkupKind::Markdown, MarkupKind::PlainText] {
+            let rendered = render_hover(&hover, &format, &vfs, PositionEncoding::Utf8, true);
+            assert!(rendered.truncated);
+            assert!(
+                rendered.value.len() <= MAX_HOVER_BYTES,
+                "{}",
+                rendered.value.len()
+            );
+            assert!(rendered.actions > 0);
+            assert!(rendered.actions < hover.actions.len());
+            assert!(
+                rendered
+                    .value
+                    .contains("The body must survive the actions.")
+            );
+            assert!(rendered.value.contains("Actions:"), "{}", rendered.value);
+            assert!(std::str::from_utf8(rendered.value.as_bytes()).is_ok());
+        }
+    }
+
+    #[test]
+    fn code_actions_skip_missing_suggestions_and_cap_many() {
+        let (vfs, file) = file("func main() {}\n");
+        let mut source = Diagnostic {
+            severity: Severity::Error,
+            code: Some("E1".to_owned()),
+            lint: None,
+            message: "bad".to_owned(),
+            label: "here".to_owned(),
+            range: TextRange::new(0, 4),
+            related: Vec::new(),
+            notes: Vec::new(),
+            helps: Vec::new(),
+            suggestions: vec![Suggestion {
+                message: "empty".to_owned(),
+                applicability: Applicability::MachineApplicable,
+                edits: Vec::new(),
+            }],
+            tags: Vec::new(),
+            expansion: None,
+        };
+        assert!(
+            code_actions(
+                &vfs,
+                file,
+                TextRange::new(0, 4),
+                PositionEncoding::Utf8,
+                std::slice::from_ref(&source),
+            )
+            .is_empty()
+        );
+        source.suggestions = (0..400)
+            .map(|index| Suggestion {
+                message: format!("fix {index}"),
+                applicability: Applicability::MachineApplicable,
+                edits: vec![SuggestionEdit {
+                    file,
+                    range: TextRange::new(0, 1),
+                    text: "a".to_owned(),
+                }],
+            })
+            .collect();
+        let actions = code_actions(
+            &vfs,
+            file,
+            TextRange::new(0, 4),
+            PositionEncoding::Utf8,
+            std::slice::from_ref(&source),
+        );
+        assert!(!actions.is_empty());
+        assert!(
+            actions.len() <= super::CODE_ACTION_MAX_COUNT,
+            "{}",
+            actions.len()
+        );
+        let encoded = serde_json::to_string(&actions).expect("actions serialize");
+        assert!(encoded.len() <= super::CODE_ACTION_TOTAL_MAX_BYTES);
+    }
+
+    #[test]
+    fn document_symbols_are_capped_without_unbounded_growth() {
+        let index = index("func main() {}\n");
+        let symbols = (0..5_000)
+            .map(|position| DocumentSymbol {
+                name: format!("s{position}"),
+                detail: None,
+                kind: SymbolKind::Function,
+                range: TextRange::new(0, 1),
+                selection_range: TextRange::new(0, 1),
+                children: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let (converted, truncated) =
+            super::document_symbols(&index, PositionEncoding::Utf8, &symbols);
+        assert!(truncated);
+        assert!(converted.len() <= super::STRUCTURAL_MAX_ITEMS);
+        let encoded = serde_json::to_string(&converted).expect("symbols serialize");
+        assert!(encoded.len() <= super::STRUCTURAL_TOTAL_MAX_BYTES);
+    }
+
+    #[test]
+    fn folding_and_selection_ranges_are_capped() {
+        let index = index("func main() {}\n");
+        let folds = (0..5_000)
+            .map(|_| seal_ide::FoldingRange {
+                range: TextRange::new(0, 1),
+                kind: seal_ide::FoldingKind::Comment,
+            })
+            .collect::<Vec<_>>();
+        let (converted, truncated) = super::folding_ranges(&index, PositionEncoding::Utf8, &folds);
+        assert!(truncated);
+        assert!(converted.len() <= super::STRUCTURAL_MAX_ITEMS);
+        assert!(
+            serde_json::to_string(&converted)
+                .expect("folding ranges serialize")
+                .len()
+                <= super::STRUCTURAL_TOTAL_MAX_BYTES
+        );
+
+        let chains = (0..5_000)
+            .map(|_| vec![TextRange::new(0, 1)])
+            .collect::<Vec<_>>();
+        let (converted, truncated) =
+            super::selection_ranges(&index, PositionEncoding::Utf8, &chains);
+        assert!(truncated);
+        assert!(converted.len() <= super::STRUCTURAL_MAX_ITEMS);
+        assert!(
+            serde_json::to_string(&converted)
+                .expect("selection chains serialize")
+                .len()
+                <= super::STRUCTURAL_TOTAL_MAX_BYTES
+        );
     }
 }

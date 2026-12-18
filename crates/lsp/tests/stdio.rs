@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 
 const URI: &str = "file:///ws/main.sl";
 
+/// Serializes the large-payload tests so they do not starve timing tests.
+static HEAVY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Client {
     child: Child,
     stdin: ChildStdin,
@@ -450,6 +453,80 @@ fn hover_actions_follow_client_support() {
     assert_eq!(status["result"]["hover"]["actions"], 1, "{status}");
 
     let shutdown = client.request(4, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn huge_hover_payloads_stay_under_the_cap_and_keep_tokens_valid() {
+    let _heavy = HEAVY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = Scratch::new("hover-huge");
+    let mut text = String::from("module app;\n");
+    let line = format!("/// {}\n", "documentation ".repeat(600));
+    for _ in 0..15 {
+        text.push_str(&line);
+    }
+    text.push_str("func main() {}\n");
+    scratch.file("main.sl", &text);
+    let main_uri = format!("file://{}", scratch.path("main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"hover": {"contentFormat": ["markdown"]}}
+        }),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+
+    let hover = client.request(
+        2,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": {"line": 16, "character": 5},
+        }),
+    );
+    assert!(hover.get("error").is_none(), "{hover}");
+    let value = hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("markdown contents");
+    assert!(
+        value.len() <= 100 * 1024,
+        "the hover payload must stay under its cap: {}",
+        value.len()
+    );
+    assert!(value.contains("hover truncated"), "{value}");
+    assert!(value.contains("main"), "{value}");
+
+    let tokens = client.request(
+        3,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    assert!(tokens.get("error").is_none(), "{tokens}");
+    let data = tokens["result"]["data"]
+        .as_array()
+        .expect("semantic token data");
+    assert!(!data.is_empty());
+    assert_eq!(data.len() % 5, 0);
+
+    let status = client.request(4, "seal/status", json!({}));
+    assert!(
+        status["result"]["hover"]["truncations"]
+            .as_u64()
+            .expect("hover truncations")
+            >= 1,
+        "{status}"
+    );
+
+    let shutdown = client.request(5, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));
@@ -1352,6 +1429,150 @@ fn code_actions_return_the_compiler_quick_fix() {
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn large_diagnostic_completion_and_code_action_payloads_stay_bounded() {
+    let _heavy = HEAVY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = Scratch::new("payload-budgets");
+    let mut app = String::from("module app;\n");
+    for index in 0..60 {
+        app.push_str(&format!("public func f{index}() -> i32 {{ 0 }}\n"));
+    }
+    scratch.file("app.sl", &app);
+    let mut main = String::new();
+    for index in 0..60 {
+        main.push_str(&format!("use app::f{index};\n"));
+    }
+    for _ in 0..12 {
+        main.push_str("/// ");
+        main.push_str(&"documentation ".repeat(100));
+        main.push('\n');
+    }
+    main.push_str("func giant() -> i32 { 0 }\nfunc main() {\n  let value = g;\n}\n");
+    scratch.file("main.sl", "func disk() {}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"completion": {"completionItem": {"snippetSupport": true}}}
+        }),
+        json!({"seal": {"diagnostics": {"maxPerFile": 50}, "completion": {"maxItems": 50}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": main,
+            }
+        }),
+    );
+    let published = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == main_uri
+            && message["params"]["version"] == 1
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| !diagnostics.is_empty())
+    });
+    let diagnostics = published["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics array");
+    assert!(diagnostics.len() <= 50, "{}", diagnostics.len());
+    assert!(
+        serde_json::to_string(&published)
+            .expect("the publish payload serializes")
+            .len()
+            <= 2 * 1024 * 1024 + 4 * 1024
+    );
+
+    let line_end = main.matches('\n').count() as u32;
+    let actions = client.request(
+        2,
+        "textDocument/codeAction",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "range": {
+                "start": {"line": 0, "character": 0},
+                "end": {"line": line_end, "character": 0},
+            },
+            "context": {"diagnostics": []},
+        }),
+    );
+    let actions = actions["result"].as_array().expect("code actions array");
+    assert!(
+        actions.len() <= 50,
+        "the code-action list stays bounded: {}",
+        actions.len()
+    );
+    assert!(!actions.is_empty());
+
+    let (line, character) = position_of(&main, "= g", 0);
+    let completion = request_completion(&mut client, 3, &main_uri, line, character + 3);
+    let items = completion["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("completion items: {completion}"));
+    let giant = items
+        .iter()
+        .find(|item| item["label"] == "giant")
+        .unwrap_or_else(|| panic!("the giant completion is present: {completion}"));
+    if let Some(documentation) = giant.get("documentation") {
+        let text = documentation
+            .as_str()
+            .or_else(|| documentation["value"].as_str())
+            .unwrap_or("");
+        assert!(
+            text.len() <= 8 * 1024,
+            "completion docs must be capped: {}",
+            text.len()
+        );
+    }
+    assert!(
+        serde_json::to_string(&completion)
+            .expect("the completion payload serializes")
+            .len()
+            <= 4 * 1024 * 1024 + 4 * 1024
+    );
+
+    let (line, character) = position_of(&main, "= g", 0);
+    let empty_prefix = request_completion(&mut client, 4, &main_uri, line, character + 2);
+    let labels = completion_labels(&empty_prefix);
+    assert!(!labels.is_empty());
+    assert!(labels.len() <= 50, "{}", labels.len());
+
+    let tokens = client.request(
+        5,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    assert!(tokens.get("error").is_none(), "{tokens}");
+    let data = tokens["result"]["data"]
+        .as_array()
+        .expect("semantic token data");
+    assert!(!data.is_empty());
+    assert_eq!(data.len() % 5, 0);
+
+    let status = client.request(6, "seal/status", json!({}));
+    let counters = &status["result"]["metrics"]["counters"];
+    assert!(
+        counters["completionTruncations"].as_u64().unwrap_or(0) >= 1,
+        "{status}"
+    );
+    assert!(
+        counters["diagnosticTruncations"].as_u64().unwrap_or(0) >= 1,
+        "{status}"
+    );
+    finish(&mut client, 7);
 }
 
 #[test]
@@ -4178,6 +4399,9 @@ fn storm_source(value: &str) -> String {
 
 #[test]
 fn inlay_hints_never_answer_a_typing_storm_with_stale_empty_data() {
+    let _heavy = HEAVY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = Scratch::new("inlay-storm");
     let initial = storm_source("1");
     scratch.file("main.sl", &initial);
@@ -4255,6 +4479,7 @@ fn inlay_hints_never_answer_a_typing_storm_with_stale_empty_data() {
             .is_some_and(|count| count >= 1),
         "the storm forced a stale retry: {barrier}"
     );
+    wait_for_sweep(&mut client);
     let settled = request_hints(&mut client, 903, &main_uri, full_range(&latest));
     assert!(
         hint_labels(&settled).contains(&": *str"),

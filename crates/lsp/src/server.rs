@@ -5,13 +5,12 @@
 //! expensive work on the pool, routes results back, and never blocks on a
 //! worker. Every request is answered exactly once, including a cancelled one.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
 use std::process::{ExitCode, ExitStatus};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,19 +26,18 @@ use lsp_types::{
     HoverContents, HoverParams, InitializeParams, InitializeResult, InlayHint as LspInlayHint,
     InlayHintParams, Location, MarkupContent, MarkupKind, MessageType, NumberOrString,
     PublishDiagnosticsParams, Range as LspRange, RelatedFullDocumentDiagnosticReport,
-    RelatedUnchangedDocumentDiagnosticReport, SelectionRangeParams, SemanticTokens,
-    SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensParams,
-    ServerInfo, ShowMessageParams, SignatureHelpParams, UnchangedDocumentDiagnosticReport, Uri,
+    RelatedUnchangedDocumentDiagnosticReport, SelectionRangeParams, SemanticTokensDeltaParams,
+    SemanticTokensParams, ServerInfo, ShowMessageParams, SignatureHelpParams,
+    UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
     AnalysisHost, AnalysisStamp, Cancellable, CancellationToken, Cancelled, CompletionOptions,
-    CompletionResult, CompletionTarget, Diagnostic, DocumentSymbol, ExpansionPath, ExpansionTarget,
-    FoldingRange, Hover, InlayHints, NavigationTarget, ProjectError, SignatureHelp,
+    CompletionTarget, Diagnostic, InlayHints, ProjectError,
 };
-use seal_lsp_rpc::outgoing::{OutgoingQueue, OutgoingSender, OutgoingStats, ReplaceableSend};
-use seal_lsp_rpc::queue::{RecvTimeoutError, SendError};
+use seal_lsp_rpc::outgoing::{OutgoingQueue, OutgoingSender, OutgoingStats};
+use seal_lsp_rpc::queue::RecvTimeoutError;
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
-use seal_lsp_rpc::{Incoming, Outgoing, RequestId, RpcError, error_codes};
+use seal_lsp_rpc::{Incoming, RequestId, RpcError, error_codes};
 use seal_metrics::{Counter, Gauge, Stage, Timer, TraceScope, increment};
 use seal_vfs::{
     Change, ChangeBatch, FileId, FileState, LineIndex, PositionEncoding, TextRange, Vfs, VfsChange,
@@ -54,9 +52,10 @@ use crate::args::Args;
 use crate::capabilities::{self, negotiate, server_capabilities};
 use crate::checker;
 use crate::checker_supervisor::{CheckRequest, CheckerSupervisor};
-use crate::completion::{self as completion_protocol, CompletionClient};
-use crate::config::{CheckMode, Config};
+use crate::completion::{self as completion_protocol, CompletionClient, PreparedCompletion};
+use crate::config::{CheckMode, Config, InlayHintsConfig};
 use crate::convert;
+use crate::diagnostics as diagnostics_protocol;
 use crate::document_state::{DocumentState, DocumentTable};
 use crate::expansion as expansion_protocol;
 use crate::freshness::{
@@ -64,6 +63,10 @@ use crate::freshness::{
 };
 use crate::limits::SyncLimits;
 use crate::logging::Logger;
+use crate::prepared::{
+    PreparedMessage, PreparedOutcome, SerializationWorker, WorkerFreshness, enqueue_prepared,
+    static_raw,
+};
 use crate::project;
 use crate::semantic;
 use crate::sync;
@@ -111,6 +114,29 @@ struct CompletionAttempt {
     started: Instant,
 }
 
+/// Runs a feature's worker-side freshness gate and serializes its answer.
+fn prepare_outcome<T>(
+    result: Cancellable<T>,
+    freshness: &WorkerFreshness,
+    token: &CancellationToken,
+    prepare: impl FnOnce(T) -> Result<PreparedMessage, serde_json::Error>,
+) -> PreparedOutcome {
+    if let Err(outcome) = freshness.check(token) {
+        return outcome;
+    }
+    match result {
+        Ok(value) => match prepare(value) {
+            Ok(message) => match freshness.check(token) {
+                Ok(()) => PreparedOutcome::ready(message),
+                Err(outcome) => outcome,
+            },
+            Err(error) => PreparedOutcome::failed(error),
+        },
+        Err(reason) => PreparedOutcome::Cancelled(reason),
+    }
+}
+
+/// Returns the current binary revision of a file for an outcome check.
 /// The budget of one completion request.
 const COMPLETION_DEADLINE: Duration = Duration::from_millis(150);
 /// The budget of the one retry a deadline-hit completion gets.
@@ -254,10 +280,8 @@ pub(crate) enum TaskOutcome {
         id: RequestId,
         /// The file the symbols describe.
         file: FileId,
-        /// The snapshot's VFS, used to convert offsets.
-        vfs: Arc<Vfs>,
-        /// The feature result.
-        result: Cancellable<Vec<DocumentSymbol>>,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -273,8 +297,8 @@ pub(crate) enum TaskOutcome {
         file: FileId,
         /// The byte offset the request names.
         offset: u32,
-        /// The feature result.
-        result: Cancellable<Option<NavigationTarget>>,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -288,8 +312,8 @@ pub(crate) enum TaskOutcome {
         file: FileId,
         /// The byte range the request names.
         request: seal_vfs::TextRange,
-        /// The feature result.
-        result: Cancellable<Vec<CodeAction>>,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -305,8 +329,8 @@ pub(crate) enum TaskOutcome {
         version: Option<i32>,
         /// The result id the client already has.
         previous: Option<String>,
-        /// The feature result.
-        result: Cancellable<PullReport>,
+        /// The serialized report or cancellation.
+        outcome: PreparedOutcome,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -318,10 +342,14 @@ pub(crate) enum TaskOutcome {
         id: RequestId,
         /// The file the tokens describe.
         file: FileId,
-        /// The flat protocol array, or `None` when the file has no text.
-        result: Cancellable<Option<Vec<u32>>>,
+        /// The serialized tokens or cancellation.
+        outcome: PreparedOutcome,
+        /// The packed array computed for the cache, when the file had text.
+        cache: Option<semantic::PackedTokens>,
+        /// Whether the file has no text and its cached array must be dropped.
+        remove_cache: bool,
         /// The array the client holds, when this answers a delta request.
-        previous: Option<Vec<u32>>,
+        previous: Option<semantic::PackedTokens>,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -335,10 +363,8 @@ pub(crate) enum TaskOutcome {
         id: RequestId,
         /// The file the ranges describe.
         file: FileId,
-        /// The VFS snapshot used for conversion.
-        vfs: Arc<Vfs>,
-        /// The feature result.
-        result: Cancellable<Option<Vec<FoldingRange>>>,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -352,15 +378,21 @@ pub(crate) enum TaskOutcome {
         id: RequestId,
         /// The file whose calls are described.
         file: FileId,
-        /// The VFS snapshot used for conversion.
-        vfs: Arc<Vfs>,
-        /// The feature result: the calls, and the calls that produced `file`
-        /// when it is itself a generated document.
-        result: Cancellable<(Vec<ExpansionTarget>, Option<ExpansionPath>)>,
+        /// The serialized lens response or cancellation.
+        outcome: PreparedOutcome,
+        /// Generated documents the lenses address, recorded on acceptance.
+        generated: Vec<(String, GeneratedDocument)>,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
+    },
+    /// One generated document's text, prepared on a worker.
+    ExpansionDocument {
+        /// The request being answered.
+        id: RequestId,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
     },
     /// Selection chains for a set of offsets.
     Selection {
@@ -368,12 +400,10 @@ pub(crate) enum TaskOutcome {
         id: RequestId,
         /// The file the chains describe.
         file: FileId,
-        /// The VFS snapshot used for conversion.
-        vfs: Arc<Vfs>,
         /// The offsets, one per requested position.
         offsets: Vec<u32>,
-        /// The feature result, innermost first per position.
-        result: Cancellable<Option<Vec<Vec<TextRange>>>>,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -385,10 +415,10 @@ pub(crate) enum TaskOutcome {
     InlayHints {
         /// The file the hints describe.
         file: FileId,
-        /// The VFS snapshot used for conversion.
-        vfs: Arc<Vfs>,
         /// The feature result.
-        result: Cancellable<Option<InlayHints>>,
+        result: Cancellable<Option<Arc<InlayHints>>>,
+        /// Prepared answers and hint counts for each waiter captured at spawn time.
+        replies: Vec<(RequestId, PreparedOutcome, u64)>,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many stale or deadline retries the request already spent.
@@ -397,6 +427,27 @@ pub(crate) enum TaskOutcome {
         incomplete_retried: bool,
         /// When the request arrived, for the status duration.
         started: Instant,
+    },
+    /// One prepared inlay-hint answer for a waiter that joined late.
+    InlayReply {
+        /// The request being answered.
+        id: RequestId,
+        /// The file the request names.
+        file: FileId,
+        /// The request range used for filtering.
+        range: LspRange,
+        /// Cached hints used for conversion.
+        hints: Arc<InlayHints>,
+        /// Configuration snapshot captured at grouping.
+        config: InlayHintsConfig,
+        /// The waiter cancellation token.
+        token: CancellationToken,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
+        /// Number of converted hints.
+        hints_count: u64,
+        /// How many freshness retries this reply already spent.
+        attempts: u32,
     },
     /// An inlay-hint task panicked.
     InlayPanicked {
@@ -413,8 +464,18 @@ pub(crate) enum TaskOutcome {
         offset: u32,
         /// The cache key the task computed against.
         key: completion_protocol::CompletionKey,
-        /// The feature result.
-        result: Cancellable<Option<CompletionResult>>,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
+        /// Whether the analysis returned a completion result.
+        present: bool,
+        /// Number of items after conversion.
+        items: usize,
+        /// Number of items with an auto-import edit.
+        auto_imports: usize,
+        /// Whether the list is incomplete.
+        is_incomplete: bool,
+        /// Prepared body for the cache, when the result is complete.
+        cache: Option<Arc<completion_protocol::PreparedCompletion>>,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -432,8 +493,10 @@ pub(crate) enum TaskOutcome {
         item: Box<LspCompletionItem>,
         /// The declaration the item names.
         target: CompletionTarget,
-        /// The documentation the declaration carries.
-        result: Cancellable<Option<String>>,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
+        /// Whether the declaration carried documentation.
+        resolved: bool,
         /// The stamped state the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -447,8 +510,12 @@ pub(crate) enum TaskOutcome {
         file: FileId,
         /// The byte offset the request names.
         offset: u32,
-        /// The feature result.
-        result: Cancellable<Option<Hover>>,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
+        /// Whether rendering shortened the hover.
+        truncated: bool,
+        /// Number of hover action links rendered.
+        actions: usize,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -464,8 +531,12 @@ pub(crate) enum TaskOutcome {
         file: FileId,
         /// The byte offset the request names.
         offset: u32,
-        /// The feature result.
-        result: Cancellable<Option<SignatureHelp>>,
+        /// The serialized response or cancellation.
+        outcome: PreparedOutcome,
+        /// Whether the analysis returned a signature-help value.
+        present: bool,
+        /// Number of signatures kept after caps.
+        signatures: usize,
         /// The signature the client had selected before a retrigger.
         previous: Option<String>,
         /// The revision the task started from.
@@ -489,8 +560,10 @@ pub(crate) enum TaskOutcome {
         header: Option<Vec<Diagnostic>>,
         /// The number of body diagnostics, when the full aggregate ran.
         body: Option<usize>,
-        /// The feature result.
-        result: Cancellable<Vec<Diagnostic>>,
+        /// The bounded, converted diagnostics or a cancellation.
+        result: Cancellable<Vec<LspDiagnostic>>,
+        /// Digest of the converted list, computed on the worker.
+        digest: u64,
     },
     /// The header diagnostics of one view's project files.
     HeaderPass {
@@ -503,11 +576,61 @@ pub(crate) enum TaskOutcome {
         /// The feature result.
         result: Cancellable<Vec<(FileId, Vec<Diagnostic>)>>,
     },
+    /// The parsed and converted result of one checker run.
+    CheckerParsed {
+        /// The delivery generation the check belonged to.
+        generation: u64,
+        /// When the checker run started.
+        started: Instant,
+        /// The converted lists, warnings, and summary metadata.
+        result: CheckerParsedOutcome,
+    },
+    /// One background union/publish computation.
+    Publish {
+        /// The file whose union was computed.
+        file: FileId,
+        /// The per-file publish generation this task belongs to.
+        generation: u64,
+        /// The computed union and optional prepared notification.
+        result: Result<PublishOutcome, String>,
+    },
     /// A task panicked.
     Panicked {
         /// The request that died, when the task served one.
         id: Option<RequestId>,
     },
+}
+
+/// The result of parsing and converting one checker run on a worker.
+pub(crate) struct CheckerParsedOutcome {
+    /// Converted diagnostics keyed by file.
+    lists: BTreeMap<FileId, Vec<LspDiagnostic>>,
+    /// How many diagnostics were truncated while converting.
+    truncated_diagnostics: usize,
+    /// Parser warnings.
+    warnings: Vec<String>,
+    /// Whether the raw output hit its line or byte cap.
+    output_truncated: bool,
+    /// Exit status of the checker process.
+    status: Option<ExitStatus>,
+    /// Stderr summary.
+    stderr: String,
+    /// Whether the checker timed out.
+    timed_out: bool,
+}
+
+/// The result of one background diagnostic-union computation.
+pub(crate) struct PublishOutcome {
+    /// The union diagnostics after dedup and caps.
+    diagnostics: Vec<LspDiagnostic>,
+    /// Digest of the kept diagnostics.
+    digest: u64,
+    /// Version attached to the union.
+    version: Option<i32>,
+    /// Prepared notification, when the client must receive an update.
+    message: Option<PreparedMessage>,
+    /// Whether the union is empty.
+    empty: bool,
 }
 
 /// The protocol lifecycle of the process.
@@ -545,6 +668,24 @@ struct InlayHintWaiter {
     token: CancellationToken,
 }
 
+/// One late inlay-hint request whose answer is serialized by a worker.
+struct InlayReplyTask {
+    /// The request to answer.
+    id: RequestId,
+    /// The file the hint analysis belongs to.
+    file: FileId,
+    /// The client range to convert.
+    range: LspRange,
+    /// The cached hint analysis for the file revision.
+    hints: Arc<InlayHints>,
+    /// The captured inlay-hint configuration.
+    config: InlayHintsConfig,
+    /// The client cancellation flag and deadline.
+    token: CancellationToken,
+    /// The number of retries already spent.
+    attempts: u32,
+}
+
 /// The single analysis task serving every request for one file revision.
 struct InlayHintGroup {
     /// The stamped state the task reads.
@@ -553,6 +694,10 @@ struct InlayHintGroup {
     token: CancellationToken,
     /// The requests waiting for this task.
     waiters: Vec<InlayHintWaiter>,
+    /// The inlay-hint configuration captured when the group started.
+    config: InlayHintsConfig,
+    /// Cached hints reused by a cache-hit group without analysis.
+    preloaded: Option<Arc<InlayHints>>,
     /// When the first request of the group arrived.
     started: Instant,
     /// How many stale or deadline retries the group already spent.
@@ -569,18 +714,12 @@ struct InlayRefresh {
     revision: u64,
 }
 
-/// The converted diagnostics and digest of one pull request.
-pub(crate) struct PullReport {
-    diagnostics: Vec<LspDiagnostic>,
-    digest: u64,
-}
-
 /// One list the server already sent for a file.
 #[derive(Clone)]
 struct PublishedList {
     digest: u64,
     version: Option<i32>,
-    diagnostics: Vec<LspDiagnostic>,
+    diagnostics: Arc<Vec<LspDiagnostic>>,
 }
 
 /// The marker of one active checker run.
@@ -635,12 +774,20 @@ struct Server {
     forced_close_due: Option<Instant>,
     actor_failed: bool,
     logger: Logger,
+    /// Bounded actor that serializes small control responses and notifications.
+    serializer: SerializationWorker,
+    /// Shared freshness epoch bumped on every state change.
+    freshness_epoch: Arc<AtomicU64>,
+    /// Per-file generation of the latest scheduled publish-union computation.
+    publish_generations: BTreeMap<FileId, u64>,
+    /// Latest global publish generation counter.
+    next_publish_generation: u64,
     in_flight: HashMap<RequestId, InFlight>,
     pre_cancelled: BTreeSet<RequestId>,
     pending_diagnostics: BTreeMap<FileId, PendingDiagnostics>,
     running_diagnostics: HashMap<FileId, u64>,
     published: BTreeMap<FileId, PublishedFile>,
-    check_lists: BTreeMap<FileId, Vec<LspDiagnostic>>,
+    check_lists: BTreeMap<FileId, Arc<Vec<LspDiagnostic>>>,
     checker: Option<CheckerRun>,
     check_generation: u64,
     last_check_duration_ms: u64,
@@ -816,7 +963,7 @@ struct Server {
 /// The text and the line index are the ones of the revision that produced the
 /// address, so a request on the document needs no query and no snapshot.
 #[derive(Clone)]
-struct GeneratedDocument {
+pub(crate) struct GeneratedDocument {
     /// The generated file the analysis knows.
     file: FileId,
     /// The displayed name of the document.
@@ -836,6 +983,10 @@ struct DocumentRef {
     /// The line index of that text.
     index: Arc<LineIndex>,
 }
+
+/// How long shutdown waits for the input reader, which may stay blocked on an
+/// open client pipe after the exit notification.
+const READER_EXIT_WAIT: Duration = Duration::from_millis(250);
 
 /// Runs the server until `exit` or end of input.
 pub(crate) fn run(args: Args, logger: Logger) -> ExitCode {
@@ -900,7 +1051,7 @@ pub(crate) fn run(args: Args, logger: Logger) -> ExitCode {
     if !writer_joined {
         logger.error("the writer did not finish before the join deadline");
     }
-    if !join_bounded(reader, limits.join_timeout) {
+    if !join_bounded(reader, READER_EXIT_WAIT) {
         logger.debug("the reader is still waiting for input; exiting");
     }
     if !clean || !writer_joined {
@@ -931,6 +1082,8 @@ impl Server {
             .map(Duration::from_millis);
         let pool = TaskPool::new(threads)?;
         let checker_supervisor = CheckerSupervisor::new(events.clone(), logger.clone())?;
+        let serializer =
+            SerializationWorker::new(outgoing.clone(), events.clone(), logger.clone())?;
         Ok(Self {
             lifecycle: Lifecycle::Uninitialized,
             encoding: PositionEncoding::Utf16,
@@ -944,6 +1097,10 @@ impl Server {
             forced_close_due: None,
             actor_failed: false,
             logger,
+            serializer,
+            freshness_epoch: Arc::new(AtomicU64::new(0)),
+            publish_generations: BTreeMap::new(),
+            next_publish_generation: 0,
             in_flight: HashMap::new(),
             pre_cancelled: BTreeSet::new(),
             pending_diagnostics: BTreeMap::new(),
@@ -1073,6 +1230,12 @@ impl Server {
             self.actor_failed = true;
             self.logger
                 .error("the checker actor did not stop before the join deadline");
+        }
+        let serializer_stopped = self.serializer.shutdown(self.transport_limits.join_timeout);
+        if !serializer_stopped {
+            self.actor_failed = true;
+            self.logger
+                .error("the serializer actor did not stop before the join deadline");
         }
         let supervisor_joined = self
             .checker_supervisor
@@ -1231,7 +1394,7 @@ impl Server {
                     .debug("ignoring a response; no server-originated request is pending");
             }
             Incoming::Invalid { id, error } => match id {
-                Some(id) => self.send(Outgoing::error(id, error)),
+                Some(id) => self.send_prepared(PreparedMessage::error(id, error)),
                 None => self.logger.error(format!("invalid message: {error}")),
             },
         }
@@ -1358,7 +1521,7 @@ impl Server {
             capabilities::inlay_hint_support(params.as_deref());
         let params: InitializeParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let (config, warnings) =
             Config::from_initialization(params.initialization_options.as_ref());
@@ -1435,7 +1598,7 @@ impl Server {
     fn folding_ranges(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: FoldingRangeParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let document = match self.document(params.text_document.uri.as_str()) {
             Ok(Some(document)) => document,
@@ -1460,23 +1623,39 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
+        let fallback = self.line_index(file);
+        let encoding = self.encoding;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.folding_ranges(file, &token)
-            })) {
-                Ok(result) => TaskOutcome::Folding {
-                    id: task_id,
+                let result = snapshot.folding_ranges(file, &token);
+                let outcome = prepare_outcome(result, &freshness, &token, |ranges| {
+                    let response = match (ranges, vfs.line_index(file).or(fallback)) {
+                        (Some(ranges), Some(index)) => {
+                            let (ranges, truncated) =
+                                convert::folding_ranges(&index, encoding, &ranges);
+                            let _ = truncated;
+                            ranges
+                        }
+                        _ => Vec::new(),
+                    };
+                    PreparedMessage::result(message_id, response)
+                });
+                TaskOutcome::Folding {
+                    id: task_id.clone(),
                     file,
-                    vfs,
-                    result,
+                    outcome,
                     stamp,
                     attempts,
                     started,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -1490,7 +1669,7 @@ impl Server {
     fn code_lens_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: CodeLensParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let document = match self.document(params.text_document.uri.as_str()) {
             Ok(Some(document)) => document,
@@ -1513,30 +1692,73 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
+        let fallback = self.line_index(file);
+        let encoding = self.encoding;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                let targets = snapshot.expansion_targets(file, &token)?;
-                // A call inside a generated document is addressed by the calls
-                // that reach it as well as by its own position.
-                let path = if file.is_synthetic() {
-                    snapshot.expansion_path(file, &token)?
-                } else {
-                    None
-                };
-                Ok((targets, path))
-            })) {
-                Ok(result) => TaskOutcome::ExpansionTargets {
-                    id: task_id,
+                let result = (|| {
+                    let targets = snapshot.expansion_targets(file, &token)?;
+                    let path = if file.is_synthetic() {
+                        snapshot.expansion_path(file, &token)?
+                    } else {
+                        None
+                    };
+                    Ok((targets, path))
+                })();
+                let mut generated = Vec::new();
+                let outcome = prepare_outcome(result, &freshness, &token, |(targets, path)| {
+                    let (caller, base) = match path {
+                        Some(path) => (path.caller, path.steps),
+                        None => (file, Vec::new()),
+                    };
+                    let (selected, truncated) = expansion_protocol::select_targets(&targets);
+                    if truncated {
+                        increment(Counter::ExpansionLensTruncations);
+                    }
+                    let rendered = match (vfs.path(caller), vfs.line_index(file).or(fallback)) {
+                        (Some(caller_path), Some(index)) => expansion_protocol::lenses(
+                            &index,
+                            encoding,
+                            caller_path,
+                            &base,
+                            &selected,
+                        ),
+                        _ => Vec::new(),
+                    };
+                    for (lens, target) in rendered.iter().zip(&selected) {
+                        let Ok(index) = LineIndex::new(Arc::clone(&target.text)) else {
+                            continue;
+                        };
+                        generated.push((
+                            lens.uri.clone(),
+                            GeneratedDocument {
+                                file: target.file,
+                                name: target.name.clone(),
+                                text: Arc::clone(&target.text),
+                                index: Arc::new(index),
+                            },
+                        ));
+                    }
+                    let lenses: Vec<CodeLens> =
+                        rendered.into_iter().map(|lens| lens.lens).collect();
+                    PreparedMessage::result(message_id, lenses)
+                });
+                TaskOutcome::ExpansionTargets {
+                    id: task_id.clone(),
                     file,
-                    vfs,
-                    result,
+                    outcome,
+                    generated,
                     stamp,
                     attempts,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -1556,26 +1778,59 @@ impl Server {
     fn expansion_document_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: expansion_protocol::TargetArgument = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let Some(document) =
             crate::document::canonical(&params.uri).and_then(|key| self.generated.get(&key))
         else {
-            return self.respond(id.clone(), serde_json::Value::Null);
+            return self.respond_null(id);
         };
-        self.respond(
-            id.clone(),
-            expansion_protocol::Document {
-                name: document.name.clone(),
-                text: document.text.to_string(),
-            },
-        );
+        let name = document.name.clone();
+        let text = Arc::clone(&document.text);
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
+        let events = self.events.clone();
+        let task_id = id.clone();
+        let message_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let epoch_token = CancellationToken::new();
+                if let Err(outcome) = freshness.check(&epoch_token) {
+                    outcome
+                } else {
+                    let prepared = PreparedMessage::result(
+                        message_id,
+                        expansion_protocol::Document {
+                            name,
+                            text: text.to_string(),
+                        },
+                    );
+                    match freshness.check(&epoch_token) {
+                        Err(outcome) => outcome,
+                        Ok(()) => match prepared {
+                            Ok(message) => PreparedOutcome::ready(message),
+                            Err(error) => PreparedOutcome::failed(error),
+                        },
+                    }
+                }
+            })) {
+                Ok(outcome) => TaskOutcome::ExpansionDocument {
+                    id: task_id,
+                    outcome,
+                },
+                Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
+            };
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.respond_busy(&response_id);
+        }
     }
 
     fn selection_ranges(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: SelectionRangeParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let document = match self.document(params.text_document.uri.as_str()) {
             Ok(Some(document)) => document,
@@ -1610,36 +1865,52 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
+        let fallback = self.line_index(file);
+        let encoding = self.encoding;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                let mut chains = Vec::with_capacity(offsets.len());
-                let mut has_text = true;
-                for offset in &offsets {
-                    match snapshot.selection_ranges(file, *offset, &token) {
-                        Ok(Some(chain)) => chains.push(chain),
-                        Ok(None) => {
-                            has_text = false;
-                            break;
+                let result = (|| {
+                    let mut chains = Vec::with_capacity(offsets.len());
+                    let mut has_text = true;
+                    for offset in &offsets {
+                        match snapshot.selection_ranges(file, *offset, &token) {
+                            Ok(Some(chain)) => chains.push(chain),
+                            Ok(None) => {
+                                has_text = false;
+                                break;
+                            }
+                            Err(reason) => return Err(reason),
                         }
-                        Err(reason) => return Err(reason),
                     }
-                }
-                Ok(has_text.then_some(chains))
-            })) {
-                Ok(result) => TaskOutcome::Selection {
-                    id: task_id,
+                    Ok(has_text.then_some(chains))
+                })();
+                let outcome = prepare_outcome(result, &freshness, &token, |chains| {
+                    let response = match (chains, vfs.line_index(file).or(fallback)) {
+                        (Some(chains), Some(index)) => {
+                            let (ranges, _) = convert::selection_ranges(&index, encoding, &chains);
+                            ranges
+                        }
+                        _ => Vec::new(),
+                    };
+                    PreparedMessage::result(message_id, response)
+                });
+                TaskOutcome::Selection {
+                    id: task_id.clone(),
                     file,
-                    vfs,
                     offsets,
-                    result,
+                    outcome,
                     stamp,
                     attempts,
                     started,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -1653,7 +1924,7 @@ impl Server {
     fn document_symbols(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: DocumentSymbolParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let document = match self.document(params.text_document.uri.as_str()) {
             Ok(Some(document)) => document,
@@ -1676,22 +1947,37 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
+        let fallback = self.line_index(file);
+        let encoding = self.encoding;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.document_symbols(file, &token)
-            })) {
-                Ok(result) => TaskOutcome::Symbols {
-                    id: task_id,
+                let result = snapshot.document_symbols(file, &token);
+                let outcome = prepare_outcome(result, &freshness, &token, |symbols| {
+                    let response = match vfs.line_index(file).or(fallback) {
+                        Some(index) => {
+                            let (symbols, _) =
+                                convert::document_symbols(&index, encoding, &symbols);
+                            DocumentSymbolResponse::Nested(symbols)
+                        }
+                        None => DocumentSymbolResponse::Nested(Vec::new()),
+                    };
+                    PreparedMessage::result(message_id, response)
+                });
+                TaskOutcome::Symbols {
+                    id: task_id.clone(),
                     file,
-                    vfs,
-                    result,
+                    outcome,
                     stamp,
                     attempts,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -1707,8 +1993,7 @@ impl Server {
             TaskOutcome::Symbols {
                 id,
                 file,
-                vfs,
-                result,
+                outcome,
                 stamp,
                 attempts,
             } => {
@@ -1727,17 +2012,13 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(symbols) => self.respond_symbols(id, file, &vfs, symbols),
-                        Err(reason) => self.respond_cancelled(&id, reason),
-                    },
+                    GateDecision::Accept => self.finish_prepared(&id, outcome),
                 }
             }
             TaskOutcome::Folding {
                 id,
                 file,
-                vfs,
-                result,
+                outcome,
                 stamp,
                 attempts,
                 started,
@@ -1758,17 +2039,17 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(ranges) => self.respond_folding(id, file, &vfs, ranges),
-                        Err(reason) => self.respond_cancelled(&id, reason),
-                    },
+                    GateDecision::Accept => self.finish_prepared(&id, outcome),
                 }
+            }
+            TaskOutcome::ExpansionDocument { id, outcome } => {
+                self.finish_prepared(&id, outcome);
             }
             TaskOutcome::ExpansionTargets {
                 id,
                 file,
-                vfs,
-                result,
+                outcome,
+                generated,
                 stamp,
                 attempts,
             } => {
@@ -1787,20 +2068,21 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok((targets, path)) => {
-                            self.respond_expansion_lenses(id, file, &vfs, path, &targets)
+                    GateDecision::Accept => {
+                        if outcome.is_ready() {
+                            for (uri, document) in generated {
+                                self.record_generated(&uri, document);
+                            }
                         }
-                        Err(reason) => self.respond_cancelled(&id, reason),
-                    },
+                        self.finish_prepared(&id, outcome);
+                    }
                 }
             }
             TaskOutcome::Selection {
                 id,
                 file,
-                vfs,
                 offsets,
-                result,
+                outcome,
                 stamp,
                 attempts,
                 started,
@@ -1821,16 +2103,13 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(chains) => self.respond_selection(id, file, &vfs, chains),
-                        Err(reason) => self.respond_cancelled(&id, reason),
-                    },
+                    GateDecision::Accept => self.finish_prepared(&id, outcome),
                 }
             }
             TaskOutcome::InlayHints {
                 file,
-                vfs,
                 result,
+                replies,
                 stamp,
                 retries,
                 incomplete_retried,
@@ -1847,6 +2126,7 @@ impl Server {
                 let Some(group) = self.inlay_groups.remove(&file) else {
                     return;
                 };
+                let group_config = group.config;
                 self.last_inlay_hint_ms = started.elapsed().as_millis() as u64;
                 let mut active = Vec::with_capacity(group.waiters.len());
                 for waiter in group.waiters {
@@ -1884,13 +2164,19 @@ impl Server {
                 };
                 match result {
                     Ok(Some(hints)) if hints.complete && fresh => {
-                        let hints = Arc::new(hints);
                         let host = &self.host;
                         self.inlay_cache
                             .insert(file, stamp, Arc::clone(&hints), |file| {
                                 host.vfs().is_open(file)
                             });
-                        self.answer_inlay_hints(&vfs, file, &active, &hints);
+                        self.answer_inlay_hints(
+                            file,
+                            hints,
+                            active,
+                            replies,
+                            group_config,
+                            retries,
+                        );
                     }
                     Ok(Some(hints)) if hints.complete => retry(self, active, true),
                     Ok(Some(_)) => {
@@ -1923,7 +2209,7 @@ impl Server {
                 feature,
                 file,
                 offset,
-                result,
+                outcome,
                 stamp,
                 attempts,
             } => {
@@ -1942,10 +2228,7 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(target) => self.respond_navigation(id, target),
-                        Err(reason) => self.respond_cancelled(&id, reason),
-                    },
+                    GateDecision::Accept => self.finish_prepared(&id, outcome),
                 }
             }
             TaskOutcome::Completion {
@@ -1953,7 +2236,12 @@ impl Server {
                 file,
                 offset,
                 key,
-                result,
+                outcome,
+                present,
+                items,
+                auto_imports,
+                is_incomplete,
+                cache,
                 stamp,
                 attempts,
                 started,
@@ -1994,55 +2282,8 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(result) => {
-                            self.last_completion_deadline = self.last_completion_deadline
-                                && result.as_ref().is_some_and(|result| result.is_incomplete);
-                            if self.last_completion_deadline && attempts == 0 {
-                                let token = CancellationToken::new()
-                                    .with_deadline(COMPLETION_COLD_DEADLINE);
-                                self.in_flight
-                                    .insert(id.clone(), InFlight::new(file, token.clone()));
-                                return self.spawn_completion(
-                                    id,
-                                    CompletionAttempt {
-                                        file,
-                                        offset,
-                                        options: self.completion_options(),
-                                        token,
-                                        attempts: attempts + 1,
-                                        started,
-                                    },
-                                );
-                            }
-                            let empty_partial = self.last_completion_deadline
-                                && matches!(
-                                    &result,
-                                    Some(completion)
-                                        if completion.is_incomplete && completion.items.is_empty()
-                                );
-                            if empty_partial {
-                                return self.respond_cancelled(&id, Cancelled::Requested);
-                            }
-                            match result {
-                                Some(result) => {
-                                    let result = Arc::new(result);
-                                    // A partial list depends on where the deadline
-                                    // stopped the collectors; serving it again at
-                                    // the same position would keep answering less
-                                    // than the warmed analysis can offer.
-                                    if !result.is_incomplete {
-                                        self.completion_cache.insert(key, Arc::clone(&result));
-                                    }
-                                    self.respond_completion(id, file, &result);
-                                }
-                                None => {
-                                    self.completion_items = 0;
-                                    self.respond_empty_completion(&id);
-                                }
-                            }
-                        }
-                        Err(reason) => {
+                    GateDecision::Accept => match outcome {
+                        PreparedOutcome::Cancelled(reason) => {
                             if deadline_retry {
                                 let token = CancellationToken::new()
                                     .with_deadline(COMPLETION_COLD_DEADLINE);
@@ -2063,6 +2304,57 @@ impl Server {
                                 self.respond_cancelled(&id, reason);
                             }
                         }
+                        outcome => {
+                            if outcome.is_ready() {
+                                self.last_completion_deadline =
+                                    self.last_completion_deadline && present && is_incomplete;
+                                if self.last_completion_deadline && attempts == 0 {
+                                    let token = CancellationToken::new()
+                                        .with_deadline(COMPLETION_COLD_DEADLINE);
+                                    self.in_flight
+                                        .insert(id.clone(), InFlight::new(file, token.clone()));
+                                    self.spawn_completion(
+                                        id,
+                                        CompletionAttempt {
+                                            file,
+                                            offset,
+                                            options: self.completion_options(),
+                                            token,
+                                            attempts: attempts + 1,
+                                            started,
+                                        },
+                                    );
+                                    return;
+                                }
+                                let empty_partial = self.last_completion_deadline
+                                    && present
+                                    && is_incomplete
+                                    && items == 0;
+                                if empty_partial {
+                                    self.respond_cancelled(&id, Cancelled::Requested);
+                                    return;
+                                }
+                                if present {
+                                    // A partial list depends on where the deadline
+                                    // stopped the collectors; serving it again at
+                                    // the same position would keep answering less
+                                    // than the warmed analysis can offer.
+                                    if let Some(cache) = cache
+                                        && !is_incomplete
+                                    {
+                                        self.completion_cache.insert(key, cache);
+                                    }
+                                    self.completion_items = items as u64;
+                                    self.completion_auto_imports += auto_imports as u64;
+                                    if is_incomplete {
+                                        self.completion_incomplete += 1;
+                                    }
+                                } else {
+                                    self.completion_items = 0;
+                                }
+                            }
+                            self.finish_prepared(&id, outcome);
+                        }
                     },
                 }
             }
@@ -2071,7 +2363,8 @@ impl Server {
                 file,
                 item,
                 target,
-                result,
+                outcome,
+                resolved,
                 stamp,
                 attempts,
             } => {
@@ -2091,20 +2384,8 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(docs) => {
-                            if docs.is_some() {
-                                self.completion_resolved += 1;
-                            }
-                            let mut item = *item;
-                            completion_protocol::apply_docs(
-                                self.completion_client,
-                                &mut item,
-                                docs,
-                            );
-                            self.respond(id, item);
-                        }
-                        Err(reason) => {
+                    GateDecision::Accept => match outcome {
+                        PreparedOutcome::Cancelled(reason) => {
                             let requested = entry
                                 .as_ref()
                                 .is_some_and(|entry| entry.token.is_requested());
@@ -2129,6 +2410,12 @@ impl Server {
                                 self.respond_cancelled(&id, reason);
                             }
                         }
+                        outcome => {
+                            if outcome.is_ready() && resolved {
+                                self.completion_resolved += 1;
+                            }
+                            self.finish_prepared(&id, outcome);
+                        }
                     },
                 }
             }
@@ -2136,7 +2423,9 @@ impl Server {
                 id,
                 file,
                 offset,
-                result,
+                outcome,
+                truncated,
+                actions,
                 stamp,
                 attempts,
                 started,
@@ -2160,20 +2449,25 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(hover) => {
+                    GateDecision::Accept => {
+                        if outcome.is_ready() {
                             self.last_hover_deadline = false;
-                            self.respond_hover(id, file, hover);
+                            if truncated {
+                                self.hover_truncations += 1;
+                            }
+                            self.hover_actions_rendered += actions as u64;
                         }
-                        Err(reason) => self.respond_cancelled(&id, reason),
-                    },
+                        self.finish_prepared(&id, outcome);
+                    }
                 }
             }
             TaskOutcome::SignatureHelp {
                 id,
                 file,
                 offset,
-                result,
+                outcome,
+                present,
+                signatures,
                 previous,
                 stamp,
                 attempts,
@@ -2203,14 +2497,13 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        // A null answer is not final while the document is still
-                        // moving: a client that reports the trigger character
-                        // before its own edit reaches the server scans a buffer
-                        // that has no call yet, and one more pass on the newer
-                        // revision sees the parenthesis that arrived late. A cold
-                        // deadline also gets one longer retry before answering null.
-                        Ok(help) if help.is_none() && deadline_retry => {
+                    GateDecision::Accept => {
+                        let retry = matches!(&outcome, PreparedOutcome::Ready(_))
+                            && !present
+                            && deadline_retry;
+                        let cancelled_retry =
+                            matches!(&outcome, PreparedOutcome::Cancelled(_)) && deadline_retry;
+                        if retry || cancelled_retry {
                             let token = CancellationToken::new()
                                 .with_deadline(SIGNATURE_HELP_COLD_DEADLINE);
                             self.in_flight
@@ -2223,40 +2516,27 @@ impl Server {
                                 token,
                                 attempts + 1,
                             );
-                        }
-                        Ok(help) => self.respond_signature_help(id, help),
-                        Err(reason) => {
-                            if deadline_retry {
-                                let token = CancellationToken::new()
-                                    .with_deadline(SIGNATURE_HELP_COLD_DEADLINE);
-                                self.in_flight
-                                    .insert(id.clone(), InFlight::new(file, token.clone()));
-                                self.spawn_signature_help(
-                                    id,
-                                    file,
-                                    offset,
-                                    previous,
-                                    token,
-                                    attempts + 1,
-                                );
-                            } else if entry.as_ref().is_some_and(|entry| {
+                        } else if matches!(&outcome, PreparedOutcome::Cancelled(_))
+                            && entry.as_ref().is_some_and(|entry| {
                                 entry.token.deadline_expired() && !entry.token.is_requested()
-                            }) {
-                                // The budget ended the request, not the client: the
-                                // editor shows nothing instead of an error banner.
-                                self.respond_signature_help(id, None);
-                            } else {
-                                self.respond_cancelled(&id, reason);
-                            }
+                            })
+                        {
+                            self.signature_help_signatures = 0;
+                            self.respond_null(&id);
+                        } else if matches!(&outcome, PreparedOutcome::Ready(_)) {
+                            self.signature_help_signatures = signatures as u64;
+                            self.finish_prepared(&id, outcome);
+                        } else {
+                            self.finish_prepared(&id, outcome);
                         }
-                    },
+                    }
                 }
             }
             TaskOutcome::CodeActions {
                 id,
                 file,
                 request,
-                result,
+                outcome,
                 stamp,
                 attempts,
             } => {
@@ -2276,16 +2556,15 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(actions) => self.respond(id, actions),
-                        Err(reason) => self.respond_cancelled(&id, reason),
-                    },
+                    GateDecision::Accept => self.finish_prepared(&id, outcome),
                 }
             }
             TaskOutcome::Tokens {
                 id,
                 file,
-                result,
+                outcome,
+                cache,
+                remove_cache,
                 previous,
                 stamp,
                 attempts,
@@ -2307,24 +2586,18 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(Some(data)) => {
+                    GateDecision::Accept => {
+                        if outcome.is_ready() {
                             self.last_token_ms = started.elapsed().as_millis() as u64;
-                            match previous {
-                                Some(old) => match semantic::delta(&old, &data) {
-                                    Some(edits) => self.respond_token_delta(&id, &stamp, &edits),
-                                    None => self.respond_tokens(&id, &stamp, &data),
-                                },
-                                None => self.respond_tokens(&id, &stamp, &data),
+                            if remove_cache {
+                                self.remove_tokens(file);
                             }
-                            self.store_tokens(file, stamp, data);
+                            if let Some(data) = cache {
+                                self.store_tokens(file, stamp, data);
+                            }
                         }
-                        Ok(None) => {
-                            self.remove_tokens(file);
-                            self.respond_empty_tokens(&id, Some(&stamp));
-                        }
-                        Err(reason) => self.respond_cancelled(&id, reason),
-                    },
+                        self.finish_prepared(&id, outcome);
+                    }
                 }
             }
             TaskOutcome::PullDiagnostics {
@@ -2332,7 +2605,7 @@ impl Server {
                 file,
                 version,
                 previous,
-                result,
+                outcome,
                 stamp,
                 attempts,
             } => {
@@ -2360,13 +2633,13 @@ impl Server {
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
                     }
-                    GateDecision::Accept => match result {
-                        Ok(report) if self.version_matches(file, version) => {
-                            self.respond_pull(id, Some(&stamp), previous.as_deref(), Some(report));
+                    GateDecision::Accept => {
+                        if outcome.is_ready() && !self.version_matches(file, version) {
+                            self.respond_cancelled(&id, Cancelled::Stale);
+                        } else {
+                            self.finish_prepared(&id, outcome);
                         }
-                        Ok(_) => self.respond_cancelled(&id, Cancelled::Stale),
-                        Err(reason) => self.respond_cancelled(&id, reason),
-                    },
+                    }
                 }
             }
             TaskOutcome::Diagnostics {
@@ -2377,6 +2650,7 @@ impl Server {
                 header,
                 body,
                 result,
+                digest,
             } => {
                 if self.running_diagnostics.get(&file) == Some(&generation) {
                     self.running_diagnostics.remove(&file);
@@ -2392,7 +2666,7 @@ impl Server {
                     }
                     match result {
                         Ok(diagnostics) if self.version_matches(file, version) => {
-                            self.publish_diagnostics(file, version, &diagnostics);
+                            self.publish_diagnostics(file, version, diagnostics, digest);
                         }
                         Ok(_) => {}
                         Err(reason) => {
@@ -2429,6 +2703,146 @@ impl Server {
                 self.spawn_next_header_view();
                 self.pump_sweep();
             }
+            TaskOutcome::CheckerParsed {
+                generation,
+                started,
+                result,
+            } => {
+                if generation != self.check_generation {
+                    return;
+                }
+                let CheckerParsedOutcome {
+                    lists,
+                    truncated_diagnostics,
+                    warnings,
+                    output_truncated,
+                    status,
+                    stderr,
+                    timed_out,
+                } = result;
+                if timed_out {
+                    seal_metrics::record_stage(Stage::Checker, started.elapsed());
+                    let message = format!(
+                        "checker timed out after {}s",
+                        self.config.check.timeout.as_secs()
+                    );
+                    self.last_check_error = Some(message.clone());
+                    self.logger.warn(message);
+                    self.clear_check_lists();
+                    self.request_diagnostic_refresh();
+                    self.notify_check_status();
+                    return;
+                }
+                let previous: BTreeSet<FileId> = self.check_lists.keys().copied().collect();
+                self.check_lists.clear();
+                self.check_lists
+                    .extend(lists.into_iter().map(|(file, list)| (file, Arc::new(list))));
+                let affected: BTreeSet<FileId> = previous
+                    .into_iter()
+                    .chain(self.check_lists.keys().copied())
+                    .collect();
+                for file in affected {
+                    self.publish_union(file);
+                }
+                self.last_check_duration_ms = started.elapsed().as_millis() as u64;
+                seal_metrics::record_stage(Stage::Checker, started.elapsed());
+                if truncated_diagnostics > 0 {
+                    increment(Counter::DiagnosticTruncations);
+                }
+                let warning_count = warnings.len();
+                for warning in warnings.into_iter().take(8) {
+                    self.logger.warn(warning);
+                }
+                if warning_count > 8 {
+                    self.logger.warn(format!(
+                        "suppressed {} additional checker parser warnings",
+                        warning_count - 8
+                    ));
+                }
+                if output_truncated {
+                    self.last_check_error =
+                        Some("checker output exceeded the line or byte cap".to_owned());
+                }
+                if !status.is_some_and(|status| status.success()) {
+                    let detail = one_line(&stderr);
+                    let status = status.map_or_else(
+                        || "an unknown status".to_owned(),
+                        |status| status.to_string(),
+                    );
+                    self.last_check_error = Some(if detail.is_empty() {
+                        format!("checker exited with {status}")
+                    } else {
+                        format!("checker exited with {status}: {detail}")
+                    });
+                }
+                self.request_diagnostic_refresh();
+                self.notify_check_status();
+            }
+            TaskOutcome::Publish {
+                file,
+                generation,
+                result,
+            } => {
+                if self.publish_generations.get(&file) != Some(&generation) {
+                    return;
+                }
+                match result {
+                    Ok(outcome) => {
+                        let message = outcome.message;
+                        if let Some(entry) = self.published.get_mut(&file) {
+                            if outcome.empty {
+                                entry.union = None;
+                            } else {
+                                entry.union = Some(PublishedList {
+                                    digest: outcome.digest,
+                                    version: outcome.version,
+                                    diagnostics: Arc::new(outcome.diagnostics),
+                                });
+                            }
+                        }
+                        if let Some(message) = message {
+                            increment(Counter::DiagnosticsPublished);
+                            enqueue_prepared(&self.outgoing, &self.events, &self.logger, message);
+                        }
+                    }
+                    Err(error) => {
+                        increment(Counter::PreparationFailures);
+                        self.logger
+                            .error(format!("could not prepare diagnostics for a file: {error}"));
+                    }
+                }
+            }
+            TaskOutcome::InlayReply {
+                id,
+                file,
+                range,
+                hints,
+                config,
+                token,
+                outcome,
+                hints_count,
+                attempts,
+            } => {
+                self.in_flight.remove(&id);
+                if matches!(&outcome, PreparedOutcome::Stale) && attempts == 0 {
+                    self.in_flight
+                        .insert(id.clone(), InFlight::new(file, token.clone()));
+                    self.spawn_inlay_reply(InlayReplyTask {
+                        id,
+                        file,
+                        range,
+                        hints,
+                        config,
+                        token,
+                        attempts: attempts + 1,
+                    });
+                } else {
+                    if outcome.is_ready() {
+                        self.inlay_hint_hints = hints_count;
+                    }
+                    self.finish_prepared(&id, outcome);
+                }
+            }
             TaskOutcome::InlayPanicked { file } => {
                 let Some(group) = self.inlay_groups.remove(&file) else {
                     return;
@@ -2449,23 +2863,6 @@ impl Server {
         }
     }
 
-    fn respond_symbols(
-        &self,
-        id: RequestId,
-        file: FileId,
-        vfs: &Vfs,
-        symbols: Vec<DocumentSymbol>,
-    ) {
-        let Some(index) = vfs.line_index(file).or_else(|| self.line_index(file)) else {
-            return self.respond(id, DocumentSymbolResponse::Nested(Vec::new()));
-        };
-        let converted = symbols
-            .iter()
-            .map(|symbol| convert::document_symbol(&index, self.encoding, symbol))
-            .collect();
-        self.respond(id, DocumentSymbolResponse::Nested(converted));
-    }
-
     fn respond_empty_symbols(&self, id: &RequestId) {
         self.respond(id.clone(), DocumentSymbolResponse::Nested(Vec::new()));
     }
@@ -2478,117 +2875,18 @@ impl Server {
         self.respond(id.clone(), Vec::<lsp_types::FoldingRange>::new());
     }
 
+    fn respond_empty_selection(&self, id: &RequestId) {
+        self.send_prepared(PreparedMessage::empty_array_result(id.clone()));
+    }
+
     fn respond_empty_code_lens(&self, id: &RequestId) {
         self.respond(id.clone(), Vec::<CodeLens>::new());
-    }
-
-    /// Renders one lens per expansion whose call lies in `file`.
-    ///
-    /// The lens is a client command: the client opens the document itself, so
-    /// the server never has to describe a file the client cannot name. Every
-    /// address the response carries is recorded here, because that is what
-    /// makes the document answerable by the next request.
-    fn respond_expansion_lenses(
-        &mut self,
-        id: RequestId,
-        file: FileId,
-        vfs: &Vfs,
-        path: Option<ExpansionPath>,
-        targets: &[ExpansionTarget],
-    ) {
-        // The address starts at the real file that holds the outermost call,
-        // and walks the calls that reach this file.
-        let (caller, base) = match path {
-            Some(path) => (path.caller, path.steps),
-            None => (file, Vec::new()),
-        };
-        let (Some(caller_path), Some(index)) = (
-            vfs.path(caller),
-            vfs.line_index(file).or_else(|| self.line_index(file)),
-        ) else {
-            return self.respond_empty_code_lens(&id);
-        };
-        let rendered =
-            expansion_protocol::lenses(&index, self.encoding, caller_path, &base, targets);
-        for (lens, target) in rendered.iter().zip(targets) {
-            let Ok(index) = LineIndex::new(Arc::clone(&target.text)) else {
-                continue;
-            };
-            self.record_generated(
-                &lens.uri,
-                GeneratedDocument {
-                    file: target.file,
-                    name: target.name.clone(),
-                    text: Arc::clone(&target.text),
-                    index: Arc::new(index),
-                },
-            );
-        }
-        let lenses: Vec<CodeLens> = rendered.into_iter().map(|lens| lens.lens).collect();
-        self.respond(id, lenses);
-    }
-
-    fn respond_folding(
-        &self,
-        id: RequestId,
-        file: FileId,
-        vfs: &Vfs,
-        ranges: Option<Vec<FoldingRange>>,
-    ) {
-        let response = ranges
-            .and_then(|ranges| {
-                vfs.line_index(file)
-                    .or_else(|| self.line_index(file))
-                    .map(|index| {
-                        ranges
-                            .iter()
-                            .map(|range| convert::folding_range(&index, self.encoding, range))
-                            .collect::<Vec<_>>()
-                    })
-            })
-            .unwrap_or_default();
-        self.respond(id, response);
-    }
-
-    fn respond_empty_selection(&self, id: &RequestId) {
-        self.respond(id.clone(), Vec::<lsp_types::SelectionRange>::new());
-    }
-
-    fn respond_selection(
-        &self,
-        id: RequestId,
-        file: FileId,
-        vfs: &Vfs,
-        chains: Option<Vec<Vec<TextRange>>>,
-    ) {
-        let response = chains
-            .and_then(|chains| {
-                vfs.line_index(file)
-                    .or_else(|| self.line_index(file))
-                    .map(|index| {
-                        chains
-                            .iter()
-                            .map(|chain| {
-                                let fallback = [TextRange::new(0, 0)];
-                                let chain = if chain.is_empty() {
-                                    &fallback[..]
-                                } else {
-                                    chain.as_slice()
-                                };
-                                convert::selection_range(&index, self.encoding, chain)
-                                    .expect("a chain converts to a selection range")
-                            })
-                            .collect::<Vec<_>>()
-                    })
-            })
-            .unwrap_or_default();
-        self.respond(id, response);
     }
 
     fn semantic_tokens_full(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: SemanticTokensParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let Ok(file) = self.token_file(id, &params.text_document.uri) else {
             return;
@@ -2604,7 +2902,7 @@ impl Server {
     fn semantic_tokens_delta(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: SemanticTokensDeltaParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let Ok(file) = self.token_file(id, &params.text_document.uri) else {
             return;
@@ -2668,7 +2966,7 @@ impl Server {
         id: &RequestId,
         file: FileId,
         deadline: Duration,
-        previous: Option<Vec<u32>>,
+        previous: Option<semantic::PackedTokens>,
     ) {
         let token = CancellationToken::new().with_deadline(deadline);
         self.in_flight
@@ -2683,14 +2981,16 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
         started: Instant,
-        previous: Option<Vec<u32>>,
+        previous: Option<semantic::PackedTokens>,
     ) {
         let snapshot = self.host.snapshot_for(file);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let encoding = self.encoding;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let test_delay = self.test_tokens_delay;
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         // A generated document has no VFS file, so its line index comes from
         // the table the server recorded when it handed the address out.
@@ -2705,27 +3005,105 @@ impl Server {
                 }
             }
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                let index = snapshot
-                    .vfs()
-                    .line_index(file)
-                    .or_else(|| generated.clone());
-                snapshot.semantic_tokens(file, &token).map(|tokens| {
-                    tokens.map(|tokens| {
-                        index.as_ref().map_or_else(Vec::new, |index| {
-                            convert::semantic_token_data(index, encoding, &tokens)
-                        })
-                    })
-                })
-            })) {
-                Ok(result) => TaskOutcome::Tokens {
-                    id: task_id,
+                let result = snapshot.semantic_tokens(file, &token);
+                let mut cache = None;
+                let mut remove_cache = false;
+                let freshness = freshness.clone();
+                let outcome = match freshness.check(&token) {
+                    Err(outcome) => outcome,
+                    Ok(()) => match result {
+                        Err(reason) => PreparedOutcome::Cancelled(reason),
+                        Ok(None) => {
+                            remove_cache = true;
+                            let result_id = token_result_id(&stamp);
+                            let json = semantic::full_result_json(
+                                Some(&result_id),
+                                &semantic::PackedTokens::default(),
+                            );
+                            let prepared =
+                                PreparedMessage::raw_result_json(message_id.clone(), json);
+                            match freshness.check(&token) {
+                                Err(outcome) => outcome,
+                                Ok(()) => match prepared {
+                                    Ok(message) => PreparedOutcome::ready(message),
+                                    Err(error) => PreparedOutcome::failed(error),
+                                },
+                            }
+                        }
+                        Ok(Some(tokens)) => {
+                            let index = snapshot
+                                .vfs()
+                                .line_index(file)
+                                .or_else(|| generated.clone());
+                            let packed = match index {
+                                Some(index) => semantic::pack_tokens(&index, encoding, &tokens),
+                                None => Ok(semantic::PackedTokens::default()),
+                            };
+                            let result_id = token_result_id(&stamp);
+                            match packed {
+                                Err(_cap) => {
+                                    increment(Counter::SemanticTokenCaps);
+                                    cache = Some(semantic::PackedTokens::default());
+                                    let json = semantic::full_result_json(
+                                        Some(&result_id),
+                                        &semantic::PackedTokens::default(),
+                                    );
+                                    let prepared =
+                                        PreparedMessage::raw_result_json(message_id.clone(), json);
+                                    match freshness.check(&token) {
+                                        Err(outcome) => outcome,
+                                        Ok(()) => match prepared {
+                                            Ok(message) => PreparedOutcome::ready(message),
+                                            Err(error) => PreparedOutcome::failed(error),
+                                        },
+                                    }
+                                }
+                                Ok(packed) => {
+                                    let json = match &previous {
+                                        Some(old) => {
+                                            match semantic::delta(old.data(), packed.data()) {
+                                                Some(edits) => semantic::delta_result_json(
+                                                    Some(&result_id),
+                                                    &edits,
+                                                ),
+                                                None => semantic::full_result_json(
+                                                    Some(&result_id),
+                                                    &packed,
+                                                ),
+                                            }
+                                        }
+                                        None => {
+                                            semantic::full_result_json(Some(&result_id), &packed)
+                                        }
+                                    };
+                                    cache = Some(packed);
+                                    let prepared =
+                                        PreparedMessage::raw_result_json(message_id.clone(), json);
+                                    match freshness.check(&token) {
+                                        Err(outcome) => outcome,
+                                        Ok(()) => match prepared {
+                                            Ok(message) => PreparedOutcome::ready(message),
+                                            Err(error) => PreparedOutcome::failed(error),
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    },
+                };
+                TaskOutcome::Tokens {
+                    id: task_id.clone(),
                     file,
-                    result,
+                    outcome,
+                    cache,
+                    remove_cache,
                     previous,
                     stamp,
                     attempts,
                     started,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -2737,9 +3115,9 @@ impl Server {
     }
 
     /// Stores the array a full or delta response just sent.
-    fn store_tokens(&mut self, file: FileId, stamp: FreshnessStamp, data: Vec<u32>) {
+    fn store_tokens(&mut self, file: FileId, stamp: FreshnessStamp, data: semantic::PackedTokens) {
         self.remove_tokens(file);
-        self.token_bytes += data.len() * std::mem::size_of::<u32>();
+        self.token_bytes += data.bytes();
         let result_id = token_result_id(&stamp);
         self.tokens
             .insert(file, semantic::TokenCache::new(stamp, result_id, data));
@@ -2768,47 +3146,16 @@ impl Server {
         self.token_bytes = 0;
     }
 
-    fn respond_tokens(&self, id: &RequestId, stamp: &FreshnessStamp, data: &[u32]) {
-        self.respond(
-            id.clone(),
-            SemanticTokens {
-                result_id: Some(token_result_id(stamp)),
-                data: convert::protocol_tokens(data),
-            },
-        );
-    }
-
-    fn respond_token_delta(
-        &self,
-        id: &RequestId,
-        stamp: &FreshnessStamp,
-        edits: &[semantic::TokenEdit],
-    ) {
-        let edits = edits
-            .iter()
-            .map(|edit| SemanticTokensEdit {
-                start: edit.start,
-                delete_count: edit.delete_count,
-                data: (!edit.data.is_empty()).then(|| convert::protocol_tokens(&edit.data)),
-            })
-            .collect();
-        self.respond(
-            id.clone(),
-            SemanticTokensDelta {
-                result_id: Some(token_result_id(stamp)),
-                edits,
-            },
-        );
-    }
-
     fn respond_empty_tokens(&self, id: &RequestId, stamp: Option<&FreshnessStamp>) {
-        self.respond(
-            id.clone(),
-            SemanticTokens {
-                result_id: stamp.map(token_result_id),
-                data: Vec::new(),
-            },
+        let body = semantic::full_result_json(
+            stamp.map(token_result_id).as_deref(),
+            &semantic::PackedTokens::default(),
         );
+        if let Ok(message) = PreparedMessage::raw_result_json(id.clone(), body) {
+            self.send_prepared(message);
+        } else {
+            self.respond_error(id, error_codes::INTERNAL_ERROR, "internal error");
+        }
     }
 
     fn navigation_request(
@@ -2819,7 +3166,7 @@ impl Server {
     ) {
         let params: GotoDefinitionParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let Some((file, offset)) = self.position(&params.text_document_position_params) else {
             return self.respond(id.clone(), serde_json::Value::Null);
@@ -2843,7 +3190,7 @@ impl Server {
     fn completion_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: CompletionParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         self.completion_requests += 1;
         if !self.config.completion.enable {
@@ -2865,7 +3212,7 @@ impl Server {
         );
         if let Some(result) = self.completion_cache.get(&key) {
             self.last_completion_deadline = false;
-            self.respond_completion(id.clone(), file, &result);
+            self.respond_cached_completion(id.clone(), &result);
             return;
         }
         let token = CancellationToken::new().with_deadline(COMPLETION_DEADLINE);
@@ -2894,11 +3241,17 @@ impl Server {
             started,
         } = attempt;
         let snapshot = self.host.snapshot_for(file);
+        let vfs = Arc::clone(snapshot.vfs());
+        let fallback = self.line_index(file);
+        let encoding = self.encoding;
+        let client = self.completion_client;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let presentation = self.completion_client.presentation();
         let test_delay = self.test_completion_delay;
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             if attempts == 0 {
@@ -2908,18 +3261,55 @@ impl Server {
             }
             let key = completion_protocol::CompletionKey::new(stamp, offset, options, presentation);
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.completion(file, offset, options, &token)
-            })) {
-                Ok(result) => TaskOutcome::Completion {
-                    id: task_id,
+                let result = snapshot.completion(file, offset, options, &token);
+                let mut present = false;
+                let mut items = 0usize;
+                let mut auto_imports = 0usize;
+                let mut is_incomplete = false;
+                let mut cache: Option<Arc<completion_protocol::PreparedCompletion>> = None;
+                let outcome = prepare_outcome(result, &freshness, &token, |result| match result {
+                    Some(result) => {
+                        present = true;
+                        let Some(index) = vfs.line_index(file).or_else(|| fallback.clone()) else {
+                            let empty = completion_protocol::empty_response();
+                            return Ok(PreparedMessage::raw_result(message_id.clone(), empty.body));
+                        };
+                        let prepared = Arc::new(completion_protocol::prepare_response(
+                            &index, encoding, client, &result,
+                        )?);
+                        items = prepared.items;
+                        auto_imports = prepared.auto_imports;
+                        is_incomplete = prepared.is_incomplete;
+                        if !prepared.is_incomplete {
+                            cache = Some(Arc::clone(&prepared));
+                        }
+                        Ok(PreparedMessage::raw_result(
+                            message_id.clone(),
+                            prepared.body.clone(),
+                        ))
+                    }
+                    None => {
+                        let empty = completion_protocol::empty_response();
+                        Ok(PreparedMessage::raw_result(message_id.clone(), empty.body))
+                    }
+                });
+                TaskOutcome::Completion {
+                    id: task_id.clone(),
                     file,
                     offset,
                     key,
-                    result,
+                    outcome,
+                    present,
+                    items,
+                    auto_imports,
+                    is_incomplete,
+                    cache,
                     stamp,
                     attempts,
                     started,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -2933,7 +3323,7 @@ impl Server {
     fn completion_resolve(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let item: LspCompletionItem = match parse_params(params) {
             Ok(item) => item,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let Some(target) = completion_protocol::target(&item) else {
             return self.respond(id.clone(), item);
@@ -2960,23 +3350,35 @@ impl Server {
         attempts: u32,
     ) {
         let snapshot = self.host.snapshot_for(file);
+        let client = self.completion_client;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.resolve_completion(&target, &token)
-            })) {
-                Ok(result) => TaskOutcome::CompletionResolve {
-                    id: task_id,
+                let result = snapshot.resolve_completion(&target, &token);
+                let mut resolved = false;
+                let outcome = prepare_outcome(result, &freshness, &token, |docs| {
+                    resolved = docs.is_some();
+                    let mut resolved_item = (*item).clone();
+                    completion_protocol::apply_docs(client, &mut resolved_item, docs);
+                    PreparedMessage::result(message_id.clone(), resolved_item)
+                });
+                TaskOutcome::CompletionResolve {
+                    id: task_id.clone(),
                     file,
                     item,
                     target,
-                    result,
+                    outcome,
+                    resolved,
                     stamp,
                     attempts,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -2990,7 +3392,7 @@ impl Server {
     fn hover_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: HoverParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let Some((file, offset)) = self.position(&params.text_document_position_params) else {
             return self.respond(id.clone(), serde_json::Value::Null);
@@ -3005,7 +3407,7 @@ impl Server {
     fn inlay_hint_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: InlayHintParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let document = match self.document(params.text_document.uri.as_str()) {
             Ok(Some(document)) => document,
@@ -3025,19 +3427,8 @@ impl Server {
         }
         let started = Instant::now();
         let stamp = self.file_stamp(file);
-        if let Some(hints) = self.inlay_cache.get(file, &stamp) {
-            let request = inlay_range(&index, self.encoding, params.range);
-            let converted = crate::inlay_hints::response(
-                &index,
-                self.encoding,
-                request,
-                &hints.hints,
-                &self.config.inlay_hints,
-            );
-            self.inlay_hint_hints = converted.len() as u64;
-            self.last_inlay_hint_ms = started.elapsed().as_millis() as u64;
-            return self.respond(id.clone(), converted);
-        }
+        let cached_hints = self.inlay_cache.get(file, &stamp);
+        let _ = (&index, &text);
         // The waiter token carries only client cancellation; the shared group
         // token owns the analysis deadline. A deadline on the waiter token
         // would turn a slow analysis into a client cancellation.
@@ -3049,6 +3440,20 @@ impl Server {
             range: params.range,
             token,
         };
+        if let Some(hints) = cached_hints {
+            let group = InlayHintGroup {
+                stamp,
+                token: CancellationToken::new(),
+                waiters: vec![waiter],
+                config: self.config.inlay_hints,
+                preloaded: Some(hints),
+                started,
+                retries: 0,
+                incomplete_retried: false,
+            };
+            self.start_inlay_group_for(file, group);
+            return;
+        }
         match self.inlay_groups.remove(&file) {
             Some(mut group) if group.stamp == stamp => {
                 group.waiters.push(waiter);
@@ -3062,6 +3467,8 @@ impl Server {
                 group.retries = 0;
                 group.incomplete_retried = false;
                 group.waiters.push(waiter);
+                group.preloaded = None;
+                group.config = self.config.inlay_hints;
                 self.start_inlay_group_for(file, group);
             }
             None => {
@@ -3069,6 +3476,8 @@ impl Server {
                     stamp,
                     token: CancellationToken::new(),
                     waiters: vec![waiter],
+                    config: self.config.inlay_hints,
+                    preloaded: None,
                     started,
                     retries: 0,
                     incomplete_retried: false,
@@ -3099,6 +3508,8 @@ impl Server {
             stamp,
             token: CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE),
             waiters,
+            config: self.config.inlay_hints,
+            preloaded: None,
             started,
             retries,
             incomplete_retried,
@@ -3114,25 +3525,91 @@ impl Server {
         };
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
+        let fallback = self.line_index(file);
+        let encoding = self.encoding;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let retries = group.retries;
         let incomplete_retried = group.incomplete_retried;
         let started = group.started;
         let token = group.token.clone();
+        let config = group.config;
+        let preloaded = group.preloaded.clone();
+        let waiters: Vec<(RequestId, CancellationToken, LspRange)> = group
+            .waiters
+            .iter()
+            .map(|waiter| (waiter.id.clone(), waiter.token.clone(), waiter.range))
+            .collect();
         let events = self.events.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.inlay_hints(file, &token)
-            })) {
-                Ok(result) => TaskOutcome::InlayHints {
+                let result = match preloaded {
+                    Some(hints) => Ok(Some(hints)),
+                    None => snapshot
+                        .inlay_hints(file, &token)
+                        .map(|hints| hints.map(Arc::new)),
+                };
+                let mut replies = Vec::new();
+                if let Ok(Some(hints)) = &result
+                    && hints.complete
+                {
+                    let epoch_token = CancellationToken::new();
+                    for (waiter_id, waiter_token, range) in waiters {
+                        let mut count = 0u64;
+                        let prepared = if waiter_token.is_requested() {
+                            PreparedOutcome::Cancelled(Cancelled::Requested)
+                        } else {
+                            match freshness.check(&epoch_token) {
+                                Err(outcome) => outcome,
+                                Ok(()) => {
+                                    let prepared = match vfs
+                                        .line_index(file)
+                                        .or_else(|| fallback.clone())
+                                    {
+                                        Some(index) => {
+                                            let request = inlay_range(&index, encoding, range);
+                                            crate::inlay_hints::prepare_response(
+                                                waiter_id.clone(),
+                                                &index,
+                                                encoding,
+                                                request,
+                                                &hints.hints,
+                                                &config,
+                                            )
+                                            .map(|prepared| (prepared.message, prepared.count))
+                                        }
+                                        None => Ok((
+                                            PreparedMessage::empty_array_result(waiter_id.clone()),
+                                            0,
+                                        )),
+                                    };
+                                    match freshness.check(&epoch_token) {
+                                        Err(outcome) => outcome,
+                                        Ok(()) => match prepared {
+                                            Ok((message, hint_count)) => {
+                                                count = hint_count;
+                                                PreparedOutcome::ready(message)
+                                            }
+                                            Err(error) => PreparedOutcome::failed(error),
+                                        },
+                                    }
+                                }
+                            }
+                        };
+                        replies.push((waiter_id, prepared, count));
+                    }
+                }
+                TaskOutcome::InlayHints {
                     file,
-                    vfs,
                     result,
+                    replies,
                     stamp,
                     retries,
                     incomplete_retried,
                     started,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::InlayPanicked { file },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -3148,32 +3625,128 @@ impl Server {
         }
     }
 
-    /// Answers every waiter from one complete, current hint list.
+    /// Serializes one late waiter's answer from already cached hints.
+    fn spawn_inlay_reply(&mut self, request: InlayReplyTask) {
+        let InlayReplyTask {
+            id,
+            file,
+            range,
+            hints,
+            config,
+            token,
+            attempts,
+        } = request;
+        let snapshot = self.host.snapshot_for(file);
+        let vfs = Arc::clone(snapshot.vfs());
+        let fallback = self.line_index(file);
+        let encoding = self.encoding;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
+        let events = self.events.clone();
+        let reply_id = id.clone();
+        let response_id = id.clone();
+        let task = Task::new(move || {
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut hints_count = 0u64;
+                let prepared = if token.is_requested() {
+                    PreparedOutcome::Cancelled(Cancelled::Requested)
+                } else {
+                    match freshness.check(&token) {
+                        Err(outcome) => outcome,
+                        Ok(()) => {
+                            let prepared = match vfs.line_index(file).or_else(|| fallback.clone()) {
+                                Some(index) => {
+                                    let request = inlay_range(&index, encoding, range);
+                                    crate::inlay_hints::prepare_response(
+                                        reply_id.clone(),
+                                        &index,
+                                        encoding,
+                                        request,
+                                        &hints.hints,
+                                        &config,
+                                    )
+                                    .map(|prepared| (prepared.message, prepared.count))
+                                }
+                                None => {
+                                    Ok((PreparedMessage::empty_array_result(reply_id.clone()), 0))
+                                }
+                            };
+                            match freshness.check(&token) {
+                                Err(outcome) => outcome,
+                                Ok(()) => match prepared {
+                                    Ok((message, count)) => {
+                                        hints_count = count;
+                                        PreparedOutcome::ready(message)
+                                    }
+                                    Err(error) => PreparedOutcome::failed(error),
+                                },
+                            }
+                        }
+                    }
+                };
+                TaskOutcome::InlayReply {
+                    id: reply_id.clone(),
+                    file,
+                    range,
+                    hints: Arc::clone(&hints),
+                    config,
+                    token,
+                    outcome: prepared,
+                    hints_count,
+                    attempts,
+                }
+            })) {
+                Ok(outcome) => outcome,
+                Err(_) => TaskOutcome::Panicked { id: Some(reply_id) },
+            };
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
+        });
+        if !self.pool.spawn(Lane::Latency, task) {
+            self.in_flight.remove(&response_id);
+            self.respond_busy(&response_id);
+        }
+    }
+
+    /// Answers waiters from one complete, current hint list using prepared replies.
     fn answer_inlay_hints(
         &mut self,
-        vfs: &Vfs,
         file: FileId,
-        waiters: &[InlayHintWaiter],
-        hints: &InlayHints,
+        hints: Arc<InlayHints>,
+        waiters: Vec<InlayHintWaiter>,
+        mut replies: Vec<(RequestId, PreparedOutcome, u64)>,
+        config: InlayHintsConfig,
+        attempts: u32,
     ) {
-        let Some(index) = vfs.line_index(file) else {
-            self.inlay_hint_hints = 0;
-            for waiter in waiters {
-                self.respond_empty_inlay_hints(&waiter.id);
-            }
-            return;
-        };
         for waiter in waiters {
-            let request = inlay_range(&index, self.encoding, waiter.range);
-            let converted = crate::inlay_hints::response(
-                &index,
-                self.encoding,
-                request,
-                &hints.hints,
-                &self.config.inlay_hints,
-            );
-            self.inlay_hint_hints = converted.len() as u64;
-            self.respond(waiter.id.clone(), converted);
+            let position = replies.iter().position(|(id, _, _)| *id == waiter.id);
+            if let Some(position) = position {
+                let (id, outcome, count) = replies.swap_remove(position);
+                if let PreparedOutcome::Stale = &outcome {
+                    self.spawn_inlay_reply(InlayReplyTask {
+                        id: waiter.id,
+                        file,
+                        range: waiter.range,
+                        hints: Arc::clone(&hints),
+                        config,
+                        token: waiter.token,
+                        attempts,
+                    });
+                } else if outcome.is_ready() {
+                    self.inlay_hint_hints = count;
+                    self.finish_prepared(&id, outcome);
+                } else {
+                    self.finish_prepared(&id, outcome);
+                }
+            } else {
+                self.spawn_inlay_reply(InlayReplyTask {
+                    id: waiter.id,
+                    file,
+                    range: waiter.range,
+                    hints: Arc::clone(&hints),
+                    config,
+                    token: waiter.token,
+                    attempts,
+                });
+            }
         }
     }
 
@@ -3195,7 +3768,7 @@ impl Server {
     fn code_action_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: CodeActionParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let Some((file, request)) = self.request_range(&params.text_document, params.range) else {
             return self.respond(id.clone(), Vec::<CodeAction>::new());
@@ -3209,7 +3782,7 @@ impl Server {
     fn document_diagnostic(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: DocumentDiagnosticParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let document = match self.document(params.text_document.uri.as_str()) {
             Ok(Some(document)) => document,
@@ -3359,25 +3932,52 @@ impl Server {
         attempts: u32,
     ) {
         let snapshot = self.host.snapshot_for(file);
+        let vfs = Arc::clone(snapshot.vfs());
+        let encoding = self.encoding;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
-            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| match feature {
-                NavigationFeature::Definition => snapshot.definition(file, offset, &token),
-                NavigationFeature::Declaration => snapshot.declaration(file, offset, &token),
-                NavigationFeature::TypeDefinition => snapshot.type_definition(file, offset, &token),
-            })) {
-                Ok(result) => TaskOutcome::Navigation {
-                    id: task_id,
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let result = match feature {
+                    NavigationFeature::Definition => snapshot.definition(file, offset, &token),
+                    NavigationFeature::Declaration => snapshot.declaration(file, offset, &token),
+                    NavigationFeature::TypeDefinition => {
+                        snapshot.type_definition(file, offset, &token)
+                    }
+                };
+                let outcome = prepare_outcome(result, &freshness, &token, |target| {
+                    let location = target.and_then(|target| {
+                        let path = vfs.path(target.file)?;
+                        let uri = Uri::from_str(&path.to_uri()?).ok()?;
+                        let index = vfs.line_index(target.file)?;
+                        Some(Location::new(
+                            uri,
+                            convert::range(&index, target.range, encoding),
+                        ))
+                    });
+                    match location {
+                        Some(location) => PreparedMessage::result(message_id.clone(), location),
+                        None => Ok(PreparedMessage::raw_result(
+                            message_id.clone(),
+                            static_raw("null"),
+                        )),
+                    }
+                });
+                TaskOutcome::Navigation {
+                    id: task_id.clone(),
                     feature,
                     file,
                     offset,
-                    result,
+                    outcome,
                     stamp,
                     attempts,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -3397,24 +3997,71 @@ impl Server {
         attempts: u32,
     ) {
         let snapshot = self.host.snapshot_for(file);
+        let vfs = Arc::clone(snapshot.vfs());
+        let fallback = self.line_index(file);
+        let encoding = self.encoding;
+        let format = if self.hover_markdown {
+            MarkupKind::Markdown
+        } else {
+            MarkupKind::PlainText
+        };
+        let actions_supported = self.hover_actions_supported;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let started = Instant::now();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.hover(file, offset, &token)
-            })) {
-                Ok(result) => TaskOutcome::Hover {
-                    id: task_id,
+                let result = snapshot.hover(file, offset, &token);
+                let mut truncated = false;
+                let mut actions = 0usize;
+                let outcome = prepare_outcome(result, &freshness, &token, |hover| {
+                    let response = hover.and_then(|hover| {
+                        let index = vfs.line_index(file).or_else(|| fallback.clone())?;
+                        let rendered = convert::render_hover(
+                            &hover,
+                            &format,
+                            &vfs,
+                            encoding,
+                            actions_supported,
+                        );
+                        truncated = rendered.truncated;
+                        actions = rendered.actions;
+                        if rendered.truncated {
+                            increment(Counter::HoverTruncations);
+                        }
+                        Some(LspHover {
+                            contents: HoverContents::Markup(MarkupContent {
+                                kind: format,
+                                value: rendered.value,
+                            }),
+                            range: Some(convert::range(&index, hover.range, encoding)),
+                        })
+                    });
+                    match response {
+                        Some(hover) => PreparedMessage::result(message_id.clone(), hover),
+                        None => Ok(PreparedMessage::raw_result(
+                            message_id.clone(),
+                            static_raw("null"),
+                        )),
+                    }
+                });
+                TaskOutcome::Hover {
+                    id: task_id.clone(),
                     file,
                     offset,
-                    result,
+                    outcome,
+                    truncated,
+                    actions,
                     stamp,
                     attempts,
                     started,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -3428,7 +4075,7 @@ impl Server {
     fn signature_help_request(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
         let params: SignatureHelpParams = match parse_params(params) {
             Ok(params) => params,
-            Err(error) => return self.send(Outgoing::error(id.clone(), error)),
+            Err(error) => return self.send_prepared(PreparedMessage::error(id.clone(), error)),
         };
         let Some((file, offset)) = self.position(&params.text_document_position_params) else {
             return self.respond(id.clone(), serde_json::Value::Null);
@@ -3471,25 +4118,46 @@ impl Server {
         attempts: u32,
     ) {
         let snapshot = self.host.snapshot_for(file);
+        let client = self.signature_client;
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let started = Instant::now();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                snapshot.signature_help(file, offset, previous.as_deref(), &token)
-            })) {
-                Ok(result) => TaskOutcome::SignatureHelp {
-                    id: task_id,
+                let result = snapshot.signature_help(file, offset, previous.as_deref(), &token);
+                let mut present = false;
+                let mut signatures = 0usize;
+                let outcome = prepare_outcome(result, &freshness, &token, |help| match help {
+                    Some(help) => {
+                        present = true;
+                        let prepared =
+                            crate::signature::prepare_response(message_id.clone(), &help, client)?;
+                        signatures = prepared.signatures;
+                        Ok(prepared.message)
+                    }
+                    None => Ok(PreparedMessage::raw_result(
+                        message_id.clone(),
+                        static_raw("null"),
+                    )),
+                });
+                TaskOutcome::SignatureHelp {
+                    id: task_id.clone(),
                     file,
                     offset,
-                    result,
+                    outcome,
+                    present,
+                    signatures,
                     previous,
                     stamp,
                     attempts,
                     started,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -3510,33 +4178,36 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let encoding = self.encoding;
         let max_per_file = self.config.diagnostics.max_per_file;
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
-            let result = (|| {
-                let mut diagnostics = snapshot.file_diagnostics(file, &token)?;
-                diagnostics.truncate(max_per_file);
-                Ok(convert::code_actions(
-                    &vfs,
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let result = (|| {
+                    let mut diagnostics = snapshot.file_diagnostics(file, &token)?;
+                    diagnostics.truncate(max_per_file);
+                    Ok(diagnostics)
+                })();
+                let outcome = prepare_outcome(result, &freshness, &token, |diagnostics| {
+                    let actions =
+                        convert::code_actions(&vfs, file, request, encoding, &diagnostics);
+                    PreparedMessage::result(message_id, actions)
+                });
+                TaskOutcome::CodeActions {
+                    id: task_id.clone(),
                     file,
                     request,
-                    encoding,
-                    &diagnostics,
-                ))
-            })();
-            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| result)) {
-                Ok(result) => TaskOutcome::CodeActions {
-                    id: task_id,
-                    file,
-                    request,
-                    result,
+                    outcome,
                     stamp,
                     attempts,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -3558,39 +4229,55 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
+        let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let encoding = self.encoding;
         let max_per_file = self.config.diagnostics.max_per_file;
-        let check = self.check_lists.get(&file).cloned().unwrap_or_default();
+        let check = self.check_lists.get(&file).cloned();
         let events = self.events.clone();
         let task_id = id.clone();
+        let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
-            let result = (|| {
-                let diagnostics = snapshot.file_diagnostics(file, &token)?;
-                let mut converted: Vec<LspDiagnostic> = diagnostics
-                    .iter()
-                    .filter_map(|diagnostic| convert::diagnostic(&vfs, file, encoding, diagnostic))
-                    .collect();
-                converted.extend(check);
-                deduplicate_diagnostics(&mut converted);
-                converted.truncate(max_per_file);
-                let digest = diagnostics_digest(&converted);
-                Ok(PullReport {
-                    diagnostics: converted,
-                    digest,
-                })
-            })();
-            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| result)) {
-                Ok(result) => TaskOutcome::PullDiagnostics {
-                    id: task_id,
+            let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let result = snapshot.file_diagnostics(file, &token);
+                let outcome = prepare_outcome(result, &freshness, &token, |diagnostics| {
+                    let mut converted = Vec::new();
+                    let mut truncated = false;
+                    for diagnostic in &diagnostics {
+                        let converted_diagnostic =
+                            diagnostics_protocol::ide_diagnostic(&vfs, file, encoding, diagnostic);
+                        truncated |= converted_diagnostic.truncated;
+                        if let Some(diagnostic) = converted_diagnostic.diagnostic {
+                            converted.push(diagnostic);
+                        }
+                    }
+                    if let Some(check) = check {
+                        converted.extend(check.iter().cloned());
+                    }
+                    let (converted, cap_truncated) =
+                        diagnostics_protocol::cap_diagnostics(converted, max_per_file);
+                    if truncated || cap_truncated {
+                        increment(Counter::DiagnosticTruncations);
+                    }
+                    diagnostics_protocol::prepare_pull_response(
+                        message_id,
+                        Some(&stamp),
+                        previous.as_deref(),
+                        converted,
+                    )
+                });
+                TaskOutcome::PullDiagnostics {
+                    id: task_id.clone(),
                     file,
                     version,
                     previous,
-                    result,
+                    outcome,
                     stamp,
                     attempts,
-                },
+                }
+            })) {
+                Ok(outcome) => outcome,
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -3606,12 +4293,9 @@ impl Server {
         id: RequestId,
         stamp: Option<&FreshnessStamp>,
         previous: Option<&str>,
-        report: Option<PullReport>,
+        diagnostics: Vec<LspDiagnostic>,
     ) {
-        let (diagnostics, digest) = report.map_or_else(
-            || (Vec::new(), diagnostics_digest(&[])),
-            |report| (report.diagnostics, report.digest),
-        );
+        let digest = diagnostics_protocol::diagnostics_digest(&diagnostics);
         let result_id = stamp.map(|stamp| pull_result_id(stamp, digest));
         let response = match &result_id {
             Some(id) if previous == Some(id.as_str()) => DocumentDiagnosticReportResult::Report(
@@ -3641,15 +4325,7 @@ impl Server {
         stamp: Option<&FreshnessStamp>,
         previous: Option<&str>,
     ) {
-        self.respond_pull(
-            id.clone(),
-            stamp,
-            previous,
-            Some(PullReport {
-                diagnostics: Vec::new(),
-                digest: diagnostics_digest(&[]),
-            }),
-        );
+        self.respond_pull(id.clone(), stamp, previous, Vec::new());
     }
 
     /// Renders a navigation target.
@@ -3657,22 +4333,6 @@ impl Server {
     /// The IDE follows a target in generated code back to the template call or
     /// the caller token it came from, so every navigation feature answers a
     /// location in a real file.
-    fn respond_navigation(&self, id: RequestId, target: Option<NavigationTarget>) {
-        let location = target.and_then(|target| {
-            let path = self.host.vfs().path(target.file)?;
-            let uri = uri_of(path)?;
-            let index = self.host.vfs().line_index(target.file)?;
-            Some(Location::new(
-                uri,
-                convert::range(&index, target.range, self.encoding),
-            ))
-        });
-        match location {
-            Some(location) => self.respond(id, location),
-            None => self.respond(id, serde_json::Value::Null),
-        }
-    }
-
     fn respond_empty_completion(&self, id: &RequestId) {
         self.respond(
             id.clone(),
@@ -3681,71 +4341,6 @@ impl Server {
                 items: Vec::new(),
             },
         );
-    }
-
-    fn respond_completion(&mut self, id: RequestId, file: FileId, result: &CompletionResult) {
-        let Some(index) = self.line_index(file) else {
-            return self.respond_empty_completion(&id);
-        };
-        self.completion_items = result.items.len() as u64;
-        self.completion_auto_imports += result
-            .items
-            .iter()
-            .filter(|item| !item.additional_edits.is_empty())
-            .count() as u64;
-        if result.is_incomplete {
-            self.completion_incomplete += 1;
-        }
-        let response =
-            completion_protocol::response(&index, self.encoding, self.completion_client, result);
-        self.respond(id, response);
-    }
-
-    fn respond_signature_help(&mut self, id: RequestId, help: Option<SignatureHelp>) {
-        match help {
-            Some(help) => {
-                self.signature_help_signatures = help.signatures.len() as u64;
-                let response = crate::signature::response(&help, self.signature_client);
-                self.respond(id, response);
-            }
-            None => {
-                self.signature_help_signatures = 0;
-                self.respond(id, serde_json::Value::Null);
-            }
-        }
-    }
-
-    fn respond_hover(&mut self, id: RequestId, file: FileId, hover: Option<Hover>) {
-        let response = hover.and_then(|hover| {
-            let index = self.line_index(file)?;
-            let format = if self.hover_markdown {
-                MarkupKind::Markdown
-            } else {
-                MarkupKind::PlainText
-            };
-            let rendered = convert::render_hover(
-                &hover,
-                &format,
-                self.host.vfs(),
-                self.encoding,
-                self.hover_actions_supported,
-            );
-            if rendered.truncated {
-                self.hover_truncations += 1;
-            }
-            self.hover_actions_rendered += rendered.actions as u64;
-            Some(LspHover {
-                contents: HoverContents::Markup(MarkupContent {
-                    kind: format,
-                    value: rendered.value,
-                }),
-                range: Some(convert::range(&index, hover.range, self.encoding)),
-            })
-        });
-        match response {
-            Some(hover) => self.respond(id, hover),
-            None => self.respond(id, serde_json::Value::Null),
-        }
     }
 
     fn status(&self, id: &RequestId) {
@@ -3825,22 +4420,7 @@ impl Server {
                 )
             })
             .collect();
-        let counter_names = [
-            Counter::CacheHits,
-            Counter::CacheMisses,
-            Counter::DuplicateBuilds,
-            Counter::StaleResults,
-            Counter::DroppedResults,
-            Counter::BusyResponses,
-            Counter::CancelledRequests,
-            Counter::SyncFailures,
-            Counter::DiagnosticsPublished,
-            Counter::CheckerRuns,
-            Counter::DroppedNotifications,
-            Counter::CoalescedNotifications,
-            Counter::TransportFailures,
-        ];
-        let counters: serde_json::Map<String, serde_json::Value> = counter_names
+        let counters: serde_json::Map<String, serde_json::Value> = seal_metrics::ALL_COUNTERS
             .into_iter()
             .map(|counter| {
                 (
@@ -4121,6 +4701,11 @@ impl Server {
         }
     }
 
+    /// Bumps the shared freshness epoch seen by worker pre-gates.
+    fn bump_freshness(&self) {
+        self.freshness_epoch.fetch_add(1, Ordering::Release);
+    }
+
     /// Returns the current combined stamp of a file in its installed view.
     fn file_stamp(&self, file: FileId) -> FreshnessStamp {
         FreshnessStamp {
@@ -4204,6 +4789,7 @@ impl Server {
                 let batch = sync::close_batch(path);
                 let change = self.host.vfs().apply(&batch);
                 self.host.apply_vfs_change(&change);
+                self.bump_freshness();
             }
             self.drop_document_analysis(file);
         }
@@ -4289,6 +4875,7 @@ impl Server {
             return None;
         }
         self.host.apply_vfs_change(&change);
+        self.bump_freshness();
         Some(change)
     }
 
@@ -4473,6 +5060,7 @@ impl Server {
         let batch = sync::close_batch(&path);
         let change = self.host.vfs().apply(&batch);
         self.host.apply_vfs_change(&change);
+        self.bump_freshness();
         let mut ids: BTreeSet<FileId> = change.changed.iter().map(|changed| changed.id).collect();
         if tracked {
             if let Some(file) = self.host.vfs().file_id(&path) {
@@ -4624,87 +5212,98 @@ impl Server {
             self.notify_check_status();
             return;
         }
-        let parsed = checker::parse(&lines);
-        let vfs = self.host.vfs();
-        let primary = self.host.project().and_then(|project| {
-            project
-                .packages
-                .get(package)
-                .and_then(|package| package.files.first())
-                .map(|file| file.file)
-        });
-        let mut lists: BTreeMap<FileId, Vec<LspDiagnostic>> = BTreeMap::new();
-        for diagnostic in parsed.diagnostics {
-            let file = if diagnostic.file.is_empty() {
-                let Some(primary) = primary else {
-                    continue;
-                };
-                primary
-            } else {
-                if !checker::is_within_root(&diagnostic.file, root.as_str()) {
-                    continue;
-                }
-                let Ok(path) = VfsPath::parse(&diagnostic.file) else {
-                    continue;
-                };
-                let Some(file) = vfs.file_id(&path) else {
-                    continue;
-                };
-                file
-            };
-            if self
-                .host
-                .project()
-                .is_none_or(|project| project.package_of_file(file) != Some(package))
-            {
-                continue;
-            }
-            if let Some(converted) = diagnostic.to_lsp(vfs, file, self.encoding) {
-                lists.entry(file).or_default().push(converted);
-            }
-        }
-        for diagnostics in lists.values_mut() {
-            deduplicate_diagnostics(diagnostics);
-        }
-        let previous: BTreeSet<FileId> = self.check_lists.keys().copied().collect();
-        self.check_lists.clear();
-        self.check_lists.extend(lists);
-        let affected: BTreeSet<FileId> = previous
-            .into_iter()
-            .chain(self.check_lists.keys().copied())
-            .collect();
-        for file in affected {
-            self.publish_union(file);
-        }
-        self.last_check_duration_ms = started.elapsed().as_millis() as u64;
-        seal_metrics::record_stage(Stage::Checker, started.elapsed());
-        let warnings = parsed.warnings.len();
-        for warning in parsed.warnings.into_iter().take(8) {
-            self.logger.warn(warning);
-        }
-        if warnings > 8 {
-            self.logger.warn(format!(
-                "suppressed {} additional checker parser warnings",
-                warnings - 8
-            ));
-        }
-        if truncated {
-            self.last_check_error = Some("checker output exceeded the line or byte cap".to_owned());
-        }
-        if !status.is_some_and(|status| status.success()) {
-            let detail = one_line(&stderr);
-            let status = status.map_or_else(
-                || "an unknown status".to_owned(),
-                |status| status.to_string(),
+        let vfs = Arc::clone(self.host.vfs());
+        let encoding = self.encoding;
+        let max_per_file = self.config.diagnostics.max_per_file;
+        let (primary, package_files) = self
+            .host
+            .project()
+            .and_then(|project| project.packages.get(package))
+            .map_or_else(
+                || (None, BTreeSet::new()),
+                |package| {
+                    (
+                        package.files.first().map(|file| file.file),
+                        package.files.iter().map(|file| file.file).collect(),
+                    )
+                },
             );
-            self.last_check_error = Some(if detail.is_empty() {
-                format!("checker exited with {status}")
-            } else {
-                format!("checker exited with {status}: {detail}")
-            });
+        let events = self.events.clone();
+        let task = Task::new(move || {
+            let result = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let parsed = checker::parse(&lines);
+                let mut lists: BTreeMap<FileId, Vec<LspDiagnostic>> = BTreeMap::new();
+                let mut truncated_diagnostics = 0usize;
+                for diagnostic in parsed.diagnostics {
+                    let file = if diagnostic.file.is_empty() {
+                        let Some(primary) = primary else {
+                            continue;
+                        };
+                        primary
+                    } else {
+                        if !checker::is_within_root(&diagnostic.file, root.as_str()) {
+                            continue;
+                        }
+                        let Ok(path) = VfsPath::parse(&diagnostic.file) else {
+                            continue;
+                        };
+                        let Some(file) = vfs.file_id(&path) else {
+                            continue;
+                        };
+                        file
+                    };
+                    if !package_files.contains(&file) {
+                        continue;
+                    }
+                    let converted =
+                        diagnostics_protocol::check_diagnostic(&vfs, file, encoding, &diagnostic);
+                    truncated_diagnostics += usize::from(converted.truncated);
+                    if let Some(converted) = converted.diagnostic {
+                        lists.entry(file).or_default().push(converted);
+                    }
+                }
+                for diagnostics in lists.values_mut() {
+                    let taken = std::mem::take(diagnostics);
+                    let (kept, truncated) =
+                        diagnostics_protocol::cap_diagnostics(taken, max_per_file);
+                    *diagnostics = kept;
+                    truncated_diagnostics += usize::from(truncated);
+                }
+                CheckerParsedOutcome {
+                    lists,
+                    truncated_diagnostics,
+                    warnings: parsed.warnings,
+                    output_truncated: truncated,
+                    status,
+                    stderr,
+                    timed_out: false,
+                }
+            })) {
+                Ok(outcome) => outcome,
+                Err(_) => CheckerParsedOutcome {
+                    lists: BTreeMap::new(),
+                    truncated_diagnostics: 0,
+                    warnings: vec!["the checker parser task panicked".to_owned()],
+                    output_truncated: false,
+                    status: Some(ExitStatus::default()),
+                    stderr: String::new(),
+                    timed_out: false,
+                },
+            };
+            let _ =
+                events.send_internal(Event::TaskFinished(Box::new(TaskOutcome::CheckerParsed {
+                    generation,
+                    started,
+                    result,
+                })));
+        });
+        if !self.pool.spawn(Lane::Background, task) {
+            self.diagnostics_failures += 1;
+            self.last_check_error = Some("could not schedule the checker parser".to_owned());
+            self.clear_check_lists();
+            self.request_diagnostic_refresh();
+            self.notify_check_status();
         }
-        self.request_diagnostic_refresh();
-        self.notify_check_status();
     }
 
     /// Handles a document-sync notification dropped under ingress pressure.
@@ -4770,11 +5369,13 @@ impl Server {
         }
         self.next_server_request = self.next_server_request.wrapping_add(1);
         let id = RequestId::String(format!("seal/refresh/{}", self.next_server_request));
-        match Outgoing::request(id, "workspace/diagnostic/refresh", serde_json::Value::Null) {
-            Ok(message) => self.send(message),
-            Err(error) => self
-                .logger
-                .error(format!("could not encode a diagnostic refresh: {error}")),
+        if !self
+            .serializer
+            .request(id, "workspace/diagnostic/refresh", serde_json::Value::Null)
+        {
+            increment(Counter::DroppedNotifications);
+            self.logger
+                .debug("dropping a diagnostic refresh because the serialization queue is full");
         }
     }
 
@@ -4795,14 +5396,15 @@ impl Server {
         }
         self.next_server_request = self.next_server_request.wrapping_add(1);
         let id = RequestId::String(format!("seal/inlay-refresh/{}", self.next_server_request));
-        match Outgoing::request(id, "workspace/inlayHint/refresh", serde_json::Value::Null) {
-            Ok(message) => {
-                self.inlay_refresh_requests += 1;
-                self.send(message);
-            }
-            Err(error) => self
-                .logger
-                .error(format!("could not encode an inlay-hint refresh: {error}")),
+        if self
+            .serializer
+            .request(id, "workspace/inlayHint/refresh", serde_json::Value::Null)
+        {
+            self.inlay_refresh_requests += 1;
+        } else {
+            increment(Counter::DroppedNotifications);
+            self.logger
+                .debug("dropping an inlay refresh because the serialization queue is full");
         }
     }
 
@@ -4873,7 +5475,7 @@ impl Server {
 
     /// Pushes the current on-save checker state to the client.
     fn notify_check_status(&self) {
-        let diagnostics: usize = self.check_lists.values().map(Vec::len).sum();
+        let diagnostics: usize = self.check_lists.values().map(|list| list.len()).sum();
         self.notify(
             "seal/checkStatus",
             CheckStatus {
@@ -4949,6 +5551,7 @@ impl Server {
 
         let change = self.host.vfs().apply(&batch);
         self.host.apply_vfs_change(&change);
+        self.bump_freshness();
         if reload {
             self.watched_reloads += 1;
             let _ = self.load_project(&workspace);
@@ -5257,6 +5860,9 @@ impl Server {
     /// Spawns a diagnostics task and reports whether the pool accepted it.
     fn spawn_diagnostics(&mut self, file: FileId, version: Option<i32>, full: bool) -> bool {
         let snapshot = self.host.snapshot_for(file);
+        let vfs = Arc::clone(snapshot.vfs());
+        let encoding = self.encoding;
+        let max_per_file = self.config.diagnostics.max_per_file;
         let stamp = self.snapshot_stamp(&snapshot, file);
         let generation = self.generation;
         let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
@@ -5275,6 +5881,29 @@ impl Server {
                     (snapshot.syntax_header_diagnostics(file, &token), None)
                 };
                 let header = snapshot.header_diagnostics(file, &token).ok();
+                let (result, digest) = match result {
+                    Ok(diagnostics) => {
+                        let mut converted = Vec::new();
+                        let mut truncated = false;
+                        for diagnostic in &diagnostics {
+                            let converted_diagnostic = diagnostics_protocol::ide_diagnostic(
+                                &vfs, file, encoding, diagnostic,
+                            );
+                            truncated |= converted_diagnostic.truncated;
+                            if let Some(diagnostic) = converted_diagnostic.diagnostic {
+                                converted.push(diagnostic);
+                            }
+                        }
+                        let (converted, cap_truncated) =
+                            diagnostics_protocol::cap_diagnostics(converted, max_per_file);
+                        if truncated || cap_truncated {
+                            increment(Counter::DiagnosticTruncations);
+                        }
+                        let digest = diagnostics_protocol::diagnostics_digest(&converted);
+                        (Ok(converted), digest)
+                    }
+                    Err(reason) => (Err(reason), 0),
+                };
                 TaskOutcome::Diagnostics {
                     file,
                     version,
@@ -5283,6 +5912,7 @@ impl Server {
                     header,
                     body,
                     result,
+                    digest,
                 }
             })) {
                 Ok(outcome) => outcome,
@@ -5294,6 +5924,7 @@ impl Server {
                     header: None,
                     body: None,
                     result: Err(Cancelled::Requested),
+                    digest: 0,
                 },
             };
             let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
@@ -5632,12 +6263,13 @@ impl Server {
         self.host.vfs().overlay_version(file) == version
     }
 
-    /// Stores the frontend list of one file and publishes the union.
+    /// Stores the frontend list of one file and schedules the union publish.
     fn publish_diagnostics(
         &mut self,
         file: FileId,
         version: Option<i32>,
-        diagnostics: &[Diagnostic],
+        diagnostics: Vec<LspDiagnostic>,
+        digest: u64,
     ) {
         if self.pull_diagnostics {
             return;
@@ -5649,26 +6281,21 @@ impl Server {
         let Some(uri) = uri_of(path) else {
             return;
         };
-        let converted = diagnostics
-            .iter()
-            .filter_map(|diagnostic| convert::diagnostic(vfs, file, self.encoding, diagnostic))
-            .collect::<Vec<_>>();
-        let digest = diagnostics_digest(&converted);
         let entry = self.published.entry(file).or_insert_with(|| PublishedFile {
             uri,
             frontend: None,
             union: None,
             header: Vec::new(),
         });
-        entry.frontend = (!converted.is_empty()).then_some(PublishedList {
+        entry.frontend = (!diagnostics.is_empty()).then_some(PublishedList {
             digest,
             version,
-            diagnostics: converted,
+            diagnostics: Arc::new(diagnostics),
         });
         self.publish_union(file);
     }
 
-    /// Publishes the de-duplicated and capped union of both sources.
+    /// Schedules the de-duplicated, capped union computation and serialization.
     fn publish_union(&mut self, file: FileId) {
         if self.pull_diagnostics {
             return;
@@ -5694,16 +6321,11 @@ impl Server {
             return;
         };
         let uri = entry.uri.clone();
-        let mut diagnostics = entry
+        let frontend = entry
             .frontend
             .as_ref()
-            .map_or_else(Vec::new, |list| list.diagnostics.clone());
-        if let Some(check) = self.check_lists.get(&file) {
-            diagnostics.extend(check.iter().cloned());
-        }
-        deduplicate_diagnostics(&mut diagnostics);
-        let diagnostics = cap_diagnostics(diagnostics, self.config.diagnostics.max_per_file);
-        let digest = diagnostics_digest(&diagnostics);
+            .map(|list| Arc::clone(&list.diagnostics));
+        let check = self.check_lists.get(&file).map(Arc::clone);
         let version = self.host.vfs().overlay_version(file).or_else(|| {
             entry
                 .union
@@ -5711,43 +6333,64 @@ impl Server {
                 .and_then(|list| list.version)
                 .or_else(|| entry.frontend.as_ref().and_then(|list| list.version))
         });
-        let previous = entry.union.as_ref().map(|list| list.digest);
-        let Some(entry) = self.published.get_mut(&file) else {
-            return;
-        };
-        if previous == Some(digest) {
-            if let Some(list) = entry.union.as_mut() {
-                list.version = version;
-            }
-            return;
-        }
-        if diagnostics.is_empty() {
-            let had_list = entry.union.take().is_some();
-            if had_list {
-                self.notify(
-                    "textDocument/publishDiagnostics",
-                    PublishDiagnosticsParams {
+        let previous_digest = entry.union.as_ref().map(|list| list.digest);
+        let previous_present = entry.union.is_some();
+        let max_per_file = self.config.diagnostics.max_per_file;
+        self.next_publish_generation = self.next_publish_generation.wrapping_add(1);
+        let generation = self.next_publish_generation;
+        self.publish_generations.insert(file, generation);
+        let events = self.events.clone();
+        let task = Task::new(move || {
+            let result = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut diagnostics: Vec<LspDiagnostic> =
+                    frontend.map(|list| (*list).clone()).unwrap_or_default();
+                if let Some(check) = check {
+                    diagnostics.extend(check.iter().cloned());
+                }
+                let (diagnostics, truncated) =
+                    diagnostics_protocol::cap_diagnostics(diagnostics, max_per_file);
+                if truncated {
+                    increment(Counter::DiagnosticTruncations);
+                }
+                let digest = diagnostics_protocol::diagnostics_digest(&diagnostics);
+                let empty = diagnostics.is_empty();
+                let needs_notify = if empty {
+                    previous_present
+                } else {
+                    previous_digest != Some(digest)
+                };
+                let message = if needs_notify {
+                    Some(diagnostics_protocol::prepare_publish_notification(
                         uri,
-                        diagnostics,
                         version,
-                    },
-                );
-            }
-            return;
-        }
-        entry.union = Some(PublishedList {
-            digest,
-            version,
-            diagnostics: diagnostics.clone(),
+                        diagnostics.clone(),
+                    )?)
+                } else {
+                    None
+                };
+                Ok::<_, serde_json::Error>(PublishOutcome {
+                    diagnostics,
+                    digest,
+                    version,
+                    message,
+                    empty,
+                })
+            })) {
+                Ok(Ok(outcome)) => Ok(outcome),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err("the publish task panicked".to_owned()),
+            };
+            let _ = events.send_internal(Event::TaskFinished(Box::new(TaskOutcome::Publish {
+                file,
+                generation,
+                result,
+            })));
         });
-        self.notify(
-            "textDocument/publishDiagnostics",
-            PublishDiagnosticsParams {
-                uri,
-                diagnostics,
-                version,
-            },
-        );
+        if !self.pool.spawn(Lane::Background, task) {
+            self.logger.warn(format!(
+                "could not schedule diagnostics publish for file {file:?}"
+            ));
+        }
     }
 
     /// Drops both sources of one file and publishes the resulting clear.
@@ -5802,23 +6445,56 @@ impl Server {
         self.respond_error(id, code, message);
     }
 
-    fn respond(&self, id: RequestId, value: impl Serialize) {
-        let encoded = {
-            let _conversion = Timer::start(Stage::Conversion);
-            Outgoing::result(id.clone(), value)
-        };
-        match encoded {
-            Ok(message) => self.send(message),
-            Err(error) => {
+    fn finish_prepared(&mut self, id: &RequestId, outcome: PreparedOutcome) {
+        match outcome {
+            PreparedOutcome::Ready(message) => self.send_prepared(*message),
+            PreparedOutcome::Cancelled(reason) => self.respond_cancelled(id, reason),
+            PreparedOutcome::Stale => self.respond_cancelled(id, Cancelled::Stale),
+            PreparedOutcome::Failed(error) => {
+                increment(Counter::PreparationFailures);
                 self.logger
-                    .error(format!("could not encode a response: {error}"));
-                self.respond_error(&id, error_codes::INTERNAL_ERROR, "internal error");
+                    .error(format!("could not prepare a response: {error}"));
+                self.respond_error(id, error_codes::INTERNAL_ERROR, "internal error");
             }
         }
     }
 
+    fn respond_null(&self, id: &RequestId) {
+        self.send_prepared(PreparedMessage::null_result(id.clone()));
+    }
+
+    fn respond_cached_completion(&mut self, id: RequestId, result: &PreparedCompletion) {
+        self.last_completion_deadline = false;
+        self.completion_items = result.items as u64;
+        self.completion_auto_imports = result.auto_imports as u64;
+        if result.is_incomplete {
+            self.completion_incomplete += 1;
+        }
+        self.send_prepared(PreparedMessage::raw_result(id, result.body.clone()));
+    }
+
+    fn send_prepared(&self, message: PreparedMessage) {
+        crate::prepared::enqueue_prepared(&self.outgoing, &self.events, &self.logger, message);
+    }
+
+    fn respond(&self, id: RequestId, value: impl Serialize + Send + 'static) {
+        if !self.serializer.response(id.clone(), value) {
+            increment(Counter::BusyResponses);
+            self.send_prepared(PreparedMessage::error(
+                id,
+                RpcError::new(
+                    error_codes::SERVER_BUSY,
+                    "the server is busy; retry the request",
+                ),
+            ));
+        }
+    }
+
     fn respond_error(&self, id: &RequestId, code: i32, message: impl Into<String>) {
-        self.send(Outgoing::error(id.clone(), RpcError::new(code, message)));
+        self.send_prepared(PreparedMessage::error(
+            id.clone(),
+            RpcError::new(code, message),
+        ));
     }
 
     fn respond_busy(&self, id: &RequestId) {
@@ -5830,63 +6506,16 @@ impl Server {
         );
     }
 
-    fn notify(&self, method: &str, params: impl Serialize) {
-        if method == "textDocument/publishDiagnostics" {
-            increment(Counter::DiagnosticsPublished);
-        }
-        match Outgoing::notification(method, params) {
-            Ok(message) => self.send(message),
-            Err(error) => self
-                .logger
-                .error(format!("could not encode `{method}`: {error}")),
-        }
-    }
-
-    fn send(&self, message: Outgoing) {
-        match message {
-            Outgoing::Response { .. } => self.send_response(message),
-            Outgoing::Notification {
-                ref method,
-                ref params,
-                ..
-            } => {
-                let key = notification_key(method, params.get());
-                self.send_replaceable(key, message);
+    fn notify(&self, method: &str, params: impl Serialize + Send + 'static) {
+        if self.serializer.notification(method.to_owned(), params) {
+            if method == "textDocument/publishDiagnostics" {
+                increment(Counter::DiagnosticsPublished);
             }
-            Outgoing::Request { ref method, .. } => {
-                let key = server_request_key(method);
-                self.send_replaceable(key, message);
-            }
-        }
-    }
-
-    fn send_response(&self, message: Outgoing) {
-        match self.outgoing.send_response(message) {
-            Ok(()) => {}
-            Err(SendError::Full) => {
-                increment(Counter::TransportFailures);
-                let reason = "the outgoing queue overflowed while sending a response".to_owned();
-                self.logger.error(reason.clone());
-                let _ = self.events.try_control(Event::OutgoingOverflow { reason });
-            }
-            Err(SendError::Closed) => {
-                increment(Counter::DroppedResults);
-                self.logger.debug("the client channel is closed");
-            }
-        }
-    }
-
-    fn send_replaceable(&self, key: Option<String>, message: Outgoing) {
-        match self.outgoing.send_replaceable(key, message) {
-            ReplaceableSend::Sent | ReplaceableSend::Coalesced => {}
-            ReplaceableSend::Dropped => {
-                self.logger
-                    .debug("dropping a notification because the outgoing queue is full");
-            }
-            ReplaceableSend::Closed => {
-                increment(Counter::DroppedResults);
-                self.logger.debug("the client channel is closed");
-            }
+        } else {
+            increment(Counter::DroppedNotifications);
+            self.logger.debug(format!(
+                "dropping `{method}` because the serialization queue is full"
+            ));
         }
     }
 }
@@ -5904,42 +6533,6 @@ fn queue_stats_json(stats: OutgoingStats) -> serde_json::Value {
     })
 }
 
-/// Returns the coalescing key of a replaceable notification, if any.
-fn notification_key(method: &str, params: &str) -> Option<String> {
-    match method {
-        "textDocument/publishDiagnostics" => {
-            #[derive(serde::Deserialize)]
-            struct DiagnosticUri {
-                uri: String,
-            }
-            serde_json::from_str::<DiagnosticUri>(params)
-                .ok()
-                .map(|key| format!("diagnostics:{}", key.uri))
-        }
-        "seal/checkStatus" => Some("checkStatus".to_owned()),
-        "window/logMessage" => Some("logMessage".to_owned()),
-        "$/progress" => {
-            #[derive(serde::Deserialize)]
-            struct ProgressToken {
-                token: serde_json::Value,
-            }
-            serde_json::from_str::<ProgressToken>(params)
-                .ok()
-                .map(|progress| format!("progress:{}", progress.token))
-        }
-        _ => None,
-    }
-}
-
-/// Returns the coalescing key of a replaceable server-originated request.
-fn server_request_key(method: &str) -> Option<String> {
-    matches!(
-        method,
-        "workspace/diagnostic/refresh" | "workspace/inlayHint/refresh"
-    )
-    .then(|| format!("request:{method}"))
-}
-
 /// Converts a client inlay-hint range to byte offsets with the current index.
 fn inlay_range(index: &LineIndex, encoding: PositionEncoding, range: LspRange) -> TextRange {
     TextRange::new(
@@ -5951,68 +6544,6 @@ fn inlay_range(index: &LineIndex, encoding: PositionEncoding, range: LspRange) -
 fn one_line(text: &str) -> String {
     let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
     compact.chars().take(400).collect()
-}
-
-/// Removes diagnostics with the same range, code, and message.
-fn deduplicate_diagnostics(diagnostics: &mut Vec<LspDiagnostic>) {
-    let mut seen = std::collections::HashSet::new();
-    diagnostics.retain(|diagnostic| {
-        let code = match &diagnostic.code {
-            Some(NumberOrString::Number(code)) => format!("n:{code}"),
-            Some(NumberOrString::String(code)) => format!("s:{code}"),
-            None => String::new(),
-        };
-        seen.insert((
-            diagnostic.range.start.line,
-            diagnostic.range.start.character,
-            diagnostic.range.end.line,
-            diagnostic.range.end.character,
-            code,
-            diagnostic.message.clone(),
-        ))
-    });
-}
-
-/// Caps a converted list at the configured limit.
-fn cap_diagnostics(mut diagnostics: Vec<LspDiagnostic>, max_per_file: usize) -> Vec<LspDiagnostic> {
-    diagnostics.truncate(max_per_file);
-    diagnostics
-}
-
-/// Hashes the editor-visible fields of a converted list.
-fn diagnostics_digest(diagnostics: &[LspDiagnostic]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    for diagnostic in diagnostics {
-        diagnostic.range.start.line.hash(&mut hasher);
-        diagnostic.range.start.character.hash(&mut hasher);
-        diagnostic.range.end.line.hash(&mut hasher);
-        diagnostic.range.end.character.hash(&mut hasher);
-        format!("{:?}", diagnostic.severity).hash(&mut hasher);
-        match &diagnostic.code {
-            Some(NumberOrString::Number(code)) => code.hash(&mut hasher),
-            Some(NumberOrString::String(code)) => code.hash(&mut hasher),
-            None => 0u8.hash(&mut hasher),
-        }
-        diagnostic.message.hash(&mut hasher);
-        diagnostic.source.hash(&mut hasher);
-        format!("{:?}", diagnostic.tags).hash(&mut hasher);
-        diagnostic
-            .data
-            .as_ref()
-            .map(ToString::to_string)
-            .hash(&mut hasher);
-        if let Some(related) = &diagnostic.related_information {
-            for information in related {
-                information.location.uri.hash(&mut hasher);
-                information.location.range.start.line.hash(&mut hasher);
-                information.location.range.start.character.hash(&mut hasher);
-                information.location.range.end.line.hash(&mut hasher);
-                information.location.range.end.character.hash(&mut hasher);
-                information.message.hash(&mut hasher);
-            }
-        }
-    }
-    hasher.finish()
 }
 
 /// Returns whether a completion deadline expiry earns its one cold retry.
@@ -6067,10 +6598,10 @@ mod document_sync_tests {
 
     use seal_ide::CancellationToken;
     use seal_lsp_rpc::outgoing::OutgoingReceiver;
-    use seal_lsp_rpc::{RequestId, ResponseBody, error_codes};
+    use seal_lsp_rpc::{Outgoing, RequestId, ResponseBody, error_codes};
     use seal_vfs::VfsPath;
 
-    use super::{InFlight, Outgoing, Server, TaskOutcome};
+    use super::{InFlight, Server, TaskOutcome};
     use crate::document_state::DocumentState;
     use crate::logging::{Level, Logger};
     use crate::sync;
@@ -6156,7 +6687,11 @@ mod document_sync_tests {
         server.finish(TaskOutcome::Tokens {
             id: id.clone(),
             file,
-            result: Ok(None),
+            outcome: crate::prepared::PreparedOutcome::ready(
+                crate::prepared::PreparedMessage::empty_array_result(id.clone()),
+            ),
+            cache: None,
+            remove_cache: false,
             previous: None,
             stamp: old,
             attempts: 1,
@@ -6176,6 +6711,161 @@ mod document_sync_tests {
         assert!(server.tokens.is_empty());
         assert_eq!(server.token_bytes, 0);
     }
+
+    #[test]
+    fn an_in_flight_inlay_payload_uses_its_configuration_snapshot() {
+        let (mut server, receiver, events) = server();
+        let path = VfsPath::parse("/ws/inlay-config.sl").expect("the path parses");
+        let text = "func main() {}\n";
+        let open = sync::open_batch(&path, Arc::from(text), 1, false);
+        let change = server.host.vfs().apply(&open);
+        server.host.apply_vfs_change(&change);
+        let file = server.host.vfs().file_id(&path).expect("the file exists");
+        server.documents.mark_synced(path, 1, text.len(), true);
+        let stamp = server.file_stamp(file);
+        let hints = Arc::new(seal_ide::InlayHints {
+            hints: vec![seal_ide::InlayHint {
+                offset: 0,
+                label: ": i32".to_owned(),
+                category: seal_ide::InlayHintCategory::Type,
+                kind: seal_ide::InlayHintKind::Type,
+                padding_left: false,
+                padding_right: true,
+                tooltip: None,
+            }],
+            complete: true,
+        });
+        server.inlay_cache.insert(file, stamp, hints, |_| true);
+
+        let id = RequestId::Number(60);
+        let params = serde_json::value::RawValue::from_string(
+            r#"{"textDocument":{"uri":"file:///ws/inlay-config.sl"},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}}}"#
+                .to_owned(),
+        )
+        .expect("the params parse");
+        server.inlay_hint_request(&id, Some(params));
+        server.config.inlay_hints.enable = false;
+        let event = events
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the inlay task finishes");
+        server.handle_event(event);
+        let response = receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the inlay response is queued");
+        match response {
+            Outgoing::Response {
+                id: answered,
+                body: ResponseBody::Result { result },
+                ..
+            } => {
+                assert_eq!(answered, id);
+                assert!(result.get().contains(": i32"), "{}", result.get());
+            }
+            _ => panic!("expected an inlay hints result"),
+        }
+    }
+
+    #[test]
+    fn a_prepared_raw_response_reaches_the_client_unchanged() {
+        let (mut server, receiver, _events) = server();
+        let id = RequestId::Number(41);
+        let raw = r#"{"ok":true,"payload":"prepared-bytes"}"#;
+        let message = crate::prepared::PreparedMessage::raw_result_json(id.clone(), raw.to_owned())
+            .expect("raw JSON parses");
+        server.finish(TaskOutcome::ExpansionDocument {
+            id: id.clone(),
+            outcome: crate::prepared::PreparedOutcome::ready(message),
+        });
+        let response = receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the prepared response is queued");
+        match response {
+            Outgoing::Response {
+                id: answered,
+                body: ResponseBody::Result { result },
+                ..
+            } => {
+                assert_eq!(answered, id);
+                assert_eq!(result.get(), raw);
+            }
+            _ => panic!("expected a prepared result response"),
+        }
+    }
+
+    #[test]
+    fn a_serialization_failure_answers_a_valid_protocol_error() {
+        let (mut server, receiver, _events) = server();
+        let id = RequestId::Number(42);
+        server.finish(TaskOutcome::ExpansionDocument {
+            id: id.clone(),
+            outcome: crate::prepared::PreparedOutcome::Failed("injected failure".to_owned()),
+        });
+        let response = receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the error response is queued");
+        match response {
+            Outgoing::Response {
+                id: answered,
+                body: ResponseBody::Error { error },
+                ..
+            } => {
+                assert_eq!(answered, id);
+                assert_eq!(error.code, error_codes::INTERNAL_ERROR);
+                assert_eq!(error.message, "internal error");
+            }
+            _ => panic!("expected an error response"),
+        }
+    }
+
+    #[test]
+    fn a_stale_prepared_payload_is_never_enqueued() {
+        let (mut server, receiver, _events) = server();
+        let path = VfsPath::parse("/ws/stale-prepared.sl").expect("the path parses");
+        let open = sync::open_batch(&path, Arc::from("x"), 1, false);
+        let change = server.host.vfs().apply(&open);
+        server.host.apply_vfs_change(&change);
+        let file = server.host.vfs().file_id(&path).expect("the file exists");
+        server.documents.mark_synced(path.clone(), 1, 1, true);
+        let old = server.file_stamp(file);
+        let update = sync::change_batch(&path, Arc::from("func f() {}\n"), 2);
+        let change = server.host.vfs().apply(&update);
+        server.host.apply_vfs_change(&change);
+        server.documents.mark_synced(path, 2, 12, false);
+
+        let id = RequestId::Number(43);
+        server
+            .in_flight
+            .insert(id.clone(), InFlight::new(file, CancellationToken::new()));
+        let raw = r#"{"stale":"payload"}"#;
+        let message = crate::prepared::PreparedMessage::raw_result_json(id.clone(), raw.to_owned())
+            .expect("raw JSON parses");
+        server.finish(TaskOutcome::Tokens {
+            id: id.clone(),
+            file,
+            outcome: crate::prepared::PreparedOutcome::ready(message),
+            cache: None,
+            remove_cache: false,
+            previous: None,
+            stamp: old,
+            attempts: 1,
+            started: Instant::now(),
+        });
+        let response = receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the cancellation response is queued");
+        match response {
+            Outgoing::Response {
+                id: answered,
+                body: ResponseBody::Error { error },
+                ..
+            } => {
+                assert_eq!(answered, id);
+                assert_eq!(error.code, error_codes::CONTENT_MODIFIED);
+            }
+            _ => panic!("a stale prepared payload must never be served"),
+        }
+        assert!(server.tokens.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -6188,7 +6878,7 @@ mod diagnostics_tests {
     use seal_ide::AnalysisStamp;
     use seal_vfs::FileId;
 
-    use super::{cap_diagnostics, diagnostics_digest};
+    use crate::diagnostics::{cap_diagnostics, diagnostics_digest};
     use crate::freshness::{DocumentStamp, FreshnessStamp, pull_result_id, token_result_id};
 
     fn diagnostic(line: u32, message: &str) -> Diagnostic {
@@ -6273,7 +6963,11 @@ mod diagnostics_tests {
     #[test]
     fn the_cap_keeps_the_first_diagnostics() {
         let diagnostics = vec![diagnostic(1, "one"), diagnostic(2, "two")];
-        assert_eq!(cap_diagnostics(diagnostics, 1).len(), 1);
-        assert!(cap_diagnostics(vec![diagnostic(1, "one")], 0).is_empty());
+        let (kept, truncated) = cap_diagnostics(diagnostics, 1);
+        assert_eq!(kept.len(), 1);
+        assert!(truncated);
+        let (empty, truncated) = cap_diagnostics(vec![diagnostic(1, "one")], 0);
+        assert!(empty.is_empty());
+        assert!(truncated);
     }
 }

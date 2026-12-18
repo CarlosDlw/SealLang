@@ -16,10 +16,14 @@ use lsp_types::{
     InlayHint as LspInlayHint, InlayHintKind as LspInlayHintKind, InlayHintLabel, InlayHintTooltip,
 };
 use seal_ide::{InlayHint, InlayHintCategory, InlayHints};
+use seal_lsp_rpc::RequestId;
+use seal_metrics::{Counter, increment};
 use seal_vfs::{FileId, LineIndex, PositionEncoding, TextRange};
 
+use crate::budget::{Budget, INLAY_HINT_MAX_COUNT, INLAY_HINT_TOTAL_MAX_BYTES, truncate_text};
 use crate::config::InlayHintsConfig;
 use crate::freshness::FreshnessStamp;
+use crate::prepared::PreparedMessage;
 
 /// The most hint bytes the server keeps across every cached file.
 pub(crate) const MAX_HINT_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -168,10 +172,8 @@ fn enabled(category: InlayHintCategory, config: &InlayHintsConfig) -> bool {
         }
 }
 
-/// Converts the hints inside `request` and allowed by `config`.
-///
-/// The range is half-open: a hint exactly at its end belongs to the next
-/// request, which is what keeps adjacent viewport requests disjoint.
+/// Converts and counts an inlay-hint answer in tests.
+#[cfg(test)]
 pub(crate) fn response(
     index: &LineIndex,
     encoding: PositionEncoding,
@@ -179,36 +181,112 @@ pub(crate) fn response(
     hints: &[InlayHint],
     config: &InlayHintsConfig,
 ) -> Vec<LspInlayHint> {
+    let (hints, truncated) = response_budgeted(index, encoding, request, hints, config);
+    if truncated {
+        increment(Counter::InlayHintTruncations);
+    }
     hints
+}
+
+/// A prepared inlay-hint answer and its hint count.
+pub(crate) struct PreparedInlayHints {
+    /// The serialized response.
+    pub(crate) message: PreparedMessage,
+    /// Number of hints kept after filtering and caps.
+    pub(crate) count: u64,
+}
+
+/// Converts and serializes one inlay-hint answer under the payload caps.
+pub(crate) fn prepare_response(
+    id: RequestId,
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    request: TextRange,
+    hints: &[InlayHint],
+    config: &InlayHintsConfig,
+) -> Result<PreparedInlayHints, serde_json::Error> {
+    let (converted, truncated) = response_budgeted(index, encoding, request, hints, config);
+    if truncated {
+        increment(Counter::InlayHintTruncations);
+    }
+    let count = converted.len() as u64;
+    let message = PreparedMessage::result(id, converted)?;
+    Ok(PreparedInlayHints { message, count })
+}
+
+/// Converts the hints inside the count and byte budgets.
+fn response_budgeted(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    request: TextRange,
+    hints: &[InlayHint],
+    config: &InlayHintsConfig,
+) -> (Vec<LspInlayHint>, bool) {
+    let mut budget = Budget::new(INLAY_HINT_TOTAL_MAX_BYTES, INLAY_HINT_MAX_COUNT);
+    let mut converted = Vec::new();
+    let mut truncated = false;
+    for hint in hints
         .iter()
         .filter(|hint| hint.offset >= request.start && hint.offset < request.end)
         .filter(|hint| enabled(hint.category, config))
-        .map(|hint| convert(index, encoding, hint))
-        .collect()
+    {
+        if budget.remaining_items() == 0 {
+            truncated = true;
+            break;
+        }
+        let label_bytes = hint.label.len() + hint.tooltip.as_ref().map_or(0, String::len);
+        if !budget.take(label_bytes.saturating_add(96)) {
+            truncated = true;
+            break;
+        }
+        let (hint, shortened) = convert_bounded(index, encoding, hint);
+        truncated |= shortened;
+        converted.push(hint);
+    }
+    if budget.truncated() {
+        truncated = true;
+    }
+    (converted, truncated)
 }
 
-/// Converts one hint, preserving its read-only shape and padding.
-fn convert(index: &LineIndex, encoding: PositionEncoding, hint: &InlayHint) -> LspInlayHint {
-    LspInlayHint {
+/// Converts one hint with bounded label and tooltip text.
+fn convert_bounded(
+    index: &LineIndex,
+    encoding: PositionEncoding,
+    hint: &InlayHint,
+) -> (LspInlayHint, bool) {
+    let (label, label_truncated) = truncate_text(&hint.label, 8 * 1024, "…");
+    let (tooltip, tooltip_truncated) = match &hint.tooltip {
+        Some(tooltip) => {
+            let (bounded, shortened) = truncate_text(tooltip, 8 * 1024, "…");
+            (Some(bounded), shortened)
+        }
+        None => (None, false),
+    };
+    let converted = LspInlayHint {
         position: crate::convert::position(index, hint.offset, encoding),
-        label: InlayHintLabel::String(hint.label.clone()),
+        label: InlayHintLabel::String(label),
         kind: Some(match hint.kind {
             seal_ide::InlayHintKind::Type => LspInlayHintKind::TYPE,
             seal_ide::InlayHintKind::Parameter => LspInlayHintKind::PARAMETER,
         }),
         text_edits: None,
-        tooltip: hint.tooltip.clone().map(InlayHintTooltip::String),
+        tooltip: tooltip.map(InlayHintTooltip::String),
         padding_left: Some(hint.padding_left),
         padding_right: Some(hint.padding_right),
         data: None,
-    }
+    };
+    (converted, label_truncated || tooltip_truncated)
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use lsp_types::InlayHintKind as LspInlayHintKind;
+    use lsp_types::{
+        InlayHintKind as LspInlayHintKind, InlayHintLabel as LspInlayHintLabel,
+        InlayHintTooltip as LspInlayHintTooltip,
+    };
     use seal_ide::{InlayHint, InlayHintCategory, InlayHintKind, InlayHints};
     use seal_vfs::{
         Change, ChangeBatch, FileId, LineIndex, PositionEncoding, TextRange, Vfs, VfsPath,
@@ -448,6 +526,59 @@ mod tests {
             );
         }
         assert_eq!(open.stats().files, files.len(), "open files are kept");
+    }
+
+    #[test]
+    fn oversized_hint_lists_and_strings_are_bounded() {
+        let index = LineIndex::new(std::sync::Arc::from("abc")).expect("the index builds");
+        let hints = (0..super::INLAY_HINT_MAX_COUNT + 50)
+            .map(|_| hint(0, InlayHintCategory::Type))
+            .collect::<Vec<_>>();
+        let converted = response(
+            &index,
+            PositionEncoding::Utf8,
+            TextRange::new(0, 1),
+            &hints,
+            &InlayHintsConfig::default(),
+        );
+        assert_eq!(converted.len(), super::INLAY_HINT_MAX_COUNT);
+
+        let mut huge = hint(0, InlayHintCategory::Type);
+        huge.label = "l".repeat(20_000);
+        huge.tooltip = Some("t".repeat(20_000));
+        let converted = response(
+            &index,
+            PositionEncoding::Utf8,
+            TextRange::new(0, 1),
+            &[huge],
+            &InlayHintsConfig::default(),
+        );
+        assert_eq!(converted.len(), 1);
+        let LspInlayHintLabel::String(label) = &converted[0].label else {
+            panic!("labels are plain strings");
+        };
+        assert!(label.len() <= 8 * 1024);
+        let Some(LspInlayHintTooltip::String(tooltip)) = &converted[0].tooltip else {
+            panic!("tooltip is present");
+        };
+        assert!(tooltip.len() <= 8 * 1024);
+
+        let bulky = (0..50)
+            .map(|_| {
+                let mut hint = hint(0, InlayHintCategory::Type);
+                hint.label = "l".repeat(60_000);
+                hint
+            })
+            .collect::<Vec<_>>();
+        let converted = response(
+            &index,
+            PositionEncoding::Utf8,
+            TextRange::new(0, 1),
+            &bulky,
+            &InlayHintsConfig::default(),
+        );
+        assert!(converted.len() < bulky.len());
+        assert!(!converted.is_empty());
     }
 
     #[test]

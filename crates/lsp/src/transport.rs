@@ -57,7 +57,7 @@ impl Default for TransportLimits {
             data: Limits::new(512, 64 * 1024 * 1024),
             outgoing: OutgoingLimits::new(2048, 64 * 1024 * 1024),
             outgoing_grace: Duration::from_millis(250),
-            join_timeout: Duration::from_millis(250),
+            join_timeout: Duration::from_secs(1),
         }
     }
 }

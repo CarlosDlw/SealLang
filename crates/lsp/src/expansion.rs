@@ -11,6 +11,7 @@ use seal_ide::{ExpansionStep, ExpansionTarget};
 use seal_vfs::{LineIndex, PositionEncoding, VfsPath};
 use serde::{Deserialize, Serialize};
 
+use crate::budget::{Budget, STRUCTURAL_MAX_ITEMS, STRUCTURAL_TOTAL_MAX_BYTES};
 use crate::convert;
 use crate::document;
 
@@ -51,6 +52,25 @@ pub(crate) struct RenderedLens {
     pub lens: CodeLens,
     /// The address of the document the lens opens.
     pub uri: String,
+}
+
+/// Selects the expansion targets that fit the structural protocol budget.
+pub(crate) fn select_targets(targets: &[ExpansionTarget]) -> (Vec<ExpansionTarget>, bool) {
+    let mut budget = Budget::new(STRUCTURAL_TOTAL_MAX_BYTES, STRUCTURAL_MAX_ITEMS);
+    let mut selected = Vec::new();
+    let mut truncated = false;
+    for target in targets {
+        let bytes = target.name.len().saturating_mul(2).saturating_add(256);
+        if !budget.take(bytes) {
+            truncated = true;
+            break;
+        }
+        selected.push(target.clone());
+    }
+    if budget.truncated() {
+        truncated = true;
+    }
+    (selected, truncated)
 }
 
 /// Renders the lens of every expansion whose call lies in `path`.
@@ -113,7 +133,10 @@ mod tests {
     use seal_ide::{ExpansionStep, ExpansionTarget};
     use seal_vfs::{FileId, LineIndex, PositionEncoding, TextRange, VfsPath};
 
-    use super::{Document, SHOW_EXPANSION_COMMAND, SHOW_EXPANSION_TITLE, TargetArgument, lenses};
+    use super::{
+        Document, SHOW_EXPANSION_COMMAND, SHOW_EXPANSION_TITLE, TargetArgument, lenses,
+        select_targets,
+    };
 
     const SOURCE: &str =
         "use std::supermacro::ok;\n@derive(marker)\npublic struct User { id: i32 }\n";
@@ -204,6 +227,23 @@ mod tests {
             rendered[0].uri, "seal-expansion:/ws/src/lib.sl?at=40:1;10:0",
             "the address names the outer call and then the nested one"
         );
+    }
+
+    #[test]
+    fn oversized_target_lists_are_capped() {
+        let targets = (0..5_000)
+            .map(|position| target(position, position + 1, "expansion"))
+            .collect::<Vec<_>>();
+        let (selected, truncated) = select_targets(&targets);
+        assert!(truncated);
+        assert_eq!(selected.len(), crate::budget::STRUCTURAL_MAX_ITEMS);
+
+        let bulky = (0..40)
+            .map(|position| target(position, position + 1, &"n".repeat(40_000)))
+            .collect::<Vec<_>>();
+        let (selected, truncated) = select_targets(&bulky);
+        assert!(truncated);
+        assert!(selected.len() < bulky.len());
     }
 
     #[test]

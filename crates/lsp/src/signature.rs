@@ -11,8 +11,14 @@ use lsp_types::{
     ParameterLabel, SignatureHelp, SignatureInformation,
 };
 use seal_ide::{Signature, SignatureHelp as Help};
+use seal_lsp_rpc::RequestId;
+use seal_metrics::{Counter, increment};
 
+use crate::budget::{
+    Budget, SIGNATURE_DOCS_MAX_BYTES, SIGNATURE_MAX_COUNT, SIGNATURE_TOTAL_MAX_BYTES, truncate_text,
+};
 use crate::convert;
+use crate::prepared::PreparedMessage;
 
 /// The signature-help capabilities the client advertised.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,42 +61,119 @@ impl SignatureClient {
     }
 }
 
-/// Converts one answer into the protocol value.
-pub(crate) fn response(help: &Help, client: SignatureClient) -> SignatureHelp {
-    let signatures = help
-        .signatures
-        .iter()
-        .enumerate()
-        .map(|(index, signature)| information(signature, client, index, help))
-        .collect();
-    SignatureHelp {
-        signatures,
-        active_signature: help.active_signature.map(|index| index as u32),
-        active_parameter: help.active_parameter.map(|index| index as u32),
-    }
+/// A prepared signature-help answer and its signature count.
+pub(crate) struct PreparedSignature {
+    /// The serialized response.
+    pub(crate) message: PreparedMessage,
+    /// Number of signatures kept after caps.
+    pub(crate) signatures: usize,
 }
 
-/// Converts one signature.
+/// Converts and serializes one signature-help answer under the caps.
+pub(crate) fn prepare_response(
+    id: RequestId,
+    help: &Help,
+    client: SignatureClient,
+) -> Result<PreparedSignature, serde_json::Error> {
+    let (response, truncated) = response_budgeted(help, client);
+    if truncated {
+        increment(Counter::SignatureTruncations);
+    }
+    let signatures = response.signatures.len();
+    let message = PreparedMessage::result(id, response)?;
+    Ok(PreparedSignature {
+        message,
+        signatures,
+    })
+}
+
+/// Converts one answer into the protocol value.
+#[cfg(test)]
+pub(crate) fn response(help: &Help, client: SignatureClient) -> SignatureHelp {
+    let (response, truncated) = response_budgeted(help, client);
+    if truncated {
+        increment(Counter::SignatureTruncations);
+    }
+    response
+}
+
+/// Converts one answer within the signature, documentation, and total budgets.
+fn response_budgeted(help: &Help, client: SignatureClient) -> (SignatureHelp, bool) {
+    let mut budget = Budget::new(SIGNATURE_TOTAL_MAX_BYTES, SIGNATURE_MAX_COUNT);
+    let mut signatures = Vec::new();
+    let mut truncated = false;
+    for (index, signature) in help.signatures.iter().enumerate() {
+        if budget.remaining_items() == 0 {
+            truncated = true;
+            break;
+        }
+        let (mut converted, signature_truncated, bytes) =
+            information(signature, client, index, help);
+        if !budget.take(bytes) {
+            truncated = true;
+            if signatures.is_empty() {
+                // A single signature larger than the whole response still
+                // answers with a bounded label instead of an empty shape.
+                let remaining = budget.remaining_bytes().max(128);
+                let (label, shortened) =
+                    truncate_text(&signature.label, remaining.saturating_sub(96), "…");
+                truncated |= shortened;
+                converted.label = label;
+                converted.parameters = None;
+                signatures.push(converted);
+            }
+            break;
+        }
+        truncated |= signature_truncated;
+        signatures.push(converted);
+    }
+    (
+        SignatureHelp {
+            signatures,
+            active_signature: help.active_signature.map(|index| index as u32),
+            active_parameter: help.active_parameter.map(|index| index as u32),
+        },
+        truncated,
+    )
+}
+
+/// Converts one signature and estimates its response bytes.
 fn information(
     signature: &Signature,
     client: SignatureClient,
     index: usize,
     help: &Help,
-) -> SignatureInformation {
-    let parameters = signature
-        .parameters
-        .iter()
-        .map(|parameter| ParameterInformation {
-            label: if client.label_offsets {
-                let start = utf16_offset(&signature.label, parameter.range.start);
-                let end = utf16_offset(&signature.label, parameter.range.end);
-                ParameterLabel::LabelOffsets([start, end])
-            } else {
-                ParameterLabel::Simple(parameter.label.clone())
-            },
+) -> (SignatureInformation, bool, usize) {
+    let mut truncated = false;
+    let offsets = client
+        .label_offsets
+        .then(|| Utf16Map::new(&signature.label));
+    let mut parameters = Vec::with_capacity(signature.parameters.len());
+    let mut parameter_bytes = 0usize;
+    for parameter in &signature.parameters {
+        let label = if let Some(offsets) = &offsets {
+            ParameterLabel::LabelOffsets([
+                offsets.at(parameter.range.start),
+                offsets.at(parameter.range.end),
+            ])
+        } else {
+            ParameterLabel::Simple(parameter.label.clone())
+        };
+        parameter_bytes += parameter.label.len() + 32;
+        parameters.push(ParameterInformation {
+            label,
             documentation: None,
-        })
-        .collect();
+        });
+    }
+    let (documentation, docs_truncated) =
+        signature
+            .documentation
+            .as_ref()
+            .map_or((None, false), |docs| {
+                let (documentation, shortened) = documentation_bounded(client, docs);
+                (Some(documentation), shortened)
+            });
+    truncated |= docs_truncated;
     // The per-signature index overrides the top-level one, so it is only sent
     // when the client reads it and this is the selected signature.
     let active_parameter = if client.active_parameter
@@ -101,29 +184,85 @@ fn information(
     } else {
         None
     };
-    SignatureInformation {
-        label: signature.label.clone(),
-        documentation: signature
-            .documentation
-            .as_ref()
-            .map(|docs| documentation(client, docs)),
-        parameters: Some(parameters),
-        active_parameter,
+    let documentation_bytes = documentation.as_ref().map_or(0, |docs| match docs {
+        Documentation::MarkupContent(content) => content.value.len(),
+        Documentation::String(text) => text.len(),
+    });
+    let bytes = signature.label.len() + parameter_bytes + documentation_bytes + 128;
+    (
+        SignatureInformation {
+            label: signature.label.clone(),
+            documentation,
+            parameters: Some(parameters),
+            active_parameter,
+        },
+        truncated,
+        bytes,
+    )
+}
+
+/// Renders documentation in the client's preferred format within the cap.
+fn documentation_bounded(client: SignatureClient, docs: &str) -> (Documentation, bool) {
+    let negative = if !client.markdown {
+        crate::completion::plaintext(docs).len()
+    } else {
+        0
+    };
+    let (bounded, truncated) = truncate_text(docs, SIGNATURE_DOCS_MAX_BYTES, "…");
+    if client.markdown {
+        let mut value = convert::sanitize_markdown(&bounded);
+        let mut sanitized_truncated = false;
+        if value.len() > SIGNATURE_DOCS_MAX_BYTES {
+            let (short, _) = truncate_text(&value, SIGNATURE_DOCS_MAX_BYTES, "…");
+            value = short;
+            sanitized_truncated = true;
+        }
+        (
+            Documentation::MarkupContent(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value,
+            }),
+            truncated || sanitized_truncated,
+        )
+    } else {
+        let _ = negative;
+        (
+            Documentation::MarkupContent(MarkupContent {
+                kind: MarkupKind::PlainText,
+                value: crate::completion::plaintext(&bounded),
+            }),
+            truncated,
+        )
     }
 }
 
-/// Renders documentation in the client's preferred format.
-fn documentation(client: SignatureClient, docs: &str) -> Documentation {
-    if client.markdown {
-        Documentation::MarkupContent(MarkupContent {
-            kind: MarkupKind::Markdown,
-            value: convert::sanitize_markdown(docs),
-        })
-    } else {
-        Documentation::MarkupContent(MarkupContent {
-            kind: MarkupKind::PlainText,
-            value: crate::completion::plaintext(docs),
-        })
+/// UTF-16 prefixes of one label, built in a single pass.
+struct Utf16Map {
+    boundaries: Vec<(usize, u32)>,
+}
+
+impl Utf16Map {
+    fn new(label: &str) -> Self {
+        let mut boundaries = Vec::with_capacity(label.len() + 1);
+        let mut units = 0u32;
+        boundaries.push((0, 0));
+        for (offset, character) in label.char_indices() {
+            units = units.saturating_add(character.len_utf16() as u32);
+            boundaries.push((offset + character.len_utf8(), units));
+        }
+        Self { boundaries }
+    }
+
+    fn at(&self, offset: u32) -> u32 {
+        let offset = offset as usize;
+        let index = self
+            .boundaries
+            .partition_point(|(boundary, _)| *boundary <= offset);
+        if index == 0 {
+            0
+        } else {
+            self.boundaries[index - 1].1
+        }
     }
 }
 
@@ -132,15 +271,9 @@ fn documentation(client: SignatureClient, docs: &str) -> Documentation {
 /// The protocol indexes a label by UTF-16 code units, which is what a
 /// JavaScript client slices with. An offset past the label clamps to its length
 /// instead of panicking on a malformed range.
+#[cfg(test)]
 fn utf16_offset(label: &str, offset: u32) -> u32 {
-    let mut offset = (offset as usize).min(label.len());
-    while offset > 0 && !label.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    label[..offset]
-        .chars()
-        .map(|character| character.len_utf16() as u32)
-        .sum()
+    Utf16Map::new(label).at(offset)
 }
 
 #[cfg(test)]
@@ -294,6 +427,35 @@ mod tests {
         };
         assert_eq!(content.kind, MarkupKind::PlainText);
         assert!(content.value.contains("Adds x to y."), "{}", content.value);
+    }
+
+    #[test]
+    fn oversized_signature_lists_and_docs_are_bounded() {
+        let docs = "d".repeat(30_000);
+        let help = seal_ide::SignatureHelp {
+            signatures: (0..100)
+                .map(|index| {
+                    signature(
+                        &format!("func f{index}(a: i32) -> i32"),
+                        &[("a: i32", (10, 16))],
+                        Some(&docs),
+                    )
+                })
+                .collect(),
+            active_signature: Some(0),
+            active_parameter: Some(0),
+        };
+        let converted = response(&help, client(capable(true, true, true)));
+        assert!(converted.signatures.len() <= super::SIGNATURE_MAX_COUNT);
+        for signature in &converted.signatures {
+            let Some(lsp_types::Documentation::MarkupContent(content)) = &signature.documentation
+            else {
+                panic!("markdown documentation is sent");
+            };
+            assert!(content.value.len() <= super::SIGNATURE_DOCS_MAX_BYTES);
+        }
+        let encoded = serde_json::to_string(&converted).expect("the response serializes");
+        assert!(encoded.len() <= super::SIGNATURE_TOTAL_MAX_BYTES);
     }
 
     #[test]

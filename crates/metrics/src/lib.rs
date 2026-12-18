@@ -119,10 +119,38 @@ pub enum Counter {
     CoalescedNotifications,
     /// A transport actor failed or forced the connection to close.
     TransportFailures,
+    /// A prepared response or notification was serialized.
+    PreparedMessages,
+    /// Serialized payload bytes produced on the prepared path.
+    SerializationBytes,
+    /// A hover payload was shortened or its actions were omitted.
+    HoverTruncations,
+    /// A completion payload was shortened or stopped at a cap.
+    CompletionTruncations,
+    /// A signature-help payload was shortened or stopped at a cap.
+    SignatureTruncations,
+    /// A code-action payload was shortened or stopped at a cap.
+    CodeActionTruncations,
+    /// A diagnostic payload was shortened, capped, or had fields omitted.
+    DiagnosticTruncations,
+    /// Semantic tokens exceeded the token or wire-byte cap.
+    SemanticTokenCaps,
+    /// An inlay-hint payload was shortened or stopped at a cap.
+    InlayHintTruncations,
+    /// A document-symbol payload was shortened or stopped at a cap.
+    DocumentSymbolTruncations,
+    /// A folding-range payload was shortened or stopped at a cap.
+    FoldingTruncations,
+    /// A selection-range payload was shortened or stopped at a cap.
+    SelectionTruncations,
+    /// An expansion-lens payload was shortened or stopped at a cap.
+    ExpansionLensTruncations,
+    /// A conversion or serialization failed and produced a protocol error.
+    PreparationFailures,
 }
 
 /// The number of tracked counters.
-pub const COUNTER_COUNT: usize = 13;
+pub const COUNTER_COUNT: usize = 27;
 
 /// Every counter in fixed index order.
 pub const ALL_COUNTERS: [Counter; COUNTER_COUNT] = [
@@ -139,6 +167,20 @@ pub const ALL_COUNTERS: [Counter; COUNTER_COUNT] = [
     Counter::DroppedNotifications,
     Counter::CoalescedNotifications,
     Counter::TransportFailures,
+    Counter::PreparedMessages,
+    Counter::SerializationBytes,
+    Counter::HoverTruncations,
+    Counter::CompletionTruncations,
+    Counter::SignatureTruncations,
+    Counter::CodeActionTruncations,
+    Counter::DiagnosticTruncations,
+    Counter::SemanticTokenCaps,
+    Counter::InlayHintTruncations,
+    Counter::DocumentSymbolTruncations,
+    Counter::FoldingTruncations,
+    Counter::SelectionTruncations,
+    Counter::ExpansionLensTruncations,
+    Counter::PreparationFailures,
 ];
 
 /// Returns the stable name of one counter.
@@ -157,6 +199,20 @@ pub const fn counter_name(counter: Counter) -> &'static str {
         Counter::DroppedNotifications => "droppedNotifications",
         Counter::CoalescedNotifications => "coalescedNotifications",
         Counter::TransportFailures => "transportFailures",
+        Counter::PreparedMessages => "preparedMessages",
+        Counter::SerializationBytes => "serializationBytes",
+        Counter::HoverTruncations => "hoverTruncations",
+        Counter::CompletionTruncations => "completionTruncations",
+        Counter::SignatureTruncations => "signatureTruncations",
+        Counter::CodeActionTruncations => "codeActionTruncations",
+        Counter::DiagnosticTruncations => "diagnosticTruncations",
+        Counter::SemanticTokenCaps => "semanticTokenCaps",
+        Counter::InlayHintTruncations => "inlayHintTruncations",
+        Counter::DocumentSymbolTruncations => "documentSymbolTruncations",
+        Counter::FoldingTruncations => "foldingTruncations",
+        Counter::SelectionTruncations => "selectionTruncations",
+        Counter::ExpansionLensTruncations => "expansionLensTruncations",
+        Counter::PreparationFailures => "preparationFailures",
     }
 }
 

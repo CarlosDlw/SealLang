@@ -15,11 +15,15 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use lsp_types::DiagnosticSeverity;
+#[cfg(test)]
 use lsp_types::{
-    Diagnostic as LspDiagnostic, DiagnosticRelatedInformation, Location, NumberOrString,
+    Diagnostic as LspDiagnostic, DiagnosticRelatedInformation, Location, NumberOrString, Position,
+    Range,
 };
-use lsp_types::{DiagnosticSeverity, Position, Range};
-use seal_vfs::{FileId, PositionEncoding, Vfs, VfsPath};
+use seal_vfs::VfsPath;
+#[cfg(test)]
+use seal_vfs::{FileId, PositionEncoding, Vfs};
 use serde::Deserialize;
 
 /// The largest accepted NDJSON line.
@@ -75,6 +79,7 @@ impl CheckDiagnostic {
     ///
     /// Offsets outside the file are clamped to its length. Related labels for
     /// files that are not loaded are omitted; the primary range still renders.
+    #[cfg(test)]
     pub(crate) fn to_lsp(
         &self,
         vfs: &Vfs,
@@ -126,6 +131,7 @@ impl CheckDiagnostic {
     }
 }
 
+#[cfg(test)]
 fn position((line, character): (u32, u32)) -> Position {
     Position::new(line, character)
 }
@@ -289,21 +295,13 @@ fn compose_message(
     notes: &[String],
     helps: &[String],
 ) -> String {
-    let mut composed = message.to_owned();
-    if let Some(label) = label.map(str::trim).filter(|label| !label.is_empty()) {
-        composed.push('\n');
-        composed.push_str(label);
-    }
-    for entry in notes
-        .iter()
-        .map(String::as_str)
-        .chain(helps.iter().map(String::as_str))
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-    {
-        composed.push_str("\n\n");
-        composed.push_str(entry);
-    }
+    let (composed, _) = crate::diagnostics::compose_message_bounded(
+        message,
+        label,
+        notes.iter().cloned(),
+        helps.iter().cloned(),
+        true,
+    );
     composed
 }
 

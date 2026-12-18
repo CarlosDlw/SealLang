@@ -16,12 +16,14 @@
 #![recursion_limit = "256"]
 
 mod args;
+mod budget;
 mod capabilities;
 mod checker;
 mod checker_supervisor;
 mod completion;
 mod config;
 mod convert;
+mod diagnostics;
 mod document;
 mod document_state;
 mod expansion;
@@ -29,6 +31,7 @@ mod freshness;
 mod inlay_hints;
 mod limits;
 mod logging;
+mod prepared;
 mod project;
 mod semantic;
 mod server;

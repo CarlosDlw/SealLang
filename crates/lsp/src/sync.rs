@@ -491,6 +491,43 @@ mod tests {
     }
 
     #[test]
+    fn every_split_character_offset_is_rejected_or_accepted_without_panicking() {
+        let limits = SyncLimits::default();
+        let mut table = DocumentTable::default();
+        let source = "a😀b\r\né";
+        let opened = open(&mut table, &limits, source).expect("valid open");
+        table.mark_synced(path(), 1, opened.bytes, true);
+        let entry = table.entry(&path()).expect("entry").clone();
+        for encoding in [
+            PositionEncoding::Utf8,
+            PositionEncoding::Utf16,
+            PositionEncoding::Utf32,
+        ] {
+            for line in 0..2 {
+                for column in 0..12 {
+                    let changes = params(
+                        2,
+                        vec![edit(Some(range((line, column), (line, column))), "x")],
+                    );
+                    let result = change(
+                        &table,
+                        &entry,
+                        Some(&opened.text),
+                        &changes,
+                        encoding,
+                        &limits,
+                    );
+                    match result {
+                        Ok(prepared) => assert!(prepared.text.contains('x')),
+                        Err(SyncError::BadEdit) => {}
+                        Err(error) => panic!("unexpected sync error: {error:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_change_for_an_unknown_document_is_rejected() {
         let table = DocumentTable::default();
         let entry = crate::document_state::DocumentEntry {
