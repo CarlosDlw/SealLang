@@ -324,15 +324,24 @@ impl Lowering<'_> {
                 &path, type_name, type_span, type_ctx, name, name_span, name_ctx, fields,
             );
         }
-        let Some(definition) = self.type_def(type_name, type_span, type_ctx) else {
-            if let Some(module) = self.module_named(type_name, type_span, type_ctx) {
-                return self.build_raw_module_variant(
-                    module, type_name, type_span, name, name_span, fields,
-                );
-            }
-            self.report_missing_pattern_type(type_name, type_span, type_ctx);
-            self.discard_variant_fields(fields);
-            return RawPatternKind::Error;
+        let definition = if type_name == self.self_symbol {
+            let Some(nominal) = self.concrete_self_nominal(type_span) else {
+                self.discard_variant_fields(fields);
+                return RawPatternKind::Error;
+            };
+            nominal.definition
+        } else {
+            let Some(definition) = self.type_def(type_name, type_span, type_ctx) else {
+                if let Some(module) = self.module_named(type_name, type_span, type_ctx) {
+                    return self.build_raw_module_variant(
+                        module, type_name, type_span, name, name_span, fields,
+                    );
+                }
+                self.report_missing_pattern_type(type_name, type_span, type_ctx);
+                self.discard_variant_fields(fields);
+                return RawPatternKind::Error;
+            };
+            definition
         };
         self.build_raw_variant_definition(definition, type_name, type_span, name, name_span, fields)
     }
@@ -775,12 +784,23 @@ impl Lowering<'_> {
         fields: &[NamedPatternField],
         has_rest: bool,
     ) -> RawPatternKind {
-        let Some(definition) = self.type_def(name, name_span, ctx) else {
-            self.report_missing_pattern_type(name, name_span, ctx);
-            for field in fields {
-                self.build_raw_pattern(field.pattern);
-            }
-            return RawPatternKind::Error;
+        let definition = if name == self.self_symbol {
+            let Some(nominal) = self.concrete_self_nominal(name_span) else {
+                for field in fields {
+                    self.build_raw_pattern(field.pattern);
+                }
+                return RawPatternKind::Error;
+            };
+            nominal.definition
+        } else {
+            let Some(definition) = self.type_def(name, name_span, ctx) else {
+                self.report_missing_pattern_type(name, name_span, ctx);
+                for field in fields {
+                    self.build_raw_pattern(field.pattern);
+                }
+                return RawPatternKind::Error;
+            };
+            definition
         };
 
         let Some(nominal) = self.nominal_type_for_path(definition, None, name_span, name_span)

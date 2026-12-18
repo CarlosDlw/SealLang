@@ -671,20 +671,42 @@ impl Lowering<'_> {
             Option<seal_ty::RegionList>,
         )>,
     ) -> ExprKind {
+        let mut resolved_type = resolved_type;
         if resolved_type.is_none() {
             if type_name == self.self_symbol {
+                if let Some(args) = type_args {
+                    self.reject_self_type_arguments(args);
+                    return ExprKind::Error;
+                }
                 if let Some(resolved) = self.lower_trait_self_member(function_args, name, name_span)
                 {
                     return resolved;
                 }
-                self.error(
-                    codes::E2018,
-                    type_span,
-                    "`Self` names an associated value only inside a trait body",
-                )
-                .help("name the value through a concrete type instead")
-                .emit();
-                return ExprKind::Error;
+                if let Some(self_ty) = self.self_ty {
+                    if let Some(primitive) = self.self_ty_primitive(self_ty) {
+                        return self.lower_primitive_associated(
+                            primitive,
+                            type_span,
+                            None,
+                            function_args,
+                            name,
+                            name_span,
+                        );
+                    }
+                    if let Some(nominal) = self.concrete_self_nominal_silent() {
+                        resolved_type = Some((nominal.definition, nominal.args, nominal.regions));
+                    } else if let Some(trait_ref) = self.current_impl_trait {
+                        return self.lower_trait_member(trait_ref, function_args, name, name_span);
+                    } else {
+                        if !matches!(self.hir.ty_ctxt().kind(self_ty), seal_ty::TyKind::Error) {
+                            self.concrete_self_nominal(type_span);
+                        }
+                        return ExprKind::Error;
+                    }
+                } else {
+                    self.concrete_self_nominal(type_span);
+                    return ExprKind::Error;
+                }
             }
             // A type parameter is not a type definition, but it can still name an
             // associated function through its bounds.
@@ -1538,19 +1560,35 @@ impl Lowering<'_> {
             .collect();
         let trait_ref =
             seal_ty::TraitRef::new(trait_def, self_ty, tcx.generic_substs(&trait_arguments));
+        Some(self.lower_trait_member(trait_ref, function_args, name, name_span))
+    }
+
+    /// Lowers `Self::name` against one trait reference.
+    ///
+    /// The trait reference carries the symbolic or concrete self type the
+    /// member is selected for. A missing member keeps `E2018` and a receiver
+    /// keeps `E2019`.
+    fn lower_trait_member(
+        &mut self,
+        trait_ref: seal_ty::TraitRef,
+        function_args: Option<&seal_ast::GenericArgs>,
+        name: Symbol,
+        name_span: Span,
+    ) -> ExprKind {
+        let trait_def = trait_ref.trait_def;
         // A constant and an associated function share the value namespace, so
         // the constant is tried first and any function is the other member.
         if let Some(constant) = self.hir.trait_const(trait_def, name) {
             self.warn_deprecated(constant, name_span);
-            return Some(ExprKind::Path {
+            return ExprKind::Path {
                 res: crate::Res::AssocConst {
                     constant,
-                    self_ty,
+                    self_ty: trait_ref.self_ty,
                     trait_ref: Some(trait_ref),
                 },
                 args: None,
                 function_args: None,
-            });
+            };
         }
         let Some(method) = self
             .hir
@@ -1570,7 +1608,7 @@ impl Lowering<'_> {
             )
             .help("declare it in the trait, or check the spelling")
             .emit();
-            return Some(ExprKind::Error);
+            return ExprKind::Error;
         };
         if method.receiver.is_some() {
             self.error(
@@ -1586,18 +1624,18 @@ impl Lowering<'_> {
                 self.interner.resolve(name)
             ))
             .emit();
-            return Some(ExprKind::Error);
+            return ExprKind::Error;
         }
         let expected = method.generics.params.len();
         let function_args = self.lower_expr_arguments(method.def, function_args, expected);
-        Some(ExprKind::Path {
+        ExprKind::Path {
             res: crate::Res::TraitFunction {
                 function: method.def,
                 trait_ref,
             },
             args: None,
             function_args,
-        })
+        }
     }
 
     /// Instantiates an impl's trait reference with the type arguments written
@@ -1743,18 +1781,29 @@ impl Lowering<'_> {
                 name_span,
                 ctx,
             } => {
-                let definition = self.with_resolve_site(self.resolve_site(ctx), |this| {
-                    this.type_def(type_name, type_span, ctx)
-                })?;
-                if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
-                    self.warn_deprecated(definition, type_span);
-                }
-                let nominal = self.nominal_type_for_path(
-                    definition,
-                    type_args.as_ref(),
-                    type_span,
-                    type_span,
-                )?;
+                let nominal = if type_name == self.self_symbol {
+                    if let Some(self_args) = type_args.as_ref() {
+                        self.reject_self_type_arguments(self_args);
+                        for arg in args {
+                            self.lower_expr(*arg);
+                        }
+                        return Some(ExprKind::Error);
+                    }
+                    self.concrete_self_nominal_silent()?
+                } else {
+                    let definition = self.with_resolve_site(self.resolve_site(ctx), |this| {
+                        this.type_def(type_name, type_span, ctx)
+                    })?;
+                    if self.hir.definitions().kind(definition) == seal_def::DefKind::TypeAlias {
+                        self.warn_deprecated(definition, type_span);
+                    }
+                    self.nominal_type_for_path(
+                        definition,
+                        type_args.as_ref(),
+                        type_span,
+                        type_span,
+                    )?
+                };
                 let definition = nominal.definition;
                 let adt = self.hir.adt(definition)?;
                 let adt_def = self.hir.ty_ctxt().adt(adt);
@@ -3433,6 +3482,23 @@ impl Lowering<'_> {
         fields: &[seal_ast::FieldInit],
     ) -> ExprKind {
         let initializers = self.lower_initializers(fields);
+        if name == self.self_symbol {
+            if let Some(args) = type_args {
+                self.reject_self_type_arguments(args);
+                return ExprKind::Error;
+            }
+            let Some(nominal) = self.concrete_self_nominal(name_span) else {
+                return ExprKind::Error;
+            };
+            return self.lower_struct_value(
+                nominal.definition,
+                name,
+                name_span,
+                nominal.args,
+                nominal.regions,
+                initializers,
+            );
+        }
 
         let site = self.resolve_site(ctx);
         let Some(definition) =
@@ -3649,69 +3715,81 @@ impl Lowering<'_> {
     ) -> ExprKind {
         let _ = name_ctx;
         let initializers = self.lower_initializers(fields);
-        let site = self.resolve_site(type_ctx);
-        let resolved = self.with_resolve_site(site, |this| {
-            if this.type_def(type_name, type_span, type_ctx).is_none()
-                && let Some(module) = this.module_named(type_name, type_span, type_ctx)
-            {
-                return Result::<Option<DefId>, ModuleId>::Err(module);
+        let (definition, type_args, regions) = if type_name == self.self_symbol {
+            if let Some(args) = type_args {
+                self.reject_self_type_arguments(args);
+                return ExprKind::Error;
             }
-            let Some(definition) = this.type_def(type_name, type_span, type_ctx) else {
-                if this.import_failed(type_name, type_ctx) {
-                    return Result::Ok(None);
-                }
-                let missing = this.interner.resolve(type_name);
-                if this.trait_exists(type_name) {
-                    this.error(
-                        codes::E2027,
-                        type_span,
-                        format!("`{missing}` is a trait, not a type"),
-                    )
-                    .help("construct a variant of an enum")
-                    .emit();
-                } else if this.value_exists(type_name) {
-                    this.error(
-                        codes::E2015,
-                        type_span,
-                        format!("`{missing}` is a value, not a type"),
-                    )
-                    .help("a variant literal starts with an enum name")
-                    .emit();
-                } else {
-                    this.error(
-                        codes::E2002,
-                        type_span,
-                        format!("cannot find type `{missing}` in this scope"),
-                    )
-                    .help("declare it with `enum`, or check the spelling")
-                    .emit();
-                }
-                return Result::Ok(None);
+            let Some(nominal) = self.concrete_self_nominal(type_span) else {
+                return ExprKind::Error;
             };
-            Result::Ok(Some(definition))
-        });
-        let definition = match resolved {
-            Result::Ok(Some(definition)) => definition,
-            Result::Ok(None) => return ExprKind::Error,
-            Result::Err(module) => {
-                return self.lower_module_struct_value(
-                    module,
-                    name,
-                    name_span,
-                    type_args,
-                    initializers,
-                );
-            }
+            (nominal.definition, nominal.args, nominal.regions)
+        } else {
+            let site = self.resolve_site(type_ctx);
+            let resolved = self.with_resolve_site(site, |this| {
+                if this.type_def(type_name, type_span, type_ctx).is_none()
+                    && let Some(module) = this.module_named(type_name, type_span, type_ctx)
+                {
+                    return Result::<Option<DefId>, ModuleId>::Err(module);
+                }
+                let Some(definition) = this.type_def(type_name, type_span, type_ctx) else {
+                    if this.import_failed(type_name, type_ctx) {
+                        return Result::Ok(None);
+                    }
+                    let missing = this.interner.resolve(type_name);
+                    if this.trait_exists(type_name) {
+                        this.error(
+                            codes::E2027,
+                            type_span,
+                            format!("`{missing}` is a trait, not a type"),
+                        )
+                        .help("construct a variant of an enum")
+                        .emit();
+                    } else if this.value_exists(type_name) {
+                        this.error(
+                            codes::E2015,
+                            type_span,
+                            format!("`{missing}` is a value, not a type"),
+                        )
+                        .help("a variant literal starts with an enum name")
+                        .emit();
+                    } else {
+                        this.error(
+                            codes::E2002,
+                            type_span,
+                            format!("cannot find type `{missing}` in this scope"),
+                        )
+                        .help("declare it with `enum`, or check the spelling")
+                        .emit();
+                    }
+                    return Result::Ok(None);
+                };
+                Result::Ok(Some(definition))
+            });
+            let definition = match resolved {
+                Result::Ok(Some(definition)) => definition,
+                Result::Ok(None) => return ExprKind::Error,
+                Result::Err(module) => {
+                    return self.lower_module_struct_value(
+                        module,
+                        name,
+                        name_span,
+                        type_args,
+                        initializers,
+                    );
+                }
+            };
+            self.warn_deprecated(definition, type_span);
+            let Some(nominal) =
+                self.nominal_type_for_path(definition, type_args, type_span, type_span)
+            else {
+                return ExprKind::Error;
+            };
+            (nominal.definition, nominal.args, nominal.regions)
         };
-
-        self.warn_deprecated(definition, type_span);
-        let Some(nominal) = self.nominal_type_for_path(definition, type_args, type_span, type_span)
-        else {
-            return ExprKind::Error;
-        };
-        let definition = nominal.definition;
-        let type_args = nominal.args;
-        let regions = nominal.regions;
+        if type_name == self.self_symbol {
+            self.warn_deprecated(definition, type_span);
+        }
         let adt = self
             .hir
             .adt(definition)

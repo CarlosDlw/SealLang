@@ -996,7 +996,7 @@ impl Lowering<'_> {
                         span,
                         format!("this is not a valid receiver for the trait `{trait_name}`"),
                     )
-                    .help("write `self: Self`, `self: *Self`, or `self: *mut Self`")
+                    .help("write `self`, `*self`, `*mut self`, or the explicit `self: Self`, `self: *Self`, or `self: *mut Self` form")
                     .emit();
                 }
             }
@@ -3166,7 +3166,7 @@ impl Lowering<'_> {
             format!("this is not a valid receiver for `{name}`"),
         )
         .help(format!(
-            "write `self: {name}`, `self: *{name}`, or `self: *mut {name}`"
+            "write `self`, `*self`, `*mut self`, or the explicit `self: {name}`, `self: *{name}`, or `self: *mut {name}` form"
         ))
         .emit();
     }

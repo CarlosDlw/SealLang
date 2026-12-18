@@ -156,10 +156,7 @@ fn a_qualified_function_without_an_impl_or_default_is_missing() {
 fn self_qualified_function_outside_a_trait_is_rejected() {
     let fixture = Fixture::new("func main() -> i32 { Self::make() }");
     let _ = fixture.lower();
-    fixture.expect(
-        "E2018",
-        "`Self` names an associated value only inside a trait body",
-    );
+    fixture.expect("E2059", "`Self` is only allowed in a trait or impl context");
 }
 
 #[test]

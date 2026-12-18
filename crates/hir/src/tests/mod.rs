@@ -57,6 +57,7 @@ mod raw_views;
 mod reexports;
 mod resolve;
 mod scopes;
+mod self_type;
 mod slices;
 mod str_methods;
 mod structs;

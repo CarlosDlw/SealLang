@@ -317,10 +317,7 @@ fn a_trait_qualified_unknown_name_names_the_trait() {
 fn self_outside_an_owner_is_reported() {
     let fixture = Fixture::new("func main() -> i32 { Self::MAX }");
     let _ = fixture.lower();
-    fixture.expect(
-        "E2018",
-        "`Self` names an associated value only inside a trait body",
-    );
+    fixture.expect("E2059", "`Self` is only allowed in a trait or impl context");
 }
 
 #[test]

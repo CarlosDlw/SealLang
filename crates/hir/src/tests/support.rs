@@ -1023,7 +1023,7 @@ impl Reachability<'_> {
                 fields,
             } => {
                 let data = self.hir.definitions().get(adt);
-                assert_eq!(data.kind, DefKind::Struct);
+                assert!(matches!(data.kind, DefKind::Struct | DefKind::Union));
                 self.assert_span(data.span);
                 self.check_optional_substs(args);
                 self.check_optional_regions(regions);

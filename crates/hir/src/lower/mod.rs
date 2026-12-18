@@ -156,6 +156,7 @@ mod queue;
 mod quote;
 mod reexports;
 mod scope;
+mod self_type;
 mod stmt;
 mod structs;
 mod supermacro;
