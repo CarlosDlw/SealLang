@@ -13,6 +13,8 @@
 //! refreshed when the workspace folders change and when a saved file is not in
 //! it yet; an open document's overlay still supplies the analyzed text.
 
+#![recursion_limit = "256"]
+
 mod args;
 mod capabilities;
 mod checker;
@@ -20,8 +22,11 @@ mod completion;
 mod config;
 mod convert;
 mod document;
+mod document_state;
 mod expansion;
+mod freshness;
 mod inlay_hints;
+mod limits;
 mod logging;
 mod project;
 mod semantic;

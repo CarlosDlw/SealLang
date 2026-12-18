@@ -2657,6 +2657,404 @@ fn an_unknown_or_missed_result_id_answers_full_tokens() {
 }
 
 #[test]
+fn an_edit_during_a_semantic_token_request_never_returns_old_tokens() {
+    const BEFORE: &str = "func first() {}\n";
+    const AFTER: &str = "func second() {\n  let count = 42;\n}\n";
+    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_SEMANTIC_TOKENS_DELAY_MS", "500")]);
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": BEFORE,
+            }
+        }),
+    );
+    let (old, next) = request_tokens(&mut client, URI, 2);
+    let old_id = old["result"]["resultId"]
+        .as_str()
+        .expect("an old result id")
+        .to_owned();
+    let old_data = token_data(&old);
+
+    let request_id = next;
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "textDocument/semanticTokens/full",
+        "params": {"textDocument": {"uri": URI}},
+    }));
+    let status_id = request_id + 1;
+    let status = client.request(status_id, "seal/status", json!({}));
+    assert!(
+        status["result"]["inFlight"].as_u64().expect("inFlight") >= 1,
+        "{status}"
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 2},
+            "contentChanges": [{"text": AFTER}],
+        }),
+    );
+    let response = client.wait_for(|message| message.get("id") == Some(&json!(request_id)));
+    assert!(response.get("error").is_none(), "{response}");
+    let data = token_data(&response);
+    let new_id = response["result"]["resultId"]
+        .as_str()
+        .expect("a fresh result id");
+    assert_ne!(new_id, old_id);
+    assert_ne!(data, old_data);
+    let tokens = decode_tokens(response["result"]["data"].as_array().expect("token data"));
+    assert!(
+        tokens
+            .iter()
+            .any(|token| token.0 == 1 && token.1 == 2 && token.2 == 3),
+        "{tokens:?}"
+    );
+    assert!(
+        tokens
+            .iter()
+            .any(|token| token.0 == 1 && token.1 == 6 && token.2 == 5),
+        "{tokens:?}"
+    );
+    assert!(
+        tokens
+            .iter()
+            .any(|token| token.0 == 1 && token.1 == 14 && token.2 == 2),
+        "{tokens:?}"
+    );
+
+    let (fresh, next) = request_tokens(&mut client, URI, status_id + 1);
+    assert_eq!(token_data(&fresh), data);
+    assert_eq!(fresh["result"]["resultId"].as_str(), Some(new_id));
+
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn a_desynchronized_document_clears_diagnostics_and_recovers_from_a_full_change() {
+    let faulty = "func broken(\n  let s = \"é\";\n}\n";
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": faulty,
+            }
+        }),
+    );
+    let published = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == URI
+            && message["params"]["version"] == 1
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+    assert!(
+        !published["params"]["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .is_empty()
+    );
+
+    let line = faulty.lines().nth(1).expect("the second line");
+    let column = line.find('é').expect("the multi-byte character") as u32;
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 2},
+            "contentChanges": [{
+                "range": {
+                    "start": {"line": 1, "character": column + 1},
+                    "end": {"line": 1, "character": column + 2},
+                },
+                "text": "x",
+            }],
+        }),
+    );
+    let warning = client.wait_for(|message| message["method"] == "window/showMessage");
+    let message = warning["params"]["message"]
+        .as_str()
+        .expect("a warning message");
+    assert!(message.contains("not a valid edit"), "{message}");
+    let cleared = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == URI
+            && message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+    assert!(
+        cleared["params"]["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .is_empty()
+    );
+
+    let status = client.request(2, "seal/status", json!({}));
+    let documents = &status["result"]["documents"];
+    assert_eq!(documents["desynchronized"], 1, "{status}");
+    assert_eq!(documents["overlayBytes"], 0, "{status}");
+    assert_eq!(documents["warnings"], 1, "{status}");
+    assert_eq!(documents["ignoredUpdates"], 0, "{status}");
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 3},
+            "contentChanges": [{
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                "text": "x",
+            }],
+        }),
+    );
+    let status = client.request(3, "seal/status", json!({}));
+    let documents = &status["result"]["documents"];
+    assert_eq!(documents["desynchronized"], 1, "{status}");
+    assert_eq!(documents["warnings"], 1, "{status}");
+    assert_eq!(documents["ignoredUpdates"], 1, "{status}");
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 4},
+            "contentChanges": [{"text": faulty}],
+        }),
+    );
+    let recovered = client.wait_for(|message| {
+        message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"] == URI
+            && message["params"]["version"] == 4
+            && !message["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+    assert!(
+        !recovered["params"]["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .is_empty()
+    );
+    let status = client.request(4, "seal/status", json!({}));
+    let documents = &status["result"]["documents"];
+    assert_eq!(documents["synced"], 1, "{status}");
+    assert_eq!(documents["desynchronized"], 0, "{status}");
+    assert_eq!(documents["overlayBytes"], faulty.len(), "{status}");
+
+    let (tokens, next) = request_tokens(&mut client, URI, 5);
+    assert!(!token_data(&tokens).is_empty());
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn a_rejected_oversized_document_is_not_analyzed_and_recovers() {
+    let huge = "x".repeat(16 * 1024 * 1024 + 1);
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": huge,
+            }
+        }),
+    );
+    let warning = client.wait_for(|message| message["method"] == "window/showMessage");
+    let message = warning["params"]["message"]
+        .as_str()
+        .expect("a warning message");
+    assert!(message.contains("maximum size"), "{message}");
+    let status = client.request(2, "seal/status", json!({}));
+    let documents = &status["result"]["documents"];
+    assert_eq!(documents["rejectedTooLarge"], 1, "{status}");
+    assert_eq!(documents["overlayBytes"], 0, "{status}");
+    assert_eq!(documents["warnings"], 1, "{status}");
+    assert_eq!(documents["rejectedTransitions"], 1, "{status}");
+    let tokens = client.request(
+        3,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    assert!(
+        tokens["result"]["data"]
+            .as_array()
+            .expect("token data")
+            .is_empty()
+    );
+    assert!(
+        tokens["result"].get("resultId").is_none_or(Value::is_null),
+        "{tokens}"
+    );
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 2},
+            "contentChanges": [{"text": "func recovered() {}\n"}],
+        }),
+    );
+    let status = client.request(4, "seal/status", json!({}));
+    let documents = &status["result"]["documents"];
+    assert_eq!(documents["synced"], 1, "{status}");
+    assert_eq!(documents["rejectedTooLarge"], 0, "{status}");
+    assert_eq!(
+        documents["overlayBytes"],
+        "func recovered() {}\n".len(),
+        "{status}"
+    );
+    let (tokens, next) = request_tokens(&mut client, URI, 5);
+    assert!(!token_data(&tokens).is_empty());
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn a_multi_edit_batch_produces_tokens_at_the_final_positions() {
+    const BEFORE: &str = "func main() {\n  let value = 1;\n}\n";
+    const AFTER: &str = "func main() {\n  let n = 42;\n}\n";
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": BEFORE,
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 2},
+            "contentChanges": [
+                {
+                    "range": {"start": {"line": 1, "character": 6}, "end": {"line": 1, "character": 11}},
+                    "text": "n",
+                },
+                {
+                    "range": {"start": {"line": 1, "character": 10}, "end": {"line": 1, "character": 11}},
+                    "text": "42",
+                },
+            ],
+        }),
+    );
+    let (tokens, next) = request_tokens(&mut client, URI, 2);
+    let data = token_data(&tokens);
+    let decoded = decode_tokens(tokens["result"]["data"].as_array().expect("token data"));
+    assert!(
+        decoded
+            .iter()
+            .any(|token| token.0 == 1 && token.1 == 6 && token.2 == 1),
+        "{decoded:?}"
+    );
+    assert!(
+        decoded
+            .iter()
+            .any(|token| token.0 == 1 && token.1 == 10 && token.2 == 2),
+        "{decoded:?}"
+    );
+    assert!(
+        !decoded
+            .iter()
+            .any(|token| token.0 == 1 && token.1 == 6 && token.2 == 5),
+        "{decoded:?}"
+    );
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": URI, "version": 3},
+            "contentChanges": [{"text": AFTER}],
+        }),
+    );
+    let (full, next) = request_tokens(&mut client, URI, next);
+    assert_eq!(token_data(&full), data);
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn a_delta_request_with_a_foreign_or_tampered_result_id_returns_full_tokens() {
+    let other = "file:///ws/other.sl";
+    let mut client = Client::start();
+    client.initialize(1);
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": URI,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func first() {}\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": other,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func other() {}\n",
+            }
+        }),
+    );
+    let (first, next) = request_tokens(&mut client, URI, 2);
+    let first_id = first["result"]["resultId"]
+        .as_str()
+        .expect("a result id")
+        .to_owned();
+    let (second, next) = request_tokens(&mut client, other, next);
+    let other_id = second["result"]["resultId"]
+        .as_str()
+        .expect("another result id")
+        .to_owned();
+    let tampered = format!("{first_id}x");
+    let (wrong, next) = request_token_delta(&mut client, URI, &other_id, next);
+    assert!(wrong["result"]["data"].is_array(), "{wrong}");
+    assert!(wrong["result"].get("edits").is_none(), "{wrong}");
+    let (mismatch, next) = request_token_delta(&mut client, URI, &tampered, next);
+    assert!(mismatch["result"]["data"].is_array(), "{mismatch}");
+    assert!(mismatch["result"].get("edits").is_none(), "{mismatch}");
+
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
 fn closing_a_document_drops_its_token_cache() {
     let mut client = Client::start();
     client.initialize(1);
@@ -5756,6 +6154,17 @@ fn completion_repeats_a_request_from_the_revision_cache() {
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
     wait_for_sweep(&mut client);
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": source,
+            }
+        }),
+    );
 
     let first = request_completion(&mut client, 2, &main_uri, 3, 2);
     assert!(completion_labels(&first).contains(&"alpha"), "{first}");

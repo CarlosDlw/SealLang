@@ -14,6 +14,8 @@ use std::collections::VecDeque;
 use lsp_types::{SemanticTokenModifier, SemanticTokenType, SemanticTokensLegend};
 use seal_ide::SemanticTokenKind;
 
+use crate::freshness::FreshnessStamp;
+
 /// The token types, in legend order.
 pub(crate) const TOKEN_TYPES: [&str; 18] = [
     "namespace",
@@ -133,8 +135,8 @@ pub(crate) const MAX_CLOSED_TOKEN_FILES: usize = 16;
 /// answers a full array instead of risking an edit against an array the client
 /// does not hold.
 pub(crate) struct TokenCache {
-    /// The revision the array describes.
-    pub(crate) revision: u64,
+    /// The stamped state the array describes.
+    pub(crate) stamp: FreshnessStamp,
     /// The id the client echoes.
     pub(crate) result_id: String,
     /// The flat protocol array.
@@ -142,11 +144,11 @@ pub(crate) struct TokenCache {
 }
 
 impl TokenCache {
-    /// Creates the entry of one revision.
-    pub(crate) fn new(revision: u64, data: Vec<u32>) -> Self {
+    /// Creates the entry of one stamped state.
+    pub(crate) fn new(stamp: FreshnessStamp, result_id: String, data: Vec<u32>) -> Self {
         Self {
-            revision,
-            result_id: revision.to_string(),
+            stamp,
+            result_id,
             data,
         }
     }
@@ -262,6 +264,20 @@ mod tests {
     use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
 
     use super::{MAX_CLOSED_TOKEN_FILES, MAX_TOKEN_CACHE_BYTES, TokenCache, delta, evict};
+    use crate::freshness::{DocumentStamp, FreshnessStamp};
+    use seal_ide::AnalysisStamp;
+
+    fn stamp(file: FileId, revision: u64) -> FreshnessStamp {
+        FreshnessStamp {
+            document: DocumentStamp::new(file, Some(1), Some("x"), 1),
+            analysis: AnalysisStamp {
+                revision,
+                project_generation: 0,
+                view_generation: 0,
+                view: 0,
+            },
+        }
+    }
 
     fn files(count: usize) -> Vec<FileId> {
         let vfs = Vfs::new();
@@ -305,7 +321,7 @@ mod tests {
         let mut entries = HashMap::new();
         let mut bytes = 0;
         for id in &ids {
-            let cache = TokenCache::new(0, vec![0; 5]);
+            let cache = TokenCache::new(stamp(*id, 0), "t1:0".to_owned(), vec![0; 5]);
             bytes += cache.bytes();
             entries.insert(*id, cache);
             order.push_back(*id);
@@ -323,7 +339,7 @@ mod tests {
         let mut entries = HashMap::new();
         let mut bytes = 0;
         for id in &ids {
-            let cache = TokenCache::new(0, vec![0; 70_000]);
+            let cache = TokenCache::new(stamp(*id, 0), "t1:0".to_owned(), vec![0; 70_000]);
             bytes += cache.bytes();
             entries.insert(*id, cache);
             order.push_back(*id);
@@ -344,10 +360,12 @@ mod tests {
     }
 
     #[test]
-    fn the_result_id_is_the_revision() {
-        let cache = TokenCache::new(7, vec![1, 2, 3, 4, 5]);
-        assert_eq!(cache.revision, 7);
-        assert_eq!(cache.result_id, "7");
+    fn the_entry_keeps_its_stamp_and_result_id() {
+        let file = files(1)[0];
+        let stamp = stamp(file, 7);
+        let cache = TokenCache::new(stamp, "t1:7".to_owned(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(cache.stamp, stamp);
+        assert_eq!(cache.result_id, "t1:7");
         assert_eq!(cache.bytes(), 5 * 4);
     }
 

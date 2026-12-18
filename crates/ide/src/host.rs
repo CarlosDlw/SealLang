@@ -6,8 +6,8 @@ use seal_ide_db::{Project, ProjectError, RootDatabase};
 use seal_vfs::{FileId, Vfs, VfsChange};
 use seal_workspace::Workspace;
 
-use crate::Analysis;
 use crate::cache::AnalysisCache;
+use crate::{Analysis, AnalysisStamp};
 
 /// The mutable world owned by the server's main loop.
 ///
@@ -43,6 +43,11 @@ pub struct AnalysisHost {
     vfs: Arc<Vfs>,
     workspace: Arc<Workspace>,
     cache: Arc<AnalysisCache>,
+    /// The generation of each view database, bumped whenever a database is
+    /// created or released so results from the old one are rejected.
+    view_generations: Mutex<Vec<u64>>,
+    /// The generation of the installed project model.
+    project_generation: u64,
     revision: u64,
 }
 
@@ -56,6 +61,8 @@ impl AnalysisHost {
             vfs,
             workspace: Arc::new(workspace),
             cache: Arc::new(AnalysisCache::default()),
+            view_generations: Mutex::new(vec![0]),
+            project_generation: 0,
             revision: 0,
         }
     }
@@ -147,10 +154,14 @@ impl AnalysisHost {
         if view == 0 {
             return false;
         }
-        lock(&self.dbs)
+        let released = lock(&self.dbs)
             .get_mut(view)
             .and_then(Option::take)
-            .is_some()
+            .is_some();
+        if released {
+            self.bump_view_generation(view);
+        }
+        released
     }
 
     /// Returns the files one view names, in model order.
@@ -203,13 +214,36 @@ impl AnalysisHost {
             }
         }
         let snapshot = db.clone();
+        let stamp = self.analysis_stamp(index);
         Analysis::new(
             snapshot,
             Arc::clone(&self.vfs),
             Arc::clone(&self.workspace),
             Arc::clone(&self.cache),
-            self.revision,
+            stamp,
         )
+    }
+
+    /// Returns the stamp of `view` at the current revision and generations.
+    pub fn analysis_stamp(&self, view: usize) -> AnalysisStamp {
+        let index = view.min(self.models.len().max(1).saturating_sub(1));
+        let generations = lock(&self.view_generations);
+        let view_generation = generations.get(index).copied().unwrap_or(0);
+        AnalysisStamp {
+            revision: self.revision,
+            project_generation: self.project_generation,
+            view_generation,
+            view: index,
+        }
+    }
+
+    /// Bumps the generation of one view database.
+    fn bump_view_generation(&self, view: usize) {
+        let mut generations = lock(&self.view_generations);
+        if generations.len() <= view {
+            generations.resize(view + 1, 0);
+        }
+        generations[view] = generations[view].wrapping_add(1);
     }
 
     /// Creates the database of `view` from the VFS when absent.
@@ -224,6 +258,7 @@ impl AnalysisHost {
                 .get(index)
                 .map_or_else(RootDatabase::new, |project| self.create_database(project));
             dbs[index] = Some(db);
+            self.bump_view_generation(index);
         }
     }
 
@@ -362,6 +397,8 @@ impl AnalysisHost {
         let mut dbs = vec![None; count];
         dbs[0] = Some(base);
         *lock(&self.dbs) = dbs;
+        *lock(&self.view_generations) = vec![0; count];
+        self.project_generation = self.project_generation.wrapping_add(1);
         self.cache.clear();
         self.revision += 1;
         Ok(true)

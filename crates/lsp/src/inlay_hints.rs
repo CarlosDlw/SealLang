@@ -19,6 +19,7 @@ use seal_ide::{InlayHint, InlayHintCategory, InlayHints};
 use seal_vfs::{FileId, LineIndex, PositionEncoding, TextRange};
 
 use crate::config::InlayHintsConfig;
+use crate::freshness::FreshnessStamp;
 
 /// The most hint bytes the server keeps across every cached file.
 pub(crate) const MAX_HINT_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -28,10 +29,8 @@ pub(crate) const MAX_CLOSED_HINT_FILES: usize = 16;
 
 /// The cached whole-file list of one file revision.
 struct CacheEntry {
-    /// The analysis revision the list describes.
-    revision: u64,
-    /// The text length the list was computed against.
-    text_len: usize,
+    /// The stamped document and analysis state the list describes.
+    stamp: FreshnessStamp,
     /// The unfiltered hints, shared with the response that stored them.
     hints: Arc<InlayHints>,
 }
@@ -47,11 +46,11 @@ pub(crate) struct InlayHintCacheStats {
     pub(crate) hits: u64,
 }
 
-/// The revision-bound whole-file hint cache.
+/// The stamp-bound whole-file hint cache.
 ///
-/// An entry is served only for its exact revision and text length. Insertion
-/// order is the eviction order; a hit moves the file to the back, so a file the
-/// editor keeps requesting survives a stream of closed ones.
+/// An entry is served only for its exact document and analysis stamp.
+/// Insertion order is the eviction order; a hit moves the file to the back,
+/// so a file the editor keeps requesting survives a stream of closed ones.
 #[derive(Default)]
 pub(crate) struct InlayHintCache {
     entries: HashMap<FileId, CacheEntry>,
@@ -61,15 +60,10 @@ pub(crate) struct InlayHintCache {
 }
 
 impl InlayHintCache {
-    /// Returns the cached list for exactly this revision and text length.
-    pub(crate) fn get(
-        &mut self,
-        file: FileId,
-        revision: u64,
-        text_len: usize,
-    ) -> Option<Arc<InlayHints>> {
+    /// Returns the cached list for exactly this stamp.
+    pub(crate) fn get(&mut self, file: FileId, stamp: &FreshnessStamp) -> Option<Arc<InlayHints>> {
         let entry = self.entries.get(&file)?;
-        if entry.revision != revision || entry.text_len != text_len {
+        if entry.stamp != *stamp {
             return None;
         }
         let hints = Arc::clone(&entry.hints);
@@ -79,25 +73,17 @@ impl InlayHintCache {
         Some(hints)
     }
 
-    /// Stores one complete revision, replacing any older entry for the file.
+    /// Stores one complete stamped state, replacing any older entry for the file.
     pub(crate) fn insert(
         &mut self,
         file: FileId,
-        revision: u64,
-        text_len: usize,
+        stamp: FreshnessStamp,
         hints: Arc<InlayHints>,
         is_open: impl Fn(FileId) -> bool,
     ) {
         self.remove(file);
         self.bytes += hint_bytes(&hints);
-        self.entries.insert(
-            file,
-            CacheEntry {
-                revision,
-                text_len,
-                hints,
-            },
-        );
+        self.entries.insert(file, CacheEntry { stamp, hints });
         self.order.push_back(file);
         self.evict(is_open);
     }
@@ -230,6 +216,25 @@ mod tests {
 
     use super::{InlayHintCache, MAX_CLOSED_HINT_FILES, MAX_HINT_CACHE_BYTES, enabled, response};
     use crate::config::InlayHintsConfig;
+    use crate::freshness::{DocumentStamp, FreshnessStamp};
+    use seal_ide::AnalysisStamp;
+
+    fn stamp(file: FileId, revision: u64, text_len: usize) -> FreshnessStamp {
+        FreshnessStamp {
+            document: DocumentStamp {
+                file,
+                version: None,
+                text: text_len as u64,
+                open_generation: 0,
+            },
+            analysis: AnalysisStamp {
+                revision,
+                project_generation: 0,
+                view_generation: 0,
+                view: 0,
+            },
+        }
+    }
 
     fn open_files(count: usize) -> Vec<FileId> {
         let vfs = Vfs::new();
@@ -326,13 +331,24 @@ mod tests {
         let files = open_files(1);
         let file = files[0];
         let mut cache = InlayHintCache::default();
-        assert!(cache.get(file, 3, 12).is_none());
+        assert!(cache.get(file, &stamp(file, 3, 12)).is_none());
 
-        cache.insert(file, 3, 12, hints_with_label(": i32".to_owned()), |_| true);
-        assert!(cache.get(file, 3, 12).is_some());
+        cache.insert(
+            file,
+            stamp(file, 3, 12),
+            hints_with_label(": i32".to_owned()),
+            |_| true,
+        );
+        assert!(cache.get(file, &stamp(file, 3, 12)).is_some());
         assert_eq!(cache.stats().hits, 1);
-        assert!(cache.get(file, 4, 12).is_none(), "a newer revision misses");
-        assert!(cache.get(file, 3, 13).is_none(), "a new length misses");
+        assert!(
+            cache.get(file, &stamp(file, 4, 12)).is_none(),
+            "a newer revision misses"
+        );
+        assert!(
+            cache.get(file, &stamp(file, 3, 13)).is_none(),
+            "a new length misses"
+        );
         assert_eq!(cache.stats().hits, 1, "only a hit is counted");
     }
 
@@ -341,24 +357,42 @@ mod tests {
         let files = open_files(1);
         let file = files[0];
         let mut cache = InlayHintCache::default();
-        cache.insert(file, 1, 4, hints_with_label(": i32".to_owned()), |_| true);
-        cache.insert(file, 2, 4, hints_with_label(": str".to_owned()), |_| true);
+        cache.insert(
+            file,
+            stamp(file, 1, 4),
+            hints_with_label(": i32".to_owned()),
+            |_| true,
+        );
+        cache.insert(
+            file,
+            stamp(file, 2, 4),
+            hints_with_label(": str".to_owned()),
+            |_| true,
+        );
         assert_eq!(cache.stats().files, 1);
-        let hints = cache.get(file, 2, 4).expect("the new revision is served");
+        let hints = cache
+            .get(file, &stamp(file, 2, 4))
+            .expect("the new revision is served");
         assert_eq!(hints.hints[0].label, ": str");
-        assert!(cache.get(file, 1, 4).is_none());
+        assert!(cache.get(file, &stamp(file, 1, 4)).is_none());
     }
 
     #[test]
     fn removing_and_clearing_release_the_bytes() {
         let files = open_files(2);
         let mut cache = InlayHintCache::default();
-        cache.insert(files[0], 1, 4, hints_with_label(": i32".to_owned()), |_| {
-            true
-        });
-        cache.insert(files[1], 1, 4, hints_with_label(": i32".to_owned()), |_| {
-            true
-        });
+        cache.insert(
+            files[0],
+            stamp(files[0], 1, 4),
+            hints_with_label(": i32".to_owned()),
+            |_| true,
+        );
+        cache.insert(
+            files[1],
+            stamp(files[1], 1, 4),
+            hints_with_label(": i32".to_owned()),
+            |_| true,
+        );
         assert!(cache.stats().bytes > 0);
         cache.remove(files[0]);
         assert_eq!(cache.stats().files, 1);
@@ -372,16 +406,21 @@ mod tests {
         let payload = "x".repeat(MAX_HINT_CACHE_BYTES / 2);
         let mut cache = InlayHintCache::default();
         for file in &files {
-            cache.insert(*file, 1, 4, hints_with_label(payload.clone()), |_| true);
+            cache.insert(
+                *file,
+                stamp(*file, 1, 4),
+                hints_with_label(payload.clone()),
+                |_| true,
+            );
         }
         let stats = cache.stats();
         assert!(stats.bytes <= MAX_HINT_CACHE_BYTES, "{stats:?}");
         assert!(stats.files < files.len(), "{stats:?}");
         assert!(
-            cache.get(files[0], 1, 4).is_none(),
+            cache.get(files[0], &stamp(files[0], 1, 4)).is_none(),
             "the oldest entry is evicted first"
         );
-        assert!(cache.get(files[2], 1, 4).is_some());
+        assert!(cache.get(files[2], &stamp(files[2], 1, 4)).is_some());
     }
 
     #[test]
@@ -389,14 +428,24 @@ mod tests {
         let files = open_files(MAX_CLOSED_HINT_FILES + 4);
         let mut cache = InlayHintCache::default();
         for file in &files {
-            cache.insert(*file, 1, 4, hints_with_label(": i32".to_owned()), |_| false);
+            cache.insert(
+                *file,
+                stamp(*file, 1, 4),
+                hints_with_label(": i32".to_owned()),
+                |_| false,
+            );
         }
         assert_eq!(cache.stats().files, MAX_CLOSED_HINT_FILES);
-        assert!(cache.get(files[0], 1, 4).is_none());
+        assert!(cache.get(files[0], &stamp(files[0], 1, 4)).is_none());
 
         let mut open = InlayHintCache::default();
         for file in &files {
-            open.insert(*file, 1, 4, hints_with_label(": i32".to_owned()), |_| true);
+            open.insert(
+                *file,
+                stamp(*file, 1, 4),
+                hints_with_label(": i32".to_owned()),
+                |_| true,
+            );
         }
         assert_eq!(open.stats().files, files.len(), "open files are kept");
     }
@@ -406,22 +455,26 @@ mod tests {
         let files = open_files(MAX_CLOSED_HINT_FILES + 2);
         let mut cache = InlayHintCache::default();
         for file in files.iter().take(MAX_CLOSED_HINT_FILES) {
-            cache.insert(*file, 1, 4, hints_with_label(": i32".to_owned()), |_| false);
+            cache.insert(
+                *file,
+                stamp(*file, 1, 4),
+                hints_with_label(": i32".to_owned()),
+                |_| false,
+            );
         }
         let _ = cache
-            .get(files[0], 1, 4)
+            .get(files[0], &stamp(files[0], 1, 4))
             .expect("the first entry is cached");
         cache.insert(
             files[MAX_CLOSED_HINT_FILES],
-            1,
-            4,
+            stamp(files[MAX_CLOSED_HINT_FILES], 1, 4),
             hints_with_label(": i32".to_owned()),
             |_| false,
         );
         assert!(
-            cache.get(files[0], 1, 4).is_some(),
+            cache.get(files[0], &stamp(files[0], 1, 4)).is_some(),
             "a recently used entry is not the first eviction"
         );
-        assert!(cache.get(files[1], 1, 4).is_none());
+        assert!(cache.get(files[1], &stamp(files[1], 1, 4)).is_none());
     }
 }

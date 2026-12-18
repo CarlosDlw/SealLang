@@ -20,6 +20,7 @@ use seal_vfs::{FileId, LineIndex, PositionEncoding, TextRange};
 use serde::{Deserialize, Serialize};
 
 use crate::convert;
+use crate::freshness::FreshnessStamp;
 
 /// The completion capabilities the client advertised.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,12 +96,10 @@ pub(crate) const MAX_COMPLETION_CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// Everything one cached result depends on.
 ///
 /// The word range is not repeated: it is a function of the file text, which
-/// the revision and the text length already pin down.
+/// the document and analysis stamp already pin down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CompletionKey {
-    file: FileId,
-    revision: u64,
-    text_len: u64,
+    stamp: FreshnessStamp,
     offset: u32,
     options: CompletionOptions,
     presentation: u8,
@@ -109,17 +108,13 @@ pub(crate) struct CompletionKey {
 impl CompletionKey {
     /// Builds the key of one request.
     pub(crate) fn new(
-        file: FileId,
-        revision: u64,
-        text_len: u64,
+        stamp: FreshnessStamp,
         offset: u32,
         options: CompletionOptions,
         presentation: u8,
     ) -> Self {
         Self {
-            file,
-            revision,
-            text_len,
+            stamp,
             offset,
             options,
             presentation,
@@ -190,7 +185,7 @@ impl CompletionCache {
         let keys: Vec<CompletionKey> = self
             .entries
             .keys()
-            .filter(|key| key.file == file)
+            .filter(|key| key.stamp.document.file == file)
             .copied()
             .collect();
         for key in keys {
@@ -541,6 +536,8 @@ mod tests {
         CompletionCache, CompletionCacheStats, CompletionClient, CompletionKey,
         MAX_COMPLETION_CACHE_BYTES, MAX_COMPLETION_CACHE_ENTRIES, kind, plaintext,
     };
+    use crate::freshness::{DocumentStamp, FreshnessStamp};
+    use seal_ide::AnalysisStamp;
 
     fn files(count: usize) -> Vec<FileId> {
         let vfs = Vfs::new();
@@ -563,7 +560,16 @@ mod tests {
     }
 
     fn key(file: FileId, revision: u64, offset: u32) -> CompletionKey {
-        CompletionKey::new(file, revision, 15, offset, CompletionOptions::default(), 0)
+        let stamp = FreshnessStamp {
+            document: DocumentStamp::new(file, Some(1), Some("func main() {}\n"), 1),
+            analysis: AnalysisStamp {
+                revision,
+                project_generation: 0,
+                view_generation: 0,
+                view: 0,
+            },
+        };
+        CompletionKey::new(stamp, offset, CompletionOptions::default(), 0)
     }
 
     fn result(payload: usize) -> Arc<CompletionResult> {

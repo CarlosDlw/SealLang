@@ -16,7 +16,9 @@ use crate::selection;
 use crate::signature::{self, SignatureHelp};
 use crate::symbols::document_symbols;
 use crate::tokens::{self, SemanticToken};
-use crate::{Cancellable, CancellationToken, Cancelled, DocumentSymbol, ModuleScope};
+use crate::{
+    AnalysisStamp, Cancellable, CancellationToken, Cancelled, DocumentSymbol, ModuleScope,
+};
 
 /// An immutable view of the world at one revision.
 ///
@@ -27,7 +29,7 @@ pub struct Analysis {
     vfs: Arc<Vfs>,
     workspace: Arc<Workspace>,
     cache: Arc<crate::cache::AnalysisCache>,
-    revision: u64,
+    stamp: AnalysisStamp,
 }
 
 impl Analysis {
@@ -36,20 +38,25 @@ impl Analysis {
         vfs: Arc<Vfs>,
         workspace: Arc<Workspace>,
         cache: Arc<crate::cache::AnalysisCache>,
-        revision: u64,
+        stamp: AnalysisStamp,
     ) -> Self {
         Self {
             db,
             vfs,
             workspace,
             cache,
-            revision,
+            stamp,
         }
     }
 
     /// Returns the revision this snapshot observes.
     pub fn revision(&self) -> u64 {
-        self.revision
+        self.stamp.revision
+    }
+
+    /// Returns the stamp that identifies the state this snapshot observes.
+    pub fn stamp(&self) -> AnalysisStamp {
+        self.stamp
     }
 
     /// Returns the VFS snapshot.

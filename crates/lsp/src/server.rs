@@ -28,16 +28,16 @@ use lsp_types::{
     DocumentDiagnosticReportResult, DocumentSymbolParams, DocumentSymbolResponse, FileChangeType,
     FoldingRangeParams, FullDocumentDiagnosticReport, GotoDefinitionParams, Hover as LspHover,
     HoverContents, HoverParams, InitializeParams, InitializeResult, InlayHint as LspInlayHint,
-    InlayHintParams, Location, MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams,
-    Range as LspRange, RelatedFullDocumentDiagnosticReport,
+    InlayHintParams, Location, MarkupContent, MarkupKind, MessageType, NumberOrString,
+    PublishDiagnosticsParams, Range as LspRange, RelatedFullDocumentDiagnosticReport,
     RelatedUnchangedDocumentDiagnosticReport, SelectionRangeParams, SemanticTokens,
     SemanticTokensDelta, SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensParams,
-    ServerInfo, SignatureHelpParams, UnchangedDocumentDiagnosticReport, Uri,
+    ServerInfo, ShowMessageParams, SignatureHelpParams, UnchangedDocumentDiagnosticReport, Uri,
 };
 use seal_ide::{
-    AnalysisHost, Cancellable, CancellationToken, Cancelled, CompletionOptions, CompletionResult,
-    CompletionTarget, Diagnostic, DocumentSymbol, ExpansionPath, ExpansionTarget, FoldingRange,
-    Hover, InlayHints, NavigationTarget, ProjectError, SignatureHelp,
+    AnalysisHost, AnalysisStamp, Cancellable, CancellationToken, Cancelled, CompletionOptions,
+    CompletionResult, CompletionTarget, Diagnostic, DocumentSymbol, ExpansionPath, ExpansionTarget,
+    FoldingRange, Hover, InlayHints, NavigationTarget, ProjectError, SignatureHelp,
 };
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
@@ -59,7 +59,12 @@ use crate::checker;
 use crate::completion::{self as completion_protocol, CompletionClient};
 use crate::config::{CheckMode, Config};
 use crate::convert;
+use crate::document_state::{DocumentState, DocumentTable};
 use crate::expansion as expansion_protocol;
+use crate::freshness::{
+    DocumentStamp, FreshnessGate, FreshnessStamp, GateDecision, pull_result_id, token_result_id,
+};
+use crate::limits::SyncLimits;
 use crate::logging::Logger;
 use crate::project;
 use crate::semantic;
@@ -147,7 +152,7 @@ pub(crate) enum Event {
     /// A message from the client.
     Incoming(Incoming),
     /// A task finished.
-    TaskFinished(TaskOutcome),
+    TaskFinished(Box<TaskOutcome>),
     /// The checker wrote its standard output.
     CheckerStdout {
         /// The checker generation that produced the output.
@@ -189,7 +194,7 @@ pub(crate) enum TaskOutcome {
         /// The feature result.
         result: Cancellable<Vec<DocumentSymbol>>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
     },
@@ -206,7 +211,7 @@ pub(crate) enum TaskOutcome {
         /// The feature result.
         result: Cancellable<Option<NavigationTarget>>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
     },
@@ -221,7 +226,7 @@ pub(crate) enum TaskOutcome {
         /// The feature result.
         result: Cancellable<Vec<CodeAction>>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
     },
@@ -238,7 +243,7 @@ pub(crate) enum TaskOutcome {
         /// The feature result.
         result: Cancellable<PullReport>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
     },
@@ -253,7 +258,7 @@ pub(crate) enum TaskOutcome {
         /// The array the client holds, when this answers a delta request.
         previous: Option<Vec<u32>>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
         /// When the request arrived, for the status duration.
@@ -270,7 +275,7 @@ pub(crate) enum TaskOutcome {
         /// The feature result.
         result: Cancellable<Option<Vec<FoldingRange>>>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
         /// When the request arrived, for the status duration.
@@ -288,7 +293,7 @@ pub(crate) enum TaskOutcome {
         /// when it is itself a generated document.
         result: Cancellable<(Vec<ExpansionTarget>, Option<ExpansionPath>)>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
     },
@@ -305,7 +310,7 @@ pub(crate) enum TaskOutcome {
         /// The feature result, innermost first per position.
         result: Cancellable<Option<Vec<Vec<TextRange>>>>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
         /// When the request arrived, for the status duration.
@@ -317,12 +322,10 @@ pub(crate) enum TaskOutcome {
         file: FileId,
         /// The VFS snapshot used for conversion.
         vfs: Arc<Vfs>,
-        /// The text length the task ran against.
-        text_len: usize,
         /// The feature result.
         result: Cancellable<Option<InlayHints>>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many stale or deadline retries the request already spent.
         retries: u32,
         /// Whether the incomplete retry was already spent.
@@ -348,7 +351,7 @@ pub(crate) enum TaskOutcome {
         /// The feature result.
         result: Cancellable<Option<CompletionResult>>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
         /// When the request started, for the status duration.
@@ -366,6 +369,8 @@ pub(crate) enum TaskOutcome {
         target: CompletionTarget,
         /// The documentation the declaration carries.
         result: Cancellable<Option<String>>,
+        /// The stamped state the task started from.
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
     },
@@ -380,7 +385,7 @@ pub(crate) enum TaskOutcome {
         /// The feature result.
         result: Cancellable<Option<Hover>>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
         /// When the request started, for the status duration.
@@ -399,7 +404,7 @@ pub(crate) enum TaskOutcome {
         /// The signature the client had selected before a retrigger.
         previous: Option<String>,
         /// The revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// How many attempts the request has had.
         attempts: u32,
         /// When the request started, for the status duration.
@@ -412,7 +417,7 @@ pub(crate) enum TaskOutcome {
         /// The version the diagnostics describe; `None` for a closed file.
         version: Option<i32>,
         /// The analysis revision the task started from.
-        revision: u64,
+        stamp: FreshnessStamp,
         /// The delivery generation the task belongs to.
         generation: u64,
         /// The header diagnostics of the file, when the task computed them.
@@ -424,8 +429,8 @@ pub(crate) enum TaskOutcome {
     },
     /// The header diagnostics of one view's project files.
     HeaderPass {
-        /// The analysis revision the task started from.
-        revision: u64,
+        /// The analysis state the task started from.
+        stamp: AnalysisStamp,
         /// The delivery generation the task belongs to.
         generation: u64,
         /// The view whose files the task checked.
@@ -477,10 +482,8 @@ struct InlayHintWaiter {
 
 /// The single analysis task serving every request for one file revision.
 struct InlayHintGroup {
-    /// The revision the task reads.
-    revision: u64,
-    /// The text length the task reads.
-    text_len: usize,
+    /// The stamped state the task reads.
+    stamp: FreshnessStamp,
     /// The shared cancellation flag and deadline of the task.
     token: CancellationToken,
     /// The requests waiting for this task.
@@ -613,6 +616,22 @@ struct Server {
     /// The documents currently open in the editor, including files the model
     /// dropped after a disk deletion.
     open_files: BTreeSet<FileId>,
+    /// Per-document synchronization state and overlay byte accounting.
+    documents: DocumentTable,
+    /// The limits enforced at the document boundary.
+    sync_limits: SyncLimits,
+    /// How many document failure warnings were sent to the client.
+    document_warnings: u64,
+    /// How many document notifications failed validation or a limit.
+    document_failures: u64,
+    /// How many incremental changes were ignored while a document was failed.
+    ignored_sync_updates: u64,
+    /// How many notifications carried a stale version.
+    stale_document_versions: u64,
+    /// How many successful transitions entered `Desynchronized`.
+    desync_transitions: u64,
+    /// How many successful transitions entered `RejectedTooLarge`.
+    rejected_transitions: u64,
     /// How many full semantic-token requests arrived.
     token_requests: u64,
     /// How long the last semantic-token request took, in milliseconds.
@@ -709,6 +728,12 @@ struct Server {
     /// regression test force a cold deadline deterministically without racing
     /// the scheduler; production runs leave the variable unset.
     test_completion_delay: Option<Duration>,
+    /// Test-only delay applied before the first semantic-token attempt.
+    ///
+    /// Reading `SEAL_LSP_TEST_SEMANTIC_TOKENS_DELAY_MS` at startup lets the
+    /// freshness tests edit the document while a token task holds an older
+    /// snapshot; production runs leave the variable unset.
+    test_tokens_delay: Option<Duration>,
     started: Instant,
 }
 
@@ -835,6 +860,11 @@ impl Server {
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|millis| *millis > 0)
             .map(Duration::from_millis);
+        let test_tokens_delay = std::env::var("SEAL_LSP_TEST_SEMANTIC_TOKENS_DELAY_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|millis| *millis > 0)
+            .map(Duration::from_millis);
         Self {
             lifecycle: Lifecycle::Uninitialized,
             encoding: PositionEncoding::Utf16,
@@ -876,6 +906,14 @@ impl Server {
             inlay_refresh_due: None,
             inlay_refresh_warned: false,
             open_files: BTreeSet::new(),
+            documents: DocumentTable::default(),
+            sync_limits: SyncLimits::default(),
+            document_warnings: 0,
+            document_failures: 0,
+            ignored_sync_updates: 0,
+            stale_document_versions: 0,
+            desync_transitions: 0,
+            rejected_transitions: 0,
             token_requests: 0,
             last_token_ms: 0,
             token_deltas: 0,
@@ -924,6 +962,7 @@ impl Server {
             generated_revision: 0,
             metrics_trace,
             test_completion_delay,
+            test_tokens_delay,
             started: Instant::now(),
         }
     }
@@ -953,7 +992,7 @@ impl Server {
         let _trace = TraceScope::new("event");
         match event {
             Event::Incoming(message) => self.dispatch(message),
-            Event::TaskFinished(outcome) => self.finish(outcome),
+            Event::TaskFinished(outcome) => self.finish(*outcome),
             Event::CheckerStdout {
                 generation,
                 lines,
@@ -1295,7 +1334,7 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -1308,13 +1347,13 @@ impl Server {
                     file,
                     vfs,
                     result,
-                    revision,
+                    stamp,
                     attempts,
                     started,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -1352,7 +1391,7 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -1373,12 +1412,12 @@ impl Server {
                     file,
                     vfs,
                     result,
-                    revision,
+                    stamp,
                     attempts,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -1453,7 +1492,7 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -1479,13 +1518,13 @@ impl Server {
                     vfs,
                     offsets,
                     result,
-                    revision,
+                    stamp,
                     attempts,
                     started,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -1523,7 +1562,7 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -1536,12 +1575,12 @@ impl Server {
                     file,
                     vfs,
                     result,
-                    revision,
+                    stamp,
                     attempts,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -1560,26 +1599,28 @@ impl Server {
                 file,
                 vfs,
                 result,
-                revision,
+                stamp,
                 attempts,
             } => {
                 let entry = self.in_flight.remove(&id);
-                match result {
-                    Ok(symbols) => self.respond_symbols(id, file, &vfs, symbols),
-                    Err(reason @ Cancelled::Stale) => {
-                        let retry = self.should_retry(entry.as_ref(), attempts, revision);
-                        if retry {
-                            let token = CancellationToken::new().with_deadline(SYMBOL_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_symbols(id, file, token, attempts + 1);
-                        } else {
-                            self.respond_cancelled(&id, reason);
-                        }
-                    }
-                    Err(Cancelled::Requested) => {
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
                         self.respond_cancelled(&id, Cancelled::Requested);
                     }
+                    GateDecision::Retry => {
+                        let token = CancellationToken::new().with_deadline(SYMBOL_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_symbols(id, file, token, attempts + 1);
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(symbols) => self.respond_symbols(id, file, &vfs, symbols),
+                        Err(reason) => self.respond_cancelled(&id, reason),
+                    },
                 }
             }
             TaskOutcome::Folding {
@@ -1587,24 +1628,30 @@ impl Server {
                 file,
                 vfs,
                 result,
-                revision,
+                stamp,
                 attempts,
                 started,
             } => {
                 self.last_folding_ms = started.elapsed().as_millis() as u64;
                 let entry = self.in_flight.remove(&id);
-                match result {
-                    Ok(ranges) => self.respond_folding(id, file, &vfs, ranges),
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new().with_deadline(FOLDING_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_folding(id, file, token, attempts + 1, started);
-                        } else {
-                            self.respond_cancelled(&id, reason);
-                        }
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
                     }
+                    GateDecision::Retry => {
+                        let token = CancellationToken::new().with_deadline(FOLDING_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_folding(id, file, token, attempts + 1, started);
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(ranges) => self.respond_folding(id, file, &vfs, ranges),
+                        Err(reason) => self.respond_cancelled(&id, reason),
+                    },
                 }
             }
             TaskOutcome::ExpansionTargets {
@@ -1612,25 +1659,30 @@ impl Server {
                 file,
                 vfs,
                 result,
-                revision,
+                stamp,
                 attempts,
             } => {
                 let entry = self.in_flight.remove(&id);
-                match result {
-                    Ok((targets, path)) => {
-                        self.respond_expansion_lenses(id, file, &vfs, path, &targets)
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
                     }
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token =
-                                CancellationToken::new().with_deadline(EXPANSION_LENS_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_expansion_targets(id, file, token, attempts + 1);
-                        } else {
-                            self.respond_cancelled(&id, reason);
+                    GateDecision::Retry => {
+                        let token = CancellationToken::new().with_deadline(EXPANSION_LENS_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_expansion_targets(id, file, token, attempts + 1);
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok((targets, path)) => {
+                            self.respond_expansion_lenses(id, file, &vfs, path, &targets)
                         }
-                    }
+                        Err(reason) => self.respond_cancelled(&id, reason),
+                    },
                 }
             }
             TaskOutcome::Selection {
@@ -1639,42 +1691,47 @@ impl Server {
                 vfs,
                 offsets,
                 result,
-                revision,
+                stamp,
                 attempts,
                 started,
             } => {
                 self.last_selection_ms = started.elapsed().as_millis() as u64;
                 let entry = self.in_flight.remove(&id);
-                match result {
-                    Ok(chains) => self.respond_selection(id, file, &vfs, chains),
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new().with_deadline(SELECTION_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_selection(id, file, offsets, token, attempts + 1, started);
-                        } else {
-                            self.respond_cancelled(&id, reason);
-                        }
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
                     }
+                    GateDecision::Retry => {
+                        let token = CancellationToken::new().with_deadline(SELECTION_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_selection(id, file, offsets, token, attempts + 1, started);
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(chains) => self.respond_selection(id, file, &vfs, chains),
+                        Err(reason) => self.respond_cancelled(&id, reason),
+                    },
                 }
             }
             TaskOutcome::InlayHints {
                 file,
                 vfs,
-                text_len,
                 result,
-                revision,
+                stamp,
                 retries,
                 incomplete_retried,
                 started,
             } => {
-                // An attempt for a revision a newer request already replaced is
+                // An attempt for a state a newer request already replaced is
                 // abandoned: its group is gone or describes other waiters.
                 let Some(group) = self.inlay_groups.get(&file) else {
                     return;
                 };
-                if group.revision != revision {
+                if group.stamp != stamp {
                     return;
                 }
                 let Some(group) = self.inlay_groups.remove(&file) else {
@@ -1696,36 +1753,36 @@ impl Server {
                     }
                     return;
                 }
-                let current = self.host.revision();
+                let fresh = self.current_stamp(stamp) == stamp;
+                let retry = |server: &mut Self, active: Vec<InlayHintWaiter>, stale: bool| {
+                    if stale {
+                        server.inlay_stale_retries += 1;
+                    } else {
+                        server.inlay_not_ready += 1;
+                    }
+                    if retries == 0 {
+                        server.start_inlay_group(
+                            file,
+                            active,
+                            started,
+                            retries + 1,
+                            incomplete_retried,
+                        );
+                    } else {
+                        server.fail_inlay_hints(active);
+                    }
+                };
                 match result {
-                    Ok(Some(hints)) if hints.complete && revision == current => {
+                    Ok(Some(hints)) if hints.complete && fresh => {
                         let hints = Arc::new(hints);
                         let host = &self.host;
-                        self.inlay_cache.insert(
-                            file,
-                            revision,
-                            text_len,
-                            Arc::clone(&hints),
-                            |file| host.vfs().is_open(file),
-                        );
+                        self.inlay_cache
+                            .insert(file, stamp, Arc::clone(&hints), |file| {
+                                host.vfs().is_open(file)
+                            });
                         self.answer_inlay_hints(&vfs, file, &active, &hints);
                     }
-                    Ok(Some(hints)) if hints.complete => {
-                        // The analysis is complete but describes a revision the
-                        // host left behind: answer only from the current one.
-                        if retries == 0 {
-                            self.inlay_stale_retries += 1;
-                            self.start_inlay_group(
-                                file,
-                                active,
-                                started,
-                                retries + 1,
-                                incomplete_retried,
-                            );
-                        } else {
-                            self.fail_inlay_hints(active);
-                        }
-                    }
+                    Ok(Some(hints)) if hints.complete => retry(self, active, true),
                     Ok(Some(_)) => {
                         self.inlay_not_ready += 1;
                         if !incomplete_retried && retries == 0 {
@@ -1735,43 +1792,19 @@ impl Server {
                             self.fail_inlay_hints(active);
                         }
                     }
-                    Ok(None) => {
+                    Ok(None) if fresh => {
                         self.inlay_hint_hints = 0;
                         for waiter in active {
                             self.respond_empty_inlay_hints(&waiter.id);
                         }
                     }
-                    Err(Cancelled::Stale) => {
-                        if retries == 0 {
-                            self.inlay_stale_retries += 1;
-                            self.start_inlay_group(
-                                file,
-                                active,
-                                started,
-                                retries + 1,
-                                incomplete_retried,
-                            );
-                        } else {
-                            self.fail_inlay_hints(active);
-                        }
-                    }
+                    Ok(None) => retry(self, active, true),
+                    Err(Cancelled::Stale) => retry(self, active, true),
                     Err(Cancelled::Requested) => {
                         // The shared deadline expired. A cold semantic snapshot
                         // can outlive the first budget; the retry reuses the
                         // snapshot the first attempt populated.
-                        self.inlay_not_ready += 1;
-                        if retries == 0 {
-                            self.inlay_stale_retries += 1;
-                            self.start_inlay_group(
-                                file,
-                                active,
-                                started,
-                                retries + 1,
-                                incomplete_retried,
-                            );
-                        } else {
-                            self.fail_inlay_hints(active);
-                        }
+                        retry(self, active, false);
                     }
                 }
             }
@@ -1781,22 +1814,28 @@ impl Server {
                 file,
                 offset,
                 result,
-                revision,
+                stamp,
                 attempts,
             } => {
                 let entry = self.in_flight.remove(&id);
-                match result {
-                    Ok(target) => self.respond_navigation(id, target),
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_navigation(id, feature, file, offset, token, attempts + 1);
-                        } else {
-                            self.respond_cancelled(&id, reason);
-                        }
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
                     }
+                    GateDecision::Retry => {
+                        let token = CancellationToken::new().with_deadline(NAVIGATION_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_navigation(id, feature, file, offset, token, attempts + 1);
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(target) => self.respond_navigation(id, target),
+                        Err(reason) => self.respond_cancelled(&id, reason),
+                    },
                 }
             }
             TaskOutcome::Completion {
@@ -1805,7 +1844,7 @@ impl Server {
                 offset,
                 key,
                 result,
-                revision,
+                stamp,
                 attempts,
                 started,
             } => {
@@ -1820,96 +1859,101 @@ impl Server {
                 let deadline_retry =
                     completion_deadline_retry(attempts, requested, deadline_expired);
                 self.last_completion_deadline = deadline_expired;
-                match result {
-                    Ok(result) if revision == self.host.revision() => {
-                        self.last_completion_deadline = self.last_completion_deadline
-                            && result.as_ref().is_some_and(|result| result.is_incomplete);
-                        if self.last_completion_deadline && attempts == 0 {
-                            let token =
-                                CancellationToken::new().with_deadline(COMPLETION_COLD_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            return self.spawn_completion(
-                                id,
-                                CompletionAttempt {
-                                    file,
-                                    offset,
-                                    options: self.completion_options(),
-                                    token,
-                                    attempts: attempts + 1,
-                                    started,
-                                },
-                            );
-                        }
-                        let empty_partial = self.last_completion_deadline
-                            && matches!(
-                                &result,
-                                Some(completion)
-                                    if completion.is_incomplete && completion.items.is_empty()
-                            );
-                        if empty_partial {
-                            return self.respond_cancelled(&id, Cancelled::Requested);
-                        }
-                        match result {
-                            Some(result) => {
-                                let result = Arc::new(result);
-                                // A partial list depends on where the deadline
-                                // stopped the collectors; serving it again at
-                                // the same position would keep answering less
-                                // than the warmed analysis can offer.
-                                if !result.is_incomplete {
-                                    self.completion_cache.insert(key, Arc::clone(&result));
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
+                    }
+                    GateDecision::Retry => {
+                        let token =
+                            CancellationToken::new().with_deadline(COMPLETION_COLD_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_completion(
+                            id,
+                            CompletionAttempt {
+                                file,
+                                offset,
+                                options: self.completion_options(),
+                                token,
+                                attempts: attempts + 1,
+                                started,
+                            },
+                        );
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(result) => {
+                            self.last_completion_deadline = self.last_completion_deadline
+                                && result.as_ref().is_some_and(|result| result.is_incomplete);
+                            if self.last_completion_deadline && attempts == 0 {
+                                let token = CancellationToken::new()
+                                    .with_deadline(COMPLETION_COLD_DEADLINE);
+                                self.in_flight
+                                    .insert(id.clone(), InFlight::new(file, token.clone()));
+                                return self.spawn_completion(
+                                    id,
+                                    CompletionAttempt {
+                                        file,
+                                        offset,
+                                        options: self.completion_options(),
+                                        token,
+                                        attempts: attempts + 1,
+                                        started,
+                                    },
+                                );
+                            }
+                            let empty_partial = self.last_completion_deadline
+                                && matches!(
+                                    &result,
+                                    Some(completion)
+                                        if completion.is_incomplete && completion.items.is_empty()
+                                );
+                            if empty_partial {
+                                return self.respond_cancelled(&id, Cancelled::Requested);
+                            }
+                            match result {
+                                Some(result) => {
+                                    let result = Arc::new(result);
+                                    // A partial list depends on where the deadline
+                                    // stopped the collectors; serving it again at
+                                    // the same position would keep answering less
+                                    // than the warmed analysis can offer.
+                                    if !result.is_incomplete {
+                                        self.completion_cache.insert(key, Arc::clone(&result));
+                                    }
+                                    self.respond_completion(id, file, &result);
                                 }
-                                self.respond_completion(id, file, &result);
+                                None => {
+                                    self.completion_items = 0;
+                                    self.respond_empty_completion(&id);
+                                }
                             }
-                            None => {
-                                self.completion_items = 0;
-                                self.respond_empty_completion(&id);
+                        }
+                        Err(reason) => {
+                            if deadline_retry {
+                                let token = CancellationToken::new()
+                                    .with_deadline(COMPLETION_COLD_DEADLINE);
+                                self.in_flight
+                                    .insert(id.clone(), InFlight::new(file, token.clone()));
+                                self.spawn_completion(
+                                    id,
+                                    CompletionAttempt {
+                                        file,
+                                        offset,
+                                        options: self.completion_options(),
+                                        token,
+                                        attempts: attempts + 1,
+                                        started,
+                                    },
+                                );
+                            } else {
+                                self.respond_cancelled(&id, reason);
                             }
                         }
-                    }
-                    Ok(_) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) || deadline_retry {
-                            let token =
-                                CancellationToken::new().with_deadline(COMPLETION_COLD_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_completion(
-                                id,
-                                CompletionAttempt {
-                                    file,
-                                    offset,
-                                    options: self.completion_options(),
-                                    token,
-                                    attempts: attempts + 1,
-                                    started,
-                                },
-                            );
-                        } else {
-                            self.respond_cancelled(&id, Cancelled::Stale);
-                        }
-                    }
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) || deadline_retry {
-                            let token =
-                                CancellationToken::new().with_deadline(COMPLETION_COLD_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_completion(
-                                id,
-                                CompletionAttempt {
-                                    file,
-                                    offset,
-                                    options: self.completion_options(),
-                                    token,
-                                    attempts: attempts + 1,
-                                    started,
-                                },
-                            );
-                        } else {
-                            self.respond_cancelled(&id, reason);
-                        }
-                    }
+                    },
                 }
             }
             TaskOutcome::CompletionResolve {
@@ -1918,43 +1962,64 @@ impl Server {
                 item,
                 target,
                 result,
+                stamp,
                 attempts,
             } => {
                 let entry = self.in_flight.remove(&id);
-                match result {
-                    Ok(docs) => {
-                        if docs.is_some() {
-                            self.completion_resolved += 1;
-                        }
-                        let mut item = *item;
-                        completion_protocol::apply_docs(self.completion_client, &mut item, docs);
-                        self.respond(id, item);
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
                     }
-                    Err(reason) => {
-                        let requested = entry
-                            .as_ref()
-                            .is_some_and(|entry| entry.token.is_requested());
-                        if !requested && attempts == 0 {
-                            let token = CancellationToken::new()
-                                .with_deadline(COMPLETION_RESOLVE_COLD_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_completion_resolve(
-                                id,
-                                file,
-                                item,
-                                target,
-                                token,
-                                attempts + 1,
+                    GateDecision::Retry => {
+                        let token = CancellationToken::new()
+                            .with_deadline(COMPLETION_RESOLVE_COLD_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_completion_resolve(id, file, item, target, token, attempts + 1);
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(docs) => {
+                            if docs.is_some() {
+                                self.completion_resolved += 1;
+                            }
+                            let mut item = *item;
+                            completion_protocol::apply_docs(
+                                self.completion_client,
+                                &mut item,
+                                docs,
                             );
-                        } else if !requested {
-                            // The soft budget ended both attempts: answer the item
-                            // without extra docs instead of surfacing an error.
-                            self.respond(id, *item);
-                        } else {
-                            self.respond_cancelled(&id, reason);
+                            self.respond(id, item);
                         }
-                    }
+                        Err(reason) => {
+                            let requested = entry
+                                .as_ref()
+                                .is_some_and(|entry| entry.token.is_requested());
+                            if !requested && attempts == 0 {
+                                let token = CancellationToken::new()
+                                    .with_deadline(COMPLETION_RESOLVE_COLD_DEADLINE);
+                                self.in_flight
+                                    .insert(id.clone(), InFlight::new(file, token.clone()));
+                                self.spawn_completion_resolve(
+                                    id,
+                                    file,
+                                    item,
+                                    target,
+                                    token,
+                                    attempts + 1,
+                                );
+                            } else if !requested {
+                                // The soft budget ended both attempts: answer the item
+                                // without extra docs instead of surfacing an error.
+                                self.respond(id, *item);
+                            } else {
+                                self.respond_cancelled(&id, reason);
+                            }
+                        }
+                    },
                 }
             }
             TaskOutcome::Hover {
@@ -1962,7 +2027,7 @@ impl Server {
                 file,
                 offset,
                 result,
-                revision,
+                stamp,
                 attempts,
                 started,
             } => {
@@ -1971,21 +2036,27 @@ impl Server {
                 self.last_hover_deadline = entry
                     .as_ref()
                     .is_some_and(|entry| entry.token.deadline_expired());
-                match result {
-                    Ok(hover) => {
-                        self.last_hover_deadline = false;
-                        self.respond_hover(id, file, hover);
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
                     }
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new().with_deadline(HOVER_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_hover(id, file, offset, token, attempts + 1);
-                        } else {
-                            self.respond_cancelled(&id, reason);
+                    GateDecision::Retry => {
+                        let token = CancellationToken::new().with_deadline(HOVER_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_hover(id, file, offset, token, attempts + 1);
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(hover) => {
+                            self.last_hover_deadline = false;
+                            self.respond_hover(id, file, hover);
                         }
-                    }
+                        Err(reason) => self.respond_cancelled(&id, reason),
+                    },
                 }
             }
             TaskOutcome::SignatureHelp {
@@ -1994,7 +2065,7 @@ impl Server {
                 offset,
                 result,
                 previous,
-                revision,
+                stamp,
                 attempts,
                 started,
             } => {
@@ -2007,27 +2078,29 @@ impl Server {
                     && entry.as_ref().is_some_and(|entry| {
                         entry.token.deadline_expired() && !entry.token.is_requested()
                     });
-                match result {
-                    // A null answer is not final while the document is still
-                    // moving: a client that reports the trigger character
-                    // before its own edit reaches the server scans a buffer
-                    // that has no call yet, and one more pass on the newer
-                    // revision sees the parenthesis that arrived late. A cold
-                    // deadline also gets one longer retry before answering null.
-                    Ok(help)
-                        if help.is_none()
-                            && (self.should_retry(entry.as_ref(), attempts, revision)
-                                || deadline_retry) =>
-                    {
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
+                    }
+                    GateDecision::Retry => {
                         let token =
                             CancellationToken::new().with_deadline(SIGNATURE_HELP_COLD_DEADLINE);
                         self.in_flight
                             .insert(id.clone(), InFlight::new(file, token.clone()));
                         self.spawn_signature_help(id, file, offset, previous, token, attempts + 1);
                     }
-                    Ok(help) => self.respond_signature_help(id, help),
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) || deadline_retry {
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        // A null answer is not final while the document is still
+                        // moving: a client that reports the trigger character
+                        // before its own edit reaches the server scans a buffer
+                        // that has no call yet, and one more pass on the newer
+                        // revision sees the parenthesis that arrived late. A cold
+                        // deadline also gets one longer retry before answering null.
+                        Ok(help) if help.is_none() && deadline_retry => {
                             let token = CancellationToken::new()
                                 .with_deadline(SIGNATURE_HELP_COLD_DEADLINE);
                             self.in_flight
@@ -2040,16 +2113,33 @@ impl Server {
                                 token,
                                 attempts + 1,
                             );
-                        } else if entry.as_ref().is_some_and(|entry| {
-                            entry.token.deadline_expired() && !entry.token.is_requested()
-                        }) {
-                            // The budget ended the request, not the client: the
-                            // editor shows nothing instead of an error banner.
-                            self.respond_signature_help(id, None);
-                        } else {
-                            self.respond_cancelled(&id, reason);
                         }
-                    }
+                        Ok(help) => self.respond_signature_help(id, help),
+                        Err(reason) => {
+                            if deadline_retry {
+                                let token = CancellationToken::new()
+                                    .with_deadline(SIGNATURE_HELP_COLD_DEADLINE);
+                                self.in_flight
+                                    .insert(id.clone(), InFlight::new(file, token.clone()));
+                                self.spawn_signature_help(
+                                    id,
+                                    file,
+                                    offset,
+                                    previous,
+                                    token,
+                                    attempts + 1,
+                                );
+                            } else if entry.as_ref().is_some_and(|entry| {
+                                entry.token.deadline_expired() && !entry.token.is_requested()
+                            }) {
+                                // The budget ended the request, not the client: the
+                                // editor shows nothing instead of an error banner.
+                                self.respond_signature_help(id, None);
+                            } else {
+                                self.respond_cancelled(&id, reason);
+                            }
+                        }
+                    },
                 }
             }
             TaskOutcome::CodeActions {
@@ -2057,23 +2147,29 @@ impl Server {
                 file,
                 request,
                 result,
-                revision,
+                stamp,
                 attempts,
             } => {
                 let entry = self.in_flight.remove(&id);
-                match result {
-                    Ok(actions) => self.respond(id, actions),
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new()
-                                .with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_code_actions(id, file, request, token, attempts + 1);
-                        } else {
-                            self.respond_cancelled(&id, reason);
-                        }
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
                     }
+                    GateDecision::Retry => {
+                        let token =
+                            CancellationToken::new().with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_code_actions(id, file, request, token, attempts + 1);
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(actions) => self.respond(id, actions),
+                        Err(reason) => self.respond_cancelled(&id, reason),
+                    },
                 }
             }
             TaskOutcome::Tokens {
@@ -2081,42 +2177,44 @@ impl Server {
                 file,
                 result,
                 previous,
-                revision,
+                stamp,
                 attempts,
                 started,
             } => {
                 let entry = self.in_flight.remove(&id);
-                match result {
-                    Ok(Some(data)) => {
-                        self.last_token_ms = started.elapsed().as_millis() as u64;
-                        match previous {
-                            Some(old) => match semantic::delta(&old, &data) {
-                                Some(edits) => self.respond_token_delta(&id, revision, &edits),
-                                None => self.respond_tokens(&id, revision, &data),
-                            },
-                            None => self.respond_tokens(&id, revision, &data),
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
+                    }
+                    GateDecision::Retry => {
+                        let deadline = self.token_deadline(previous.is_some());
+                        let token = CancellationToken::new().with_deadline(deadline);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        self.spawn_tokens(id, file, token, attempts + 1, started, previous);
+                    }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(Some(data)) => {
+                            self.last_token_ms = started.elapsed().as_millis() as u64;
+                            match previous {
+                                Some(old) => match semantic::delta(&old, &data) {
+                                    Some(edits) => self.respond_token_delta(&id, &stamp, &edits),
+                                    None => self.respond_tokens(&id, &stamp, &data),
+                                },
+                                None => self.respond_tokens(&id, &stamp, &data),
+                            }
+                            self.store_tokens(file, stamp, data);
                         }
-                        self.store_tokens(file, revision, data);
-                    }
-                    Ok(None) => {
-                        self.remove_tokens(file);
-                        self.respond_empty_tokens(&id);
-                    }
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let deadline = if previous.is_some() {
-                                TOKEN_DELTA_DEADLINE
-                            } else {
-                                TOKEN_DEADLINE
-                            };
-                            let token = CancellationToken::new().with_deadline(deadline);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            self.spawn_tokens(id, file, token, attempts + 1, started, previous);
-                        } else {
-                            self.respond_cancelled(&id, reason);
+                        Ok(None) => {
+                            self.remove_tokens(file);
+                            self.respond_empty_tokens(&id, Some(&stamp));
                         }
-                    }
+                        Err(reason) => self.respond_cancelled(&id, reason),
+                    },
                 }
             }
             TaskOutcome::PullDiagnostics {
@@ -2125,57 +2223,46 @@ impl Server {
                 version,
                 previous,
                 result,
-                revision,
+                stamp,
                 attempts,
             } => {
                 let entry = self.in_flight.remove(&id);
-                match result {
-                    Ok(report) => {
-                        if self.version_matches(file, version) {
-                            self.respond_pull(id, version, previous.as_deref(), Some(report));
-                        } else if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new()
-                                .with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            let version = self.host.vfs().overlay_version(file);
-                            self.spawn_document_diagnostic(
-                                id,
-                                file,
-                                version,
-                                previous,
-                                token,
-                                attempts + 1,
-                            );
-                        } else {
-                            self.respond_cancelled(&id, Cancelled::Stale);
-                        }
+                let decision = self.gate_decision(stamp, entry.as_ref(), attempts);
+                match decision {
+                    GateDecision::Cancelled => {
+                        self.respond_cancelled(&id, Cancelled::Requested);
                     }
-                    Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
-                            let token = CancellationToken::new()
-                                .with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
-                            self.in_flight
-                                .insert(id.clone(), InFlight::new(file, token.clone()));
-                            let version = self.host.vfs().overlay_version(file);
-                            self.spawn_document_diagnostic(
-                                id,
-                                file,
-                                version,
-                                previous,
-                                token,
-                                attempts + 1,
-                            );
-                        } else {
-                            self.respond_cancelled(&id, reason);
-                        }
+                    GateDecision::Retry => {
+                        let token =
+                            CancellationToken::new().with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
+                        self.in_flight
+                            .insert(id.clone(), InFlight::new(file, token.clone()));
+                        let version = self.host.vfs().overlay_version(file);
+                        self.spawn_document_diagnostic(
+                            id,
+                            file,
+                            version,
+                            previous,
+                            token,
+                            attempts + 1,
+                        );
                     }
+                    GateDecision::ContentModified => {
+                        self.respond_cancelled(&id, Cancelled::Stale);
+                    }
+                    GateDecision::Accept => match result {
+                        Ok(report) if self.version_matches(file, version) => {
+                            self.respond_pull(id, Some(&stamp), previous.as_deref(), Some(report));
+                        }
+                        Ok(_) => self.respond_cancelled(&id, Cancelled::Stale),
+                        Err(reason) => self.respond_cancelled(&id, reason),
+                    },
                 }
             }
             TaskOutcome::Diagnostics {
                 file,
                 version,
-                revision,
+                stamp,
                 generation,
                 header,
                 body,
@@ -2184,7 +2271,7 @@ impl Server {
                 if self.running_diagnostics.get(&file) == Some(&generation) {
                     self.running_diagnostics.remove(&file);
                 }
-                let current = generation == self.generation && revision == self.host.revision();
+                let current = generation == self.generation && stamp == self.current_stamp(stamp);
                 if current {
                     if let Some(header) = header {
                         self.remember_header(file, header);
@@ -2209,14 +2296,14 @@ impl Server {
                 self.pump_sweep();
             }
             TaskOutcome::HeaderPass {
-                revision,
+                stamp,
                 generation,
                 view,
                 result,
             } => {
                 self.header_pass_running = false;
                 self.header_pass_active = None;
-                if generation == self.generation && revision == self.host.revision() {
+                if generation == self.generation && stamp == self.host.analysis_stamp(view) {
                     match result {
                         Ok(entries) => self.apply_header_pass(entries),
                         Err(reason) => {
@@ -2400,7 +2487,8 @@ impl Server {
             return;
         };
         self.token_requests += 1;
-        self.start_token_request(id, file, TOKEN_DEADLINE, None);
+        let deadline = self.token_deadline(false);
+        self.start_token_request(id, file, deadline, None);
     }
 
     fn semantic_tokens_delta(&mut self, id: &RequestId, params: Option<Box<RawValue>>) {
@@ -2423,11 +2511,26 @@ impl Server {
             .tokens
             .get(&file)
             .filter(|cache| {
-                cache.result_id == params.previous_result_id
-                    && cache.revision <= self.host.revision()
+                cache.stamp.document.file == file && cache.result_id == params.previous_result_id
             })
             .map(|cache| cache.data.clone());
-        self.start_token_request(id, file, TOKEN_DELTA_DEADLINE, previous);
+        let deadline = self.token_deadline(true);
+        self.start_token_request(id, file, deadline, previous);
+    }
+
+    /// Returns the budget of a token request.
+    ///
+    /// The test seam that delays a token task extends its budget so the delay
+    /// exercises freshness rather than the request deadline.
+    fn token_deadline(&self, delta: bool) -> Duration {
+        if self.test_tokens_delay.is_some() {
+            return Duration::from_secs(10);
+        }
+        if delta {
+            TOKEN_DELTA_DEADLINE
+        } else {
+            TOKEN_DEADLINE
+        }
     }
 
     /// Resolves the file of a token request.
@@ -2440,7 +2543,7 @@ impl Server {
         match self.document(uri.as_str()) {
             Ok(Some(document)) => Ok(Some(document.file)),
             Ok(None) => {
-                self.respond_empty_tokens(id);
+                self.respond_empty_tokens(id, None);
                 Ok(None)
             }
             Err(error) => {
@@ -2473,8 +2576,9 @@ impl Server {
         previous: Option<Vec<u32>>,
     ) {
         let snapshot = self.host.snapshot_for(file);
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let encoding = self.encoding;
+        let test_delay = self.test_tokens_delay;
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -2485,6 +2589,11 @@ impl Server {
             .get(&file)
             .map(|document| Arc::clone(&document.index));
         let task = Task::new(move || {
+            if attempts == 0 {
+                if let Some(delay) = test_delay {
+                    thread::sleep(delay);
+                }
+            }
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
                 let index = snapshot
                     .vfs()
@@ -2503,13 +2612,13 @@ impl Server {
                     file,
                     result,
                     previous,
-                    revision,
+                    stamp,
                     attempts,
                     started,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -2522,11 +2631,12 @@ impl Server {
     }
 
     /// Stores the array a full or delta response just sent.
-    fn store_tokens(&mut self, file: FileId, revision: u64, data: Vec<u32>) {
+    fn store_tokens(&mut self, file: FileId, stamp: FreshnessStamp, data: Vec<u32>) {
         self.remove_tokens(file);
         self.token_bytes += data.len() * std::mem::size_of::<u32>();
+        let result_id = token_result_id(&stamp);
         self.tokens
-            .insert(file, semantic::TokenCache::new(revision, data));
+            .insert(file, semantic::TokenCache::new(stamp, result_id, data));
         self.token_order.push_back(file);
         let vfs = Arc::clone(self.host.vfs());
         semantic::evict(
@@ -2552,17 +2662,22 @@ impl Server {
         self.token_bytes = 0;
     }
 
-    fn respond_tokens(&self, id: &RequestId, revision: u64, data: &[u32]) {
+    fn respond_tokens(&self, id: &RequestId, stamp: &FreshnessStamp, data: &[u32]) {
         self.respond(
             id.clone(),
             SemanticTokens {
-                result_id: Some(revision.to_string()),
+                result_id: Some(token_result_id(stamp)),
                 data: convert::protocol_tokens(data),
             },
         );
     }
 
-    fn respond_token_delta(&self, id: &RequestId, revision: u64, edits: &[semantic::TokenEdit]) {
+    fn respond_token_delta(
+        &self,
+        id: &RequestId,
+        stamp: &FreshnessStamp,
+        edits: &[semantic::TokenEdit],
+    ) {
         let edits = edits
             .iter()
             .map(|edit| SemanticTokensEdit {
@@ -2574,29 +2689,20 @@ impl Server {
         self.respond(
             id.clone(),
             SemanticTokensDelta {
-                result_id: Some(revision.to_string()),
+                result_id: Some(token_result_id(stamp)),
                 edits,
             },
         );
     }
 
-    fn respond_empty_tokens(&self, id: &RequestId) {
+    fn respond_empty_tokens(&self, id: &RequestId, stamp: Option<&FreshnessStamp>) {
         self.respond(
             id.clone(),
             SemanticTokens {
-                result_id: None,
+                result_id: stamp.map(token_result_id),
                 data: Vec::new(),
             },
         );
-    }
-
-    /// Returns whether a stale request should run again on the current revision.
-    ///
-    /// Only the first attempt retries, only when the client did not cancel it,
-    /// and only when the host moved past the revision the task started from.
-    fn should_retry(&self, entry: Option<&InFlight>, attempts: u32, revision: u64) -> bool {
-        entry.is_some_and(|entry| !entry.token.is_cancelled())
-            && retry_on_a_newer_revision(attempts, self.host.revision() > revision)
     }
 
     fn navigation_request(
@@ -2641,14 +2747,12 @@ impl Server {
         let Some((file, offset)) = self.position(&params.text_document_position) else {
             return self.respond_empty_completion(id);
         };
-        let Some(text_len) = self.file_text(file).map(|text| text.len() as u64) else {
+        if self.file_text(file).is_none() {
             return self.respond_empty_completion(id);
-        };
+        }
         let options = self.completion_options();
         let key = completion_protocol::CompletionKey::new(
-            file,
-            self.host.revision(),
-            text_len,
+            self.file_stamp(file),
             offset,
             options,
             self.completion_client.presentation(),
@@ -2684,12 +2788,7 @@ impl Server {
             started,
         } = attempt;
         let snapshot = self.host.snapshot_for(file);
-        let revision = snapshot.revision();
-        let text_len = self
-            .host
-            .vfs()
-            .text(file)
-            .map_or(0, |text| text.len() as u64);
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let presentation = self.completion_client.presentation();
         let test_delay = self.test_completion_delay;
         let events = self.events.clone();
@@ -2701,14 +2800,7 @@ impl Server {
                     thread::sleep(delay);
                 }
             }
-            let key = completion_protocol::CompletionKey::new(
-                file,
-                revision,
-                text_len,
-                offset,
-                options,
-                presentation,
-            );
+            let key = completion_protocol::CompletionKey::new(stamp, offset, options, presentation);
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
                 snapshot.completion(file, offset, options, &token)
             })) {
@@ -2718,13 +2810,13 @@ impl Server {
                     offset,
                     key,
                     result,
-                    revision,
+                    stamp,
                     attempts,
                     started,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -2766,6 +2858,7 @@ impl Server {
         attempts: u32,
     ) {
         let snapshot = self.host.snapshot_for(file);
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -2779,11 +2872,12 @@ impl Server {
                     item,
                     target,
                     result,
+                    stamp,
                     attempts,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -2832,9 +2926,8 @@ impl Server {
             return self.respond_empty_inlay_hints(id);
         }
         let started = Instant::now();
-        let revision = self.host.revision();
-        let text_len = text.len();
-        if let Some(hints) = self.inlay_cache.get(file, revision, text_len) {
+        let stamp = self.file_stamp(file);
+        if let Some(hints) = self.inlay_cache.get(file, &stamp) {
             let request = inlay_range(&index, self.encoding, params.range);
             let converted = crate::inlay_hints::response(
                 &index,
@@ -2859,16 +2952,15 @@ impl Server {
             token,
         };
         match self.inlay_groups.remove(&file) {
-            Some(mut group) if group.revision == revision => {
+            Some(mut group) if group.stamp == stamp => {
                 group.waiters.push(waiter);
                 self.inlay_groups.insert(file, group);
             }
             Some(mut group) => {
-                // The running task describes a revision this request cannot
-                // use. Its waiters move to the current revision with it.
+                // The running task describes a state this request cannot
+                // use. Its waiters move to the current state with it.
                 group.token.cancel();
-                group.revision = revision;
-                group.text_len = text_len;
+                group.stamp = stamp;
                 group.retries = 0;
                 group.incomplete_retried = false;
                 group.waiters.push(waiter);
@@ -2876,8 +2968,7 @@ impl Server {
             }
             None => {
                 let group = InlayHintGroup {
-                    revision,
-                    text_len,
+                    stamp,
                     token: CancellationToken::new(),
                     waiters: vec![waiter],
                     started,
@@ -2896,7 +2987,7 @@ impl Server {
         self.spawn_inlay_hints(file);
     }
 
-    /// Starts a retry group for the current revision.
+    /// Starts a retry group for the current state.
     fn start_inlay_group(
         &mut self,
         file: FileId,
@@ -2905,11 +2996,9 @@ impl Server {
         retries: u32,
         incomplete_retried: bool,
     ) {
-        let revision = self.host.revision();
-        let text_len = self.host.vfs().text(file).map_or(0, |text| text.len());
+        let stamp = self.file_stamp(file);
         let group = InlayHintGroup {
-            revision,
-            text_len,
+            stamp,
             token: CancellationToken::new().with_deadline(INLAY_HINT_DEADLINE),
             waiters,
             started,
@@ -2927,8 +3016,7 @@ impl Server {
         };
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
-        let revision = group.revision;
-        let text_len = group.text_len;
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let retries = group.retries;
         let incomplete_retried = group.incomplete_retried;
         let started = group.started;
@@ -2941,16 +3029,15 @@ impl Server {
                 Ok(result) => TaskOutcome::InlayHints {
                     file,
                     vfs,
-                    text_len,
                     result,
-                    revision,
+                    stamp,
                     retries,
                     incomplete_retried,
                     started,
                 },
                 Err(_) => TaskOutcome::InlayPanicked { file },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             let Some(group) = self.inlay_groups.remove(&file) else {
@@ -3040,7 +3127,8 @@ impl Server {
         let file = document.file;
         let version = self.host.vfs().overlay_version(file);
         if !self.config.diagnostics.enable {
-            return self.respond_empty_pull(id, version, params.previous_result_id.as_deref());
+            let stamp = self.file_stamp(file);
+            return self.respond_empty_pull(id, Some(&stamp), params.previous_result_id.as_deref());
         }
         let token = CancellationToken::new().with_deadline(INTERACTIVE_DIAGNOSTIC_DEADLINE);
         self.in_flight
@@ -3095,6 +3183,12 @@ impl Server {
     fn document(&self, uri: &str) -> Result<Option<DocumentRef>, String> {
         match crate::document::parse(uri) {
             Some(crate::document::Address::Real(path)) => {
+                if matches!(
+                    self.documents.state(&path),
+                    DocumentState::Desynchronized | DocumentState::RejectedTooLarge
+                ) {
+                    return Ok(None);
+                }
                 let Some(file) = self.host.vfs().file_id(&path) else {
                     return Ok(None);
                 };
@@ -3171,7 +3265,7 @@ impl Server {
         attempts: u32,
     ) {
         let snapshot = self.host.snapshot_for(file);
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -3187,12 +3281,12 @@ impl Server {
                     file,
                     offset,
                     result,
-                    revision,
+                    stamp,
                     attempts,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -3213,7 +3307,7 @@ impl Server {
         attempts: u32,
     ) {
         let snapshot = self.host.snapshot_for(file);
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -3227,13 +3321,13 @@ impl Server {
                     file,
                     offset,
                     result,
-                    revision,
+                    stamp,
                     attempts,
                     started,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -3291,7 +3385,7 @@ impl Server {
         attempts: u32,
     ) {
         let snapshot = self.host.snapshot_for(file);
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
@@ -3306,13 +3400,13 @@ impl Server {
                     offset,
                     result,
                     previous,
-                    revision,
+                    stamp,
                     attempts,
                     started,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -3334,7 +3428,7 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let encoding = self.encoding;
         let max_per_file = self.config.diagnostics.max_per_file;
         let events = self.events.clone();
@@ -3358,12 +3452,12 @@ impl Server {
                     file,
                     request,
                     result,
-                    revision,
+                    stamp,
                     attempts,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -3386,7 +3480,7 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let vfs = Arc::clone(snapshot.vfs());
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let encoding = self.encoding;
         let max_per_file = self.config.diagnostics.max_per_file;
         let check = self.check_lists.get(&file).cloned().unwrap_or_default();
@@ -3416,12 +3510,12 @@ impl Server {
                     version,
                     previous,
                     result,
-                    revision,
+                    stamp,
                     attempts,
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
@@ -3436,7 +3530,7 @@ impl Server {
     fn respond_pull(
         &self,
         id: RequestId,
-        version: Option<i32>,
+        stamp: Option<&FreshnessStamp>,
         previous: Option<&str>,
         report: Option<PullReport>,
     ) {
@@ -3444,34 +3538,38 @@ impl Server {
             || (Vec::new(), diagnostics_digest(&[])),
             |report| (report.diagnostics, report.digest),
         );
-        let result_id = pull_result_id(version, digest);
-        let response = if previous == Some(result_id.as_str()) {
-            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Unchanged(
-                RelatedUnchangedDocumentDiagnosticReport {
+        let result_id = stamp.map(|stamp| pull_result_id(stamp, digest));
+        let response = match &result_id {
+            Some(id) if previous == Some(id.as_str()) => DocumentDiagnosticReportResult::Report(
+                DocumentDiagnosticReport::Unchanged(RelatedUnchangedDocumentDiagnosticReport {
                     related_documents: None,
                     unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport {
-                        result_id,
+                        result_id: id.clone(),
                     },
-                },
-            ))
-        } else {
-            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(
+                }),
+            ),
+            _ => DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(
                 RelatedFullDocumentDiagnosticReport {
                     related_documents: None,
                     full_document_diagnostic_report: FullDocumentDiagnosticReport {
-                        result_id: Some(result_id),
+                        result_id,
                         items: diagnostics,
                     },
                 },
-            ))
+            )),
         };
         self.respond(id, response);
     }
 
-    fn respond_empty_pull(&self, id: &RequestId, version: Option<i32>, previous: Option<&str>) {
+    fn respond_empty_pull(
+        &self,
+        id: &RequestId,
+        stamp: Option<&FreshnessStamp>,
+        previous: Option<&str>,
+    ) {
         self.respond_pull(
             id.clone(),
-            version,
+            stamp,
             previous,
             Some(PullReport {
                 diagnostics: Vec::new(),
@@ -3701,6 +3799,22 @@ impl Server {
             "primaryPackage": primary_package,
             "primaryFiles": primary_files,
             "openDocuments": self.host.vfs().open_document_count(),
+            "documents": {
+                "tracked": self.documents.active_count(),
+                "synced": self.documents.count(DocumentState::Synced),
+                "desynchronized": self.documents.count(DocumentState::Desynchronized),
+                "rejectedTooLarge": self.documents.count(DocumentState::RejectedTooLarge),
+                "overlayBytes": self.documents.total_bytes(),
+                "maxDocumentBytes": self.sync_limits.max_document_bytes,
+                "maxOpenDocuments": self.sync_limits.max_open_documents,
+                "maxTotalOverlayBytes": self.sync_limits.max_total_overlay_bytes,
+                "warnings": self.document_warnings,
+                "failures": self.document_failures,
+                "ignoredUpdates": self.ignored_sync_updates,
+                "staleVersions": self.stale_document_versions,
+                "desyncTransitions": self.desync_transitions,
+                "rejectedTransitions": self.rejected_transitions,
+            },
             "roots": roots,
             "pendingDiagnostics": self.pending_diagnostics.len(),
             "publishedFiles": self
@@ -3866,6 +3980,206 @@ impl Server {
         }
     }
 
+    /// Returns the current document stamp of a file.
+    fn document_stamp(&self, file: FileId) -> DocumentStamp {
+        let vfs = self.host.vfs();
+        let path = vfs.path(file);
+        let entry = path.and_then(|path| self.documents.entry(path));
+        let state = entry.map_or(DocumentState::Closed, |entry| entry.state);
+        let open_generation = path.map_or(0, |path| self.documents.generation(path));
+        match state {
+            DocumentState::Synced => {
+                let text = vfs.text(file).map(|text| text.as_ref());
+                DocumentStamp::new(file, vfs.overlay_version(file), text, open_generation)
+            }
+            DocumentState::Desynchronized | DocumentState::RejectedTooLarge => DocumentStamp::new(
+                file,
+                entry.and_then(|entry| entry.version),
+                None,
+                open_generation,
+            ),
+            DocumentState::Closed => {
+                let text = vfs.text(file).map(|text| text.as_ref()).or_else(|| {
+                    self.generated_files
+                        .get(&file)
+                        .map(|document| document.text.as_ref())
+                });
+                DocumentStamp::new(file, None, text, open_generation)
+            }
+        }
+    }
+
+    /// Returns the current combined stamp of a file in its installed view.
+    fn file_stamp(&self, file: FileId) -> FreshnessStamp {
+        FreshnessStamp {
+            document: self.document_stamp(file),
+            analysis: self.host.analysis_stamp(self.host.view_of(file)),
+        }
+    }
+
+    /// Captures the combined stamp of `file` from a fresh snapshot.
+    fn snapshot_stamp(&self, snapshot: &seal_ide::Analysis, file: FileId) -> FreshnessStamp {
+        FreshnessStamp {
+            document: self.document_stamp(file),
+            analysis: snapshot.stamp(),
+        }
+    }
+
+    /// Returns the current combined stamp for the view and document of `expected`.
+    fn current_stamp(&self, expected: FreshnessStamp) -> FreshnessStamp {
+        FreshnessStamp {
+            document: self.document_stamp(expected.document.file),
+            analysis: self.host.analysis_stamp(expected.analysis.view),
+        }
+    }
+
+    /// Decides whether a result stamped `expected` still describes the current state.
+    fn gate_decision(
+        &self,
+        expected: FreshnessStamp,
+        entry: Option<&InFlight>,
+        attempts: u32,
+    ) -> GateDecision {
+        let current = self.current_stamp(expected);
+        let cancelled = entry.is_some_and(|entry| entry.token.is_requested());
+        let retryable = entry.is_some_and(|entry| !entry.token.is_cancelled());
+        FreshnessGate::new(expected, attempts, cancelled, retryable).decide(&current)
+    }
+
+    /// Reports a document failure to the user once per transition.
+    fn warn_document(&mut self, path: &VfsPath, message: &str) {
+        self.document_warnings += 1;
+        self.notify(
+            "window/showMessage",
+            ShowMessageParams {
+                typ: MessageType::WARNING,
+                message: message.to_owned(),
+            },
+        );
+        self.logger.warn(format!("{message} ({path})"));
+    }
+
+    /// Drops the analysis state of a document whose overlay is gone or failed.
+    fn drop_document_analysis(&mut self, file: FileId) {
+        self.open_files.remove(&file);
+        self.pending_diagnostics.remove(&file);
+        self.running_diagnostics.remove(&file);
+        self.cancel_file(file);
+        self.remove_tokens(file);
+        self.completion_cache.remove_file(file);
+        self.inlay_cache.remove(file);
+        self.clear_diagnostics(file, None);
+    }
+
+    /// Moves a document to a failure state, drops its overlay and analysis,
+    /// cancels work for it, and warns the user when the transition is new.
+    fn fail_document(
+        &mut self,
+        path: &VfsPath,
+        state: DocumentState,
+        version: Option<i32>,
+        reason: String,
+    ) {
+        let transition = self.documents.mark_failed(path.clone(), state, version);
+        match state {
+            DocumentState::Desynchronized => self.desync_transitions += 1,
+            DocumentState::RejectedTooLarge => self.rejected_transitions += 1,
+            DocumentState::Closed | DocumentState::Synced => {}
+        }
+        let file = self.host.vfs().file_id(path);
+        if let Some(file) = file {
+            if self.host.vfs().is_open(file) {
+                let batch = sync::close_batch(path);
+                let change = self.host.vfs().apply(&batch);
+                self.host.apply_vfs_change(&change);
+            }
+            self.drop_document_analysis(file);
+        }
+        if transition.notify {
+            let message = format!(
+                "seal-lsp: {path}: {reason}. Analysis for this document is paused; reopen it or \
+                 send a full-text change within the limits."
+            );
+            self.warn_document(path, &message);
+        }
+    }
+
+    /// Applies a synchronization failure to the document table.
+    fn handle_sync_failure(
+        &mut self,
+        path: &VfsPath,
+        error: sync::SyncError,
+        version: Option<i32>,
+    ) {
+        self.document_failures += 1;
+        if error == sync::SyncError::StaleVersion {
+            self.stale_document_versions += 1;
+        }
+        let Some(state) = error.failure_state() else {
+            self.logger
+                .warn(format!("ignoring document update for {path}: {error}"));
+            return;
+        };
+        if self.documents.state(path) == state && state != DocumentState::Synced {
+            self.ignored_sync_updates += 1;
+            self.logger
+                .debug(format!("ignoring document update for {path}: {error}"));
+            return;
+        }
+        let version = if error == sync::SyncError::StaleVersion {
+            None
+        } else {
+            version
+        };
+        self.fail_document(path, state, version, error.to_string());
+    }
+
+    /// Handles a VFS notification that ignored an overlay update because its
+    /// version was not newer than the stored one.
+    fn handle_vfs_ignored(&mut self, path: &VfsPath) {
+        self.document_failures += 1;
+        self.ignored_sync_updates += 1;
+        self.stale_document_versions += 1;
+        if matches!(
+            self.documents.state(path),
+            DocumentState::Desynchronized | DocumentState::RejectedTooLarge
+        ) {
+            return;
+        }
+        self.fail_document(
+            path,
+            DocumentState::Desynchronized,
+            None,
+            "the overlay update was ignored because its version was not newer".to_owned(),
+        );
+    }
+
+    /// Applies a batch to one document, handling ignored updates.
+    fn apply_document_batch(
+        &mut self,
+        path: &VfsPath,
+        batch: seal_vfs::ChangeBatch,
+    ) -> Option<VfsChange> {
+        let change = self.host.vfs().apply(&batch);
+        if !change.ignored.is_empty() {
+            let ignored: Vec<VfsPath> = change
+                .ignored
+                .iter()
+                .filter_map(|id| change.vfs.path(*id).cloned())
+                .collect();
+            if ignored.is_empty() {
+                self.handle_vfs_ignored(path);
+            } else {
+                for ignored_path in ignored {
+                    self.handle_vfs_ignored(&ignored_path);
+                }
+            }
+            return None;
+        }
+        self.host.apply_vfs_change(&change);
+        Some(change)
+    }
+
     fn did_open(&mut self, params: Option<Box<RawValue>>) {
         let _sync = Timer::start(Stage::Sync);
         let params: DidOpenTextDocumentParams = match parse_params(params) {
@@ -3884,23 +4198,45 @@ impl Server {
             ));
             return;
         }
-        let (path, batch) = match sync::open_batch(&params) {
-            Ok(batch) => batch,
+        let path = match sync::path_of(params.text_document.uri.as_str()) {
+            Ok(path) => path,
             Err(error) => return self.logger.warn(format!("ignoring didOpen: {error}")),
         };
-        let change = self.host.vfs().apply(&batch);
-        self.host.apply_vfs_change(&change);
+        let version = params.text_document.version;
+        let prepared = match sync::prepare_open(
+            &self.documents,
+            &path,
+            &params.text_document.text,
+            &self.sync_limits,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => return self.handle_sync_failure(&path, error, Some(version)),
+        };
+        let close_first = self
+            .host
+            .vfs()
+            .file_id(&path)
+            .and_then(|file| self.host.vfs().overlay_version(file))
+            .is_some_and(|current| version <= current);
+        let batch = sync::open_batch(&path, prepared.text, version, close_first);
+        let Some(change) = self.apply_document_batch(&path, batch) else {
+            return;
+        };
+        self.documents
+            .mark_synced(path.clone(), version, prepared.bytes, true);
         for changed in &change.changed {
             self.open_files.insert(changed.id);
+            self.remove_tokens(changed.id);
+            self.completion_cache.remove_file(changed.id);
+            self.inlay_cache.remove(changed.id);
         }
-        self.schedule_diagnostics(&change);
         // An open document always needs its body analyzed, even when its text
         // still matches the file on disk and the VFS reports no text change.
         let due = Instant::now() + DIAGNOSTIC_DEBOUNCE;
         let mut opened = false;
         for changed in &change.changed {
-            if let Some(version) = self.host.vfs().overlay_version(changed.id) {
-                self.schedule_file(changed.id, Some(version), true, due);
+            if let Some(overlay_version) = self.host.vfs().overlay_version(changed.id) {
+                self.schedule_file(changed.id, Some(overlay_version), true, due);
                 opened = true;
             }
         }
@@ -3908,10 +4244,8 @@ impl Server {
             self.header_pass_due = Some(due);
         }
         self.refresh_project(&path);
-        self.logger.debug(format!(
-            "opened {path} at version {}",
-            params.text_document.version
-        ));
+        self.logger
+            .debug(format!("opened {path} at version {version}"));
     }
 
     fn did_change(&mut self, params: Option<Box<RawValue>>) {
@@ -3932,12 +4266,49 @@ impl Server {
             ));
             return;
         }
-        let batch = match sync::change_batch(self.host.vfs(), &params, self.encoding) {
-            Ok(batch) => batch,
+        let path = match sync::path_of(params.text_document.uri.as_str()) {
+            Ok(path) => path,
             Err(error) => return self.logger.warn(format!("ignoring didChange: {error}")),
         };
-        let change = self.host.vfs().apply(&batch);
-        self.host.apply_vfs_change(&change);
+        let Some(entry) = self.documents.entry(&path).cloned() else {
+            return self
+                .logger
+                .warn(format!("ignoring didChange for unopened document: {path}"));
+        };
+        let file_for_text = self.host.vfs().file_id(&path);
+        let current_text = file_for_text
+            .and_then(|file| self.host.vfs().text(file))
+            .cloned();
+        let prepared = match sync::prepare_change(
+            &self.documents,
+            &path,
+            &entry,
+            current_text.as_ref(),
+            &params,
+            self.encoding,
+            &self.sync_limits,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return self.handle_sync_failure(&path, error, Some(params.text_document.version));
+            }
+        };
+        let version = params.text_document.version;
+        let recovery = entry.state != DocumentState::Synced;
+        let batch = sync::change_batch(&path, prepared.text, version);
+        let Some(change) = self.apply_document_batch(&path, batch) else {
+            return;
+        };
+        self.documents
+            .mark_synced(path.clone(), version, prepared.bytes, recovery);
+        if recovery {
+            for changed in &change.changed {
+                self.open_files.insert(changed.id);
+                self.remove_tokens(changed.id);
+                self.completion_cache.remove_file(changed.id);
+                self.inlay_cache.remove(changed.id);
+            }
+        }
         if change.changed.iter().any(|changed| changed.text_changed) {
             let was_running = self.checker.is_some();
             self.stop_checker();
@@ -3953,7 +4324,17 @@ impl Server {
                 self.notify_check_status();
             }
         }
-        self.schedule_diagnostics(&change);
+        if recovery {
+            let due = Instant::now() + DIAGNOSTIC_DEBOUNCE;
+            for changed in &change.changed {
+                if self.host.vfs().is_open(changed.id) {
+                    self.schedule_file(changed.id, Some(version), true, due);
+                }
+            }
+            self.header_pass_due = Some(due);
+        } else {
+            self.schedule_diagnostics(&change);
+        }
     }
 
     fn did_close(&mut self, params: Option<Box<RawValue>>) {
@@ -3972,19 +4353,23 @@ impl Server {
             ));
             return;
         }
-        let (path, batch) = match sync::close_batch(&params) {
-            Ok(batch) => batch,
+        let path = match sync::path_of(params.text_document.uri.as_str()) {
+            Ok(path) => path,
             Err(error) => return self.logger.warn(format!("ignoring didClose: {error}")),
         };
+        let tracked = self.documents.close(&path).is_some();
+        let batch = sync::close_batch(&path);
         let change = self.host.vfs().apply(&batch);
         self.host.apply_vfs_change(&change);
-        for changed in &change.changed {
-            self.open_files.remove(&changed.id);
-            self.pending_diagnostics.remove(&changed.id);
-            self.remove_tokens(changed.id);
-            self.completion_cache.remove_file(changed.id);
-            self.clear_diagnostics(changed.id, None);
-            self.maybe_release_view(self.host.view_of(changed.id));
+        let mut ids: BTreeSet<FileId> = change.changed.iter().map(|changed| changed.id).collect();
+        if tracked {
+            if let Some(file) = self.host.vfs().file_id(&path) {
+                ids.insert(file);
+            }
+        }
+        for file in ids {
+            self.drop_document_analysis(file);
+            self.maybe_release_view(self.host.view_of(file));
         }
         self.logger.debug(format!("closed {path}"));
     }
@@ -4748,7 +5133,7 @@ impl Server {
     /// Spawns a diagnostics task and reports whether the pool accepted it.
     fn spawn_diagnostics(&mut self, file: FileId, version: Option<i32>, full: bool) -> bool {
         let snapshot = self.host.snapshot_for(file);
-        let revision = snapshot.revision();
+        let stamp = self.snapshot_stamp(&snapshot, file);
         let generation = self.generation;
         let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
         let events = self.events.clone();
@@ -4769,7 +5154,7 @@ impl Server {
                 TaskOutcome::Diagnostics {
                     file,
                     version,
-                    revision,
+                    stamp,
                     generation,
                     header,
                     body,
@@ -4780,14 +5165,14 @@ impl Server {
                 Err(_) => TaskOutcome::Diagnostics {
                     file,
                     version,
-                    revision,
+                    stamp,
                     generation,
                     header: None,
                     body: None,
                     result: Err(Cancelled::Requested),
                 },
             };
-            let _ = events.send(Event::TaskFinished(outcome));
+            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
         });
         if self.pool.spawn(Lane::Background, task) {
             return true;
@@ -4995,7 +5380,7 @@ impl Server {
                 continue;
             }
             let snapshot = self.host.snapshot_view(view);
-            let revision = snapshot.revision();
+            let stamp = snapshot.stamp();
             let generation = self.generation;
             let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
             let events = self.events.clone();
@@ -5012,12 +5397,12 @@ impl Server {
                     Ok(result) => result,
                     Err(_) => Err(Cancelled::Requested),
                 };
-                let _ = events.send(Event::TaskFinished(TaskOutcome::HeaderPass {
-                    revision,
+                let _ = events.send(Event::TaskFinished(Box::new(TaskOutcome::HeaderPass {
+                    stamp,
                     generation,
                     view,
                     result,
-                }));
+                })));
             });
             if self.pool.spawn(Lane::Background, task) {
                 return;
@@ -5487,25 +5872,6 @@ fn diagnostics_digest(diagnostics: &[LspDiagnostic]) -> u64 {
     hasher.finish()
 }
 
-/// Builds the stable result id of a pull report from its version and digest.
-fn pull_result_id(version: Option<i32>, digest: u64) -> String {
-    format!(
-        "{}:{digest:016x}",
-        version.map_or_else(|| "closed".to_owned(), |v| v.to_string())
-    )
-}
-
-/// Returns whether an answer computed on an older revision is worth asking
-/// again.
-///
-/// A client reports a trigger character on the same tick as the edit that
-/// carries it, so the first pass can scan a buffer one keystroke behind. A
-/// newer revision is the only signal that the answer can differ, and the retry
-/// stays bounded to one attempt.
-fn retry_on_a_newer_revision(attempts: u32, revision_moved: bool) -> bool {
-    attempts == 0 && revision_moved
-}
-
 /// Returns whether a completion deadline expiry earns its one cold retry.
 ///
 /// A soft deadline is not a client cancellation: when the first attempt ran out
@@ -5540,20 +5906,7 @@ fn parse_params<T: DeserializeOwned>(params: Option<Box<RawValue>>) -> Result<T,
 
 #[cfg(test)]
 mod retry_tests {
-    use super::{completion_deadline_retry, retry_on_a_newer_revision};
-
-    #[test]
-    fn an_answer_from_an_older_revision_is_asked_again_once() {
-        assert!(retry_on_a_newer_revision(0, true));
-        assert!(
-            !retry_on_a_newer_revision(1, true),
-            "the retry is bounded to one attempt"
-        );
-        assert!(
-            !retry_on_a_newer_revision(0, false),
-            "an unchanged document cannot answer differently"
-        );
-    }
+    use super::completion_deadline_retry;
 
     #[test]
     fn a_completion_deadline_expiry_gets_one_cold_retry_but_cancel_does_not() {
@@ -5565,13 +5918,121 @@ mod retry_tests {
 }
 
 #[cfg(test)]
+mod document_sync_tests {
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
+    use seal_ide::CancellationToken;
+    use seal_lsp_rpc::{RequestId, ResponseBody, error_codes};
+    use seal_vfs::VfsPath;
+
+    use super::{Event, InFlight, Outgoing, Server, TaskOutcome};
+    use crate::document_state::DocumentState;
+    use crate::logging::{Level, Logger};
+    use crate::sync;
+
+    fn server() -> (Server, mpsc::Receiver<Outgoing>) {
+        let (events, _event_receiver) = mpsc::channel::<Event>();
+        let (outgoing, receiver) = mpsc::sync_channel(16);
+        let server = Server::new(events, outgoing, Logger::new(None, Level::Off), 1, false);
+        (server, receiver)
+    }
+
+    #[test]
+    fn an_ignored_vfs_update_desynchronizes_once_and_warns_once() {
+        let (mut server, receiver) = server();
+        let path = VfsPath::parse("/ws/ignored.sl").expect("the path parses");
+        let open = sync::open_batch(&path, Arc::from("abc"), 2, false);
+        let change = server.host.vfs().apply(&open);
+        server.host.apply_vfs_change(&change);
+        server.documents.mark_synced(path.clone(), 2, 3, true);
+
+        let stale = sync::change_batch(&path, Arc::from("abcd"), 1);
+        assert!(server.apply_document_batch(&path, stale).is_none());
+        assert_eq!(server.documents.state(&path), DocumentState::Desynchronized);
+        assert_eq!(server.ignored_sync_updates, 1);
+        assert_eq!(server.document_warnings, 1);
+        let warning = receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the warning is queued");
+        match warning {
+            Outgoing::Notification { method, params, .. } => {
+                assert_eq!(method, "window/showMessage");
+                assert!(
+                    params.get().contains("ignored") || params.get().contains("paused"),
+                    "{}",
+                    params.get()
+                );
+            }
+            _ => panic!("expected a showMessage notification"),
+        }
+
+        server.handle_vfs_ignored(&path);
+        assert_eq!(server.ignored_sync_updates, 2);
+        assert_eq!(server.document_warnings, 1);
+        assert!(
+            receiver.try_recv().is_err(),
+            "the repeated ignored update must not warn again"
+        );
+        assert_eq!(server.document_failures, 2);
+    }
+
+    #[test]
+    fn a_stale_empty_token_result_is_never_served() {
+        let (mut server, receiver) = server();
+        let path = VfsPath::parse("/ws/tokens.sl").expect("the path parses");
+        let open = sync::open_batch(&path, Arc::from("x"), 1, false);
+        let change = server.host.vfs().apply(&open);
+        server.host.apply_vfs_change(&change);
+        let file = server.host.vfs().file_id(&path).expect("the file exists");
+        server.documents.mark_synced(path.clone(), 1, 1, true);
+        let old = server.file_stamp(file);
+        let update = sync::change_batch(&path, Arc::from("func f() {}\n"), 2);
+        let change = server.host.vfs().apply(&update);
+        server.host.apply_vfs_change(&change);
+        server.documents.mark_synced(path, 2, 12, false);
+
+        let id = RequestId::Number(1);
+        server
+            .in_flight
+            .insert(id.clone(), InFlight::new(file, CancellationToken::new()));
+        server.finish(TaskOutcome::Tokens {
+            id: id.clone(),
+            file,
+            result: Ok(None),
+            previous: None,
+            stamp: old,
+            attempts: 1,
+            started: Instant::now(),
+        });
+        let message = receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the response is queued");
+        match message {
+            Outgoing::Response {
+                body: ResponseBody::Error { error },
+                ..
+            } => assert_eq!(error.code, error_codes::CONTENT_MODIFIED),
+            Outgoing::Response { .. } => panic!("expected an error response"),
+            _ => panic!("expected a response"),
+        }
+        assert!(server.tokens.is_empty());
+        assert_eq!(server.token_bytes, 0);
+    }
+}
+
+#[cfg(test)]
 mod diagnostics_tests {
     use lsp_types::{
         Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, NumberOrString,
         Position, Range,
     };
 
-    use super::{cap_diagnostics, diagnostics_digest, pull_result_id};
+    use seal_ide::AnalysisStamp;
+    use seal_vfs::FileId;
+
+    use super::{cap_diagnostics, diagnostics_digest};
+    use crate::freshness::{DocumentStamp, FreshnessStamp, pull_result_id, token_result_id};
 
     fn diagnostic(line: u32, message: &str) -> Diagnostic {
         Diagnostic {
@@ -5629,10 +6090,27 @@ mod diagnostics_tests {
         );
     }
 
+    fn stamp(version: i32) -> FreshnessStamp {
+        FreshnessStamp {
+            document: DocumentStamp::new(FileId::synthetic(0), Some(version), Some("text"), 1),
+            analysis: AnalysisStamp {
+                revision: 1,
+                project_generation: 0,
+                view_generation: 0,
+                view: 0,
+            },
+        }
+    }
+
     #[test]
-    fn a_result_id_names_the_version_and_digest() {
-        assert_eq!(pull_result_id(Some(3), 0xab), "3:00000000000000ab");
-        assert_eq!(pull_result_id(None, 1), "closed:0000000000000001");
+    fn a_result_id_names_the_stamp_and_digest() {
+        let first = stamp(3);
+        let second = stamp(4);
+        let id = pull_result_id(&first, 0xab);
+        assert!(id.starts_with(&token_result_id(&first)));
+        assert!(id.ends_with(":00000000000000ab"));
+        assert_ne!(id, pull_result_id(&second, 0xab));
+        assert_ne!(id, pull_result_id(&first, 0xac));
     }
 
     #[test]

@@ -50,7 +50,7 @@ pub use change::{Change, ChangeBatch, ChangedFile, VfsChange};
 pub use content::{FileState, Overlay, UnreadableReason};
 pub use edit::{EditError, splice};
 pub use file_id::FileId;
-pub use line_index::{LineIndex, LineIndexError, PositionEncoding};
+pub use line_index::{LineIndex, LineIndexError, PositionEncoding, TextBuffer};
 pub use path::{PathError, VfsPath};
 pub use range::TextRange;
 pub use vfs::Vfs;

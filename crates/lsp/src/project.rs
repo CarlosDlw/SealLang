@@ -16,8 +16,7 @@ use seal_vfs::{Change, ChangeBatch, FileState, VfsPath};
 use seal_workspace::Workspace;
 use seal_workspace::project::{self, ProjectSources};
 
-/// The largest source file the server reads.
-const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+use crate::limits::MAX_SOURCE_BYTES;
 
 /// What one install produced.
 pub(crate) struct Installed {
