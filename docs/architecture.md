@@ -115,6 +115,14 @@ drops the value an assignment replaces. The order matters. A constant evaluated
 with a dead drop site would be rejected for a destructor it never runs
 (`E4028`), so the dead sites are gone before evaluation starts.
 
+Type checking normalizes every declared body type once, including the value
+bodies of `const`, `static`, and associated constants: closed const expressions
+in an array length or generic argument are evaluated through the type-level
+const query and recorded as the body's declared return type. Const evaluation,
+MIR validation, borrow checking, and code generation read that normalized type
+through `Hir::body_ret` instead of re-evaluating source, so a constant such as
+`const ROW: [u8; { u8::BITS as usize }]` reaches layout with a concrete length.
+
 `seal-const-eval` is introduced together with the global-data feature and sits
 between MIR lowering and borrow checking, so later phases consume evaluated
 values instead of re-evaluating source. Its modules are `value`, `allocation`,
@@ -284,7 +292,11 @@ file's imports. `root::name` and `module::name` work in expressions and types,
 including an impl's self type; `Type::associated` keeps its existing meaning.
 The qualifier may also be a primitive scalar: the HIR selects its trait
 implementation by the canonical `TyId`, so `i32::zero()` and `c_int::zero()`
-reach the same impl. A module used as a
+reach the same impl. Primitive inherent members are declared in `core` source
+`impl` blocks: the numeric `MIN`/`MAX`/`BITS` constants and legacy
+`min_value`/`max_value` functions live in `core::numeric`, with 32-bit and
+64-bit `isize`/`usize` impls selected by `@cfg(target.pointer_width == ...)`.
+A module used as a
 value is `E2086`, and a module that cannot be reached from another package is
 `E2071`.
 
@@ -1279,14 +1291,19 @@ The section invariants are:
   elaboration explicitly, and keep the intrinsic private to the canonical core
   declaration. Tests cover direct, imported, explicit-argument, and
   function-value calls, every rejected context, and the no-code contract.
-- **New inherent method or associated function.** Parse it inside `impl` as a
-  normal `FnDecl`, then register it in `seal-hir`'s per-type method map and, when
-  its first parameter is `self`, record its receiver kind. Type checking
-  resolves the receiver before MIR; MIR passes the receiver as the first
-  argument, materializing `Rvalue::Ref` for an automatic borrow. No codegen
-  case is needed because the call is an ordinary `Rvalue::Call`, but the
-  per-type symbol name must stay unique. Add parser, HIR, typeck, MIR, borrowck,
-  and end-to-end coverage.
+- **New inherent method, associated function, or associated constant.** Parse
+  it inside `impl`, then register it in `seal-hir`'s per-type member map; a
+  function whose first parameter is `self` also records its receiver kind. Type
+  checking resolves the receiver before MIR; MIR passes the receiver as the
+  first argument, materializing `Rvalue::Ref` for an automatic borrow. An
+  associated constant follows the normal constant pipeline, and its declared
+  type is normalized by type checking before later phases read it through
+  `Hir::body_ret`. The `core` package provides the numeric primitive constants
+  from source, with pointer-sized impls guarded by
+  `@cfg(target.pointer_width == 32)` / `@cfg(target.pointer_width == 64)`. No
+  codegen case is needed for the member itself, but the per-type symbol name
+  must stay unique. Add parser, HIR, typeck, MIR, borrowck, and end-to-end
+  coverage, including target-width coverage for pointer-sized constants.
 - **New trait or lookup rule.** Traits are declarations plus implementations,
   with an object-safe subset usable behind `dyn`. Parse the declaration in
   `seal-parser`, register the trait and its `Self`-relative signatures in

@@ -41,6 +41,14 @@ impl Checker<'_> {
         if self.is_error(ty) {
             return ty;
         }
+        // A value body's declared type is a type boundary like every other
+        // signature: closed const expressions in an array length or generic
+        // argument are evaluated once here, so later phases never observe a
+        // symbolic type for a constant, static, or associated constant.
+        let ty = self.normalize(ty);
+        if self.is_error(ty) {
+            return ty;
+        }
         if !self.is_sized(ty) {
             let (code, what) = match kind {
                 BodyKind::Static { .. } => (codes::E3056, "static"),

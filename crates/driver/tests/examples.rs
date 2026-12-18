@@ -79,6 +79,8 @@ const ENTRY_RETURN_EXAMPLES: [&str; 1] = ["077_entry_return.sl"];
 
 const ASSOCIATED_CONST_EXAMPLES: [&str; 1] = ["082_associated_consts.sl"];
 
+const NUMERIC_CONSTANT_EXAMPLES: [&str; 1] = ["090_numeric_constants.sl"];
+
 const ENV_EXAMPLES: [&str; 1] = ["083_env.sl"];
 
 const CONST_GENERIC_EXAMPLES: [&str; 1] = ["084_const_generics.sl"];
@@ -86,6 +88,13 @@ const CONST_GENERIC_EXAMPLES: [&str; 1] = ["084_const_generics.sl"];
 const CONST_EXPR_EXAMPLES: [&str; 1] = ["085_const_exprs.sl"];
 
 const SELF_RECEIVER_SELF_TYPE_EXAMPLES: [&str; 1] = ["086_self_receiver_self_type.sl"];
+
+const FIELD_INIT_SHORTHAND_EXAMPLES: [&str; 1] = ["087_field_init_shorthand.sl"];
+
+const ITERATOR_PROTOCOL_EXAMPLES: [&str; 2] = [
+    "088_iterator_default_methods.sl",
+    "089_iterator_option_methods.sl",
+];
 
 const MACRO_EXAMPLES: [(&str, i32); 4] = [
     ("078_macros.sl", 45),
@@ -141,6 +150,90 @@ fn self_receiver_self_type_example_checks_and_runs_at_both_optimization_levels()
             "-O{level}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+}
+
+#[test]
+fn field_init_shorthand_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&FIELD_INIT_SHORTHAND_EXAMPLES);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/087_field_init_shorthand.sl");
+    for level in ["0", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("run")
+            .arg(&path)
+            .arg("-O")
+            .arg(level)
+            .output()
+            .expect("the compiler runs");
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn numeric_constant_example_checks_and_runs_at_both_optimization_levels() {
+    check_examples(&NUMERIC_CONSTANT_EXAMPLES);
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/090_numeric_constants.sl");
+    for level in ["0", "2"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+            .arg("run")
+            .arg(&path)
+            .arg("-O")
+            .arg(level)
+            .output()
+            .expect("the compiler runs");
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn iterator_protocol_examples_run_at_both_optimization_levels() {
+    check_examples(&ITERATOR_PROTOCOL_EXAMPLES);
+    for name in ITERATOR_PROTOCOL_EXAMPLES {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(name);
+        for level in ["0", "2"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+                .arg("run")
+                .arg(&path)
+                .arg("-O")
+                .arg(level)
+                .output()
+                .expect("the compiler runs");
+            assert_eq!(
+                output.status.code(),
+                Some(42),
+                "{name} -O{level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.stderr.is_empty(),
+                "{name} -O{level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }
 

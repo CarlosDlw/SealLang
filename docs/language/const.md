@@ -220,6 +220,27 @@ A destructor is never constant. `drop` runs when a value leaves a scope, which
 constant evaluation has no runtime scope to do, and it may touch mutable state.
 A `const` destructor is `E3069`.
 
+## Primitive numeric constants
+
+The `core` package exposes `MIN`, `MAX`, and `BITS` as inherent associated
+constants on every numeric primitive, plus the legacy `min_value()` and
+`max_value()` `const func` aliases on the integer primitives:
+
+```sl
+const SMALLEST: i32 = i32::MIN;
+const WIDEST: u32 = u64::BITS;
+const BYTES: usize = u128::BITS as usize / 8;
+const DOUBLE_MIN: i128 = i128::min_value();
+```
+
+Because a read is an ordinary constant expression, it works in `const` and
+`static` initializers, array lengths, and const generic arguments. The
+pointer-sized types follow the target: `isize::MIN`, `isize::MAX`, `usize::MAX`,
+and their `BITS` come from the active 32-bit or 64-bit `@cfg` impl. Float
+constants are the finite extremes (`f32::MIN = -f32::MAX`), and reading one
+evaluates its exact IEEE bit pattern. `bool` and `char` have no numeric
+constants; the surface is absent when the compiler runs with `--no-stdlib`.
+
 ## Associated constants
 
 A trait may declare a constant that each implementation defines, next to the

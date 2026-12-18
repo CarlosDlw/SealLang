@@ -106,6 +106,27 @@ fn an_inactive_cfg_attribute_on_an_import_is_ignored() {
 }
 
 #[test]
+fn pointer_width_comparisons_use_numeric_values() {
+    let source = "cfg(target.pointer_width == 64) func wide() -> i32 { 1 }\ncfg(target.pointer_width == 32) func narrow() -> i32 { 2 }\nfunc main() -> i32 { 0 }";
+    for (width, present, absent) in [(64, "wide", "narrow"), (32, "narrow", "wide")] {
+        let fixture = Fixture::package(&[("main.sl", source)]);
+        let mut cfg = environment(&[]);
+        cfg.pointer_width = width;
+        let hir = fixture.lower_package_with_cfg(cfg);
+        fixture.assert_clean();
+        let root = root_module(&hir);
+        let _ = item_in_module(&hir, &fixture, root, DefKind::Function, present);
+        assert!(
+            hir.definitions()
+                .iter()
+                .all(|definition| definition.kind != DefKind::Function
+                    || fixture.symbol(definition.name) != absent),
+            "the {absent} function is absent for pointer width {width}"
+        );
+    }
+}
+
+#[test]
 fn cfg_attributes_on_impl_methods_filter_each_method() {
     let fixture = Fixture::package(&[(
         "main.sl",

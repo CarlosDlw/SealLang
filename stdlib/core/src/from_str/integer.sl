@@ -166,15 +166,16 @@ impl FromStr for i128 {
 
 impl FromStr for isize {
   func from_str(text: *str) -> Result<isize, ParseError> {
-    match whole_magnitude(text, 9_223_372_036_854_775_807u128, 9_223_372_036_854_775_808u128)
-    {
+    let maximum = isize::MAX as u128;
+    let minimum_magnitude = maximum + 1u128;
+    match whole_magnitude(text, maximum, minimum_magnitude) {
       Result::Ok(pair) => {
         let magnitude = pair.0;
         if !pair.1 {
           return Result::Ok(magnitude as isize);
         }
-        if magnitude == 9_223_372_036_854_775_808u128 {
-          return Result::Ok(-(9_223_372_036_854_775_807isize) - 1isize);
+        if magnitude == minimum_magnitude {
+          return Result::Ok(isize::MIN);
         }
         Result::Ok(-(magnitude as isize))
       }

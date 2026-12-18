@@ -333,7 +333,45 @@ func main() -> i32 {
 }
 ```
 
-## 10. Differences from Rust
+## 10. Primitive associated constants
+
+The `core` package declares inherent associated constants for every numeric
+primitive in its `numeric` module. They are ordinary associated constants with
+no visibility modifier of their own, and they are values rather than storage:
+
+```seal
+const LOW: u8 = u8::MIN;
+const HIGH: u8 = u8::MAX;
+const BITS: u32 = u8::BITS;
+
+impl Block {
+  const WIDTH: u32 = u64::BITS;
+  const BYTES: usize = (Self::WIDTH / 8u32) as usize;
+}
+```
+
+| Types | `MIN` | `MAX` | `BITS` |
+|-------|-------|-------|--------|
+| signed integers | smallest value, type `Self` | largest value, type `Self` | width, `u32` |
+| unsigned integers | `0`, type `Self` | all-ones value, type `Self` | width, `u32` |
+| `f32`, `f64` | most negative finite value, type `Self` | largest finite value, type `Self` | `32` / `64`, `u32` |
+
+`isize` and `usize` use the target pointer width: only the
+`@cfg(target.pointer_width == 32)` or `@cfg(target.pointer_width == 64)` impl is
+active. `f32::MIN` and `f64::MIN` are the most negative finite values, not
+negative infinity. C scalar aliases refer to the same underlying primitive, so
+`c_int::MAX`, `size_t::BITS`, and `c_char::MIN` resolve through it. The integer
+primitives also expose `min_value()` and `max_value()` as `const func`
+associated functions returning `MIN` and `MAX`; these are legacy aliases.
+
+A read is evaluated in the same constant pipeline as any other associated
+constant, so it works in a `const` initializer, an array length, and a const
+generic argument. Inside an inherent impl, `Self::MIN`, `Self::MAX`, and
+`Self::BITS` read the impl's own constants. The constants are not available
+with `--no-stdlib`; `--core-only` and the full standard library provide them.
+`bool` and `char` are not numeric primitives and have no such constants.
+
+## 11. Differences from Rust
 
 - A constant is never a place: there is no address, no `const` item reference,
   and no way to take a pointer to one, so `&Type::NAME` is `E3013`.

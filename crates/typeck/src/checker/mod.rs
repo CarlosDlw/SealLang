@@ -477,6 +477,7 @@ impl<'a> Checker<'a> {
                 }
                 params.push(ty);
             }
+            self.hir.ty_ctxt().record_declared_ret(body.owner, ret);
             self.results.insert_signature(
                 body.owner,
                 Signature {
@@ -533,6 +534,7 @@ impl<'a> Checker<'a> {
                 let span = declaration.param_spans.get(index).copied().unwrap_or(span);
                 params.push(self.storage_ty(ty, span, "parameter"));
             }
+            self.hir.ty_ctxt().record_declared_ret(owner, ret);
             self.results.insert_signature(
                 owner,
                 Signature {
@@ -632,6 +634,7 @@ impl<'a> Checker<'a> {
             is_unsafe: body.is_unsafe,
             generics: self.hir.flattened_generics(body.owner),
         };
+        self.hir.ty_ctxt().record_declared_ret(body.owner, ret);
         self.results.insert_signature(body.owner, signature.clone());
         signature
     }

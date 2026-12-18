@@ -304,6 +304,28 @@ Six widths, all two's complement. A value of width `n` ranges from `−2^(n−1)
 comparisons follow IEEE semantics: ordered comparisons are false when either
 operand is NaN, and `!=` is true when either operand is NaN.
 
+### Numeric constants
+
+Every numeric primitive exposes inherent associated constants from the `core`
+package's `numeric` module: `MIN` and `MAX` of type `Self`, and `BITS` of type
+`u32`. They are values, not places, so `&u8::MAX` is `E3013`.
+
+| Types | `MIN` | `MAX` | `BITS` |
+|-------|-------|-------|--------|
+| `i8`, `i16`, `i32`, `i64`, `i128`, `isize` | smallest signed value | largest signed value | bit width |
+| `u8`, `u16`, `u32`, `u64`, `u128`, `usize` | `0` | all-ones value | bit width |
+| `f32`, `f64` | most negative finite value | largest finite value | `32` / `64` |
+
+`MIN` for a float is the most negative finite value (`-MAX`), never negative
+infinity or NaN. `isize` and `usize` select their values and `BITS` from the
+target pointer width with `@cfg(target.pointer_width == 32)` and
+`@cfg(target.pointer_width == 64)`. The C scalar aliases inherit the constants
+of their underlying type, so `c_int::MAX`, `size_t::BITS`, and `c_char::MIN`
+resolve without separate declarations. All integer types also keep the legacy
+`min_value()` and `max_value()` associated functions as `const func` aliases
+returning `MIN` and `MAX`. `bool` and `char` have no numeric constants, and a
+`--no-stdlib` build has none because the `core` package is absent.
+
 ### C scalar types
 
 The C scalar names resolve to the integer or float type with the width and
@@ -899,6 +921,12 @@ func origin() -> Point {
 }
 ```
 
+A field initializer may omit the value when a binding or item with the field's
+name is in scope: `Point { x, y }` is the same as `Point { x: x, y: y }`. Mixed
+explicit and shorthand initializers, trailing commas, generic and
+module-qualified literals, and `Self { x, y }` all work; the shorthand resolves
+and evaluates exactly like the explicit value path.
+
 A struct is a **nominal** aggregate: its name defines a distinct type, field
 order is part of the declaration, and field initializers may appear in any
 order. A struct owns its fields. It is `Copy` only after an explicit
@@ -965,8 +993,9 @@ func dot() -> Shape {
 An enum is a **nominal sum type**: a value is exactly one variant. A variant
 carries no fields (a *unit* variant, written `Enum::Variant`), positional fields
 (written `Enum::Variant(T, U)`), or named fields (written
-`Enum::Variant { field: value, ... }`). The three forms are exclusive: a variant
-cannot mix positional and named fields. Positional fields are written as types
+`Enum::Variant { field: value, ... }`, with the same bare-field shorthand as
+structs, as in `Shape::Circle { radius }`). The three forms are exclusive: a
+variant cannot mix positional and named fields. Positional fields are written as types
 only and bind by position; named fields are resolved by name. `Variant()` is not
 a fourth form: an empty positional list is a unit variant and is rejected
 (`E2039`), so the canonical spelling stays the bare path `Variant`. Two enums
@@ -1027,9 +1056,11 @@ Fields are named like struct fields and must be unique, `Sized`, non-recursive
 by value, and dropless: a field whose type may run a destructor is `E2112`,
 because a union has no tag at drop time. A type parameter used as a field needs
 a `Copy` bound for the same reason. A union literal names exactly one field
-(`E2111`), a write selects the field it writes, and a pattern names exactly one
-field (`E2115`). A union is `Sized` when every field is, is `Copy` only after
-`impl Copy` with every field `Copy`, and may declare `impl Drop`, which runs once
+(`E2111`) and accepts the same bare-field shorthand as structs (`Word { integer }`
+means `Word { integer: integer }`); a write selects the field it writes, and a
+pattern names exactly one field (`E2115`). A union is `Sized` when every field
+is, is `Copy` only after `impl Copy` with every field `Copy`, and may declare
+`impl Drop`, which runs once
 for the whole value; moving a field out of a dropping union is `E2114`. The
 language defines no built-in equality for unions (`E3002`). A union is not
 FFI-safe by value (`E3084`) and `extern union` is rejected (`E1015`).
@@ -1419,6 +1450,26 @@ Iterator {
   type Item;
   func has_next(self: *Self) -> bool;
   func next(self: *mut Self) -> Self::Item;
+  // Default cursor methods, inherited by every implementation:
+  func all<P: FnMut(Self::Item) -> bool>(self: *mut Self, predicate: P) -> bool
+    where Self: Sized;
+  func any<P: FnMut(Self::Item) -> bool>(self: *mut Self, predicate: P) -> bool
+    where Self: Sized;
+  func count(self: *mut Self) -> usize;
+  func fold<B, P: FnMut(B, Self::Item) -> B>(self: *mut Self, init: B, f: P) -> B
+    where Self: Sized;
+  func for_each<P: FnMut(Self::Item)>(self: *mut Self, f: P) -> ()
+    where Self: Sized;
+  func find<P: FnMut(*Self::Item) -> bool>(self: *mut Self, predicate: P) -> Option<Self::Item>
+    where Self: Sized;
+  func find_map<B, P: FnMut(Self::Item) -> Option<B>>(self: *mut Self, f: P) -> Option<B>
+    where Self: Sized;
+  func position<P: FnMut(*Self::Item) -> bool>(self: *mut Self, predicate: P) -> Option<usize>
+    where Self: Sized;
+  func last(self: *mut Self) -> Option<Self::Item>;
+  func nth(self: *mut Self, n: usize) -> Option<Self::Item>;
+  func reduce<P: FnMut(Self::Item, Self::Item) -> Self::Item>(self: *mut Self, f: P)
+    -> Option<Self::Item> where Self: Sized;
 }
 Index<Key> {
   type Output: ?Sized;
@@ -1523,6 +1574,33 @@ IndexMut<Key, Output = Value>` uses the existing vtable dispatch. `Iterator` is
 object-safe when its `Item` is bound, while `IntoIterator` is not dyn-compatible
 because `iter` takes `self` by value, so forming `dyn IntoIterator` is `E2065`
 before monomorphization.
+
+The default `Iterator` methods advance the same cursor through `has_next` and
+`next`. `all` stops at the first item that makes its predicate return `false`,
+and `any` stops at the first item that makes its predicate return `true`; both
+return `true` and `false` respectively for an empty or exhausted cursor. `count`
+consumes every remaining item and returns the count as `usize`. `fold` starts
+with `init` and replaces the accumulator with `f(acc, item)` for each item;
+`for_each` calls its closure once per item and returns `()`. `find` returns the
+first accepted item, borrowing the current item as `*Item` for the predicate so
+the item stays available to return. `find_map` stops at the first call that
+returns `Option::Some`; `position` returns the zero-based index of the first
+accepted item. `last` returns the final remaining item or `Option::None`,
+`nth(n)` consumes and skips `n` items and returns the next one, and `reduce`
+returns `Option::None` for an empty cursor or folds the first item with the rest
+using `f(acc, item)`. Every method leaves the cursor advanced past the items it
+consumed and stops without another `next` call after exhaustion.
+
+Generic defaults require `Self: Sized` because their extra type parameters
+cannot be stored in a vtable. They are absent from trait-object vtables, and a
+call through `*dyn Iterator` reports `E3027` naming the `Self: Sized`
+requirement instead of an internal layout error. The non-generic defaults
+`count`, `last`, and `nth` stay dispatchable through `*dyn Iterator`, so dynamic
+callers can use them alongside `has_next` and `next`. When compiling without a
+core package that declares `Option`, only the self-contained defaults
+(`all`, `any`, `count`, `fold`, `for_each`) are installed; `find`, `find_map`,
+`position`, `last`, `nth`, and `reduce` are added once the core `Option` enum
+exists.
 
 `EntryReturn` is not an operator protocol: it is the process entry point's
 return contract. An entry point may return `()`, `i32`, or a sized concrete type
@@ -1730,8 +1808,12 @@ func main() -> i32 {
 Traits and impls may declare type parameters. An impl header is matched
 structurally: `impl<K> Keyed<K> for Pair<K, K>` applies to `Pair<i32, i32>`, and
 `impl<T> Keyed<i32> for Pair<T, i32>` fixes the trait argument while leaving the
-self argument open. An impl may also target a sized primitive, array, tuple, or
-reference; only inherent impls are restricted to a struct, enum, or union (`E2056`).
+self argument open. A trait impl may target a sized primitive, array, tuple, or
+reference. An inherent impl in a user package targets a struct, enum, or union
+(`E2056`); a standard-library package may also declare inherent members on a
+primitive scalar, which is how `core` supplies the built-in methods and the
+numeric constants. A user package that writes an inherent impl for a primitive
+is `E2082`.
 
 A trait may require other traits with `trait Sub: Super` (or in its `where`
 clause). Every `T: Sub` therefore also proves `Super`, and the requirement is

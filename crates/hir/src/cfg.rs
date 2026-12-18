@@ -58,11 +58,13 @@ impl CfgEnvironment {
                 .cloned()
                 .map(CfgValue::Str),
             CfgExprKind::Target(attribute) => {
+                if interner.resolve(*attribute) == "pointer_width" {
+                    return Some(CfgValue::Int(u128::from(self.pointer_width)));
+                }
                 let value = match interner.resolve(*attribute) {
                     "os" => Some(self.target_os.clone()),
                     "arch" => Some(self.target_arch.clone()),
                     "env" => Some(self.target_env.clone()),
-                    "pointer_width" => Some(self.pointer_width.to_string()),
                     _ => None,
                 }?;
                 Some(CfgValue::Str(value))

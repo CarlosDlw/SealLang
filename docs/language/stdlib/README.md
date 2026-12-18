@@ -4,8 +4,13 @@ The standard library is ordinary Seal source split into two packages:
 
 | Package | Contents | Availability |
 |---------|----------|--------------|
-| `core` | `default`, `option`, `result`, `str`, `char`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, and the core prelude | dependency-free; no operating system or runtime |
+| `core` | `default`, `option`, `result`, `str`, `char`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, `numeric`, and the core prelude | dependency-free; no operating system or runtime |
 | `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::derive`, `std::env`, `std::ffi`, `std::fs`, `std::hashmap`, `std::hashset`, `std::io`, `std::log`, `std::os`, `std::path`, `std::string`, `std::vec`, and `std::time` | hosted targets |
+
+`core::numeric` gives every numeric primitive the inherent associated constants
+`MIN`, `MAX`, and `BITS`, plus the legacy `min_value()` and `max_value()`
+associated functions on integers. See [`../associated-consts.md`](../associated-consts.md)
+for the target-width and float semantics.
 
 A package chooses one mode in its manifest:
 

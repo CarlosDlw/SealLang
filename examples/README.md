@@ -119,6 +119,23 @@ receiver-shorthand and concrete-`Self` tour: `self`/`*self`/`*mut self`
 receivers, `Self { ... }` and `Self::Variant` construction, `Self::` patterns,
 associated constants and functions, and a generic `Self` constructor. It exits
 `42`.
+[`087_field_init_shorthand.sl`](087_field_init_shorthand.sl) is the field
+initializer shorthand tour: `Person { name, age }` in structs, variants,
+unions, generic literals, module-qualified literals, nested literals, and
+`Self` construction, mixed with explicit initializers. It exits `42`.
+[`088_iterator_default_methods.sl`](088_iterator_default_methods.sl) is the
+compiler-owned `Iterator` default-method tour: `all`, `any`, `count`, `fold`,
+and `for_each` on custom cursors, including empty and exhausted cursors, and
+`count` dispatched through `*mut dyn Iterator`. It exits `42`.
+[`089_iterator_option_methods.sl`](089_iterator_option_methods.sl) is the
+`Option`-returning iterator tour: `find`, `find_map`, `position`, `last`, `nth`,
+and `reduce` on custom cursors, non-`Copy` items, a standard-library byte
+cursor, and dynamic `last`/`nth` dispatch. It exits `42`.
+[`090_numeric_constants.sl`](090_numeric_constants.sl) is the numeric constant
+tour: `MIN`, `MAX`, and `BITS` on every numeric primitive, target-width
+`isize`/`usize`, exact floating-point bit patterns, C aliases, legacy
+`min_value`/`max_value` functions, and constant-generic and array-length use.
+It exits `42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
