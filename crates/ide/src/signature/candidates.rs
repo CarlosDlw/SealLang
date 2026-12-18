@@ -424,6 +424,25 @@ fn resolve_written_callee(
         return None;
     }
     if let Some((module, last)) = trimmed.rsplit_once("::") {
+        if module.trim() == "Self" {
+            let parse = db.parse(file)?;
+            let text = db.text(file)?;
+            let key =
+                crate::resolve::self_type_key_at(db, file, &parse.ast, text.as_ref(), offset)?;
+            let item = members::item_facts(db, key)?;
+            return item
+                .members
+                .iter()
+                .find(|member| {
+                    member.name == last
+                        && !member.has_receiver
+                        && matches!(
+                            member.kind,
+                            MemberKind::ImplMethod | MemberKind::TraitMethod
+                        )
+                })
+                .map(|member| member.key);
+        }
         let segments: Vec<&str> = module.split("::").chain(std::iter::once(last)).collect();
         return completion::resolve_value_path(db, file, Some(offset), &segments);
     }

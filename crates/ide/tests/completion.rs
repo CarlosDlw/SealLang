@@ -349,14 +349,14 @@ impl Point {
         result
             .items
             .iter()
-            .any(|item| item.insert.text() == "self: *${1:Self}"),
+            .any(|item| item.insert.text() == "*${1:self}"),
         "the shared receiver snippet is offered"
     );
     assert!(
         result
             .items
             .iter()
-            .any(|item| item.insert.text() == "self: *mut ${1:Self}"),
+            .any(|item| item.insert.text() == "*mut ${1:self}"),
         "the exclusive receiver snippet is offered"
     );
     assert!(!labels(&result).contains(&"len"));
@@ -2337,6 +2337,44 @@ fn self_in_an_impl_offers_associated_items() {
         "struct Point { x: i32 }\nimpl Point {\n  public func unit() -> Point { Point { x: 0 } }\n  public func make() -> Point { Self::<|> }\n}\n",
     );
     assert!(labels(&result).contains(&"unit"), "{:?}", labels(&result));
+}
+
+#[test]
+fn self_literals_offer_struct_and_variant_fields() {
+    let structure = at(
+        "struct Counter { hits: i32, limit: i32 }\nimpl Counter {\n  func make() -> Self { Self { <|> } }\n}\n",
+    );
+    let names = labels(&structure);
+    assert!(names.contains(&"hits"), "{names:?}");
+    assert!(names.contains(&"limit"), "{names:?}");
+
+    let variant = at(
+        "enum Mode { Idle, Busy { code: i32 } }\nimpl Mode {\n  func busy() -> Self { Self::Busy { <|> } }\n}\n",
+    );
+    let names = labels(&variant);
+    assert!(names.contains(&"code"), "{names:?}");
+    assert!(!names.contains(&"Idle"), "{names:?}");
+}
+
+#[test]
+fn self_patterns_offer_only_variants() {
+    let result = at(
+        "enum Mode { Idle, Busy(i32) }\nimpl Mode {\n  func unit() -> Self { Self::Idle }\n  func is_idle(self: *Self) -> bool { match *self { Self::<|> } }\n}\n",
+    );
+    let names = labels(&result);
+    assert!(names.contains(&"Idle"), "{names:?}");
+    assert!(names.contains(&"Busy"), "{names:?}");
+    assert!(!names.contains(&"unit"), "{names:?}");
+}
+
+#[test]
+fn a_truncated_self_impl_still_offers_associated_items() {
+    let result = at(
+        "enum Mode { Idle, Busy }\nimpl Mode {\n  func idle() -> Self { Self::Idle }\n  func other() -> bool { Self::<|>\n",
+    );
+    let names = labels(&result);
+    assert!(names.contains(&"Idle"), "{names:?}");
+    assert!(names.contains(&"idle"), "{names:?}");
 }
 
 #[test]

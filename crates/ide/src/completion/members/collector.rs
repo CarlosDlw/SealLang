@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use seal_ast::{BoundKind, ItemKind};
+use seal_ast::BoundKind;
 use seal_ide_db::{DeclKey, DefKind, ItemFacts, MemberFacts, MemberKind, Namespace, RootDatabase};
 use seal_methods::{MethodDef, MethodOwner};
 use seal_span::Span;
@@ -22,8 +22,8 @@ use super::super::context::{PathWanted, StructFieldContext};
 use super::details::{method_owner, substitute_text, substitution_map, tuple_elements};
 use super::pattern;
 use super::resolve::{
-    TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_named_item_at,
-    resolve_type_key, resolve_type_key_at,
+    TypeInfo, item_facts, receiver_info, resolve_named_item_at, resolve_type_key,
+    resolve_type_key_at,
 };
 use super::types::{
     item_generics, item_where_clause, primitive_or_intrinsic, simple_type_name, strip_references,
@@ -144,25 +144,18 @@ impl<S: MemberSink> Collector<'_, S> {
     /// The innermost `impl` or `trait` that contains the caret declares it: an
     /// impl names its self type, and a trait names itself.
     fn self_type_name(&self) -> Option<String> {
-        let mut best: Option<(u32, String)> = None;
-        for (_, item) in self.parse.ast.item_arena().iter_enumerated() {
-            if item.span.lo().to_u32() > self.offset || self.offset > item.span.hi().to_u32() {
-                continue;
-            }
-            let name = match &item.kind {
-                ItemKind::Impl(declaration) => {
-                    let ty = &self.parse.ast.ty(declaration.self_ty);
-                    self.slice(ty.span)
-                }
-                ItemKind::Trait(declaration) => self.slice(declaration.name_span),
-                _ => continue,
-            };
-            let len = item.span.len();
-            if best.as_ref().is_none_or(|(best, _)| len < *best) {
-                best = Some((len, name));
-            }
-        }
-        best.map(|(_, name)| name.trim().to_owned())
+        crate::resolve::self_type_text_at(&self.parse.ast, self.text, self.offset)
+    }
+
+    /// Returns the declaration `Self` denotes at the caret.
+    fn self_type_key(&self) -> Option<DeclKey> {
+        crate::resolve::self_type_key_at(
+            self.db,
+            self.file,
+            &self.parse.ast,
+            self.text,
+            self.offset,
+        )
     }
 
     /// Adds the members of a value type, following deref when present.
@@ -474,7 +467,13 @@ impl<S: MemberSink> Collector<'_, S> {
         let name = name.trim();
         let qualified = crate::completion::paths::qualified_path(self.text, base);
         let Some(mut item) = self.associated_item(name, qualified.as_deref()) else {
-            let bounds = self.generic_bounds(name);
+            let fallback = if name == "Self" {
+                self.self_type_name()
+            } else {
+                None
+            };
+            let lookup = fallback.as_deref().unwrap_or(name);
+            let bounds = self.generic_bounds(lookup);
             if !bounds.is_empty() {
                 let mut visited = Vec::new();
                 for bound in bounds {
@@ -494,7 +493,7 @@ impl<S: MemberSink> Collector<'_, S> {
             }
             // A primitive has no declaration to hold its impl blocks, so the
             // associated functions come from the package's primitive table.
-            self.primitive_associated_members(name, missing_separator, wanted);
+            self.primitive_associated_members(lookup, missing_separator, wanted);
             return Ok(());
         };
         if item.kind == DefKind::TypeAlias {
@@ -604,37 +603,19 @@ impl<S: MemberSink> Collector<'_, S> {
             return Some(item);
         }
         // `Self` names the implementation's type, or the trait being declared.
-        let mut best: Option<(u32, DeclKey)> = None;
-        for (_, item) in self.parse.ast.item_arena().iter_enumerated() {
-            if item.span.lo().to_u32() > self.offset || self.offset > item.span.hi().to_u32() {
-                continue;
-            }
-            let key = match &item.kind {
-                ItemKind::Trait(declaration) => resolve_named_item(
-                    self.db,
-                    self.file,
-                    &self.slice(declaration.name_span),
-                    Namespace::Trait,
-                ),
-                ItemKind::Impl(declaration) => {
-                    let ty = &self.parse.ast.ty(declaration.self_ty);
-                    resolve_type_key_at(self.db, self.file, &self.slice(ty.span), Some(self.offset))
-                }
-                _ => None,
-            };
-            let Some(key) = key else {
-                continue;
-            };
-            let len = item.span.len();
-            if best.as_ref().is_none_or(|(best, _)| len < *best) {
-                best = Some((len, key));
-            }
-        }
-        best.and_then(|(_, key)| item_facts(self.db, key))
+        self.self_type_key()
+            .and_then(|key| item_facts(self.db, key))
     }
 
     /// Resolves a written type path to its declaration.
     fn resolve_qualified(&self, segments: &[String]) -> Option<DeclKey> {
+        if segments.first().map(String::as_str) == Some("Self") {
+            return if segments.len() == 1 {
+                self.self_type_key()
+            } else {
+                None
+            };
+        }
         let last = segments.last()?;
         if segments.len() > 1 {
             let segments: Vec<&str> = segments.iter().map(String::as_str).collect();

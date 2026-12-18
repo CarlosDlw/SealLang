@@ -231,6 +231,61 @@ func main() {
 }
 
 #[test]
+fn a_self_associated_function_shows_its_parameters() {
+    let complete = help(
+        r#"struct Point { x: i32 }
+
+impl Point {
+    func at(x: i32, y: i32) -> Self {
+        Self { x: x + y }
+    }
+    func make() -> Self {
+        Self::at(1, <|>2)
+    }
+}
+"#,
+    )
+    .expect("the call has a signature");
+    let label = labels(&complete)[0].to_owned();
+    assert!(label.contains("at(x: i32, y: i32)"), "{label}");
+    assert_eq!(complete.signatures[0].parameters.len(), 2);
+
+    let truncated = help(
+        r#"struct Point { x: i32 }
+
+impl Point {
+    func at(x: i32, y: i32) -> Self {
+        Self { x: x + y }
+    }
+    func make() -> Self {
+        Self::at(1, <|>
+"#,
+    )
+    .expect("the truncated call has a signature");
+    let label = labels(&truncated)[0].to_owned();
+    assert!(label.contains("at(x: i32, y: i32)"), "{label}");
+    assert_eq!(truncated.signatures[0].parameters.len(), 2);
+    assert_eq!(truncated.active_parameter, Some(1));
+}
+
+#[test]
+fn a_self_associated_function_in_a_trait_default_shows_its_parameters() {
+    let help = help(
+        r#"trait Build {
+    func build(scale: i32) -> Self;
+    func twice(scale: i32) -> Self {
+        Self::build(<|>scale)
+    }
+}
+"#,
+    )
+    .expect("the call has a signature");
+    let label = labels(&help)[0].to_owned();
+    assert!(label.contains("build(scale: i32)"), "{label}");
+    assert_eq!(help.signatures[0].parameters.len(), 1);
+}
+
+#[test]
 fn a_trait_method_with_a_default_body_shows_its_written_parameter_names() {
     let help = help(
         r#"trait Shape {

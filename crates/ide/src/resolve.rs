@@ -17,7 +17,9 @@
 //! classifier uses; it answers the kind and package of a name without reading
 //! any text.
 
-use seal_ast::{Ast, Item, ItemId, ItemKind, PatternKind, TypeKind, UsePath, UseSegment};
+use seal_ast::{
+    Ast, Item, ItemId, ItemKind, Param, PatternKind, TypeId, TypeKind, UsePath, UseSegment,
+};
 use seal_ide_db::{
     DeclKey, DeclKind, DefKind, Imported, ItemKey, ModuleScope, Namespace, RootDatabase, Visibility,
 };
@@ -84,6 +86,128 @@ pub(crate) struct Resolved {
     pub(crate) detail: ResolvedDetail,
     /// The range of the name in the file the request came from.
     pub(crate) selection: TextRange,
+}
+
+/// The enclosing `impl` or `trait` that gives `Self` its meaning.
+#[derive(Clone, Copy)]
+enum SelfOwner {
+    /// A trait declaration, identified by its name span.
+    Trait(Span),
+    /// An impl block, identified by its self type.
+    Impl(TypeId),
+}
+
+/// Returns the innermost `impl` or `trait` containing `offset`.
+fn enclosing_self_owner(ast: &Ast, offset: u32) -> Option<SelfOwner> {
+    let mut best: Option<(u32, SelfOwner)> = None;
+    for (_, item) in ast.item_arena().iter_enumerated() {
+        let owner = match &item.kind {
+            ItemKind::Trait(declaration) => SelfOwner::Trait(declaration.name_span),
+            ItemKind::Impl(declaration) => SelfOwner::Impl(declaration.self_ty),
+            _ => continue,
+        };
+        // The caret can sit at the closing boundary of an unclosed item, so
+        // the whole item span answers inclusively.
+        if item.span.lo().to_u32() > offset || offset > item.span.hi().to_u32() {
+            continue;
+        }
+        let len = item.span.len();
+        if best.is_none_or(|(best, _)| len < best) {
+            best = Some((len, owner));
+        }
+    }
+    best.map(|(_, owner)| owner)
+}
+
+/// Returns the declaration `Self` denotes at `offset`.
+///
+/// Inside an impl this is the concrete self type after alias expansion; a
+/// primitive self type has no declaration and answers `None`. Inside a trait
+/// declaration this is the trait itself.
+pub(crate) fn self_type_key_at(
+    db: &RootDatabase,
+    file: FileId,
+    ast: &Ast,
+    text: &str,
+    offset: u32,
+) -> Option<DeclKey> {
+    match enclosing_self_owner(ast, offset)? {
+        SelfOwner::Trait(span) => {
+            let name = text.get(span.lo().to_usize()..span.hi().to_usize())?;
+            crate::completion::members::resolve_named_item(db, file, name, Namespace::Trait)
+        }
+        SelfOwner::Impl(ty) => {
+            let ty = ast.ty(ty);
+            let source = text.get(ty.span.lo().to_usize()..ty.span.hi().to_usize())?;
+            crate::completion::members::resolve_type_key_at(db, file, source, Some(offset))
+        }
+    }
+}
+
+/// Returns the written self type text of the innermost `impl` or `trait`.
+pub(crate) fn self_type_text_at(ast: &Ast, text: &str, offset: u32) -> Option<String> {
+    let span = match enclosing_self_owner(ast, offset)? {
+        SelfOwner::Trait(span) => span,
+        SelfOwner::Impl(ty) => ast.ty(ty).span,
+    };
+    text.get(span.lo().to_usize()..span.hi().to_usize())
+        .map(|name| name.trim().to_owned())
+}
+
+/// Returns whether `ty` is the synthetic `Self` path of a receiver shorthand.
+///
+/// The parser gives that path the parameter name span, so the equality is the
+/// representation invariant fixed in D1; spans of written `self: Self` never
+/// coincide because the two tokens occupy different ranges.
+fn contains_synthetic_self(ast: &Ast, ty: TypeId, name_span: Span) -> bool {
+    match &ast.ty(ty).kind {
+        TypeKind::Path(path) => path.name_span == name_span,
+        TypeKind::Pointer { pointee, .. } | TypeKind::RawPointer { pointee, .. } => {
+            contains_synthetic_self(ast, *pointee, name_span)
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `parameter` was written with the receiver shorthand.
+pub(crate) fn is_synthetic_self_param(ast: &Ast, parameter: &Param) -> bool {
+    contains_synthetic_self(ast, parameter.ty, parameter.name_span)
+}
+
+/// Returns the name spans that hold a synthetic `Self` receiver type.
+fn synthetic_self_spans(ast: &Ast) -> Vec<Span> {
+    ast.param_arena()
+        .iter()
+        .filter(|parameter| is_synthetic_self_param(ast, parameter))
+        .map(|parameter| parameter.name_span)
+        .collect()
+}
+
+/// Resolves a real `Self` token under the cursor to its type or trait.
+pub(crate) fn self_reference(
+    db: &RootDatabase,
+    file: FileId,
+    ast: &Ast,
+    offset: u32,
+) -> Option<Resolved> {
+    let (name, selection) = reference_name_at(ast, offset)?;
+    resolve_self_name(db, file, ast, name, selection)
+}
+
+/// Resolves a reference name when it spells `Self`.
+fn resolve_self_name(
+    db: &RootDatabase,
+    file: FileId,
+    ast: &Ast,
+    name: Symbol,
+    selection: TextRange,
+) -> Option<Resolved> {
+    if db.symbol_name(name) != "Self" {
+        return None;
+    }
+    let text = db.text(file)?;
+    let key = self_type_key_at(db, file, ast, text, selection.start)?;
+    decl_key_resolved(db, key, selection)
 }
 
 /// Resolves the name at `offset`, or `None` when the name is not bound here.
@@ -303,6 +427,9 @@ fn reference_at(
     offset: u32,
 ) -> Option<Resolved> {
     let (name, selection) = reference_name_at(ast, offset)?;
+    if let Some(resolved) = resolve_self_name(db, file, ast, name, selection) {
+        return Some(resolved);
+    }
     let facts = db.package_facts(package)?;
     if let Some(binding) = facts.imports(file).and_then(|imports| imports.get(name)) {
         return resolve_import(db, &binding.target, selection);
@@ -368,8 +495,10 @@ fn reference_name_at(ast: &Ast, offset: u32) -> Option<(Symbol, TextRange)> {
         let range = span_range(span);
         range.contains(offset).then_some(range)
     };
+    let synthetic = synthetic_self_spans(ast);
     for ty in ast.type_arena().iter() {
         let found = match &ty.kind {
+            TypeKind::Path(path) if synthetic.contains(&path.name_span) => None,
             TypeKind::Path(path) => hit(path.name_span).map(|range| (path.name, range)),
             TypeKind::PathMulti {
                 root,

@@ -168,8 +168,8 @@ const PARAMETER_SNIPPETS: &[Snippet] = &[Snippet::new("name", "${1:name}: ${2:Ty
 
 /// The methods' receiver snippets, offered only inside an `impl` or `trait`.
 const RECEIVER_SNIPPETS: &[Snippet] = &[
-    Snippet::new("self", "self: *${1:Self}"),
-    Snippet::new("self mut", "self: *mut ${1:Self}"),
+    Snippet::new("self", "*${1:self}"),
+    Snippet::new("self mut", "*mut ${1:self}"),
 ];
 
 /// Returns the snippets legal at an item prefix.

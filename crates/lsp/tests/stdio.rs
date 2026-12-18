@@ -3742,6 +3742,170 @@ fn another_folder_does_not_leak_into_completion_or_hover() {
     finish(&mut client, 4);
 }
 
+#[test]
+fn self_receiver_shorthand_and_concrete_self_reach_every_handler() {
+    const SOURCE: &str = "struct Counter { hits: i32, limit: i32 }\n\
+        enum Mode { Idle, Busy(i32) }\n\
+        impl Counter {\n\
+          func read(self) -> i32 { self.hits }\n\
+          func bump(*mut self) -> Self { Self { hits: (*self).hits } }\n\
+          func at(value: i32) -> Self { Self { hits: value } }\n\
+          func empty() -> Self { Self {  } }\n\
+          func build() -> Self { Self::at(3) }\n\
+          func helper() -> Self { Self { hits: 0 } }\n\
+        }\n\
+        impl Mode {\n\
+          func idle() -> Self { Self::Idle }\n\
+          func code(self: *Self) -> i32 { match *self { Self::Idle => 0, Self::Busy(value) => value } }\n\
+        }\n";
+    let scratch = Scratch::new("self-receiver");
+    scratch.file("main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "main.sl");
+
+    let mut client = Client::start();
+    let initialize = client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {
+                "completion": {"completionItem": {"snippetSupport": true}},
+                "signatureHelp": {"contextSupport": true}
+            }
+        }),
+        json!(null),
+    );
+    let legend = &initialize["result"]["capabilities"]["semanticTokensProvider"]["legend"];
+    let token_types = legend["tokenTypes"].as_array().expect("token types");
+    let parameter_type = token_types
+        .iter()
+        .position(|value| value == "parameter")
+        .expect("a parameter token type") as u32;
+    let type_type = token_types
+        .iter()
+        .position(|value| value == "type")
+        .expect("a type token type") as u32;
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let self_usage = position_of(SOURCE, "self.hits", 0);
+    let definition = client.request(
+        2,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(self_usage),
+        }),
+    );
+    assert_eq!(definition["result"]["uri"], json!(main_uri), "{definition}");
+    assert_eq!(
+        definition["result"]["range"]["start"],
+        at(position_of(SOURCE, "self) -> i32", 0)),
+        "{definition}"
+    );
+    let self_hover = client.request(
+        3,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(self_usage),
+        }),
+    );
+    let value = self_hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("markdown contents");
+    assert!(value.contains("self"), "{value}");
+    assert!(value.to_lowercase().contains("parameter"), "{value}");
+
+    let self_call = position_of(SOURCE, "Self::at(3)", 0);
+    let self_definition = client.request(
+        4,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(self_call),
+        }),
+    );
+    assert_eq!(
+        self_definition["result"]["range"]["start"]["line"],
+        json!(0),
+        "{self_definition}"
+    );
+    assert_eq!(
+        self_definition["result"]["uri"],
+        json!(main_uri),
+        "{self_definition}"
+    );
+    let self_hover = client.request(
+        5,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(self_call),
+        }),
+    );
+    let value = self_hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("markdown contents");
+    assert!(value.contains("Counter"), "{value}");
+
+    let literal = position_of(SOURCE, "Self {  }", 0);
+    let completion = request_completion(&mut client, 6, &main_uri, literal.0, literal.1 + 7);
+    let labels = completion_labels(&completion);
+    assert!(labels.contains(&"hits"), "{completion}");
+    assert!(labels.contains(&"limit"), "{completion}");
+
+    let parameter = position_of(SOURCE, "func helper()", 0);
+    let snippet_completion = request_completion(
+        &mut client,
+        7,
+        &main_uri,
+        parameter.0,
+        parameter.1 + "func helper(".len() as u32,
+    );
+    let snippets: Vec<&str> = snippet_completion["result"]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["textEdit"]["newText"].as_str())
+        .collect();
+    assert!(snippets.contains(&"*${1:self}"), "{snippet_completion}");
+    assert!(snippets.contains(&"*mut ${1:self}"), "{snippet_completion}");
+
+    let call_site = position_of(SOURCE, "Self::at(", 0);
+    let signature = request_signature_help(
+        &mut client,
+        8,
+        &main_uri,
+        (call_site.0, call_site.1 + "Self::at(".len() as u32),
+    );
+    let label = signature["result"]["signatures"][0]["label"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the Self call has a signature: {signature}"));
+    assert!(label.contains("at(value: i32)"), "{signature}");
+
+    let (tokens, next) = request_tokens(&mut client, &main_uri, 9);
+    let decoded = decode_tokens(
+        tokens["result"]["data"]
+            .as_array()
+            .expect("semantic token data"),
+    );
+    let receiver = position_of(SOURCE, "self) -> i32", 0);
+    assert!(
+        decoded.iter().any(|token| {
+            (token.0, token.1, token.2, token.3) == (receiver.0, receiver.1, 4, parameter_type)
+        }),
+        "the shorthand receiver is a parameter: {decoded:?}"
+    );
+    assert!(
+        decoded.iter().any(|token| {
+            (token.0, token.1, token.2, token.3) == (self_call.0, self_call.1, 4, type_type)
+        }),
+        "the real Self is a type: {decoded:?}"
+    );
+    finish(&mut client, next);
+}
+
 fn request_completion(client: &mut Client, id: i64, uri: &str, line: u32, character: u32) -> Value {
     client.request(
         id,

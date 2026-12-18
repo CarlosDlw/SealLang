@@ -30,7 +30,7 @@ pub(crate) use details::{
 };
 pub(crate) use resolve::{
     TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_named_item_at,
-    visible_bindings,
+    resolve_type_key_at, visible_bindings,
 };
 pub(crate) use types::{member_visible, primitive_or_intrinsic};
 

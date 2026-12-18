@@ -1063,6 +1063,48 @@ mod tests {
     }
 
     #[test]
+    fn shorthand_receivers_stay_parameters_and_real_self_is_a_type() {
+        const SOURCE: &str = "struct Counter { hits: i32 }\n\\
+            impl Counter {\n\\
+              func read(self) -> i32 { self.hits }\n\\
+              func bump(*mut self) -> Self { Self { hits: 0 } }\n\\
+            }\n";
+        let (host, file) = host_with(SOURCE);
+        let tokens = semantic(&host, file);
+        assert_eq!(
+            at(SOURCE, &tokens, "self) -> i32").kind,
+            SemanticTokenKind::Parameter
+        );
+        assert!(
+            at(SOURCE, &tokens, "self) -> i32")
+                .modifiers
+                .contains(TokenModifiers::DEFINITION)
+        );
+        assert_eq!(
+            at(SOURCE, &tokens, "self) -> Self").kind,
+            SemanticTokenKind::Parameter
+        );
+        assert_eq!(
+            at(SOURCE, &tokens, "Self { Self").kind,
+            SemanticTokenKind::Type
+        );
+        assert_eq!(
+            at(SOURCE, &tokens, "Self { hits").kind,
+            SemanticTokenKind::Type
+        );
+        assert_eq!(
+            at(SOURCE, &tokens, "Self { hits").modifiers,
+            TokenModifiers::NONE
+        );
+        assert!(
+            tokens
+                .windows(2)
+                .all(|pair| pair[0].range.end <= pair[1].range.start),
+            "{tokens:?}"
+        );
+    }
+
+    #[test]
     fn a_region_name_is_a_type_parameter() {
         const SOURCE: &str = "func first<'a>(view: *'a i32) -> *'a i32 {\n    view\n}\nfunc main() -> i32 {\n    let data = 12;\n    *first(&data)\n}\n";
         let (host, file) = host_with(SOURCE);

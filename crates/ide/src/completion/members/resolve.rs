@@ -93,7 +93,7 @@ pub(super) fn resolve_type_key(db: &RootDatabase, file: FileId, ty: &str) -> Opt
     resolve_type_key_at(db, file, ty, None)
 }
 
-pub(super) fn resolve_type_key_at(
+pub(crate) fn resolve_type_key_at(
     db: &RootDatabase,
     file: FileId,
     ty: &str,

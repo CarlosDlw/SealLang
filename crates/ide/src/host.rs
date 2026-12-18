@@ -1187,6 +1187,163 @@ mod tests {
         );
     }
 
+    const SELF_APP: &str = "struct Counter { hits: i32 }\n\
+        enum Mode { Idle, Busy(i32) }\n\
+        impl Counter {\n\
+          func read(self) -> i32 { self.hits }\n\
+          func bump(*mut self) -> Self { Self { hits: (*self).hits } }\n\
+          func at(value: i32) -> Self { Self { hits: value } }\n\
+          func build() -> Self { Self::at(3) }\n\
+        }\n\
+        impl Mode {\n\
+          func idle() -> Self { Self::Idle }\n\
+          func code(self: *Self) -> i32 { match *self { Self::Idle => 0, Self::Busy(value) => value } }\n\
+        }\n";
+
+    fn self_host() -> (AnalysisHost, FileId) {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/self.sl"), SELF_APP, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+        (host, file)
+    }
+
+    #[test]
+    fn shorthand_receivers_resolve_their_parameter_and_concrete_self_resolves_its_type() {
+        let (host, file) = self_host();
+        let snapshot = host.snapshot();
+        let token = CancellationToken::new();
+        let counter = u32::try_from(SELF_APP.find("struct Counter").expect("the struct"))
+            .expect("the text is small")
+            + 7;
+        let mode = u32::try_from(SELF_APP.find("enum Mode").expect("the enum"))
+            .expect("the text is small")
+            + 5;
+
+        let read_receiver = offset(SELF_APP, "self) -> i32");
+        let read_usage = offset(SELF_APP, "self.hits");
+        let read_target = snapshot
+            .definition(file, read_usage, &token)
+            .expect("analysis succeeds")
+            .expect("the shorthand usage resolves");
+        assert_eq!(read_target.selection_range.start, read_receiver);
+        let read_hover = hover_at_offset(&host, file, read_usage);
+        assert_eq!(read_hover.kind, HoverKind::Parameter);
+        assert!(read_hover.headline.contains("self"), "{read_hover:?}");
+        assert_eq!(
+            hover_at_offset(&host, file, read_receiver).kind,
+            HoverKind::Parameter
+        );
+
+        let bump_receiver = offset(SELF_APP, "self) -> Self");
+        let bump_self = offset(SELF_APP, "(*self).hits") + 2;
+        let bump_target = snapshot
+            .definition(file, bump_self, &token)
+            .expect("analysis succeeds")
+            .expect("the exclusive shorthand usage resolves");
+        assert_eq!(bump_target.selection_range.start, bump_receiver);
+        assert_eq!(
+            hover_at_offset(&host, file, bump_receiver).kind,
+            HoverKind::Parameter
+        );
+
+        let literal = offset(SELF_APP, "Self { hits: (*self)");
+        let literal_target = snapshot
+            .definition(file, literal, &token)
+            .expect("analysis succeeds")
+            .expect("Self construction resolves");
+        assert_eq!(literal_target.selection_range.start, counter);
+        let literal_hover = hover_at_offset(&host, file, literal);
+        assert_eq!(literal_hover.kind, HoverKind::Struct);
+        assert!(
+            literal_hover.headline.contains("Counter"),
+            "{literal_hover:?}"
+        );
+        assert_eq!(literal_hover.range.start, literal);
+
+        let typed = offset(SELF_APP, "-> Self { Self { hits: value") + 3;
+        let typed_target = snapshot
+            .definition(file, typed, &token)
+            .expect("analysis succeeds")
+            .expect("the written Self type resolves");
+        assert_eq!(typed_target.selection_range.start, counter);
+        assert_eq!(hover_at_offset(&host, file, typed).kind, HoverKind::Struct);
+
+        let associated = offset(SELF_APP, "Self::at(3)");
+        let associated_self = snapshot
+            .definition(file, associated, &token)
+            .expect("analysis succeeds")
+            .expect("the Self of an associated call resolves");
+        assert_eq!(associated_self.selection_range.start, counter);
+        let associated_hover = hover_at_offset(&host, file, associated);
+        assert_eq!(associated_hover.kind, HoverKind::Struct);
+        assert!(
+            associated_hover.headline.contains("Counter"),
+            "{associated_hover:?}"
+        );
+        let function_hover = hover_at_offset(&host, file, associated + 6);
+        assert_ne!(function_hover.kind, HoverKind::Struct);
+        assert!(function_hover.headline.contains("at"), "{function_hover:?}");
+
+        let variant_self = offset(SELF_APP, "Self::Idle }");
+        let variant_target = snapshot
+            .definition(file, variant_self, &token)
+            .expect("analysis succeeds")
+            .expect("the enum Self resolves");
+        assert_eq!(variant_target.selection_range.start, mode);
+        let variant_hover = hover_at_offset(&host, file, variant_self);
+        assert_eq!(variant_hover.kind, HoverKind::Enum);
+        assert!(variant_hover.headline.contains("Mode"), "{variant_hover:?}");
+        assert_eq!(variant_hover.range.start, variant_self);
+        let idle_hover = hover_at_offset(&host, file, variant_self + 6);
+        assert_eq!(idle_hover.kind, HoverKind::Variant);
+
+        let pattern_self = offset(SELF_APP, "Self::Busy(value)");
+        assert_eq!(
+            snapshot
+                .definition(file, pattern_self, &token)
+                .expect("analysis succeeds")
+                .expect("the pattern Self resolves")
+                .selection_range
+                .start,
+            mode
+        );
+        assert_eq!(
+            hover_at_offset(&host, file, pattern_self).kind,
+            HoverKind::Enum
+        );
+    }
+
+    #[test]
+    fn self_in_a_trait_default_resolves_the_trait_declaration() {
+        const SOURCE: &str = "trait Maker {\n\
+            func make() -> Self;\n\
+            func twice() -> Self { Self::make() }\n\
+        }\n";
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let file = open(&mut host, &path("/ws/trait.sl"), SOURCE, 1);
+        host.set_project(project(&[file]))
+            .expect("the project is valid");
+        let snapshot = host.snapshot();
+        let token = CancellationToken::new();
+        let maker =
+            u32::try_from(SOURCE.find("Maker").expect("the trait")).expect("the text is small");
+        let associated = offset(SOURCE, "Self::make()");
+        let target = snapshot
+            .definition(file, associated, &token)
+            .expect("analysis succeeds")
+            .expect("the trait Self resolves");
+        assert_eq!(target.selection_range.start, maker);
+        let hover = hover_at_offset(&host, file, associated);
+        assert_eq!(hover.kind, HoverKind::Trait);
+        assert!(hover.headline.contains("Maker"), "{hover:?}");
+        assert_eq!(hover.range.start, associated);
+        assert_eq!(
+            hover_at_offset(&host, file, offset(SOURCE, "-> Self;") + 3).kind,
+            HoverKind::Trait
+        );
+    }
+
     #[test]
     fn a_duplicate_declaration_resolves_to_the_kept_one() {
         const DUP: &str = "module app;\npublic func twice() {}\npublic func twice() {}\n";

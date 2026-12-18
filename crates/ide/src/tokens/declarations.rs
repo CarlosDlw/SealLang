@@ -1236,7 +1236,9 @@ impl Collector<'_> {
                 SemanticTokenKind::Parameter,
                 TokenModifiers::DEFINITION | TokenModifiers::READONLY,
             );
-            self.ty(ast, parameter.ty, scope);
+            if !resolve::is_synthetic_self_param(ast, parameter) {
+                self.ty(ast, parameter.ty, scope);
+            }
         }
     }
 

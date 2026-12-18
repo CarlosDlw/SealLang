@@ -539,6 +539,14 @@ fn subject_hover(
     if let Some(hover) = declaration::macro_call_hover(db, workspace, vfs, file, offset) {
         return Some(hover);
     }
+    // A real `Self` token names its enclosing type or trait. Answer it before
+    // member hover so `Self::func` hovers the type while `func` still hovers
+    // the function.
+    if let Some(resolved) = resolve::self_reference(db, file, &parse.ast, offset) {
+        if let Some(hover) = declaration::target_hover(db, workspace, vfs, &resolved) {
+            return Some(hover);
+        }
+    }
     if let Some(hover) = declaration::semantic_member_hover(db, workspace, vfs, file, offset) {
         return Some(hover);
     }
