@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use seal_metrics::{Counter, Gauge, Stage, Timer, add_gauge, increment, set_gauge};
+use seal_metrics::{Gauge, Stage, Timer, add_gauge, set_gauge};
 
 /// Stack size for every analysis worker.
 ///
@@ -64,9 +64,10 @@ impl Task {
 
 /// A fixed pool of workers with three priority lanes.
 ///
-/// The pool owns its threads. Dropping it closes the queues and joins every
-/// worker; tasks that are already running observe their cancellation token and
-/// return promptly, which is what lets `exit` finish quickly.
+/// The pool owns its threads. Shutdown closes the queues and joins workers
+/// within a bounded deadline; dropping the pool closes the queues and detaches
+/// any worker that did not finish, so a stalled task never blocks the process
+/// exit path.
 pub struct TaskPool {
     shared: Arc<Shared>,
     workers: Vec<JoinHandle<()>>,
@@ -86,7 +87,11 @@ struct Queues {
 
 impl TaskPool {
     /// Starts a pool with at least one worker.
-    pub fn new(threads: usize) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns the OS error when any worker thread cannot be spawned.
+    pub fn new(threads: usize) -> std::io::Result<Self> {
         let threads = threads.max(1);
         let shared = Arc::new(Shared {
             queues: Mutex::new(Queues {
@@ -103,11 +108,46 @@ impl TaskPool {
             let handle = thread::Builder::new()
                 .name(format!("seal-lsp-worker-{index}"))
                 .stack_size(WORKER_STACK_BYTES)
-                .spawn(move || worker(shared))
-                .expect("analysis worker thread starts");
+                .spawn(move || worker(shared))?;
             workers.push(handle);
         }
-        Self { shared, workers }
+        Ok(Self { shared, workers })
+    }
+
+    /// Closes the queues and joins workers within `timeout`.
+    ///
+    /// Returns `true` when every worker finished before the deadline. Workers
+    /// that did not finish are detached so the caller can still exit.
+    pub fn shutdown(&mut self, timeout: std::time::Duration) -> bool {
+        self.close();
+        let deadline = Instant::now() + timeout;
+        let mut index = 0;
+        while index < self.workers.len() {
+            if self.workers[index].is_finished() {
+                let worker = self.workers.remove(index);
+                let _ = worker.join();
+                continue;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(std::time::Duration::from_millis(1));
+            index = 0;
+        }
+        true
+    }
+
+    fn close(&self) {
+        {
+            let mut queues = self
+                .shared
+                .queues
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            queues.closed = true;
+            record_queues(&queues);
+        }
+        self.shared.ready.notify_all();
     }
 
     /// Returns the number of worker threads.
@@ -133,8 +173,6 @@ impl TaskPool {
         match lane {
             Lane::Latency => {
                 if queues.latency.len() >= Lane::Latency.capacity() {
-                    drop(queues);
-                    increment(Counter::BusyResponses);
                     return false;
                 }
                 queues.latency.push(task);
@@ -161,19 +199,10 @@ impl TaskPool {
 
 impl Drop for TaskPool {
     fn drop(&mut self) {
-        {
-            let mut queues = self
-                .shared
-                .queues
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            queues.closed = true;
-            record_queues(&queues);
-        }
-        self.shared.ready.notify_all();
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
-        }
+        self.close();
+        // Dropping a JoinHandle detaches the thread; the process exit path
+        // already ran the bounded join in `shutdown`.
+        self.workers.clear();
     }
 }
 
@@ -244,7 +273,7 @@ mod tests {
 
     #[test]
     fn every_queued_task_runs() {
-        let pool = TaskPool::new(1);
+        let pool = TaskPool::new(1).expect("pool starts");
         let (tx, rx) = mpsc::channel();
         for index in 0..3 {
             let tx = tx.clone();
@@ -269,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_panicking_task_does_not_kill_the_worker() {
-        let pool = TaskPool::new(1);
+        let pool = TaskPool::new(1).expect("pool starts");
         let (tx, rx) = mpsc::channel();
         pool.spawn(Lane::Normal, Task::new(|| panic!("boom")));
         pool.spawn(
@@ -283,7 +312,17 @@ mod tests {
 
     #[test]
     fn the_pool_always_has_a_worker() {
-        assert_eq!(TaskPool::new(0).worker_count(), 1);
+        assert_eq!(TaskPool::new(0).expect("pool starts").worker_count(), 1);
+    }
+
+    #[test]
+    fn shutdown_rejects_new_work_after_closing() {
+        let mut pool = TaskPool::new(1).expect("pool starts");
+        assert!(pool.shutdown(Duration::from_secs(1)));
+        assert!(!pool.spawn(
+            Lane::Normal,
+            Task::new(|| panic!("a closed pool must not run work")),
+        ));
     }
 
     #[test]

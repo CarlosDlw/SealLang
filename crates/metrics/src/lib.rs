@@ -113,10 +113,16 @@ pub enum Counter {
     DiagnosticsPublished,
     /// A checker run was started.
     CheckerRuns,
+    /// A notification was dropped because its queue was full or closed.
+    DroppedNotifications,
+    /// A replaceable notification was replaced by a newer one.
+    CoalescedNotifications,
+    /// A transport actor failed or forced the connection to close.
+    TransportFailures,
 }
 
 /// The number of tracked counters.
-pub const COUNTER_COUNT: usize = 10;
+pub const COUNTER_COUNT: usize = 13;
 
 /// Every counter in fixed index order.
 pub const ALL_COUNTERS: [Counter; COUNTER_COUNT] = [
@@ -130,6 +136,9 @@ pub const ALL_COUNTERS: [Counter; COUNTER_COUNT] = [
     Counter::SyncFailures,
     Counter::DiagnosticsPublished,
     Counter::CheckerRuns,
+    Counter::DroppedNotifications,
+    Counter::CoalescedNotifications,
+    Counter::TransportFailures,
 ];
 
 /// Returns the stable name of one counter.
@@ -145,6 +154,9 @@ pub const fn counter_name(counter: Counter) -> &'static str {
         Counter::SyncFailures => "syncFailures",
         Counter::DiagnosticsPublished => "diagnosticsPublished",
         Counter::CheckerRuns => "checkerRuns",
+        Counter::DroppedNotifications => "droppedNotifications",
+        Counter::CoalescedNotifications => "coalescedNotifications",
+        Counter::TransportFailures => "transportFailures",
     }
 }
 
@@ -164,10 +176,18 @@ pub enum Gauge {
     PublishedFiles,
     /// Tasks currently executing on workers.
     ActiveTasks,
+    /// Client messages currently queued for the dispatcher.
+    QueueIngressMessages,
+    /// Accounted client bytes currently queued for the dispatcher.
+    QueueIngressBytes,
+    /// Outgoing messages currently queued for the writer.
+    QueueOutgoingMessages,
+    /// Accounted outgoing bytes currently queued for the writer.
+    QueueOutgoingBytes,
 }
 
 /// The number of tracked gauges.
-pub const GAUGE_COUNT: usize = 6;
+pub const GAUGE_COUNT: usize = 10;
 
 /// Every gauge in fixed index order.
 pub const ALL_GAUGES: [Gauge; GAUGE_COUNT] = [
@@ -177,6 +197,10 @@ pub const ALL_GAUGES: [Gauge; GAUGE_COUNT] = [
     Gauge::PendingDiagnostics,
     Gauge::PublishedFiles,
     Gauge::ActiveTasks,
+    Gauge::QueueIngressMessages,
+    Gauge::QueueIngressBytes,
+    Gauge::QueueOutgoingMessages,
+    Gauge::QueueOutgoingBytes,
 ];
 
 /// Returns the stable name of one gauge.
@@ -188,6 +212,10 @@ pub const fn gauge_name(gauge: Gauge) -> &'static str {
         Gauge::PendingDiagnostics => "pendingDiagnostics",
         Gauge::PublishedFiles => "publishedFiles",
         Gauge::ActiveTasks => "activeTasks",
+        Gauge::QueueIngressMessages => "queueIngressMessages",
+        Gauge::QueueIngressBytes => "queueIngressBytes",
+        Gauge::QueueOutgoingMessages => "queueOutgoingMessages",
+        Gauge::QueueOutgoingBytes => "queueOutgoingBytes",
     }
 }
 

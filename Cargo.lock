@@ -2216,6 +2216,7 @@ name = "seal-lsp"
 version = "0.1.0"
 dependencies = [
  "lsp-types",
+ "rustix",
  "seal-diagnostics",
  "seal-fs",
  "seal-ide",

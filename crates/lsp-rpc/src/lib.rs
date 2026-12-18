@@ -26,10 +26,12 @@
 
 #![warn(missing_docs)]
 
+pub mod outgoing;
+pub mod queue;
 pub mod scheduler;
 
 use std::fmt;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, IoSlice, Read, Write};
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -52,6 +54,8 @@ pub mod error_codes {
     pub const INVALID_PARAMS: i32 = -32602;
     /// An internal invariant failed.
     pub const INTERNAL_ERROR: i32 = -32603;
+    /// The server is busy and cannot accept the request.
+    pub const SERVER_BUSY: i32 = -32001;
     /// The server is not initialized yet.
     pub const SERVER_NOT_INITIALIZED: i32 = -32002;
     /// The client cancelled the request.
@@ -149,6 +153,37 @@ pub enum Incoming {
         /// The protocol error to send back.
         error: RpcError,
     },
+}
+
+impl Incoming {
+    /// Estimates the accounted bytes of this message, including its envelope.
+    pub fn accounted_bytes(&self) -> usize {
+        match self {
+            Self::Request { id, method, params } => {
+                64 + id_bytes(id)
+                    + method.len()
+                    + params.as_ref().map_or(0, |params| params.get().len())
+            }
+            Self::Notification { method, params } => {
+                48 + method.len() + params.as_ref().map_or(0, |params| params.get().len())
+            }
+            Self::Response { id, result, error } => {
+                48 + id_bytes(id)
+                    + result.as_ref().map_or(0, |result| result.get().len())
+                    + error.as_ref().map_or(0, |error| error.message.len() + 64)
+            }
+            Self::Invalid { id, error } => {
+                48 + id.as_ref().map_or(0, id_bytes) + error.message.len() + 64
+            }
+        }
+    }
+}
+
+fn id_bytes(id: &RequestId) -> usize {
+    match id {
+        RequestId::Number(_) => 20,
+        RequestId::String(text) => text.len() + 2,
+    }
 }
 
 /// A message sent to the client.
@@ -299,12 +334,16 @@ impl From<io::Error> for FrameError {
 /// Reads framed messages from a buffered stream.
 pub struct FrameReader<R> {
     reader: R,
+    body: Vec<u8>,
 }
 
 impl<R: BufRead> FrameReader<R> {
     /// Wraps a buffered stream.
     pub fn new(reader: R) -> Self {
-        Self { reader }
+        Self {
+            reader,
+            body: Vec::new(),
+        }
     }
 
     /// Reads the next message.
@@ -314,9 +353,16 @@ impl<R: BufRead> FrameReader<R> {
         let Some(length) = self.read_headers()? else {
             return Ok(None);
         };
-        let mut body = vec![0u8; length];
-        self.reader.read_exact(&mut body)?;
-        Ok(Some(parse_body(&body)))
+        // The header parser already rejected lengths over MAX_MESSAGE_BYTES
+        // before this resize can allocate.
+        self.body.resize(length, 0);
+        self.reader.read_exact(&mut self.body)?;
+        Ok(Some(parse_body(&self.body)))
+    }
+
+    /// Returns the capacity of the reusable body buffer.
+    pub fn body_buffer_capacity(&self) -> usize {
+        self.body.capacity()
     }
 
     fn read_headers(&mut self) -> Result<Option<usize>, FrameError> {
@@ -435,23 +481,85 @@ struct WireMessage {
 /// Writes framed messages to a stream.
 pub struct FrameWriter<W> {
     writer: W,
+    body: Vec<u8>,
+    header: String,
+    bytes_written: u64,
 }
 
 impl<W: Write> FrameWriter<W> {
     /// Wraps a stream.
     pub fn new(writer: W) -> Self {
-        Self { writer }
+        Self {
+            writer,
+            body: Vec::new(),
+            header: String::with_capacity(32),
+            bytes_written: 0,
+        }
     }
 
-    /// Writes one message and flushes it.
-    pub fn write(&mut self, message: &Outgoing) -> io::Result<()> {
-        let body = {
+    /// Writes one message and flushes it, returning its wire byte count.
+    ///
+    /// The serialization and header buffers are reused across messages, and
+    /// the header and body are written with vectored writes when the stream
+    /// supports them.
+    pub fn write(&mut self, message: &Outgoing) -> io::Result<usize> {
+        self.body.clear();
+        {
             let _serialize = seal_metrics::Timer::start(seal_metrics::Stage::Serialization);
-            serde_json::to_vec(message).map_err(io::Error::other)?
-        };
-        write!(self.writer, "Content-Length: {}\r\n\r\n", body.len())?;
-        self.writer.write_all(&body)?;
-        self.writer.flush()
+            serde_json::to_writer(&mut self.body, message).map_err(io::Error::other)?;
+        }
+        self.header.clear();
+        std::fmt::Write::write_fmt(
+            &mut self.header,
+            format_args!("Content-Length: {}\r\n\r\n", self.body.len()),
+        )
+        .map_err(io::Error::other)?;
+        let header = self.header.as_bytes();
+        let mut header_offset = 0usize;
+        let mut body_offset = 0usize;
+        while header_offset < header.len() || body_offset < self.body.len() {
+            let written = if header_offset < header.len() && body_offset < self.body.len() {
+                self.writer.write_vectored(&[
+                    IoSlice::new(&header[header_offset..]),
+                    IoSlice::new(&self.body[body_offset..]),
+                ])?
+            } else if header_offset < header.len() {
+                self.writer.write(&header[header_offset..])?
+            } else {
+                self.writer.write(&self.body[body_offset..])?
+            };
+            if written == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write a complete frame",
+                ));
+            }
+            if header_offset < header.len() {
+                let header_remaining = header.len() - header_offset;
+                if written < header_remaining {
+                    header_offset += written;
+                } else {
+                    header_offset = header.len();
+                    body_offset += written - header_remaining;
+                }
+            } else {
+                body_offset += written;
+            }
+        }
+        self.writer.flush()?;
+        let total = header.len() + self.body.len();
+        self.bytes_written = self.bytes_written.saturating_add(total as u64);
+        Ok(total)
+    }
+
+    /// Returns the total wire bytes written so far.
+    pub fn bytes_written(&self) -> u64 {
+        self.bytes_written
+    }
+
+    /// Returns the capacity of the reusable serialization buffer.
+    pub fn serialization_buffer_capacity(&self) -> usize {
+        self.body.capacity()
     }
 }
 
@@ -608,5 +716,115 @@ mod tests {
             serde_json::to_value(Outgoing::error(RequestId::Number(9), error)).expect("serializes");
         assert_eq!(json["id"], 9);
         assert_eq!(json["error"]["code"], 42);
+    }
+
+    #[test]
+    fn malformed_headers_are_a_frame_error() {
+        let mut reader = FrameReader::new(Cursor::new(b"not a header\r\n\r\n{}".to_vec()));
+        assert!(matches!(reader.read(), Err(FrameError::MalformedHeader(_))));
+        let mut reader = FrameReader::new(Cursor::new(b"Content-Length: ten\r\n\r\n{}".to_vec()));
+        assert!(matches!(reader.read(), Err(FrameError::MalformedHeader(_))));
+    }
+
+    #[test]
+    fn a_truncated_body_is_an_unexpected_eof() {
+        let mut reader = FrameReader::new(Cursor::new(b"Content-Length: 10\r\n\r\n{}".to_vec()));
+        assert!(
+            matches!(reader.read(), Err(FrameError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof)
+        );
+    }
+
+    #[test]
+    fn a_declared_length_over_the_cap_is_rejected_before_allocation() {
+        let bytes = format!("Content-Length: {}\r\n\r\n", usize::MAX);
+        let mut reader = FrameReader::new(Cursor::new(bytes.into_bytes()));
+        assert!(matches!(
+            reader.read(),
+            Err(FrameError::TooLarge(usize::MAX))
+        ));
+        assert_eq!(reader.body_buffer_capacity(), 0);
+    }
+
+    #[test]
+    fn frames_split_across_many_small_reads_are_reassembled() {
+        struct Trickle {
+            bytes: Vec<u8>,
+            position: usize,
+        }
+        impl std::io::Read for Trickle {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if self.position >= self.bytes.len() || buffer.is_empty() {
+                    return Ok(0);
+                }
+                buffer[0] = self.bytes[self.position];
+                self.position += 1;
+                Ok(1)
+            }
+        }
+        impl std::io::BufRead for Trickle {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                if self.position >= self.bytes.len() {
+                    return Ok(&[]);
+                }
+                Ok(&self.bytes[self.position..self.position + 1])
+            }
+            fn consume(&mut self, amount: usize) {
+                self.position += amount;
+            }
+        }
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#;
+        let bytes = format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes();
+        let mut reader = FrameReader::new(Trickle { bytes, position: 0 });
+        let message = reader.read().expect("reads").expect("message");
+        assert!(matches!(
+            message,
+            Incoming::Request { id: RequestId::Number(1), method, .. } if method == "shutdown"
+        ));
+    }
+
+    #[test]
+    fn writer_handles_partial_writes_and_reuses_buffers() {
+        struct Partial {
+            bytes: Vec<u8>,
+            limit: usize,
+        }
+        impl std::io::Write for Partial {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                let take = buffer.len().min(self.limit);
+                self.bytes.extend_from_slice(&buffer[..take]);
+                Ok(take)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = FrameWriter::new(Partial {
+            bytes: Vec::new(),
+            limit: 3,
+        });
+        let first =
+            Outgoing::result(RequestId::Number(1), "first message body").expect("serializes");
+        let second = Outgoing::result(RequestId::Number(2), 7).expect("serializes");
+        let first_bytes = writer.write(&first).expect("writes");
+        let capacity = writer.serialization_buffer_capacity();
+        let second_bytes = writer.write(&second).expect("writes");
+        assert!(capacity > 0);
+        assert_eq!(writer.serialization_buffer_capacity(), capacity);
+        assert_eq!(writer.bytes_written() as usize, first_bytes + second_bytes);
+        let mut reader = FrameReader::new(Cursor::new(writer.writer.bytes));
+        assert!(matches!(
+            reader.read().expect("reads").expect("message"),
+            Incoming::Response {
+                id: RequestId::Number(1),
+                ..
+            }
+        ));
+        assert!(matches!(
+            reader.read().expect("reads").expect("message"),
+            Incoming::Response {
+                id: RequestId::Number(2),
+                ..
+            }
+        ));
     }
 }

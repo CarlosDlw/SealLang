@@ -8,13 +8,10 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::io::{self, Read};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
-use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::process::{ExitCode, ExitStatus};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -39,10 +36,10 @@ use seal_ide::{
     CompletionResult, CompletionTarget, Diagnostic, DocumentSymbol, ExpansionPath, ExpansionTarget,
     FoldingRange, Hover, InlayHints, NavigationTarget, ProjectError, SignatureHelp,
 };
+use seal_lsp_rpc::outgoing::{OutgoingQueue, OutgoingSender, OutgoingStats, ReplaceableSend};
+use seal_lsp_rpc::queue::{RecvTimeoutError, SendError};
 use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
-use seal_lsp_rpc::{
-    FrameError, FrameReader, FrameWriter, Incoming, Outgoing, RequestId, RpcError, error_codes,
-};
+use seal_lsp_rpc::{Incoming, Outgoing, RequestId, RpcError, error_codes};
 use seal_metrics::{Counter, Gauge, Stage, Timer, TraceScope, increment};
 use seal_vfs::{
     Change, ChangeBatch, FileId, FileState, LineIndex, PositionEncoding, TextRange, Vfs, VfsChange,
@@ -56,6 +53,7 @@ use serde_json::value::RawValue;
 use crate::args::Args;
 use crate::capabilities::{self, negotiate, server_capabilities};
 use crate::checker;
+use crate::checker_supervisor::{CheckRequest, CheckerSupervisor};
 use crate::completion::{self as completion_protocol, CompletionClient};
 use crate::config::{CheckMode, Config};
 use crate::convert;
@@ -69,6 +67,9 @@ use crate::logging::Logger;
 use crate::project;
 use crate::semantic;
 use crate::sync;
+use crate::transport::{
+    self, EventMailbox, EventReceiver, EventSender, TransportLimits, join_bounded,
+};
 
 /// How long a document may go without edits before syntax diagnostics run.
 const DIAGNOSTIC_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -153,24 +154,88 @@ pub(crate) enum Event {
     Incoming(Incoming),
     /// A task finished.
     TaskFinished(Box<TaskOutcome>),
-    /// The checker wrote its standard output.
-    CheckerStdout {
-        /// The checker generation that produced the output.
+    /// The checker child started.
+    CheckerStarted {
+        /// The checker generation.
         generation: u64,
-        /// The accepted lines.
-        lines: Vec<String>,
-        /// Whether a line or the total output exceeded the cap.
-        truncated: bool,
+        /// The workspace root.
+        root: VfsPath,
     },
-    /// The checker wrote its standard error.
-    CheckerStderr {
-        /// The checker generation that produced the output.
+    /// The checker child finished, timed out, or was cancelled.
+    CheckerFinished {
+        /// The checker generation.
         generation: u64,
-        /// The bounded error text.
-        text: String,
+        /// The workspace root.
+        root: VfsPath,
+        /// The package index.
+        package: usize,
+        /// The exit status, when known.
+        status: Option<ExitStatus>,
+        /// The accepted output lines.
+        lines: Vec<String>,
+        /// Whether output exceeded a cap.
+        truncated: bool,
+        /// The bounded standard error text.
+        stderr: String,
+        /// Whether the run exceeded its configured timeout.
+        timed_out: bool,
+        /// When the child started.
+        started: Instant,
+    },
+    /// The checker could not be resolved, spawned, or waited for.
+    CheckerFailed {
+        /// The checker generation.
+        generation: u64,
+        /// The workspace root.
+        root: VfsPath,
+        /// The user-facing failure.
+        error: String,
+    },
+    /// A document synchronization notification was dropped under pressure.
+    DroppedSync {
+        /// The URI extracted without retaining the document body, if valid.
+        uri: Option<String>,
+    },
+    /// The writer or reader failed and the connection cannot continue.
+    TransportFailure {
+        /// The logged reason.
+        reason: String,
+    },
+    /// The outgoing budget overflowed; close after the bounded grace period.
+    OutgoingOverflow {
+        /// The logged reason.
+        reason: String,
     },
     /// The client closed the stream.
     ReaderClosed,
+}
+
+impl Event {
+    /// Estimates the accounted bytes of this event for queue limits.
+    pub(crate) fn accounted_bytes(&self) -> usize {
+        match self {
+            Self::Incoming(message) => message.accounted_bytes(),
+            Self::TaskFinished(outcome) => outcome.accounted_bytes(),
+            Self::CheckerStarted { root, .. } | Self::CheckerFailed { root, .. } => {
+                128 + root.as_str().len()
+            }
+            Self::CheckerFinished {
+                root,
+                lines,
+                stderr,
+                ..
+            } => {
+                160 + root.as_str().len()
+                    + lines.iter().map(String::len).sum::<usize>()
+                    + stderr.len()
+            }
+            Self::DroppedSync { uri } => 64 + uri.as_ref().map_or(0, String::len),
+            Self::TransportFailure { reason } | Self::OutgoingOverflow { reason } => {
+                64 + reason.len()
+            }
+            Self::ReaderClosed => 32,
+        }
+    }
 }
 
 /// The navigation request a task serves.
@@ -518,17 +583,17 @@ struct PublishedList {
     diagnostics: Vec<LspDiagnostic>,
 }
 
-/// The checker process of one generation.
-struct CheckerRun {
-    generation: u64,
-    root: VfsPath,
-    package: usize,
-    child: Child,
-    deadline: Instant,
-    status: Option<ExitStatus>,
-    stdout: Option<(Vec<String>, bool)>,
-    stderr: String,
-    started: Instant,
+/// The marker of one active checker run.
+struct CheckerRun;
+
+impl TaskOutcome {
+    /// Estimates the accounted bytes of one outcome for internal queue limits.
+    pub(crate) fn accounted_bytes(&self) -> usize {
+        // Task outcomes are bounded by the pool's finite lanes; this constant
+        // covers the enum headers while vector/string contents are accounted
+        // by the feature budgets that precede Phase 3.
+        512
+    }
 }
 
 /// The on-save checker state the client renders in its status bar.
@@ -554,15 +619,24 @@ struct PublishedFile {
     header: Vec<Diagnostic>,
 }
 
+/// Maximum number of cancellations remembered before their request arrives.
+const MAX_PRE_CANCELLED_REQUESTS: usize = 1024;
+
 struct Server {
     lifecycle: Lifecycle,
     encoding: PositionEncoding,
     host: AnalysisHost,
     pool: TaskPool,
-    events: Sender<Event>,
-    outgoing: SyncSender<Outgoing>,
+    checker_supervisor: CheckerSupervisor,
+    events: EventSender,
+    outgoing: OutgoingSender,
+    transport_limits: TransportLimits,
+    transport_failed: bool,
+    forced_close_due: Option<Instant>,
+    actor_failed: bool,
     logger: Logger,
     in_flight: HashMap<RequestId, InFlight>,
+    pre_cancelled: BTreeSet<RequestId>,
     pending_diagnostics: BTreeMap<FileId, PendingDiagnostics>,
     running_diagnostics: HashMap<FileId, u64>,
     published: BTreeMap<FileId, PublishedFile>,
@@ -765,96 +839,86 @@ struct DocumentRef {
 
 /// Runs the server until `exit` or end of input.
 pub(crate) fn run(args: Args, logger: Logger) -> ExitCode {
-    let (event_sender, event_receiver) = mpsc::channel();
-    // The outbox is bounded: a client that stops reading blocks the writer and
-    // then the main loop, which is the correct backpressure for a protocol
-    // stream where responses must never be dropped.
-    let (outgoing_sender, outgoing_receiver) = mpsc::sync_channel(1024);
-    let writer = spawn_writer(outgoing_receiver, logger.clone());
-    spawn_reader(event_sender.clone(), logger.clone());
-
+    let limits = TransportLimits::from_env();
+    let Some(mailbox) = EventMailbox::new(&limits) else {
+        logger.error("could not configure the event mailbox");
+        return ExitCode::from(1);
+    };
+    let event_sender = mailbox.sender();
+    let event_receiver = mailbox.receiver();
+    let outgoing_queue = OutgoingQueue::new(limits.outgoing);
+    let outgoing_sender = outgoing_queue.sender();
+    let outgoing_receiver = outgoing_queue.receiver();
+    let writer =
+        match transport::spawn_writer(outgoing_receiver, event_sender.clone(), logger.clone()) {
+            Ok(writer) => writer,
+            Err(error) => {
+                logger.error(format!("could not start the writer thread: {error}"));
+                return ExitCode::from(1);
+            }
+        };
+    let reader = match transport::spawn_reader(
+        event_sender.clone(),
+        outgoing_sender.clone(),
+        logger.clone(),
+    ) {
+        Ok(reader) => reader,
+        Err(error) => {
+            logger.error(format!("could not start the reader thread: {error}"));
+            outgoing_sender.close();
+            let _ = join_bounded(writer, limits.join_timeout);
+            return ExitCode::from(1);
+        }
+    };
     let threads = args.threads.unwrap_or_else(scheduler::default_threads);
     logger.info(format!(
         "seal-lsp {} starting with {threads} worker(s)",
         env!("CARGO_PKG_VERSION")
     ));
-
     seal_metrics::set_trace_enabled(args.metrics_trace);
-    let mut server = Server::new(
+    let mut server = match Server::new(
         event_sender,
         outgoing_sender,
         logger.clone(),
         threads,
         args.metrics_trace,
-    );
-    let code = server.main_loop(event_receiver);
-    logger.info("seal-lsp stopped");
-    drop(server);
-    let _ = writer.join();
-    code
-}
-
-fn spawn_reader(sender: Sender<Event>, logger: Logger) {
-    let thread_logger = logger.clone();
-    let spawned = thread::Builder::new()
-        .name("seal-lsp-reader".to_owned())
-        .spawn(move || {
-            let stdin = io::stdin();
-            let mut reader = FrameReader::new(io::BufReader::new(stdin.lock()));
-            loop {
-                match reader.read() {
-                    Ok(Some(message)) => {
-                        if sender.send(Event::Incoming(message)).is_err() {
-                            return;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(error) => {
-                        report_frame_error(&thread_logger, &error);
-                        break;
-                    }
-                }
-            }
-            let _ = sender.send(Event::ReaderClosed);
-        });
-    if let Err(error) = spawned {
-        logger.error(format!("could not start the reader thread: {error}"));
-    }
-}
-
-fn report_frame_error(logger: &Logger, error: &FrameError) {
-    match error {
-        FrameError::Io(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-            logger.debug("input ended in the middle of a message");
+        limits,
+    ) {
+        Ok(server) => server,
+        Err(error) => {
+            logger.error(format!("could not start the server actors: {error}"));
+            event_receiver.close();
+            let _ = join_bounded(writer, limits.join_timeout);
+            let _ = join_bounded(reader, limits.join_timeout);
+            return ExitCode::from(1);
         }
-        _ => logger.error(format!("input framing failed: {error}")),
+    };
+    let mut code = server.main_loop(&event_receiver);
+    event_receiver.close();
+    let clean = server.shutdown();
+    let writer_joined = join_bounded(writer, limits.join_timeout);
+    if !writer_joined {
+        logger.error("the writer did not finish before the join deadline");
     }
-}
-
-fn spawn_writer(receiver: Receiver<Outgoing>, logger: Logger) -> thread::JoinHandle<()> {
-    thread::Builder::new()
-        .name("seal-lsp-writer".to_owned())
-        .spawn(move || {
-            let stdout = io::stdout();
-            let mut writer = FrameWriter::new(io::BufWriter::new(stdout.lock()));
-            while let Ok(message) = receiver.recv() {
-                if let Err(error) = writer.write(&message) {
-                    logger.error(format!("writing to the client failed: {error}"));
-                    break;
-                }
-            }
-        })
-        .expect("the writer thread starts")
+    if !join_bounded(reader, limits.join_timeout) {
+        logger.debug("the reader is still waiting for input; exiting");
+    }
+    if !clean || !writer_joined {
+        code = ExitCode::from(1);
+    }
+    logger.info("seal-lsp stopped");
+    code
 }
 
 impl Server {
     fn new(
-        events: Sender<Event>,
-        outgoing: SyncSender<Outgoing>,
+        events: EventSender,
+        outgoing: OutgoingSender,
         logger: Logger,
         threads: usize,
         metrics_trace: bool,
-    ) -> Self {
+        transport_limits: TransportLimits,
+    ) -> std::io::Result<Self> {
         let test_completion_delay = std::env::var("SEAL_LSP_TEST_COMPLETION_DELAY_MS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
@@ -865,15 +929,23 @@ impl Server {
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|millis| *millis > 0)
             .map(Duration::from_millis);
-        Self {
+        let pool = TaskPool::new(threads)?;
+        let checker_supervisor = CheckerSupervisor::new(events.clone(), logger.clone())?;
+        Ok(Self {
             lifecycle: Lifecycle::Uninitialized,
             encoding: PositionEncoding::Utf16,
             host: AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new()),
-            pool: TaskPool::new(threads),
+            pool,
+            checker_supervisor,
             events,
             outgoing,
+            transport_limits,
+            transport_failed: false,
+            forced_close_due: None,
+            actor_failed: false,
             logger,
             in_flight: HashMap::new(),
+            pre_cancelled: BTreeSet::new(),
             pending_diagnostics: BTreeMap::new(),
             running_diagnostics: HashMap::new(),
             published: BTreeMap::new(),
@@ -964,10 +1036,10 @@ impl Server {
             test_completion_delay,
             test_tokens_delay,
             started: Instant::now(),
-        }
+        })
     }
 
-    fn main_loop(&mut self, events: Receiver<Event>) -> ExitCode {
+    fn main_loop(&mut self, events: &EventReceiver) -> ExitCode {
         loop {
             if self.exit_requested {
                 break;
@@ -976,7 +1048,7 @@ impl Server {
                 Some(delay) => match events.recv_timeout(delay) {
                     Ok(event) => self.handle_event(event),
                     Err(RecvTimeoutError::Timeout) => self.run_due_work(),
-                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Closed) => break,
                 },
                 None => match events.recv() {
                     Ok(event) => self.handle_event(event),
@@ -984,8 +1056,40 @@ impl Server {
                 },
             }
         }
-        self.stop_checker();
         self.exit_code()
+    }
+
+    /// Stops the actors with bounded joins and reports whether everything
+    /// stopped cleanly.
+    fn shutdown(&mut self) -> bool {
+        self.cancel_all();
+        self.clear_tokens();
+        self.clear_inlay_hints();
+        self.completion_cache.clear();
+        let checker_stopped = self
+            .checker_supervisor
+            .stop_and_wait(self.transport_limits.join_timeout);
+        if !checker_stopped {
+            self.actor_failed = true;
+            self.logger
+                .error("the checker actor did not stop before the join deadline");
+        }
+        let supervisor_joined = self
+            .checker_supervisor
+            .shutdown(self.transport_limits.join_timeout);
+        if !supervisor_joined {
+            self.actor_failed = true;
+            self.logger
+                .error("the checker supervisor did not join before the deadline");
+        }
+        let pool_joined = self.pool.shutdown(self.transport_limits.join_timeout);
+        if !pool_joined {
+            self.actor_failed = true;
+            self.logger
+                .error("analysis workers did not finish before the join deadline");
+        }
+        self.outgoing.close();
+        checker_stopped && supervisor_joined && pool_joined && !self.actor_failed
     }
 
     fn handle_event(&mut self, event: Event) {
@@ -993,25 +1097,41 @@ impl Server {
         match event {
             Event::Incoming(message) => self.dispatch(message),
             Event::TaskFinished(outcome) => self.finish(*outcome),
-            Event::CheckerStdout {
+            Event::CheckerStarted { generation, .. } => self.checker_started(generation),
+            Event::CheckerFinished {
                 generation,
+                root,
+                package,
+                status,
                 lines,
                 truncated,
-            } => {
-                if let Some(run) = self.checker.as_mut() {
-                    if run.generation == generation {
-                        run.stdout = Some((lines, truncated));
-                    }
-                }
-                self.finish_checker_if_ready();
+                stderr,
+                timed_out,
+                started,
+            } => self.checker_finished(
+                generation, root, package, status, lines, truncated, stderr, timed_out, started,
+            ),
+            Event::CheckerFailed {
+                generation, error, ..
+            } => self.checker_failed(generation, error),
+            Event::DroppedSync { uri } => self.handle_dropped_sync(uri),
+            Event::TransportFailure { reason } => {
+                self.transport_failed = true;
+                self.logger.error(format!("transport failed: {reason}"));
+                self.cancel_all();
+                self.exit_requested = true;
             }
-            Event::CheckerStderr { generation, text } => {
-                if let Some(run) = self.checker.as_mut() {
-                    if run.generation == generation {
-                        run.stderr = text;
-                    }
+            Event::OutgoingOverflow { reason } => {
+                if self.forced_close_due.is_none() {
+                    self.transport_failed = true;
+                    self.logger.error(format!(
+                        "closing the connection after an overflow: {reason}"
+                    ));
+                    self.cancel_all();
+                    self.checker_supervisor.stop();
+                    self.forced_close_due =
+                        Some(Instant::now() + self.transport_limits.outgoing_grace);
                 }
-                self.finish_checker_if_ready();
             }
             Event::ReaderClosed => self.exit_requested = true,
         }
@@ -1036,7 +1156,7 @@ impl Server {
     }
 
     fn exit_code(&self) -> ExitCode {
-        if self.shutdown_received {
+        if self.shutdown_received && !self.transport_failed && !self.actor_failed {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(1)
@@ -1061,19 +1181,14 @@ impl Server {
             .filter(|queue| !queue.is_empty())
             .filter(|_| self.running_diagnostics.len() < MAX_DIAGNOSTIC_TASKS)
             .map(|_| Duration::ZERO);
-        let checker = self.checker.as_ref().map(|run| {
-            let deadline = run.deadline.saturating_duration_since(now);
-            if run.status.is_none() {
-                deadline.min(Duration::from_millis(20))
-            } else {
-                deadline
-            }
-        });
+        let forced_close = self
+            .forced_close_due
+            .map(|due| due.saturating_duration_since(now));
         let refresh = self
             .inlay_refresh_due
             .as_ref()
             .map(|pending| pending.due.saturating_duration_since(now));
-        [diagnostics, header, sweep, checker, refresh]
+        [diagnostics, header, sweep, forced_close, refresh]
             .into_iter()
             .flatten()
             .min()
@@ -1084,7 +1199,14 @@ impl Server {
         self.schedule_due_diagnostics();
         self.maybe_spawn_header_pass();
         self.pump_sweep();
-        self.poll_checker();
+        if self
+            .forced_close_due
+            .is_some_and(|due| Instant::now() >= due)
+        {
+            self.logger
+                .error("connection close grace expired; stopping");
+            self.exit_requested = true;
+        }
         self.run_due_inlay_refresh();
     }
 
@@ -1143,6 +1265,10 @@ impl Server {
             }
             Lifecycle::Running => {}
         }
+        if self.pre_cancelled.remove(id) {
+            increment(Counter::CancelledRequests);
+            return self.respond_error(id, error_codes::REQUEST_CANCELLED, "request cancelled");
+        }
         self.sync_generated();
         match method {
             "shutdown" => {
@@ -1152,7 +1278,7 @@ impl Server {
                 self.clear_tokens();
                 self.clear_inlay_hints();
                 self.completion_cache.clear();
-                self.stop_checker();
+                self.stop_checker_wait();
                 self.respond(id.clone(), serde_json::Value::Null);
             }
             "textDocument/documentSymbol" => self.document_symbols(id, params),
@@ -1353,15 +1479,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -1417,15 +1539,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -1524,15 +1642,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -1580,15 +1694,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -2618,15 +2728,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -2816,15 +2922,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -2877,15 +2979,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -3037,7 +3135,7 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::InlayPanicked { file },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             let Some(group) = self.inlay_groups.remove(&file) else {
@@ -3045,11 +3143,7 @@ impl Server {
             };
             for waiter in group.waiters {
                 self.in_flight.remove(&waiter.id);
-                self.respond_error(
-                    &waiter.id,
-                    error_codes::REQUEST_FAILED,
-                    "the server is busy; retry the request",
-                );
+                self.respond_busy(&waiter.id);
             }
         }
     }
@@ -3286,15 +3380,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -3327,15 +3417,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -3406,15 +3492,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -3457,15 +3539,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -3515,15 +3593,11 @@ impl Server {
                 },
                 Err(_) => TaskOutcome::Panicked { id: Some(task_id) },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
-            self.respond_error(
-                &response_id,
-                error_codes::REQUEST_FAILED,
-                "the server is busy; retry the request",
-            );
+            self.respond_busy(&response_id);
         }
     }
 
@@ -3706,6 +3780,9 @@ impl Server {
         let cache = self.host.semantic_cache_stats();
         let hints = self.inlay_cache.stats();
         let completions = self.completion_cache.stats();
+        let ingress_stats = self.events.stats();
+        transport::publish_ingress_gauges(&ingress_stats);
+        let outgoing = self.outgoing.stats();
         seal_metrics::set_gauge(
             Gauge::PendingDiagnostics,
             self.pending_diagnostics.len() as u64,
@@ -3759,6 +3836,9 @@ impl Server {
             Counter::SyncFailures,
             Counter::DiagnosticsPublished,
             Counter::CheckerRuns,
+            Counter::DroppedNotifications,
+            Counter::CoalescedNotifications,
+            Counter::TransportFailures,
         ];
         let counters: serde_json::Map<String, serde_json::Value> = counter_names
             .into_iter()
@@ -3776,6 +3856,10 @@ impl Server {
             Gauge::PendingDiagnostics,
             Gauge::PublishedFiles,
             Gauge::ActiveTasks,
+            Gauge::QueueIngressMessages,
+            Gauge::QueueIngressBytes,
+            Gauge::QueueOutgoingMessages,
+            Gauge::QueueOutgoingBytes,
         ];
         let gauges: serde_json::Map<String, serde_json::Value> = gauge_names
             .into_iter()
@@ -3926,6 +4010,22 @@ impl Server {
             "inFlight": self.in_flight.len(),
             "workers": self.pool.worker_count(),
             "uptimeMs": self.started.elapsed().as_millis() as u64,
+            "queues": {
+                "ingress": {
+                    "messages": ingress_stats.iter().map(|lane| lane.messages).sum::<usize>(),
+                    "bytes": ingress_stats.iter().map(|lane| lane.bytes).sum::<usize>(),
+                    "peakMessages": ingress_stats.iter().map(|lane| lane.peak_messages).sum::<usize>(),
+                    "peakBytes": ingress_stats.iter().map(|lane| lane.peak_bytes).sum::<usize>(),
+                    "lanes": ingress_stats.iter().map(|lane| serde_json::json!({
+                        "messages": lane.messages,
+                        "bytes": lane.bytes,
+                        "peakMessages": lane.peak_messages,
+                        "peakBytes": lane.peak_bytes,
+                        "received": lane.received,
+                    })).collect::<Vec<_>>(),
+                },
+                "outgoing": queue_stats_json(outgoing),
+            },
         });
         if let Some(object) = payload.as_object_mut() {
             object.insert(
@@ -3968,9 +4068,20 @@ impl Server {
                 increment(Counter::CancelledRequests);
                 self.logger.debug(format!("cancelled request {id}"));
             }
-            None => self
-                .logger
-                .debug(format!("cancel for unknown request {id}")),
+            None => {
+                if self.pre_cancelled.contains(&id) {
+                    return;
+                }
+                if self.pre_cancelled.len() >= MAX_PRE_CANCELLED_REQUESTS {
+                    self.logger
+                        .warn(format!("cancel backlog full; dropping request {id}"));
+                    return;
+                }
+                self.pre_cancelled.insert(id.clone());
+                self.logger.debug(format!(
+                    "cancel for request {id} arrived before the request"
+                ));
+            }
         }
     }
 
@@ -3978,6 +4089,7 @@ impl Server {
         for entry in self.in_flight.values() {
             entry.token.cancel();
         }
+        self.pre_cancelled.clear();
     }
 
     /// Returns the current document stamp of a file.
@@ -4414,14 +4526,10 @@ impl Server {
         }
     }
 
-    /// Returns the manifest-backed root and package that own `path`.
+    /// Returns the root and package that own `path`.
     fn checker_root(&self, path: &VfsPath) -> Option<(VfsPath, usize)> {
         let workspace = self.host.workspace();
         let root = workspace.root_for_path(path)?;
-        let manifest = root.path.join("seal.toml").ok()?;
-        if !Path::new(manifest.as_str()).is_file() {
-            return None;
-        }
         let file = self.host.vfs().file_id(path)?;
         let package = self.host.project()?.package_of_file(file)?;
         Some((root.path.clone(), package))
@@ -4429,101 +4537,82 @@ impl Server {
 
     fn start_checker(&mut self, root: VfsPath, package: usize) -> Result<(), String> {
         self.stop_checker();
-        let executable = checker::resolve_executable(
-            &self.config.check.path,
-            std::env::var_os("SEAL").as_deref(),
-            &std::env::current_exe().unwrap_or_default(),
-            &std::env::current_dir().unwrap_or_default(),
-            std::env::var_os("PATH").as_deref(),
-        )
-        .ok_or_else(|| "no checker executable found; set seal.check.path or SEAL".to_owned())?;
-        let mut command = Command::new(&executable);
-        command
-            .arg("check")
-            .arg("--project")
-            .arg(root.as_str())
-            .arg("--message-format=json")
-            .arg("--color=never")
-            .arg("--quiet")
-            .current_dir(root.as_str())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if self.config.check.offline {
-            command.arg("--offline");
-        }
-        if self.config.check.mode == CheckMode::Codegen {
-            command.arg("--check-codegen");
-        }
-        let mut child = command.spawn().map_err(|error| {
-            format!(
-                "could not start the checker `{}`: {error}",
-                executable.display()
-            )
-        })?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "the checker has no standard output".to_owned())?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| "the checker has no standard error".to_owned())?;
         let generation = self.check_generation;
-        let events = self.events.clone();
-        spawn_checker_stdout(stdout, generation, events.clone());
-        spawn_checker_stderr(stderr, generation, events);
-        self.last_check_error = None;
-        increment(Counter::CheckerRuns);
-        self.checker = Some(CheckerRun {
+        let request = CheckRequest {
             generation,
             root,
             package,
-            child,
-            deadline: Instant::now() + self.config.check.timeout,
-            status: None,
-            stdout: None,
-            stderr: String::new(),
-            started: Instant::now(),
-        });
-        self.logger.debug(format!(
-            "started checker generation {generation} with `{}`",
-            executable.display()
-        ));
-        self.notify_check_status();
+            config: self.config.check.clone(),
+        };
+        if !self.checker_supervisor.start(request) {
+            return Err("the checker supervisor is not running".to_owned());
+        }
+        self.last_check_error = None;
         Ok(())
     }
 
-    /// Kills the current child and invalidates its output.
+    /// Signals the checker actor to stop and invalidates its generation.
     fn stop_checker(&mut self) {
-        if let Some(mut run) = self.checker.take() {
-            let _ = run.child.kill();
-            let _ = run.child.wait();
-        }
+        self.checker = None;
+        self.checker_supervisor.stop();
         self.check_generation = self.check_generation.wrapping_add(1);
     }
 
-    fn poll_checker(&mut self) {
-        let Some(run) = self.checker.as_mut() else {
-            return;
-        };
-        if run.status.is_none() {
-            if let Ok(Some(status)) = run.child.try_wait() {
-                run.status = Some(status);
-            }
+    /// Signals the checker actor to stop, waits for the bounded deadline, and
+    /// reports whether the actor became idle.
+    fn stop_checker_wait(&mut self) -> bool {
+        let stopped = self
+            .checker_supervisor
+            .stop_and_wait(self.transport_limits.join_timeout);
+        self.checker = None;
+        self.check_generation = self.check_generation.wrapping_add(1);
+        if !stopped {
+            self.actor_failed = true;
+            self.last_check_error = Some("the checker did not stop before the deadline".to_owned());
+            self.logger
+                .error("the checker did not stop before the deadline");
         }
-        self.finish_checker_if_ready();
-        let expired = self
-            .checker
-            .as_ref()
-            .is_some_and(|run| Instant::now() >= run.deadline);
-        if expired {
-            let Some(mut run) = self.checker.take() else {
-                return;
-            };
-            let _ = run.child.kill();
-            let _ = run.child.wait();
-            seal_metrics::record_stage(Stage::Checker, run.started.elapsed());
+        stopped
+    }
+
+    fn checker_started(&mut self, generation: u64) {
+        if generation != self.check_generation {
+            return;
+        }
+        self.checker = Some(CheckerRun);
+        increment(Counter::CheckerRuns);
+        self.notify_check_status();
+    }
+
+    fn checker_failed(&mut self, generation: u64, error: String) {
+        if generation != self.check_generation {
+            return;
+        }
+        self.checker = None;
+        self.last_check_error = Some(error.clone());
+        self.logger.warn(error);
+        self.notify_check_status();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn checker_finished(
+        &mut self,
+        generation: u64,
+        root: VfsPath,
+        package: usize,
+        status: Option<ExitStatus>,
+        lines: Vec<String>,
+        truncated: bool,
+        stderr: String,
+        timed_out: bool,
+        started: Instant,
+    ) {
+        if generation != self.check_generation {
+            return;
+        }
+        self.checker = None;
+        if timed_out {
+            seal_metrics::record_stage(Stage::Checker, started.elapsed());
             let message = format!(
                 "checker timed out after {}s",
                 self.config.check.timeout.as_secs()
@@ -4533,30 +4622,14 @@ impl Server {
             self.clear_check_lists();
             self.request_diagnostic_refresh();
             self.notify_check_status();
-        }
-    }
-
-    fn finish_checker_if_ready(&mut self) {
-        let ready = self
-            .checker
-            .as_ref()
-            .is_some_and(|run| run.status.is_some() && run.stdout.is_some());
-        if !ready {
             return;
         }
-        let Some(run) = self.checker.take() else {
-            return;
-        };
-        if run.generation != self.check_generation {
-            return;
-        }
-        let (lines, truncated) = run.stdout.unwrap_or_default();
         let parsed = checker::parse(&lines);
         let vfs = self.host.vfs();
         let primary = self.host.project().and_then(|project| {
             project
                 .packages
-                .get(run.package)
+                .get(package)
                 .and_then(|package| package.files.first())
                 .map(|file| file.file)
         });
@@ -4568,7 +4641,7 @@ impl Server {
                 };
                 primary
             } else {
-                if !checker::is_within_root(&diagnostic.file, run.root.as_str()) {
+                if !checker::is_within_root(&diagnostic.file, root.as_str()) {
                     continue;
                 }
                 let Ok(path) = VfsPath::parse(&diagnostic.file) else {
@@ -4582,7 +4655,7 @@ impl Server {
             if self
                 .host
                 .project()
-                .is_none_or(|project| project.package_of_file(file) != Some(run.package))
+                .is_none_or(|project| project.package_of_file(file) != Some(package))
             {
                 continue;
             }
@@ -4603,8 +4676,8 @@ impl Server {
         for file in affected {
             self.publish_union(file);
         }
-        self.last_check_duration_ms = run.started.elapsed().as_millis() as u64;
-        seal_metrics::record_stage(Stage::Checker, run.started.elapsed());
+        self.last_check_duration_ms = started.elapsed().as_millis() as u64;
+        seal_metrics::record_stage(Stage::Checker, started.elapsed());
         let warnings = parsed.warnings.len();
         for warning in parsed.warnings.into_iter().take(8) {
             self.logger.warn(warning);
@@ -4618,9 +4691,9 @@ impl Server {
         if truncated {
             self.last_check_error = Some("checker output exceeded the line or byte cap".to_owned());
         }
-        if !run.status.is_some_and(|status| status.success()) {
-            let detail = one_line(&run.stderr);
-            let status = run.status.map_or_else(
+        if !status.is_some_and(|status| status.success()) {
+            let detail = one_line(&stderr);
+            let status = status.map_or_else(
                 || "an unknown status".to_owned(),
                 |status| status.to_string(),
             );
@@ -4632,6 +4705,57 @@ impl Server {
         }
         self.request_diagnostic_refresh();
         self.notify_check_status();
+    }
+
+    /// Handles a document-sync notification dropped under ingress pressure.
+    fn handle_dropped_sync(&mut self, uri: Option<String>) {
+        const REASON: &str = "a document update was dropped because the input queue was full";
+        if let Some(uri) = uri {
+            if let Ok(path) = sync::path_of(&uri) {
+                self.document_failures += 1;
+                increment(Counter::SyncFailures);
+                self.fail_document(
+                    &path,
+                    DocumentState::Desynchronized,
+                    None,
+                    REASON.to_owned(),
+                );
+                return;
+            }
+            self.logger.warn(format!(
+                "could not extract a document path from dropped sync URI `{uri}`"
+            ));
+        }
+        let paths: Vec<VfsPath> = self
+            .open_files
+            .iter()
+            .filter_map(|file| self.host.vfs().path(*file).cloned())
+            .collect();
+        if paths.is_empty() {
+            self.document_failures += 1;
+            increment(Counter::SyncFailures);
+            self.document_warnings += 1;
+            let message = format!("seal-lsp: {REASON}; analysis is paused for open documents.");
+            self.notify(
+                "window/showMessage",
+                ShowMessageParams {
+                    typ: MessageType::WARNING,
+                    message: message.clone(),
+                },
+            );
+            self.logger.warn(message);
+            return;
+        }
+        for path in paths {
+            self.document_failures += 1;
+            increment(Counter::SyncFailures);
+            self.fail_document(
+                &path,
+                DocumentState::Desynchronized,
+                None,
+                REASON.to_owned(),
+            );
+        }
     }
 
     /// Asks a pull-capable client to request diagnostics again.
@@ -5172,7 +5296,7 @@ impl Server {
                     result: Err(Cancelled::Requested),
                 },
             };
-            let _ = events.send(Event::TaskFinished(Box::new(outcome)));
+            let _ = events.send_internal(Event::TaskFinished(Box::new(outcome)));
         });
         if self.pool.spawn(Lane::Background, task) {
             return true;
@@ -5397,12 +5521,13 @@ impl Server {
                     Ok(result) => result,
                     Err(_) => Err(Cancelled::Requested),
                 };
-                let _ = events.send(Event::TaskFinished(Box::new(TaskOutcome::HeaderPass {
-                    stamp,
-                    generation,
-                    view,
-                    result,
-                })));
+                let _ =
+                    events.send_internal(Event::TaskFinished(Box::new(TaskOutcome::HeaderPass {
+                        stamp,
+                        generation,
+                        view,
+                        result,
+                    })));
             });
             if self.pool.spawn(Lane::Background, task) {
                 return;
@@ -5696,6 +5821,15 @@ impl Server {
         self.send(Outgoing::error(id.clone(), RpcError::new(code, message)));
     }
 
+    fn respond_busy(&self, id: &RequestId) {
+        increment(Counter::BusyResponses);
+        self.respond_error(
+            id,
+            error_codes::SERVER_BUSY,
+            "the server is busy; retry the request",
+        );
+    }
+
     fn notify(&self, method: &str, params: impl Serialize) {
         if method == "textDocument/publishDiagnostics" {
             increment(Counter::DiagnosticsPublished);
@@ -5709,11 +5843,101 @@ impl Server {
     }
 
     fn send(&self, message: Outgoing) {
-        if self.outgoing.send(message).is_err() {
-            increment(Counter::DroppedResults);
-            self.logger.debug("the client channel is closed");
+        match message {
+            Outgoing::Response { .. } => self.send_response(message),
+            Outgoing::Notification {
+                ref method,
+                ref params,
+                ..
+            } => {
+                let key = notification_key(method, params.get());
+                self.send_replaceable(key, message);
+            }
+            Outgoing::Request { ref method, .. } => {
+                let key = server_request_key(method);
+                self.send_replaceable(key, message);
+            }
         }
     }
+
+    fn send_response(&self, message: Outgoing) {
+        match self.outgoing.send_response(message) {
+            Ok(()) => {}
+            Err(SendError::Full) => {
+                increment(Counter::TransportFailures);
+                let reason = "the outgoing queue overflowed while sending a response".to_owned();
+                self.logger.error(reason.clone());
+                let _ = self.events.try_control(Event::OutgoingOverflow { reason });
+            }
+            Err(SendError::Closed) => {
+                increment(Counter::DroppedResults);
+                self.logger.debug("the client channel is closed");
+            }
+        }
+    }
+
+    fn send_replaceable(&self, key: Option<String>, message: Outgoing) {
+        match self.outgoing.send_replaceable(key, message) {
+            ReplaceableSend::Sent | ReplaceableSend::Coalesced => {}
+            ReplaceableSend::Dropped => {
+                self.logger
+                    .debug("dropping a notification because the outgoing queue is full");
+            }
+            ReplaceableSend::Closed => {
+                increment(Counter::DroppedResults);
+                self.logger.debug("the client channel is closed");
+            }
+        }
+    }
+}
+
+fn queue_stats_json(stats: OutgoingStats) -> serde_json::Value {
+    serde_json::json!({
+        "messages": stats.messages,
+        "bytes": stats.bytes,
+        "peakMessages": stats.peak_messages,
+        "peakBytes": stats.peak_bytes,
+        "coalesced": stats.coalesced,
+        "dropped": stats.dropped,
+        "writtenMessages": stats.written_messages,
+        "writtenBytes": stats.written_bytes,
+    })
+}
+
+/// Returns the coalescing key of a replaceable notification, if any.
+fn notification_key(method: &str, params: &str) -> Option<String> {
+    match method {
+        "textDocument/publishDiagnostics" => {
+            #[derive(serde::Deserialize)]
+            struct DiagnosticUri {
+                uri: String,
+            }
+            serde_json::from_str::<DiagnosticUri>(params)
+                .ok()
+                .map(|key| format!("diagnostics:{}", key.uri))
+        }
+        "seal/checkStatus" => Some("checkStatus".to_owned()),
+        "window/logMessage" => Some("logMessage".to_owned()),
+        "$/progress" => {
+            #[derive(serde::Deserialize)]
+            struct ProgressToken {
+                token: serde_json::Value,
+            }
+            serde_json::from_str::<ProgressToken>(params)
+                .ok()
+                .map(|progress| format!("progress:{}", progress.token))
+        }
+        _ => None,
+    }
+}
+
+/// Returns the coalescing key of a replaceable server-originated request.
+fn server_request_key(method: &str) -> Option<String> {
+    matches!(
+        method,
+        "workspace/diagnostic/refresh" | "workspace/inlayHint/refresh"
+    )
+    .then(|| format!("request:{method}"))
 }
 
 /// Converts a client inlay-hint range to byte offsets with the current index.
@@ -5722,87 +5946,6 @@ fn inlay_range(index: &LineIndex, encoding: PositionEncoding, range: LspRange) -
         index.offset(range.start.line, range.start.character, encoding),
         index.offset(range.end.line, range.end.character, encoding),
     )
-}
-
-/// The largest output accepted from one checker run.
-const MAX_CHECK_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
-/// The largest standard-error text kept for the status line.
-const MAX_CHECK_STDERR_BYTES: u64 = 64 * 1024;
-
-fn spawn_checker_stdout(
-    reader: impl Read + Send + 'static,
-    generation: u64,
-    events: Sender<Event>,
-) {
-    let _ = thread::Builder::new()
-        .name("seal-lsp-checker-stdout".to_owned())
-        .spawn(move || {
-            use std::io::BufRead;
-
-            let mut reader = io::BufReader::new(reader);
-            let mut lines = Vec::new();
-            let mut pending = Vec::new();
-            let mut total = 0usize;
-            let mut truncated = false;
-            while let Ok(buffer) = reader.fill_buf() {
-                if buffer.is_empty() {
-                    break;
-                }
-                let mut consumed = 0usize;
-                for &byte in buffer {
-                    consumed += 1;
-                    total += 1;
-                    if total > MAX_CHECK_OUTPUT_BYTES {
-                        truncated = true;
-                        pending.clear();
-                        continue;
-                    }
-                    if byte == b'\n' {
-                        if pending.len() > checker::MAX_LINE_BYTES
-                            || lines.len() >= checker::MAX_RECORDS
-                        {
-                            truncated = true;
-                        } else {
-                            lines.push(String::from_utf8_lossy(&pending).into_owned());
-                        }
-                        pending.clear();
-                    } else if pending.len() <= checker::MAX_LINE_BYTES {
-                        pending.push(byte);
-                    } else {
-                        truncated = true;
-                    }
-                }
-                reader.consume(consumed);
-            }
-            if !pending.is_empty() {
-                if pending.len() > checker::MAX_LINE_BYTES || lines.len() >= checker::MAX_RECORDS {
-                    truncated = true;
-                } else {
-                    lines.push(String::from_utf8_lossy(&pending).into_owned());
-                }
-            }
-            let _ = events.send(Event::CheckerStdout {
-                generation,
-                lines,
-                truncated,
-            });
-        });
-}
-
-fn spawn_checker_stderr(
-    reader: impl Read + Send + 'static,
-    generation: u64,
-    events: Sender<Event>,
-) {
-    let _ = thread::Builder::new()
-        .name("seal-lsp-checker-stderr".to_owned())
-        .spawn(move || {
-            let mut text = String::new();
-            let _ = reader
-                .take(MAX_CHECK_STDERR_BYTES)
-                .read_to_string(&mut text);
-            let _ = events.send(Event::CheckerStderr { generation, text });
-        });
 }
 
 fn one_line(text: &str) -> String {
@@ -5919,28 +6062,42 @@ mod retry_tests {
 
 #[cfg(test)]
 mod document_sync_tests {
-    use std::sync::{Arc, mpsc};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use seal_ide::CancellationToken;
+    use seal_lsp_rpc::outgoing::OutgoingReceiver;
     use seal_lsp_rpc::{RequestId, ResponseBody, error_codes};
     use seal_vfs::VfsPath;
 
-    use super::{Event, InFlight, Outgoing, Server, TaskOutcome};
+    use super::{InFlight, Outgoing, Server, TaskOutcome};
     use crate::document_state::DocumentState;
     use crate::logging::{Level, Logger};
     use crate::sync;
+    use crate::transport::{EventMailbox, EventReceiver, TransportLimits};
+    use seal_lsp_rpc::outgoing::OutgoingQueue;
 
-    fn server() -> (Server, mpsc::Receiver<Outgoing>) {
-        let (events, _event_receiver) = mpsc::channel::<Event>();
-        let (outgoing, receiver) = mpsc::sync_channel(16);
-        let server = Server::new(events, outgoing, Logger::new(None, Level::Off), 1, false);
-        (server, receiver)
+    fn server() -> (Server, OutgoingReceiver, EventReceiver) {
+        let limits = TransportLimits::default();
+        let mailbox = EventMailbox::new(&limits).expect("lanes");
+        let events_receiver = mailbox.receiver();
+        let outgoing = OutgoingQueue::new(limits.outgoing);
+        let receiver = outgoing.receiver();
+        let server = Server::new(
+            mailbox.sender(),
+            outgoing.sender(),
+            Logger::new(None, Level::Off),
+            1,
+            false,
+            limits,
+        )
+        .expect("the server starts");
+        (server, receiver, events_receiver)
     }
 
     #[test]
     fn an_ignored_vfs_update_desynchronizes_once_and_warns_once() {
-        let (mut server, receiver) = server();
+        let (mut server, receiver, _events) = server();
         let path = VfsPath::parse("/ws/ignored.sl").expect("the path parses");
         let open = sync::open_batch(&path, Arc::from("abc"), 2, false);
         let change = server.host.vfs().apply(&open);
@@ -5971,7 +6128,7 @@ mod document_sync_tests {
         assert_eq!(server.ignored_sync_updates, 2);
         assert_eq!(server.document_warnings, 1);
         assert!(
-            receiver.try_recv().is_err(),
+            receiver.recv_timeout(Duration::from_millis(10)).is_err(),
             "the repeated ignored update must not warn again"
         );
         assert_eq!(server.document_failures, 2);
@@ -5979,7 +6136,7 @@ mod document_sync_tests {
 
     #[test]
     fn a_stale_empty_token_result_is_never_served() {
-        let (mut server, receiver) = server();
+        let (mut server, receiver, _events) = server();
         let path = VfsPath::parse("/ws/tokens.sl").expect("the path parses");
         let open = sync::open_batch(&path, Arc::from("x"), 1, false);
         let change = server.host.vfs().apply(&open);

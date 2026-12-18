@@ -18,6 +18,7 @@
 mod args;
 mod capabilities;
 mod checker;
+mod checker_supervisor;
 mod completion;
 mod config;
 mod convert;
@@ -33,6 +34,7 @@ mod semantic;
 mod server;
 mod signature;
 mod sync;
+mod transport;
 
 use std::process::ExitCode;
 

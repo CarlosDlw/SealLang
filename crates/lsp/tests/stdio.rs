@@ -2053,14 +2053,22 @@ fn a_missing_checker_binary_is_reported_without_stopping_the_server() {
         "textDocument/didSave",
         json!({"textDocument": {"uri": main_uri}}),
     );
-    let status = client.request(2, "seal/status", json!({}));
-    assert!(
-        status["result"]["checker"]["lastError"]
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = client.request(2, "seal/status", json!({}));
+        let error = status["result"]["checker"]["lastError"]
             .as_str()
-            .is_some_and(|error| error.contains("could not start the checker")),
-        "{status}"
-    );
-    assert_eq!(status["result"]["checker"]["running"], false);
+            .unwrap_or_default();
+        if error.contains("could not start the checker") {
+            assert_eq!(status["result"]["checker"]["running"], false);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the missing checker was not reported: {status}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
 
     let shutdown = client.request(3, "shutdown", json!(null));
     assert!(shutdown["result"].is_null());
@@ -2117,6 +2125,137 @@ fn shutdown_kills_the_running_checker() {
     assert!(!alive, "the checker child {pid} is still alive");
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checker_timeout_kills_a_grandchild_that_ignores_sigterm() {
+    let scratch = project_scratch("checker-timeout-grandchild");
+    let script = write_checker(
+        &scratch,
+        r#"
+script_dir=$(dirname "$0")
+echo $$ > "$script_dir/pid"
+( trap '' TERM; echo $$ > "$script_dir/grandchild"; while :; do sleep 1; done ) &
+wait
+"#,
+    );
+    let main_uri = format!("file://{}", scratch.path("src/main.sl").display());
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"seal": {"check": {"onSave": "analysis", "path": script, "timeoutSeconds": 1}}}),
+    );
+    client.notify("initialized", json!({}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": "func main() -> i32 { 0 }\n",
+            }
+        }),
+    );
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    wait_until(|| scratch.path("pid").is_file() && scratch.path("grandchild").is_file());
+    let pid = std::fs::read_to_string(scratch.path("pid"))
+        .expect("pid file")
+        .trim()
+        .to_owned();
+    let grandchild = std::fs::read_to_string(scratch.path("grandchild"))
+        .expect("grandchild pid file")
+        .trim()
+        .to_owned();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let status = client.request(2, "seal/status", json!({}));
+        let error = status["result"]["checker"]["lastError"]
+            .as_str()
+            .unwrap_or_default();
+        if error.contains("timed out") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the timeout was not reported: {status}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    for id in [&pid, &grandchild] {
+        wait_until(|| {
+            !Command::new("kill")
+                .arg("-0")
+                .arg(id)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("kill runs")
+                .success()
+        });
+    }
+
+    let shutdown = client.request(3, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stalled_client_closes_the_connection_with_a_nonzero_exit() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_seal-lsp"))
+        .arg("--stdio")
+        .arg("--log-level")
+        .arg("off")
+        .env("SEAL_LSP_TEST_OUTGOING_MESSAGES", "8")
+        .env("SEAL_LSP_TEST_OUTGOING_GRACE_MS", "50")
+        .env("SEAL_LSP_TEST_JOIN_TIMEOUT_MS", "100")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the server binary starts");
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let _stdout = child.stdout.take().expect("stdout is piped");
+    let initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"capabilities\":{},\"workspaceFolders\":null}}";
+    let initialized = "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}";
+    let mut wire = String::new();
+    for body in [initialize, initialized] {
+        wire.push_str(&format!("Content-Length: {}\r\n\r\n{}", body.len(), body));
+    }
+    for id in 2..402 {
+        let body = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"seal/status\",\"params\":{{}}}}"
+        );
+        wire.push_str(&format!("Content-Length: {}\r\n\r\n{}", body.len(), body));
+    }
+    stdin.write_all(wire.as_bytes()).expect("requests write");
+    stdin.flush().expect("requests flush");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the child is waited") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the server hung with a stalled client");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        !status.success(),
+        "a stalled client must produce a nonzero exit: {status:?}"
+    );
+    drop(stdin);
 }
 
 #[test]
