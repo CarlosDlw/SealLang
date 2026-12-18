@@ -991,6 +991,7 @@ pub(crate) fn build(
     let hir = &lowered.hir;
     let files = &lowered.files;
     let dcx = lowered.diag();
+    let _body = seal_metrics::Timer::start(seal_metrics::Stage::Body);
     let declarations =
         seal_typeck::check_declarations(hir, dcx, db.symbols().as_ref(), POINTER_WIDTH);
     let _ = lowered.take_diagnostics();

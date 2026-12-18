@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use seal_ide_db::{Project, ProjectError, RootDatabase};
 use seal_vfs::{FileId, Vfs, VfsChange};
@@ -180,7 +181,10 @@ impl AnalysisHost {
     /// about. A snapshot of the whole view does not know which body to lower,
     /// so it refreshes only the header documents.
     fn snapshot_with_expansions(&self, view: usize, file: Option<FileId>) -> Analysis {
+        let lock_started = Instant::now();
         let mut dbs = lock(&self.dbs);
+        seal_metrics::record_stage(seal_metrics::Stage::LockWait, lock_started.elapsed());
+        let _snapshot = seal_metrics::Timer::start(seal_metrics::Stage::Snapshot);
         let index = view.min(dbs.len().saturating_sub(1));
         self.materialize(&mut dbs, index);
         let db = dbs[index]

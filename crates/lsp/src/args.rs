@@ -10,6 +10,8 @@ pub(crate) struct Args {
     pub log_level: crate::logging::Level,
     /// The analysis pool size. `None` uses the machine default.
     pub threads: Option<usize>,
+    /// Whether detailed per-request stage traces are logged.
+    pub metrics_trace: bool,
 }
 
 impl Args {
@@ -36,6 +38,7 @@ impl Args {
                     parsed.log_level = crate::logging::Level::parse(value)
                         .ok_or_else(|| format!("unknown log level `{value}`"))?;
                 }
+                "--metrics-trace" => parsed.metrics_trace = true,
                 "--threads" => {
                     let value = arguments.next().ok_or("--threads needs a count")?;
                     let count: usize = value
@@ -72,6 +75,7 @@ Options:
   --stdio                 Communicate over stdin/stdout (the only transport)
   --log-file <path>       Append logs to <path> instead of stderr
   --log-level <level>     error, warn, info, debug, or off (default: info)
+  --metrics-trace         Log bounded per-request stage traces at debug level
   --threads <n>           Analysis workers (default: one less than the cores, 2..=8)
   -V, --version           Print the version
   -h, --help              Print this help
@@ -99,11 +103,13 @@ mod tests {
             "debug",
             "--threads",
             "3",
+            "--metrics-trace",
         ])
         .expect("arguments are valid");
         assert_eq!(args.log_file, Some(PathBuf::from("/tmp/seal.log")));
         assert_eq!(args.log_level, Level::Debug);
         assert_eq!(args.threads, Some(3));
+        assert!(args.metrics_trace);
     }
 
     #[test]

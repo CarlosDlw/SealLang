@@ -141,6 +141,7 @@ pub(crate) fn file_body_lowering(
     let files = &lowered.files;
     let dcx = lowered.diag();
     let mut entries = diagnostics::locate(lowered.take_diagnostics(), files, &lengths);
+    let _body = seal_metrics::Timer::start(seal_metrics::Stage::Body);
     let declarations =
         seal_typeck::check_declarations(hir, dcx, db.symbols().as_ref(), POINTER_WIDTH);
     entries.extend(diagnostics::locate(

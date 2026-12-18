@@ -312,6 +312,7 @@ pub(crate) fn lower_headers(
     ty_ctxt: TyCtxt,
     scope: LoweringScope,
 ) -> Option<Lowered> {
+    let _header = seal_metrics::Timer::start(seal_metrics::Stage::Header);
     let recorder = Recording::default();
     let session = seal_session::Session::with_emitter(
         seal_session::Options {

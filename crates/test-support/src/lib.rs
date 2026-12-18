@@ -24,6 +24,8 @@ use std::fmt;
 use seal_diagnostics::{DiagCode, Diagnostic, Level};
 use seal_span::SourceMap;
 
+pub mod sync;
+
 /// One expected diagnostic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expectation {

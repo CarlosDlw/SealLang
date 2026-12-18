@@ -2105,6 +2105,7 @@ dependencies = [
  "seal-hygiene",
  "seal-index",
  "seal-lexer",
+ "seal-metrics",
  "seal-parser",
  "seal-span",
  "seal-symbol",
@@ -2132,6 +2133,7 @@ dependencies = [
  "seal-ide-db",
  "seal-lexer",
  "seal-methods",
+ "seal-metrics",
  "seal-span",
  "seal-symbol",
  "seal-unicode",
@@ -2154,6 +2156,7 @@ dependencies = [
  "seal-layout",
  "seal-lexer",
  "seal-macro-host",
+ "seal-metrics",
  "seal-mir",
  "seal-parser",
  "seal-session",
@@ -2219,6 +2222,7 @@ dependencies = [
  "seal-ide-db",
  "seal-lexer",
  "seal-lsp-rpc",
+ "seal-metrics",
  "seal-span",
  "seal-vfs",
  "seal-workspace",
@@ -2227,9 +2231,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "seal-lsp-bench"
+version = "0.1.0"
+dependencies = [
+ "seal-ide",
+ "seal-metrics",
+ "seal-vfs",
+ "seal-workspace",
+ "serde_json",
+]
+
+[[package]]
 name = "seal-lsp-rpc"
 version = "0.1.0"
 dependencies = [
+ "seal-metrics",
  "serde",
  "serde_json",
 ]
@@ -2295,6 +2311,10 @@ dependencies = [
 
 [[package]]
 name = "seal-methods"
+version = "0.1.0"
+
+[[package]]
+name = "seal-metrics"
 version = "0.1.0"
 
 [[package]]

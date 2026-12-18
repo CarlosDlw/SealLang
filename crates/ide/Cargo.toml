@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+seal-metrics.workspace = true
 seal-attributes.workspace = true
 seal-ast.workspace = true
 seal-diagnostics.workspace = true

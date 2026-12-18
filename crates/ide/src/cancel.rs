@@ -1,7 +1,9 @@
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+
+use seal_metrics::{Stage, record_stage};
 
 /// Why a request stopped before producing a complete result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,8 @@ pub type Cancellable<T> = Result<T, Cancelled>;
 #[derive(Clone, Debug, Default)]
 pub struct CancellationToken {
     cancelled: Arc<AtomicBool>,
+    cancelled_at: Arc<OnceLock<Instant>>,
+    observed: Arc<AtomicBool>,
     deadline: Option<Instant>,
 }
 
@@ -52,7 +56,17 @@ impl CancellationToken {
 
     /// Cancels every clone of this token.
     pub fn cancel(&self) {
+        let _ = self.cancelled_at.set(Instant::now());
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// Records how long the first observer took to notice a cancellation.
+    fn observe(&self) {
+        if self.cancelled.load(Ordering::Relaxed) && !self.observed.swap(true, Ordering::Relaxed) {
+            if let Some(at) = self.cancelled_at.get() {
+                record_stage(Stage::CancelObservation, at.elapsed());
+            }
+        }
     }
 
     /// Returns `true` when this token had a deadline and it has passed.
@@ -63,10 +77,12 @@ impl CancellationToken {
 
     /// Returns `true` when the token was cancelled or its deadline expired.
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-            || self
-                .deadline
-                .is_some_and(|deadline| Instant::now() >= deadline)
+        if self.cancelled.load(Ordering::Relaxed) {
+            self.observe();
+            return true;
+        }
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// Returns `true` only when the client cancelled the request.
@@ -92,6 +108,7 @@ impl CancellationToken {
     /// partial answer.
     pub fn check_requested(&self) -> Cancellable<()> {
         if self.is_requested() {
+            self.observe();
             Err(Cancelled::Requested)
         } else {
             Ok(())

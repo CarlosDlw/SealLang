@@ -445,7 +445,10 @@ impl<W: Write> FrameWriter<W> {
 
     /// Writes one message and flushes it.
     pub fn write(&mut self, message: &Outgoing) -> io::Result<()> {
-        let body = serde_json::to_vec(message).map_err(io::Error::other)?;
+        let body = {
+            let _serialize = seal_metrics::Timer::start(seal_metrics::Stage::Serialization);
+            serde_json::to_vec(message).map_err(io::Error::other)?
+        };
         write!(self.writer, "Content-Length: {}\r\n\r\n", body.len())?;
         self.writer.write_all(&body)?;
         self.writer.flush()

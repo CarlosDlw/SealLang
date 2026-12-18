@@ -135,6 +135,7 @@ impl Db for RootDatabase {
 /// the structural comparison avoids walking a large tree on every keystroke.
 #[salsa::tracked(no_eq, returns(clone))]
 pub(crate) fn parse_file(db: &dyn Db, file: FileText) -> Arc<Parse> {
+    let _stage = seal_metrics::Timer::start(seal_metrics::Stage::Parse);
     salsa::Database::unwind_if_revision_cancelled(db);
     compiler::parse_text(
         *file.file(db),

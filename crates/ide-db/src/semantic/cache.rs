@@ -13,6 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use seal_metrics::Counter;
 use seal_vfs::{FileId, TextRange};
 
 use super::{
@@ -79,11 +80,15 @@ impl SemanticCache {
     /// Returns a cached file snapshot and records the hit.
     pub fn file(&self, file: FileId) -> Option<Arc<SemanticSnapshot>> {
         let mut state = self.state.lock().ok()?;
-        let entry = state.file_entries.get(&file)?;
+        let Some(entry) = state.file_entries.get(&file) else {
+            seal_metrics::increment(Counter::CacheMisses);
+            return None;
+        };
         let value = Arc::clone(&entry.value);
         touch(&mut state.files, file);
         drop(state);
         self.hits.fetch_add(1, Ordering::Relaxed);
+        seal_metrics::increment(Counter::CacheHits);
         Some(value)
     }
 
@@ -115,11 +120,15 @@ impl SemanticCache {
     /// Returns cached package facts and records the hit.
     pub fn package(&self, package: usize) -> Option<Arc<PackageSemantics>> {
         let mut state = self.state.lock().ok()?;
-        let entry = state.package_entries.get(&package)?;
+        let Some(entry) = state.package_entries.get(&package) else {
+            seal_metrics::increment(Counter::CacheMisses);
+            return None;
+        };
         let value = Arc::clone(&entry.value);
         touch(&mut state.packages, package);
         drop(state);
         self.hits.fetch_add(1, Ordering::Relaxed);
+        seal_metrics::increment(Counter::CacheHits);
         Some(value)
     }
 
@@ -153,11 +162,15 @@ impl SemanticCache {
     /// Returns a cached rendered value and records the hit.
     pub fn value(&self, file: FileId, key: DeclKey) -> Option<String> {
         let mut state = self.state.lock().ok()?;
-        let entry = state.values.get(&(file, key))?;
+        let Some(entry) = state.values.get(&(file, key)) else {
+            seal_metrics::increment(Counter::CacheMisses);
+            return None;
+        };
         let value = entry.value.as_ref().clone();
         touch(&mut state.value_order, (file, key));
         drop(state);
         self.hits.fetch_add(1, Ordering::Relaxed);
+        seal_metrics::increment(Counter::CacheHits);
         Some(value)
     }
 

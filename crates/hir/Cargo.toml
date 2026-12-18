@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+seal-metrics.workspace = true
 seal-ast.workspace = true
 seal-attributes.workspace = true
 seal-def.workspace = true

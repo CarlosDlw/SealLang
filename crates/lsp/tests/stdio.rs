@@ -22,10 +22,15 @@ struct Client {
 
 impl Client {
     fn start() -> Self {
+        Self::start_with_env(&[])
+    }
+
+    fn start_with_env(envs: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_seal-lsp"))
             .arg("--stdio")
             .arg("--log-level")
             .arg("off")
+            .envs(envs.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -3136,6 +3141,20 @@ fn full_range(source: &str) -> Value {
     })
 }
 
+fn status_is_idle(result: &Value) -> bool {
+    let background = &result["background"];
+    let gauges = &result["metrics"]["gauges"];
+    result["sweepRemaining"] == json!(0)
+        && result["pendingDiagnostics"] == json!(0)
+        && background["headerPassRunning"] == json!(false)
+        && background["runningDiagnostics"] == json!(0)
+        && background["inFlight"] == json!(0)
+        && gauges["activeTasks"] == json!(0)
+        && gauges["queueLatency"] == json!(0)
+        && gauges["queueNormal"] == json!(0)
+        && gauges["queueBackground"] == json!(0)
+}
+
 fn wait_for_sweep(client: &mut Client) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut id = 100_000;
@@ -3143,18 +3162,14 @@ fn wait_for_sweep(client: &mut Client) {
         let status = client.request(id, "seal/status", json!({}));
         id += 1;
         let result = &status["result"];
-        if result["sweepRemaining"] == json!(0) && result["pendingDiagnostics"] == json!(0) {
+        if status_is_idle(result) {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "the initial sweep did not finish"
+            "the initial sweep did not finish: {status}"
         );
-        thread::sleep(Duration::from_millis(20));
     }
-    // A running background task may have left the queue just before it
-    // finished; give it a chance to release the analysis workers.
-    thread::sleep(Duration::from_millis(50));
 }
 
 fn request_hints(client: &mut Client, id: i64, uri: &str, range: Value) -> Vec<Value> {
@@ -5188,6 +5203,72 @@ fn an_attribute_macro_suggests_its_item_and_member_helpers() {
         &["member_tag"],
         &["item_tag"],
     );
+}
+
+#[test]
+fn a_completion_after_the_first_deadline_retries_and_still_answers() {
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().;\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { 0 }\n";
+    let scratch = Scratch::new("supermacro-chain-c7");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_COMPLETION_DELAY_MS", "250")]);
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let (line, character) = position_of(SOURCE, "input.tokens().", 0);
+    let body = request_completion(&mut client, 2, &main_uri, line, character + 15);
+    assert!(
+        body.get("error").is_none(),
+        "the cold retry after the first deadline keeps the answer: {body}"
+    );
+    let labels = completion_labels(&body);
+    for name in ["len", "is_empty", "to_text"] {
+        assert!(
+            labels.contains(&name),
+            "the TokenStream method {name} is offered after the retry: {body}"
+        );
+    }
+    finish(&mut client, 3);
+}
+
+#[test]
+fn an_explicit_cancel_of_a_slow_completion_wins_over_the_retry() {
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().;\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { 0 }\n";
+    let scratch = Scratch::new("supermacro-chain-cancel");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_COMPLETION_DELAY_MS", "250")]);
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let (line, character) = position_of(SOURCE, "input.tokens().", 0);
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/completion",
+        "params": {
+            "textDocument": {"uri": main_uri},
+            "position": {"line": line, "character": character + 15}
+        }
+    }));
+    client.notify("$/cancelRequest", json!({"id": 2}));
+    let response = client.wait_for(|message| message.get("id") == Some(&json!(2)));
+    assert_eq!(
+        response["error"]["code"],
+        json!(-32800),
+        "the explicit cancel answers request cancelled: {response}"
+    );
+    finish(&mut client, 3);
 }
 
 #[test]

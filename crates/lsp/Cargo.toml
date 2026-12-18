@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+seal-metrics.workspace = true
 seal-fs.workspace = true
 seal-ide.workspace = true
 seal-lsp-rpc.workspace = true

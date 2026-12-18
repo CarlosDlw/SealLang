@@ -1980,6 +1980,7 @@ pub fn lower_package_headers_in_arena_with_host<'a>(
     ty_ctxt: TyCtxt,
     host: &'a mut dyn MacroHost,
 ) -> PackageHeaders<'a> {
+    let _lower = seal_metrics::Timer::start(seal_metrics::Stage::Lowering);
     ty_ctxt.reset_hir_registries();
     lower::lower_package_headers_with_host(plan, asts, dcx, interner, ty_ctxt, host)
 }

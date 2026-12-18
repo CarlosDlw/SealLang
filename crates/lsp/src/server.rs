@@ -43,6 +43,7 @@ use seal_lsp_rpc::scheduler::{self, Lane, Task, TaskPool};
 use seal_lsp_rpc::{
     FrameError, FrameReader, FrameWriter, Incoming, Outgoing, RequestId, RpcError, error_codes,
 };
+use seal_metrics::{Counter, Gauge, Stage, Timer, TraceScope, increment};
 use seal_vfs::{
     Change, ChangeBatch, FileId, FileState, LineIndex, PositionEncoding, TextRange, Vfs, VfsChange,
     VfsPath,
@@ -700,6 +701,14 @@ struct Server {
     generated_files: HashMap<FileId, GeneratedDocument>,
     /// The revision the table describes.
     generated_revision: u64,
+    /// Whether detailed per-request stage traces are logged.
+    metrics_trace: bool,
+    /// Test-only delay applied before the first completion attempt.
+    ///
+    /// Reading `SEAL_LSP_TEST_COMPLETION_DELAY_MS` at startup lets the C7
+    /// regression test force a cold deadline deterministically without racing
+    /// the scheduler; production runs leave the variable unset.
+    test_completion_delay: Option<Duration>,
     started: Instant,
 }
 
@@ -745,7 +754,14 @@ pub(crate) fn run(args: Args, logger: Logger) -> ExitCode {
         env!("CARGO_PKG_VERSION")
     ));
 
-    let mut server = Server::new(event_sender, outgoing_sender, logger.clone(), threads);
+    seal_metrics::set_trace_enabled(args.metrics_trace);
+    let mut server = Server::new(
+        event_sender,
+        outgoing_sender,
+        logger.clone(),
+        threads,
+        args.metrics_trace,
+    );
     let code = server.main_loop(event_receiver);
     logger.info("seal-lsp stopped");
     drop(server);
@@ -812,7 +828,13 @@ impl Server {
         outgoing: SyncSender<Outgoing>,
         logger: Logger,
         threads: usize,
+        metrics_trace: bool,
     ) -> Self {
+        let test_completion_delay = std::env::var("SEAL_LSP_TEST_COMPLETION_DELAY_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|millis| *millis > 0)
+            .map(Duration::from_millis);
         Self {
             lifecycle: Lifecycle::Uninitialized,
             encoding: PositionEncoding::Utf16,
@@ -900,6 +922,8 @@ impl Server {
             generated: HashMap::new(),
             generated_files: HashMap::new(),
             generated_revision: 0,
+            metrics_trace,
+            test_completion_delay,
             started: Instant::now(),
         }
     }
@@ -926,6 +950,7 @@ impl Server {
     }
 
     fn handle_event(&mut self, event: Event) {
+        let _trace = TraceScope::new("event");
         match event {
             Event::Incoming(message) => self.dispatch(message),
             Event::TaskFinished(outcome) => self.finish(outcome),
@@ -950,6 +975,24 @@ impl Server {
                 self.finish_checker_if_ready();
             }
             Event::ReaderClosed => self.exit_requested = true,
+        }
+        self.flush_metrics_traces();
+    }
+
+    /// Logs drained per-request stage traces when tracing is enabled.
+    fn flush_metrics_traces(&self) {
+        if !self.metrics_trace {
+            return;
+        }
+        for trace in seal_metrics::drain_traces() {
+            let events = trace
+                .events
+                .iter()
+                .map(|sample| format!("{}={}us", sample.stage, sample.ns / 1_000))
+                .collect::<Vec<_>>()
+                .join(",");
+            self.logger
+                .debug(format!("trace {}: {events}", trace.label));
         }
     }
 
@@ -1768,9 +1811,15 @@ impl Server {
             } => {
                 let entry = self.in_flight.remove(&id);
                 self.last_completion_ms = started.elapsed().as_millis() as u64;
-                self.last_completion_deadline = entry
+                let deadline_expired = entry
                     .as_ref()
                     .is_some_and(|entry| entry.token.deadline_expired());
+                let requested = entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.token.is_requested());
+                let deadline_retry =
+                    completion_deadline_retry(attempts, requested, deadline_expired);
+                self.last_completion_deadline = deadline_expired;
                 match result {
                     Ok(result) if revision == self.host.revision() => {
                         self.last_completion_deadline = self.last_completion_deadline
@@ -1820,7 +1869,7 @@ impl Server {
                         }
                     }
                     Ok(_) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                        if self.should_retry(entry.as_ref(), attempts, revision) || deadline_retry {
                             let token =
                                 CancellationToken::new().with_deadline(COMPLETION_COLD_DEADLINE);
                             self.in_flight
@@ -1841,7 +1890,7 @@ impl Server {
                         }
                     }
                     Err(reason) => {
-                        if self.should_retry(entry.as_ref(), attempts, revision) {
+                        if self.should_retry(entry.as_ref(), attempts, revision) || deadline_retry {
                             let token =
                                 CancellationToken::new().with_deadline(COMPLETION_COLD_DEADLINE);
                             self.in_flight
@@ -2642,10 +2691,16 @@ impl Server {
             .text(file)
             .map_or(0, |text| text.len() as u64);
         let presentation = self.completion_client.presentation();
+        let test_delay = self.test_completion_delay;
         let events = self.events.clone();
         let task_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
+            if attempts == 0 {
+                if let Some(delay) = test_delay {
+                    thread::sleep(delay);
+                }
+            }
             let key = completion_protocol::CompletionKey::new(
                 file,
                 revision,
@@ -3553,7 +3608,87 @@ impl Server {
         let cache = self.host.semantic_cache_stats();
         let hints = self.inlay_cache.stats();
         let completions = self.completion_cache.stats();
-        let payload = serde_json::json!({
+        seal_metrics::set_gauge(
+            Gauge::PendingDiagnostics,
+            self.pending_diagnostics.len() as u64,
+        );
+        seal_metrics::set_gauge(
+            Gauge::PublishedFiles,
+            self.published
+                .values()
+                .filter(|published| published.frontend.is_some())
+                .count() as u64,
+        );
+        let metrics = seal_metrics::snapshot();
+        let stage_names = [
+            Stage::Sync,
+            Stage::Snapshot,
+            Stage::Parse,
+            Stage::Header,
+            Stage::Body,
+            Stage::Lowering,
+            Stage::Feature,
+            Stage::Conversion,
+            Stage::Serialization,
+            Stage::QueueWait,
+            Stage::LockWait,
+            Stage::Checker,
+            Stage::CancelObservation,
+        ];
+        let stages: serde_json::Map<String, serde_json::Value> = stage_names
+            .into_iter()
+            .map(|stage| {
+                let stat = metrics.stage(stage);
+                (
+                    seal_metrics::stage_name(stage).to_owned(),
+                    serde_json::json!({
+                        "count": stat.count,
+                        "totalNs": stat.total_ns,
+                        "maxNs": stat.max_ns,
+                        "meanNs": stat.mean_ns(),
+                    }),
+                )
+            })
+            .collect();
+        let counter_names = [
+            Counter::CacheHits,
+            Counter::CacheMisses,
+            Counter::DuplicateBuilds,
+            Counter::StaleResults,
+            Counter::DroppedResults,
+            Counter::BusyResponses,
+            Counter::CancelledRequests,
+            Counter::SyncFailures,
+            Counter::DiagnosticsPublished,
+            Counter::CheckerRuns,
+        ];
+        let counters: serde_json::Map<String, serde_json::Value> = counter_names
+            .into_iter()
+            .map(|counter| {
+                (
+                    seal_metrics::counter_name(counter).to_owned(),
+                    serde_json::json!(metrics.counter(counter)),
+                )
+            })
+            .collect();
+        let gauge_names = [
+            Gauge::QueueLatency,
+            Gauge::QueueNormal,
+            Gauge::QueueBackground,
+            Gauge::PendingDiagnostics,
+            Gauge::PublishedFiles,
+            Gauge::ActiveTasks,
+        ];
+        let gauges: serde_json::Map<String, serde_json::Value> = gauge_names
+            .into_iter()
+            .map(|gauge| {
+                (
+                    seal_metrics::gauge_name(gauge).to_owned(),
+                    serde_json::json!(metrics.gauge(gauge)),
+                )
+            })
+            .collect();
+        let mut payload = serde_json::json!({
             "server": "seal-lsp",
             "version": env!("CARGO_PKG_VERSION"),
             "encoding": self.encoding.as_str(),
@@ -3678,6 +3813,26 @@ impl Server {
             "workers": self.pool.worker_count(),
             "uptimeMs": self.started.elapsed().as_millis() as u64,
         });
+        if let Some(object) = payload.as_object_mut() {
+            object.insert(
+                "background".to_owned(),
+                serde_json::json!({
+                    "headerPassRunning": self.header_pass_running,
+                    "runningDiagnostics": self.running_diagnostics.len(),
+                    "inFlight": self.in_flight.len(),
+                }),
+            );
+            object.insert(
+                "metrics".to_owned(),
+                serde_json::json!({
+                    "stages": stages,
+                    "counters": counters,
+                    "gauges": gauges,
+                    "traceEnabled": self.metrics_trace,
+                    "rssKiB": seal_metrics::process_rss_kb(),
+                }),
+            );
+        }
         self.respond(id.clone(), payload);
     }
 
@@ -3696,6 +3851,7 @@ impl Server {
         match self.in_flight.get(&id) {
             Some(entry) => {
                 entry.token.cancel();
+                increment(Counter::CancelledRequests);
                 self.logger.debug(format!("cancelled request {id}"));
             }
             None => self
@@ -3711,6 +3867,7 @@ impl Server {
     }
 
     fn did_open(&mut self, params: Option<Box<RawValue>>) {
+        let _sync = Timer::start(Stage::Sync);
         let params: DidOpenTextDocumentParams = match parse_params(params) {
             Ok(params) => params,
             Err(error) => return self.logger.warn(format!("invalid didOpen: {error}")),
@@ -3758,6 +3915,7 @@ impl Server {
     }
 
     fn did_change(&mut self, params: Option<Box<RawValue>>) {
+        let _sync = Timer::start(Stage::Sync);
         let params: DidChangeTextDocumentParams = match parse_params(params) {
             Ok(params) => params,
             Err(error) => return self.logger.warn(format!("invalid didChange: {error}")),
@@ -3799,6 +3957,7 @@ impl Server {
     }
 
     fn did_close(&mut self, params: Option<Box<RawValue>>) {
+        let _sync = Timer::start(Stage::Sync);
         let params: DidCloseTextDocumentParams = match parse_params(params) {
             Ok(params) => params,
             Err(error) => return self.logger.warn(format!("invalid didClose: {error}")),
@@ -3930,6 +4089,7 @@ impl Server {
         spawn_checker_stdout(stdout, generation, events.clone());
         spawn_checker_stderr(stderr, generation, events);
         self.last_check_error = None;
+        increment(Counter::CheckerRuns);
         self.checker = Some(CheckerRun {
             generation,
             root,
@@ -3978,6 +4138,7 @@ impl Server {
             };
             let _ = run.child.kill();
             let _ = run.child.wait();
+            seal_metrics::record_stage(Stage::Checker, run.started.elapsed());
             let message = format!(
                 "checker timed out after {}s",
                 self.config.check.timeout.as_secs()
@@ -4058,6 +4219,7 @@ impl Server {
             self.publish_union(file);
         }
         self.last_check_duration_ms = run.started.elapsed().as_millis() as u64;
+        seal_metrics::record_stage(Stage::Checker, run.started.elapsed());
         let warnings = parsed.warnings.len();
         for warning in parsed.warnings.into_iter().take(8) {
             self.logger.warn(warning);
@@ -5117,6 +5279,9 @@ impl Server {
     }
 
     fn respond_cancelled(&self, id: &RequestId, reason: Cancelled) {
+        if reason == Cancelled::Stale {
+            increment(Counter::StaleResults);
+        }
         let (code, message) = match reason {
             Cancelled::Requested => (error_codes::REQUEST_CANCELLED, "request cancelled"),
             Cancelled::Stale => (
@@ -5128,7 +5293,11 @@ impl Server {
     }
 
     fn respond(&self, id: RequestId, value: impl Serialize) {
-        match Outgoing::result(id.clone(), value) {
+        let encoded = {
+            let _conversion = Timer::start(Stage::Conversion);
+            Outgoing::result(id.clone(), value)
+        };
+        match encoded {
             Ok(message) => self.send(message),
             Err(error) => {
                 self.logger
@@ -5143,6 +5312,9 @@ impl Server {
     }
 
     fn notify(&self, method: &str, params: impl Serialize) {
+        if method == "textDocument/publishDiagnostics" {
+            increment(Counter::DiagnosticsPublished);
+        }
         match Outgoing::notification(method, params) {
             Ok(message) => self.send(message),
             Err(error) => self
@@ -5153,6 +5325,7 @@ impl Server {
 
     fn send(&self, message: Outgoing) {
         if self.outgoing.send(message).is_err() {
+            increment(Counter::DroppedResults);
             self.logger.debug("the client channel is closed");
         }
     }
@@ -5333,6 +5506,14 @@ fn retry_on_a_newer_revision(attempts: u32, revision_moved: bool) -> bool {
     attempts == 0 && revision_moved
 }
 
+/// Returns whether a completion deadline expiry earns its one cold retry.
+///
+/// A soft deadline is not a client cancellation: when the first attempt ran out
+/// of budget, the one retry gets the cold budget instead of returning `-32800`.
+fn completion_deadline_retry(attempts: u32, requested: bool, deadline_expired: bool) -> bool {
+    attempts == 0 && !requested && deadline_expired
+}
+
 fn uri_of(path: &VfsPath) -> Option<Uri> {
     let uri = path.to_uri()?;
     Uri::from_str(&uri).ok()
@@ -5359,7 +5540,7 @@ fn parse_params<T: DeserializeOwned>(params: Option<Box<RawValue>>) -> Result<T,
 
 #[cfg(test)]
 mod retry_tests {
-    use super::retry_on_a_newer_revision;
+    use super::{completion_deadline_retry, retry_on_a_newer_revision};
 
     #[test]
     fn an_answer_from_an_older_revision_is_asked_again_once() {
@@ -5372,6 +5553,14 @@ mod retry_tests {
             !retry_on_a_newer_revision(0, false),
             "an unchanged document cannot answer differently"
         );
+    }
+
+    #[test]
+    fn a_completion_deadline_expiry_gets_one_cold_retry_but_cancel_does_not() {
+        assert!(completion_deadline_retry(0, false, true));
+        assert!(!completion_deadline_retry(1, false, true));
+        assert!(!completion_deadline_retry(0, true, true));
+        assert!(!completion_deadline_retry(0, false, false));
     }
 }
 

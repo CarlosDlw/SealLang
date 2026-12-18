@@ -13,6 +13,9 @@ use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+use seal_metrics::{Counter, Gauge, Stage, Timer, add_gauge, increment, set_gauge};
 
 /// Stack size for every analysis worker.
 ///
@@ -46,12 +49,16 @@ impl Lane {
 /// One unit of work. The closure is responsible for reporting its outcome.
 pub struct Task {
     run: Box<dyn FnOnce() + Send + 'static>,
+    submitted: Instant,
 }
 
 impl Task {
     /// Wraps a closure.
     pub fn new(run: impl FnOnce() + Send + 'static) -> Self {
-        Self { run: Box::new(run) }
+        Self {
+            run: Box::new(run),
+            submitted: Instant::now(),
+        }
     }
 }
 
@@ -126,6 +133,8 @@ impl TaskPool {
         match lane {
             Lane::Latency => {
                 if queues.latency.len() >= Lane::Latency.capacity() {
+                    drop(queues);
+                    increment(Counter::BusyResponses);
                     return false;
                 }
                 queues.latency.push(task);
@@ -143,6 +152,7 @@ impl TaskPool {
                 queues.background.push_back(task);
             }
         }
+        record_queues(&queues);
         drop(queues);
         self.shared.ready.notify_one();
         true
@@ -158,12 +168,19 @@ impl Drop for TaskPool {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             queues.closed = true;
+            record_queues(&queues);
         }
         self.shared.ready.notify_all();
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
     }
+}
+
+fn record_queues(queues: &Queues) {
+    set_gauge(Gauge::QueueLatency, queues.latency.len() as u64);
+    set_gauge(Gauge::QueueNormal, queues.normal.len() as u64);
+    set_gauge(Gauge::QueueBackground, queues.background.len() as u64);
 }
 
 fn worker(shared: Arc<Shared>) {
@@ -178,12 +195,15 @@ fn worker(shared: Arc<Shared>) {
                     return;
                 }
                 if let Some(task) = queues.latency.pop() {
+                    record_queues(&queues);
                     break task;
                 }
                 if let Some(task) = queues.normal.pop_front() {
+                    record_queues(&queues);
                     break task;
                 }
                 if let Some(task) = queues.background.pop_front() {
+                    record_queues(&queues);
                     break task;
                 }
                 queues = shared
@@ -192,7 +212,14 @@ fn worker(shared: Arc<Shared>) {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
+        seal_metrics::record_stage(Stage::QueueWait, task.submitted.elapsed());
+        add_gauge(Gauge::ActiveTasks, 1);
+        let trace = seal_metrics::TraceScope::new("task");
+        let feature = Timer::start(Stage::Feature);
         let result = panic::catch_unwind(AssertUnwindSafe(|| (task.run)()));
+        drop(feature);
+        drop(trace);
+        add_gauge(Gauge::ActiveTasks, -1);
         if result.is_err() {
             // The task's own boundary reports panics; this is the last resort
             // that keeps the worker alive if that boundary is ever bypassed.
