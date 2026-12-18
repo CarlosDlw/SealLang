@@ -220,26 +220,41 @@ impl Resolver<'_> {
 
     /// Resolves an enum variant or an associated constant path.
     fn associated_value(&self, anchor: u32, owner: &str, name: &str) -> Option<TypeInfo> {
-        let key = resolve_type_key_at(self.db, self.file, owner, Some(anchor))?;
-        let item = resolved_item_facts(self.db, key)?;
-        let member = item.members.iter().find(|member| {
-            member.name == name
-                && matches!(member.kind, MemberKind::Variant | MemberKind::AssocConst)
-        })?;
-        if member.kind == MemberKind::Variant {
-            return Some(TypeInfo {
-                key: Some(key),
-                display: item.name.clone(),
-            });
+        if let Some(key) = resolve_type_key_at(self.db, self.file, owner, Some(anchor))
+            && let Some(item) = resolved_item_facts(self.db, key)
+            && let Some(member) = item.members.iter().find(|member| {
+                member.name == name
+                    && matches!(member.kind, MemberKind::Variant | MemberKind::AssocConst)
+            })
+        {
+            if member.kind == MemberKind::Variant {
+                return Some(TypeInfo {
+                    key: Some(key),
+                    display: item.name.clone(),
+                });
+            }
+            let display_owner = owner.replace("::<", "<");
+            let map = substitution_map(&item, &display_owner);
+            let ty = substitute_text(member.ty.as_deref()?, &map, &member.generics);
+            let mut info = TypeInfo::new_at(self.db, self.file, &ty, Some(anchor))?;
+            if info.key.is_none() && ty.trim() == item.name {
+                info.key = Some(key);
+            }
+            return Some(info);
         }
-        let display_owner = owner.replace("::<", "<");
-        let map = substitution_map(&item, &display_owner);
-        let ty = substitute_text(member.ty.as_deref()?, &map, &member.generics);
-        let mut info = TypeInfo::new_at(self.db, self.file, &ty, Some(anchor))?;
-        if info.key.is_none() && ty.trim() == item.name {
-            info.key = Some(key);
+        for (key, members) in super::primitive_impl_entries(self.db, self.file) {
+            let Some(map) = pattern::match_key(&key, owner.trim()) else {
+                continue;
+            };
+            if let Some(member) = members.iter().find(|member| {
+                member.name == name && !member.has_receiver && member.kind == MemberKind::AssocConst
+            }) {
+                let ty = substitute_text(member.ty.as_deref()?, &map, &member.generics);
+                let info = TypeInfo::new_at(self.db, self.file, &ty, Some(anchor))?;
+                return Some(info);
+            }
         }
-        Some(info)
+        None
     }
 
     /// Resolves a tuple-variant constructor call to its enum type.

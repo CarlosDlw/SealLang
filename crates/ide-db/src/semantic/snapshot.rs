@@ -1230,6 +1230,11 @@ fn build_primitive_impls(
                 members.push(facts);
             }
         }
+        for (_, constant) in &implementation.constants {
+            if let Some(facts) = member_facts(hir, results, *constant, keys, None, interner) {
+                members.push(facts);
+            }
+        }
     }
     for implementation in ctxt.trait_impls() {
         if hir.definitions().get(implementation.def).package != package {
@@ -1252,6 +1257,13 @@ fn build_primitive_impls(
             .collect();
         for (_, method) in &implementation.methods {
             if let Some(mut facts) = member_facts(hir, results, *method, keys, None, interner) {
+                facts.effective_visibility =
+                    stronger_visibility(facts.effective_visibility, trait_visibility);
+                members.push(facts);
+            }
+        }
+        for &(_, constant) in &implementation.assoc_consts {
+            if let Some(mut facts) = member_facts(hir, results, constant, keys, None, interner) {
                 facts.effective_visibility =
                     stronger_visibility(facts.effective_visibility, trait_visibility);
                 members.push(facts);

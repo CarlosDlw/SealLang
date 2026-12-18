@@ -28,6 +28,8 @@ pub struct InherentImpl {
     pub generics: Generics,
     /// Function names bound to their definitions, in source order.
     pub methods: Vec<(Symbol, DefId)>,
+    /// Associated constant names bound to their definitions, in source order.
+    pub constants: Vec<(Symbol, DefId)>,
 }
 
 /// A stack of generic-parameter ribs, innermost last.

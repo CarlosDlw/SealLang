@@ -328,11 +328,19 @@ impl<S: MemberSink> Collector<'_, S> {
                 continue;
             };
             for member in &members {
-                if member.has_receiver {
+                if member.has_receiver || !wanted.values || wanted.variants_only {
                     continue;
                 }
-                self.sink
-                    .associated_function(member, ty, &map, missing_separator);
+                match member.kind {
+                    MemberKind::ImplMethod | MemberKind::TraitMethod => self
+                        .sink
+                        .associated_function(member, ty, &map, missing_separator),
+                    MemberKind::AssocConst => {
+                        self.sink
+                            .associated_const(member, ty, &map, missing_separator)
+                    }
+                    _ => {}
+                }
             }
         }
     }

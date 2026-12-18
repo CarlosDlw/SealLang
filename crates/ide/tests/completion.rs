@@ -1398,6 +1398,67 @@ fn primitive_array_slice_string_and_raw_pointer_receivers_use_the_intrinsic_cata
     );
 }
 
+const CORE_NUMERIC_CONSTANTS: &str = "module numeric;\n\
+impl u8 {\n\
+  const MIN: u8 = 0;\n\
+  const MAX: u8 = 255;\n\
+  const BITS: u32 = 8;\n\
+  public const func min_value() -> u8 { Self::MIN }\n\
+  public const func max_value() -> u8 { Self::MAX }\n\
+}\n";
+
+#[test]
+fn primitive_associated_constants_complete_after_type_path() {
+    let (host, file, offset) = stdlib_core_host(
+        "numeric",
+        CORE_NUMERIC_CONSTANTS,
+        "func main() -> u8 { u8::<|> }",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let names = labels(&result);
+    for expected in ["MIN", "MAX", "BITS", "min_value", "max_value"] {
+        assert!(names.contains(&expected), "missing {expected}: {names:?}");
+    }
+    let constant = find_kind(&result, "MIN", CompletionKind::Constant);
+    assert!(
+        constant
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("u8")),
+        "the constant keeps its type: {constant:?}"
+    );
+}
+
+#[test]
+fn primitive_associated_constant_keeps_its_type_in_a_chain() {
+    let (host, file, offset) = stdlib_core_host(
+        "numeric",
+        CORE_NUMERIC_CONSTANTS,
+        "func main() { u8::MAX.<|> }",
+    );
+    let result = host
+        .snapshot()
+        .completion(
+            file,
+            offset,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the fixture has text");
+    let names = labels(&result);
+    assert!(names.contains(&"to_be_bytes"), "{names:?}");
+}
+
 #[test]
 fn numeric_method_completion_filters_by_width_and_renders_new_shapes() {
     let u8_result = at("func main(value: u8) {\n  value.<|>\n}\n");

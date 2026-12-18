@@ -5,7 +5,7 @@ use seal_ast::{
     TokenTree, TypeId as AstTypeId, TypeKind, WhereClause,
 };
 use seal_attributes::AttributeKind;
-use seal_def::{DefData, DefId, DefKind};
+use seal_def::{DefData, DefId, DefKind, Visibility};
 use seal_error_codes as codes;
 use seal_hash::FxHashMap;
 use seal_span::Span;
@@ -1243,13 +1243,15 @@ impl Lowering<'_> {
                 methods.push((name, definition));
             }
         }
-        self.collect_impl_assoc_consts(declaration, impl_def, nominal, self_ty, None, &methods);
+        let constants =
+            self.collect_impl_assoc_consts(declaration, impl_def, nominal, self_ty, None, &methods);
         if let Some(generics) = self.hir.generics(impl_def) {
             self.hir_mut().insert_inherent_impl(InherentImpl {
                 def: impl_def,
                 self_ty,
                 generics,
                 methods,
+                constants,
             });
         }
     }
@@ -1517,9 +1519,11 @@ impl Lowering<'_> {
     /// it is a value owned by the type, which namespaces its constants exactly as
     /// the trait does. The parent is the target type when the impl names a
     /// nominal one, matching how methods are registered, so a lookup by type
-    /// finds the constant the same way. The returned list is the trait
-    /// implementation's table, in declaration order; an inherent constant is
-    /// registered with the type instead, because no trait owns it.
+    /// finds the constant the same way. The returned list holds every constant
+    /// the block declares, in source order; trait implementations use it as
+    /// their override table, while the inherent implementation stores it beside
+    /// its methods. An inherent constant is additionally registered with the
+    /// type, because no trait owns it.
     fn collect_impl_assoc_consts(
         &mut self,
         declaration: &ImplDecl,
@@ -1631,11 +1635,18 @@ impl Lowering<'_> {
                         self.hir_mut()
                             .insert_inherent_const(type_def, name, definition);
                     } else if self.is_primitive_ty(self_ty) && self.current_package_named("core") {
+                        // A primitive has no declaration whose visibility an
+                        // inherent constant could inherit; its public surface
+                        // is the primitive itself, so the member is public.
+                        self.hir_mut()
+                            .definitions_mut()
+                            .set_visibility(definition, Visibility::Public);
                         self.hir_mut()
                             .insert_primitive_member(self_ty, name, definition);
                     }
                 }
             }
+            constants.push((name, definition));
             self.assoc_const_items
                 .push((self.item_ref(item_id), definition));
         }

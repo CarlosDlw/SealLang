@@ -5443,6 +5443,51 @@ fn completion_after_a_primitive_path_includes_the_stdlib_trait_impls() {
 }
 
 #[test]
+fn completion_after_a_primitive_path_includes_numeric_constants() {
+    let scratch = Scratch::new("completion-primitive-constants");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", "func main() {\n  u8::\n}\n");
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({"general": {"positionEncodings": ["utf-8"]}}),
+        json!(null),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let _ = request_completion(&mut client, 2, &main_uri, 1, 6);
+    let response = request_completion(&mut client, 3, &main_uri, 1, 6);
+    let items = response["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the primitive request answers a list: {response}"));
+    for expected in ["MIN", "MAX", "BITS", "min_value", "max_value"] {
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "u8::{expected} is offered: {response}"
+        );
+    }
+    let minimum = items
+        .iter()
+        .find(|item| item["label"] == "MIN")
+        .expect("u8::MIN is offered");
+    assert_eq!(minimum["kind"], 21, "u8::MIN keeps the constant kind");
+    assert!(
+        minimum["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("u8")),
+        "u8::MIN keeps its type: {minimum}"
+    );
+    finish(&mut client, 4);
+}
+
+#[test]
 fn a_client_without_snippet_support_gets_plain_text_items() {
     let scratch = Scratch::new("completion-plain");
     scratch.file("main.sl", "func main() {\n  \n}\n");
