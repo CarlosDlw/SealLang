@@ -135,6 +135,82 @@ impl<'a> Interpreter<'a> {
                     swapped
                 }
             }
+            IntrinsicOp::IntOverflowingAdd => {
+                let other = self.int_argument(&args[0], span)?;
+                let (wrapped, overflow) =
+                    seal_interp::numeric::overflowing_add(value, other, width, signed);
+                return Ok(ConstValue::Tuple(vec![
+                    ConstValue::Int {
+                        bits: wrapped,
+                        ty: *ty,
+                    },
+                    ConstValue::Bool(overflow),
+                ]));
+            }
+            IntrinsicOp::IntToBeBytes => {
+                let Some(bytes) = seal_interp::numeric::to_be_bytes(value, width) else {
+                    return Err(self.error(
+                        EvalErrorKind::Internal("unsupported integer width for bytes".into()),
+                        span,
+                    ));
+                };
+                let element = match self.hir.ty_ctxt().kind(result_ty) {
+                    TyKind::Array { element, .. } => element,
+                    _ => {
+                        return Err(self.error(
+                            EvalErrorKind::Internal("integer bytes result is not an array".into()),
+                            span,
+                        ));
+                    }
+                };
+                let count = (width / 8) as usize;
+                return Ok(ConstValue::Array(
+                    bytes[..count]
+                        .iter()
+                        .map(|byte| ConstValue::Int {
+                            bits: u128::from(*byte),
+                            ty: element,
+                        })
+                        .collect(),
+                ));
+            }
+            IntrinsicOp::IntFromBeBytes => {
+                let bytes = self.byte_array_argument(&args[0], span)?;
+                ops::truncate(seal_interp::numeric::from_be_bytes(&bytes), width)
+            }
+            IntrinsicOp::IntCastSigned => {
+                return Ok(ConstValue::Int {
+                    bits: seal_interp::numeric::cast_signed(value, width),
+                    ty: result_ty,
+                });
+            }
+            IntrinsicOp::IntIsAsciiUppercase => {
+                return Ok(ConstValue::Bool(seal_interp::numeric::is_ascii_uppercase(
+                    value as u8,
+                )));
+            }
+            IntrinsicOp::IntAsAsciiUnchecked => {
+                return match seal_interp::numeric::as_ascii_unchecked(value as u8) {
+                    Ok(character) => Ok(ConstValue::Char(character)),
+                    Err(_) => Err(self.error(
+                        EvalErrorKind::Panic(seal_methods::ASCII_UNCHECKED_PRECONDITION.to_owned()),
+                        span,
+                    )),
+                };
+            }
+            IntrinsicOp::IntWideningMul => {
+                let other = self.int_argument(&args[0], span)?;
+                let Some(result) = seal_interp::numeric::widening_mul(value, other, width) else {
+                    return Err(self.error(
+                        EvalErrorKind::Internal("unsupported widening width".into()),
+                        span,
+                    ));
+                };
+                return Ok(ConstValue::Int {
+                    bits: result,
+                    ty: result_ty,
+                });
+            }
             _ => {
                 return Err(self.error(
                     EvalErrorKind::Internal("non-integer intrinsic in the integer path".into()),
@@ -153,6 +229,27 @@ impl<'a> Interpreter<'a> {
             *ty
         };
         Ok(ConstValue::Int { bits: result, ty })
+    }
+
+    fn byte_array_argument(&mut self, operand: &Operand, span: Span) -> Result<Vec<u8>, EvalError> {
+        let value = self.read_operand(operand, span)?;
+        let ConstValue::Array(elements) = value else {
+            return Err(self.error(
+                EvalErrorKind::Internal("byte array argument is not an array".into()),
+                span,
+            ));
+        };
+        let mut bytes = Vec::with_capacity(elements.len());
+        for element in elements {
+            let ConstValue::Int { bits, .. } = element else {
+                return Err(self.error(
+                    EvalErrorKind::Internal("byte array element is not an integer".into()),
+                    span,
+                ));
+            };
+            bytes.push(bits as u8);
+        }
+        Ok(bytes)
     }
 
     fn saturating(

@@ -26,7 +26,8 @@ use crate::{Cancellable, CancellationToken};
 
 pub(crate) use collector::{Collector, MemberSink, Substitutions};
 pub(crate) use details::{
-    intrinsic_parameter, intrinsic_return, method_owner, substitute_text, substitution_map,
+    intrinsic_parameter, intrinsic_return, method_owner, method_shape, substitute_text,
+    substitution_map,
 };
 pub(crate) use resolve::{
     TypeInfo, item_facts, receiver_info, resolve_named_item, resolve_named_item_at,

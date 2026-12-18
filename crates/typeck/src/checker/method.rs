@@ -10,11 +10,12 @@ use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_hir::{HirExprId, MethodGenericArg, MethodGenericArgs, ReceiverKind};
 use seal_methods::{
-    IntrinsicOp, MethodDef, MethodId, MethodOwner, ParamKind, ReceiverMode, ReturnKind,
+    IntrinsicOp, MethodDef, MethodId, MethodOwner, ParamKind, PrimitiveShape, ReceiverMode,
+    ReturnKind,
 };
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::{ConstArg, ConstParamId, FloatTy, RefKind, TyId, TyKind, UintTy};
+use seal_ty::{ConstArg, ConstParamId, FloatTy, IntTy, RefKind, TyId, TyKind, UintTy};
 
 use super::Checker;
 use super::PlaceMode;
@@ -499,55 +500,77 @@ impl Checker<'_> {
     /// the receiver type or one of its reference pointees.
     fn intrinsic_exists(&self, receiver_ty: TyId, name: Symbol) -> bool {
         let mut ty = receiver_ty;
+        let method_name = self.interner.resolve(name);
         loop {
             match self.hir.ty_ctxt().kind(ty) {
                 TyKind::Ref { pointee, .. } => {
                     if matches!(self.hir.ty_ctxt().kind(pointee), TyKind::Slice { .. }) {
-                        return seal_methods::find(MethodOwner::Slice, self.interner.resolve(name))
+                        let shape = PrimitiveShape::new(MethodOwner::Slice, 0, false);
+                        return seal_methods::find_for(MethodOwner::Slice, method_name, shape)
                             .is_some();
                     }
                     ty = pointee;
                 }
                 TyKind::Int(_) => {
-                    return seal_methods::find(MethodOwner::Int, self.interner.resolve(name))
-                        .is_some();
+                    let shape = self.method_shape(MethodOwner::Int, ty);
+                    return seal_methods::find_for(MethodOwner::Int, method_name, shape).is_some();
                 }
                 TyKind::Uint(_) => {
-                    return seal_methods::find(MethodOwner::Uint, self.interner.resolve(name))
-                        .is_some();
+                    let shape = self.method_shape(MethodOwner::Uint, ty);
+                    return seal_methods::find_for(MethodOwner::Uint, method_name, shape).is_some();
                 }
                 TyKind::Float(_) => {
-                    return seal_methods::find(MethodOwner::Float, self.interner.resolve(name))
+                    let shape = self.method_shape(MethodOwner::Float, ty);
+                    return seal_methods::find_for(MethodOwner::Float, method_name, shape)
                         .is_some();
                 }
                 TyKind::Bool => {
-                    return seal_methods::find(MethodOwner::Bool, self.interner.resolve(name))
-                        .is_some();
+                    let shape = PrimitiveShape::new(MethodOwner::Bool, 0, false);
+                    return seal_methods::find_for(MethodOwner::Bool, method_name, shape).is_some();
                 }
                 TyKind::Char => {
-                    return seal_methods::find(MethodOwner::Char, self.interner.resolve(name))
-                        .is_some();
+                    let shape = PrimitiveShape::new(MethodOwner::Char, 0, false);
+                    return seal_methods::find_for(MethodOwner::Char, method_name, shape).is_some();
                 }
                 TyKind::Array { .. } => {
-                    let name = self.interner.resolve(name);
-                    return seal_methods::find(MethodOwner::Array, name).is_some()
-                        || seal_methods::find(MethodOwner::Slice, name).is_some();
+                    let array_shape = PrimitiveShape::new(MethodOwner::Array, 0, false);
+                    let slice_shape = PrimitiveShape::new(MethodOwner::Slice, 0, false);
+                    return seal_methods::find_for(MethodOwner::Array, method_name, array_shape)
+                        .is_some()
+                        || seal_methods::find_for(MethodOwner::Slice, method_name, slice_shape)
+                            .is_some();
                 }
                 TyKind::Slice { .. } => {
-                    return seal_methods::find(MethodOwner::Slice, self.interner.resolve(name))
+                    let shape = PrimitiveShape::new(MethodOwner::Slice, 0, false);
+                    return seal_methods::find_for(MethodOwner::Slice, method_name, shape)
                         .is_some();
                 }
                 TyKind::Str => {
-                    return seal_methods::find(MethodOwner::Str, self.interner.resolve(name))
-                        .is_some();
+                    let shape = PrimitiveShape::new(MethodOwner::Str, 0, false);
+                    return seal_methods::find_for(MethodOwner::Str, method_name, shape).is_some();
                 }
                 TyKind::RawPtr { .. } => {
-                    return seal_methods::find(MethodOwner::RawPtr, self.interner.resolve(name))
+                    let shape = PrimitiveShape::new(MethodOwner::RawPtr, 0, false);
+                    return seal_methods::find_for(MethodOwner::RawPtr, method_name, shape)
                         .is_some();
                 }
                 _ => return false,
             }
         }
+    }
+
+    /// Returns the catalog shape of a receiver for domain checks.
+    pub(super) fn method_shape(&self, owner: MethodOwner, ty: TyId) -> PrimitiveShape {
+        let pointer_sized = matches!(
+            self.hir.ty_ctxt().kind(ty),
+            TyKind::Int(IntTy::Isize) | TyKind::Uint(UintTy::Usize)
+        );
+        let bits = match self.hir.ty_ctxt().kind(ty) {
+            TyKind::Float(FloatTy::F32) => 32,
+            TyKind::Float(FloatTy::F64) => 64,
+            _ => self.integer_bits(ty).unwrap_or(0),
+        };
+        PrimitiveShape::new(owner, bits, pointer_sized)
     }
 
     /// Finishes an intrinsic call after lookup, with an optional autoderef
@@ -1919,10 +1942,12 @@ impl Checker<'_> {
 
         let method_name = self.interner.resolve(name);
         let mut array_to_slice = false;
-        let id = match seal_methods::find(owner, method_name) {
+        let shape = self.method_shape(owner, base_ty);
+        let id = match seal_methods::find_for(owner, method_name, shape) {
             Some(id) => id,
             None if owner == MethodOwner::Array => {
-                match seal_methods::find(MethodOwner::Slice, method_name) {
+                let slice_shape = PrimitiveShape::new(MethodOwner::Slice, 0, false);
+                match seal_methods::find_for(MethodOwner::Slice, method_name, slice_shape) {
                     Some(id) => {
                         array_to_slice = true;
                         id
@@ -2129,7 +2154,65 @@ impl Checker<'_> {
             }
             ParamKind::FloatBits => self.float_bits_ty(resolution.element_ty),
             ParamKind::Bool => self.bool_ty(),
+            ParamKind::SignedSame => self.signed_same_ty(resolution.receiver_ty),
+            ParamKind::UnsignedSame => self.unsigned_same_ty(resolution.receiver_ty),
+            ParamKind::ByteArray => self.byte_array_ty(resolution.receiver_ty),
         }
+    }
+
+    /// Returns the signed integer with the receiver's width.
+    fn signed_same_ty(&self, ty: TyId) -> TyId {
+        let tcx = self.hir.ty_ctxt();
+        let int = match tcx.kind(ty) {
+            TyKind::Int(_) => return ty,
+            TyKind::Uint(UintTy::U8) => IntTy::I8,
+            TyKind::Uint(UintTy::U16) => IntTy::I16,
+            TyKind::Uint(UintTy::U32) => IntTy::I32,
+            TyKind::Uint(UintTy::U64) => IntTy::I64,
+            TyKind::Uint(UintTy::U128) => IntTy::I128,
+            TyKind::Uint(UintTy::Usize) => IntTy::Isize,
+            _ => return self.error_ty(),
+        };
+        tcx.int_ty(int)
+    }
+
+    /// Returns the unsigned integer with the receiver's width.
+    fn unsigned_same_ty(&self, ty: TyId) -> TyId {
+        let tcx = self.hir.ty_ctxt();
+        let uint = match tcx.kind(ty) {
+            TyKind::Uint(_) => return ty,
+            TyKind::Int(IntTy::I8) => UintTy::U8,
+            TyKind::Int(IntTy::I16) => UintTy::U16,
+            TyKind::Int(IntTy::I32) => UintTy::U32,
+            TyKind::Int(IntTy::I64) => UintTy::U64,
+            TyKind::Int(IntTy::I128) => UintTy::U128,
+            TyKind::Int(IntTy::Isize) => UintTy::Usize,
+            _ => return self.error_ty(),
+        };
+        tcx.uint_ty(uint)
+    }
+
+    /// Returns the fixed byte array matching the receiver's width.
+    fn byte_array_ty(&self, ty: TyId) -> TyId {
+        let Some(bits) = self.integer_bits(ty) else {
+            return self.error_ty();
+        };
+        self.array_ty(self.u8_ty(), u64::from(bits / 8))
+    }
+
+    /// Returns the unsigned integer with twice the receiver's fixed width.
+    fn widened_same_ty(&self, ty: TyId) -> TyId {
+        let Some(bits) = self.integer_bits(ty) else {
+            return self.error_ty();
+        };
+        let uint = match bits {
+            8 => UintTy::U16,
+            16 => UintTy::U32,
+            32 => UintTy::U64,
+            64 => UintTy::U128,
+            _ => return self.error_ty(),
+        };
+        self.hir.ty_ctxt().uint_ty(uint)
     }
 
     /// Returns the unsigned integer with the same width as a float receiver.
@@ -2142,7 +2225,11 @@ impl Checker<'_> {
     }
 
     fn return_ty(&self, resolution: &Resolution) -> TyId {
-        match resolution.def.ret {
+        self.return_kind_ty(resolution.def.ret, resolution)
+    }
+
+    fn return_kind_ty(&self, kind: ReturnKind, resolution: &Resolution) -> TyId {
+        match kind {
             ReturnKind::Same => resolution.element_ty,
             ReturnKind::Bool => self.bool_ty(),
             ReturnKind::Usize => self.usize_ty(),
@@ -2163,6 +2250,21 @@ impl Checker<'_> {
             }
             ReturnKind::Char => self.char_ty(),
             ReturnKind::FloatBits => self.float_bits_ty(resolution.element_ty),
+            ReturnKind::SignedSame => self.signed_same_ty(resolution.receiver_ty),
+            ReturnKind::UnsignedSame => self.unsigned_same_ty(resolution.receiver_ty),
+            ReturnKind::ByteArray => self.byte_array_ty(resolution.receiver_ty),
+            ReturnKind::WidenedSame => self.widened_same_ty(resolution.receiver_ty),
+            ReturnKind::Tuple(elements) => {
+                let mut types = Vec::with_capacity(elements.len());
+                for element in elements {
+                    let ty = self.return_kind_ty(*element, resolution);
+                    if self.is_error(ty) {
+                        return self.error_ty();
+                    }
+                    types.push(ty);
+                }
+                self.hir.ty_ctxt().tuple_ty(&types)
+            }
         }
     }
 

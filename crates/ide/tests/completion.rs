@@ -1399,6 +1399,53 @@ fn primitive_array_slice_string_and_raw_pointer_receivers_use_the_intrinsic_cata
 }
 
 #[test]
+fn numeric_method_completion_filters_by_width_and_renders_new_shapes() {
+    let u8_result = at("func main(value: u8) {\n  value.<|>\n}\n");
+    let u8_labels = labels(&u8_result);
+    assert!(u8_labels.contains(&"is_ascii_uppercase"), "{u8_labels:?}");
+    assert!(u8_labels.contains(&"overflowing_add"), "{u8_labels:?}");
+    assert!(u8_labels.contains(&"to_be_bytes"), "{u8_labels:?}");
+    assert!(u8_labels.contains(&"widening_mul"), "{u8_labels:?}");
+    let overflowing = find(&u8_result, "overflowing_add");
+    assert!(
+        overflowing
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("(u8, bool)")),
+        "tuple result is rendered: {overflowing:?}"
+    );
+    let bytes = find(&u8_result, "to_be_bytes");
+    assert!(
+        bytes
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("[u8; 1]")),
+        "byte array result is rendered: {bytes:?}"
+    );
+    let widened = find(&u8_result, "widening_mul");
+    assert!(
+        widened
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("u16")),
+        "widened result is rendered: {widened:?}"
+    );
+    let u16_result = at("func main(value: u16) {\n  value.<|>\n}\n");
+    let u16_labels = labels(&u16_result);
+    assert!(
+        !u16_labels.contains(&"is_ascii_uppercase"),
+        "{u16_labels:?}"
+    );
+    assert!(
+        !u16_labels.contains(&"as_ascii_unchecked"),
+        "{u16_labels:?}"
+    );
+    assert!(u16_labels.contains(&"overflowing_add"), "{u16_labels:?}");
+    let u128_result = at("func main(value: u128) {\n  value.<|>\n}\n");
+    assert!(!labels(&u128_result).contains(&"widening_mul"));
+}
+
+#[test]
 fn a_call_result_and_a_deref_target_expose_their_members() {
     let result = at(r#"struct Point {
   x: i32,

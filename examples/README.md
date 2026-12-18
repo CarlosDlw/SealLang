@@ -136,6 +136,10 @@ tour: `MIN`, `MAX`, and `BITS` on every numeric primitive, target-width
 `isize`/`usize`, exact floating-point bit patterns, C aliases, legacy
 `min_value`/`max_value` functions, and constant-generic and array-length use.
 It exits `42`.
+[`091_numeric_methods.sl`](091_numeric_methods.sl) is the numeric intrinsic
+method slice: overflowing addition tuples, big-endian byte arrays and
+conversion, signed casts, widening multiplication, ASCII predicates and
+in-place uppercase mutation, and the unsafe ASCII conversion. It exits `42`.
 
 ```console
 $ cp -R examples/multi-module /tmp/multi-module

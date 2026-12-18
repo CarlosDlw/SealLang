@@ -18,9 +18,7 @@ use seal_vfs::{FileId, TextRange};
 
 use crate::CancellationToken;
 
-use super::details::{
-    intrinsic_return, method_owner, substitute_text, substitution_map, tuple_elements,
-};
+use super::details::{intrinsic_return, substitute_text, substitution_map, tuple_elements};
 use super::pattern;
 use super::resolve::{
     TypeInfo, item_facts, resolve_named_item_at, resolve_type_key_at, resolved_item_facts,
@@ -430,9 +428,10 @@ impl Resolver<'_> {
         // An intrinsic method belongs to the catalog, not to a declaration, so
         // the walk reports it to a catalog sink instead of a member.
         let display = info.display.trim();
-        let owner = method_owner(display)?;
-        let (_, method) =
-            seal_methods::methods_of(owner).find(|(_, method)| method.name == name)?;
+        let (owner, shape) = super::details::method_shape(display)?;
+        let (_, method) = seal_methods::methods_of(owner).find(|(_, method)| {
+            method.name == name && seal_methods::method_applies(method, shape)
+        })?;
         TypeInfo::new_at(
             self.db,
             self.file,

@@ -335,11 +335,11 @@ fn binding_candidate(
 
 /// Returns the intrinsic methods named `name` of a receiver type.
 fn intrinsic_candidates(display: &str, name: &str) -> Vec<Candidate> {
-    let Some(owner) = members::method_owner(display) else {
+    let Some((owner, shape)) = members::method_shape(display) else {
         return Vec::new();
     };
     seal_methods::methods_of(owner)
-        .filter(|(_, method)| method.name == name)
+        .filter(|(_, method)| method.name == name && seal_methods::method_applies(method, shape))
         .map(|(_, method)| intrinsic_candidate(method, owner, display))
         .collect()
 }

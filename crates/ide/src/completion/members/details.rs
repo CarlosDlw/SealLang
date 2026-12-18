@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use seal_ide_db::ItemFacts;
-use seal_methods::{MethodOwner, ParamKind, ReturnKind};
+use seal_methods::{MethodOwner, ParamKind, PrimitiveShape, ReturnKind};
 
 use super::types::{is_integer, strip_references};
 
@@ -115,6 +115,71 @@ pub(crate) fn method_owner(display: &str) -> Option<MethodOwner> {
     }
 }
 
+/// Returns the owner and concrete shape of a rendered receiver, when it has
+/// one. Pointer-sized receivers use the default 64-bit width for rendering.
+pub(crate) fn method_shape(display: &str) -> Option<(MethodOwner, PrimitiveShape)> {
+    let owner = method_owner(display)?;
+    let ty = strip_references(display.trim());
+    let pointer_sized = matches!(ty, "isize" | "usize");
+    let bits = match ty {
+        "i8" | "u8" => 8,
+        "i16" | "u16" => 16,
+        "i32" | "u32" | "f32" => 32,
+        "i64" | "u64" | "f64" => 64,
+        "i128" | "u128" => 128,
+        "isize" | "usize" => 64,
+        _ => 0,
+    };
+    Some((owner, PrimitiveShape::new(owner, bits, pointer_sized)))
+}
+
+/// Returns the bit width used to render a receiver's byte array or cast.
+fn receiver_bits(receiver: &str) -> u16 {
+    let ty = strip_references(receiver.trim());
+    match ty {
+        "i8" | "u8" => 8,
+        "i16" | "u16" => 16,
+        "i32" | "u32" => 32,
+        "i64" | "u64" => 64,
+        "i128" | "u128" => 128,
+        "isize" | "usize" => 64,
+        _ => 8,
+    }
+}
+
+fn signed_same_type(receiver: &str) -> String {
+    match strip_references(receiver.trim()) {
+        "u8" => "i8".to_owned(),
+        "u16" => "i16".to_owned(),
+        "u32" => "i32".to_owned(),
+        "u64" => "i64".to_owned(),
+        "u128" => "i128".to_owned(),
+        "usize" => "isize".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn unsigned_same_type(receiver: &str) -> String {
+    match strip_references(receiver.trim()) {
+        "i8" => "u8".to_owned(),
+        "i16" => "u16".to_owned(),
+        "i32" => "u32".to_owned(),
+        "i64" => "u64".to_owned(),
+        "i128" => "u128".to_owned(),
+        "isize" => "usize".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn widened_type(receiver: &str) -> String {
+    match receiver_bits(receiver) {
+        8 => "u16".to_owned(),
+        16 => "u32".to_owned(),
+        32 => "u64".to_owned(),
+        _ => "u128".to_owned(),
+    }
+}
+
 /// Renders one intrinsic signature.
 pub(super) fn intrinsic_signature(
     method: &seal_methods::MethodDef,
@@ -157,6 +222,9 @@ pub(crate) fn intrinsic_parameter(
         ParamKind::Pointer => format!("*raw {receiver}"),
         ParamKind::FloatBits => float_bits_type(receiver),
         ParamKind::Bool => "bool".to_owned(),
+        ParamKind::SignedSame => signed_same_type(receiver),
+        ParamKind::UnsignedSame => unsigned_same_type(receiver),
+        ParamKind::ByteArray => format!("[u8; {}]", receiver_bits(receiver) / 8),
     }
 }
 
@@ -177,6 +245,21 @@ pub(crate) fn intrinsic_return(kind: ReturnKind, receiver: &str) -> String {
         ReturnKind::SliceReference => format!("*[{}]", element_type(receiver)),
         ReturnKind::Char => "char".to_owned(),
         ReturnKind::FloatBits => float_bits_type(receiver),
+        ReturnKind::SignedSame => signed_same_type(receiver),
+        ReturnKind::UnsignedSame => unsigned_same_type(receiver),
+        ReturnKind::ByteArray => format!("[u8; {}]", receiver_bits(receiver) / 8),
+        ReturnKind::WidenedSame => widened_type(receiver),
+        ReturnKind::Tuple(elements) => {
+            let rendered = elements
+                .iter()
+                .map(|element| intrinsic_return(*element, receiver))
+                .collect::<Vec<_>>();
+            if rendered.len() == 1 {
+                format!("({},)", rendered[0])
+            } else {
+                format!("({})", rendered.join(", "))
+            }
+        }
     }
 }
 

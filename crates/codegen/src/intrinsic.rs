@@ -82,6 +82,55 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             self.build(self.builder.build_store(pointer, toggled), "toggle store")?;
             return Ok(self.unit_value());
         }
+        if intrinsic == IntrinsicOp::IntMakeAsciiUppercase {
+            let IntrinsicReceiver::Place(place) = receiver else {
+                return Err(CodegenError::internal(
+                    "`make_ascii_uppercase` has a non-place receiver",
+                ));
+            };
+            let pointer = self.place_ptr(place)?;
+            let int_ty = self.context.i8_type();
+            let value = self
+                .build(
+                    self.builder.build_load(int_ty, pointer, "ascii value"),
+                    "ascii load",
+                )?
+                .into_int_value();
+            let lower = self.build(
+                self.builder.build_int_compare(
+                    IntPredicate::UGE,
+                    value,
+                    int_ty.const_int(u64::from(b'a'), false),
+                    "ascii lower bound",
+                ),
+                "ascii lower compare",
+            )?;
+            let upper = self.build(
+                self.builder.build_int_compare(
+                    IntPredicate::ULE,
+                    value,
+                    int_ty.const_int(u64::from(b'z'), false),
+                    "ascii upper bound",
+                ),
+                "ascii upper compare",
+            )?;
+            let is_lower = self.build(
+                self.builder.build_and(lower, upper, "ascii lower"),
+                "ascii lower",
+            )?;
+            let uppercased = self.build(
+                self.builder
+                    .build_int_sub(value, int_ty.const_int(32, false), "ascii uppercase"),
+                "ascii subtract",
+            )?;
+            let result = self.build(
+                self.builder
+                    .build_select(is_lower, uppercased, value, "ascii result"),
+                "ascii select",
+            )?;
+            self.build(self.builder.build_store(pointer, result), "ascii store")?;
+            return Ok(self.unit_value());
+        }
 
         let value = match receiver {
             IntrinsicReceiver::Place(place) => self.load_operand(&Operand::Copy(place.clone()))?,
@@ -195,6 +244,148 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     return Ok(value.into());
                 }
                 self.int_unary_intrinsic("bswap", value)
+            }
+            IntrinsicOp::IntOverflowingAdd => {
+                let lhs = value.into_int_value();
+                let rhs = self.load_operand(&args[0])?.into_int_value();
+                let int_ty = lhs.get_type();
+                let bool_ty = self.context.bool_type();
+                let pair_ty = self
+                    .context
+                    .struct_type(&[int_ty.into(), bool_ty.into()], false);
+                let prefix = if owner == MethodOwner::Int { "s" } else { "u" };
+                let function = self.intrinsic_function(
+                    &format!("llvm.{prefix}add.with.overflow.i{}", int_ty.get_bit_width()),
+                    &[int_ty.into(), int_ty.into()],
+                    pair_ty.into(),
+                )?;
+                self.call_intrinsic(function, &[lhs.into(), rhs.into()])
+            }
+            IntrinsicOp::IntToBeBytes => {
+                let value = value.into_int_value();
+                let int_ty = value.get_type();
+                let count = int_ty.get_bit_width() / 8;
+                let array_ty = self.context.i8_type().array_type(count);
+                let mut array = array_ty.get_undef();
+                for index in 0..count {
+                    let shift = (count - 1 - index) * 8;
+                    let shifted = self.build(
+                        self.builder.build_right_shift(
+                            value,
+                            int_ty.const_int(u64::from(shift), false),
+                            false,
+                            "byte shift",
+                        ),
+                        "byte shift",
+                    )?;
+                    let byte = self.build(
+                        self.builder
+                            .build_int_truncate(shifted, self.context.i8_type(), "byte"),
+                        "byte truncate",
+                    )?;
+                    array = self
+                        .build(
+                            self.builder
+                                .build_insert_value(array, byte, index, "byte array"),
+                            "byte array insert",
+                        )?
+                        .into_array_value();
+                }
+                Ok(array.into())
+            }
+            IntrinsicOp::IntFromBeBytes => {
+                let array = self.load_operand(&args[0])?.into_array_value();
+                let count = array.get_type().len();
+                let int_ty = self.mapper.integer_type((count as u16) * 8)?;
+                let mut result = int_ty.const_zero();
+                for index in 0..count {
+                    let byte = self
+                        .build(
+                            self.builder.build_extract_value(array, index, "byte"),
+                            "byte extract",
+                        )?
+                        .into_int_value();
+                    let extended = self.build(
+                        self.builder
+                            .build_int_cast_sign_flag(byte, int_ty, false, "byte extend"),
+                        "byte extend",
+                    )?;
+                    let shifted = self.build(
+                        self.builder.build_left_shift(
+                            result,
+                            int_ty.const_int(8, false),
+                            "byte accumulate",
+                        ),
+                        "byte shift",
+                    )?;
+                    result = self.build(
+                        self.builder.build_or(shifted, extended, "byte or"),
+                        "byte or",
+                    )?;
+                }
+                Ok(result.into())
+            }
+            IntrinsicOp::IntCastSigned => Ok(value.into_int_value().into()),
+            IntrinsicOp::IntIsAsciiUppercase => {
+                let value = value.into_int_value();
+                let int_ty = value.get_type();
+                let lower = self.build(
+                    self.builder.build_int_compare(
+                        IntPredicate::UGE,
+                        value,
+                        int_ty.const_int(u64::from(b'A'), false),
+                        "ascii upper lower",
+                    ),
+                    "ascii upper lower",
+                )?;
+                let upper = self.build(
+                    self.builder.build_int_compare(
+                        IntPredicate::ULE,
+                        value,
+                        int_ty.const_int(u64::from(b'Z'), false),
+                        "ascii upper upper",
+                    ),
+                    "ascii upper upper",
+                )?;
+                Ok(self
+                    .build(
+                        self.builder.build_and(lower, upper, "ascii uppercase"),
+                        "ascii uppercase",
+                    )?
+                    .into())
+            }
+            IntrinsicOp::IntAsAsciiUnchecked => {
+                let value = value.into_int_value();
+                let char_ty = self.mapper.basic(self.tcx.char_ty())?.into_int_type();
+                Ok(self
+                    .build(
+                        self.builder
+                            .build_int_cast_sign_flag(value, char_ty, false, "ascii char"),
+                        "ascii char",
+                    )?
+                    .into())
+            }
+            IntrinsicOp::IntWideningMul => {
+                let lhs = value.into_int_value();
+                let rhs = self.load_operand(&args[0])?.into_int_value();
+                let source_width = lhs.get_type().get_bit_width();
+                let target = self.mapper.integer_type((source_width as u16) * 2)?;
+                let lhs = self.build(
+                    self.builder
+                        .build_int_cast_sign_flag(lhs, target, false, "widen lhs"),
+                    "widen lhs",
+                )?;
+                let rhs = self.build(
+                    self.builder
+                        .build_int_cast_sign_flag(rhs, target, false, "widen rhs"),
+                    "widen rhs",
+                )?;
+                Ok(self
+                    .build(
+                        self.builder.build_int_mul(lhs, rhs, "widening mul"),
+                        "widening mul",
+                    )?
+                    .into())
             }
             IntrinsicOp::FloatAbs | IntrinsicOp::FloatSqrt => {
                 let value = value.into_float_value();
@@ -468,6 +659,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             }
             IntrinsicOp::BoolToggle => Err(CodegenError::internal(
                 "`bool::toggle` reached the value path after its special case",
+            )),
+            IntrinsicOp::IntMakeAsciiUppercase => Err(CodegenError::internal(
+                "`make_ascii_uppercase` reached the value path after its special case",
             )),
             IntrinsicOp::Len
             | IntrinsicOp::StrSlice

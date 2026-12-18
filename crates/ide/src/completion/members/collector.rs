@@ -19,7 +19,7 @@ use seal_vfs::{FileId, TextRange};
 use crate::{Cancellable, CancellationToken};
 
 use super::super::context::{PathWanted, StructFieldContext};
-use super::details::{method_owner, substitute_text, substitution_map, tuple_elements};
+use super::details::{method_shape, substitute_text, substitution_map, tuple_elements};
 use super::pattern;
 use super::resolve::{
     TypeInfo, item_facts, receiver_info, resolve_named_item_at, resolve_type_key,
@@ -248,10 +248,13 @@ impl<S: MemberSink> Collector<'_, S> {
     /// Adds the intrinsic methods of a primitive, array, slice, string, or
     /// raw-pointer receiver.
     fn intrinsic_members(&mut self, display: &str) {
-        let Some(owner) = method_owner(display) else {
+        let Some((owner, shape)) = method_shape(display) else {
             return;
         };
         for (_, method) in seal_methods::methods_of(owner) {
+            if !seal_methods::method_applies(method, shape) {
+                continue;
+            }
             self.cancel_if_requested();
             self.sink.intrinsic(method, owner, display);
         }

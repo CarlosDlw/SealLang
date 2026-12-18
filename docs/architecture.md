@@ -1271,13 +1271,20 @@ The section invariants are:
   guard may observe it. Keep the pattern tree canonical: named fields are
   reordered into declaration order during lowering, so no later phase depends on
   source order.
-- **New intrinsic method.** Add its entry to `seal-methods`, then handle the
-  new `IntrinsicOp` in `seal-typeck`'s signature checks if it needs a special
-  receiver rule, in `seal-codegen`, and in any borrow-check rule the operation
-  requires. The catalog is the single source of truth: lookup, arity, return
-  types, and MIR validation must not duplicate its data. Add a catalog test, a
-  type-checking test for each accepted and rejected receiver, and an end-to-end
-  test for observable behavior and panics.
+- **New intrinsic method.** Add its entry to its family module under
+  `seal-methods/src/catalog`, choosing a descriptor (`ParamKind`/`ReturnKind`)
+  that expresses aggregate and converted shapes instead of ad-hoc per-phase
+  rules, and a `MethodDomain` that states the exact width and pointer-sized
+  applicability. Handle the new `IntrinsicOp` in `seal-const-eval`,
+  `seal-vm`, `seal-codegen`, and any borrow-check or constant-context rule the
+  operation requires; use `seal-interp::numeric` for shared pure integer
+  semantics. `seal-typeck`'s signature checks consume the descriptor directly;
+  `seal-ide` filters with the same domain and renders the descriptor shapes.
+  The catalog is the single source of truth: lookup, arity, return types,
+  domain applicability, and MIR validation must not duplicate its data. Add a
+  catalog test (including a disallowed width), a type-checking test for each
+  accepted and rejected receiver, and an end-to-end test for observable
+  behavior and panics at `-O0` and `-O2`.
 - **New compiler-backed standard-library function.** Add a variant to
   `seal_hir::BuiltinFunction` and classify the canonical package, module, and
   name once in `Hir::builtin_function`; lowering, type checking, MIR, borrow

@@ -22,6 +22,7 @@
 #![warn(missing_docs)]
 
 mod arena;
+pub mod numeric;
 mod steps;
 mod value;
 

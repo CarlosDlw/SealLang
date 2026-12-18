@@ -1,0 +1,82 @@
+//! Array and slice catalog entries.
+
+use super::{NONE, USIZE_TWO, fill, method, unsafe_method};
+use crate::op::IntrinsicOp;
+use crate::signature::{MethodDef, MethodOwner, ReceiverMode, ReturnKind};
+
+pub(crate) const ENTRIES: &[MethodDef] = &[
+    method(
+        MethodOwner::Array,
+        "len",
+        ReceiverMode::Shared,
+        NONE,
+        ReturnKind::Usize,
+        IntrinsicOp::Len,
+    ),
+    method(
+        MethodOwner::Array,
+        "is_empty",
+        ReceiverMode::Shared,
+        NONE,
+        ReturnKind::Bool,
+        IntrinsicOp::IsEmpty,
+    ),
+    method(
+        MethodOwner::Array,
+        "swap",
+        ReceiverMode::Exclusive,
+        USIZE_TWO,
+        ReturnKind::Unit,
+        IntrinsicOp::Swap,
+    ),
+    method(
+        MethodOwner::Array,
+        "reverse",
+        ReceiverMode::Exclusive,
+        NONE,
+        ReturnKind::Unit,
+        IntrinsicOp::Reverse,
+    ),
+    fill(MethodOwner::Array),
+    method(
+        MethodOwner::Slice,
+        "len",
+        ReceiverMode::Shared,
+        NONE,
+        ReturnKind::Usize,
+        IntrinsicOp::Len,
+    ),
+    method(
+        MethodOwner::Slice,
+        "is_empty",
+        ReceiverMode::Shared,
+        NONE,
+        ReturnKind::Bool,
+        IntrinsicOp::IsEmpty,
+    ),
+    method(
+        MethodOwner::Slice,
+        "swap",
+        ReceiverMode::Exclusive,
+        USIZE_TWO,
+        ReturnKind::Unit,
+        IntrinsicOp::Swap,
+    ),
+    method(
+        MethodOwner::Slice,
+        "reverse",
+        ReceiverMode::Exclusive,
+        NONE,
+        ReturnKind::Unit,
+        IntrinsicOp::Reverse,
+    ),
+    fill(MethodOwner::Slice),
+    unsafe_method(
+        MethodOwner::Slice,
+        "as_str_unchecked",
+        ReceiverMode::Shared,
+        NONE,
+        ReturnKind::StrReference,
+        IntrinsicOp::SliceAsStrUnchecked,
+    ),
+];

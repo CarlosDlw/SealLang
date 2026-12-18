@@ -75,6 +75,33 @@ impl Machine<'_> {
             self.write_resolved(&resolved, ConstValue::Bool(!value), span)?;
             return Ok(ConstValue::Unit);
         }
+        if definition.intrinsic == IntrinsicOp::IntMakeAsciiUppercase {
+            let IntrinsicReceiver::Place(place) = receiver else {
+                return Err(self.shape_fault(
+                    "`make_ascii_uppercase`",
+                    "a non-place receiver",
+                    span,
+                ));
+            };
+            let resolved = self.resolve_place(place, span)?;
+            let ConstValue::Int { bits, ty } = self.read_resolved(&resolved, span)? else {
+                return Err(self.shape_fault(
+                    "`make_ascii_uppercase`",
+                    "a non-integer receiver",
+                    span,
+                ));
+            };
+            let byte = seal_interp::numeric::make_ascii_uppercase(bits as u8);
+            self.write_resolved(
+                &resolved,
+                ConstValue::Int {
+                    bits: u128::from(byte),
+                    ty,
+                },
+                span,
+            )?;
+            return Ok(ConstValue::Unit);
+        }
         let (value, receiver_ty) = self.intrinsic_receiver(receiver, span)?;
         let same = receiver_ty.unwrap_or_else(|| self.value_ty(&value));
         match definition.owner {
@@ -285,12 +312,102 @@ impl Machine<'_> {
                     swapped
                 }
             }
+            IntrinsicOp::IntOverflowingAdd => {
+                let other = self.int_argument(&args[0], span)?;
+                let (wrapped, overflow) =
+                    seal_interp::numeric::overflowing_add(value, other, width, signed);
+                return Ok(ConstValue::Tuple(vec![
+                    ConstValue::Int { bits: wrapped, ty },
+                    ConstValue::Bool(overflow),
+                ]));
+            }
+            IntrinsicOp::IntToBeBytes => {
+                let Some(bytes) = seal_interp::numeric::to_be_bytes(value, width) else {
+                    return Err(self.unsupported("unsupported integer width for bytes", span));
+                };
+                let byte_ty = self.env.types().uint_ty(UintTy::U8);
+                let count = (width / 8) as usize;
+                return Ok(ConstValue::Array(
+                    bytes[..count]
+                        .iter()
+                        .map(|byte| ConstValue::Int {
+                            bits: u128::from(*byte),
+                            ty: byte_ty,
+                        })
+                        .collect(),
+                ));
+            }
+            IntrinsicOp::IntFromBeBytes => {
+                let bytes = self.byte_array_argument(&args[0], span)?;
+                ops::truncate(seal_interp::numeric::from_be_bytes(&bytes), width)
+            }
+            IntrinsicOp::IntCastSigned => {
+                let signed_ty = match width {
+                    8 => self.env.types().int_ty(IntTy::I8),
+                    16 => self.env.types().int_ty(IntTy::I16),
+                    32 => self.env.types().int_ty(IntTy::I32),
+                    64 => self.env.types().int_ty(IntTy::I64),
+                    128 => self.env.types().int_ty(IntTy::I128),
+                    _ => self.env.types().int_ty(IntTy::Isize),
+                };
+                return Ok(ConstValue::Int {
+                    bits: seal_interp::numeric::cast_signed(value, width),
+                    ty: signed_ty,
+                });
+            }
+            IntrinsicOp::IntIsAsciiUppercase => {
+                return Ok(ConstValue::Bool(seal_interp::numeric::is_ascii_uppercase(
+                    value as u8,
+                )));
+            }
+            IntrinsicOp::IntAsAsciiUnchecked => {
+                return match seal_interp::numeric::as_ascii_unchecked(value as u8) {
+                    Ok(character) => Ok(ConstValue::Char(character)),
+                    Err(_) => Err(self.panic(
+                        seal_methods::ASCII_UNCHECKED_PRECONDITION.to_owned(),
+                        None,
+                        span,
+                    )),
+                };
+            }
+            IntrinsicOp::IntWideningMul => {
+                let other = self.int_argument(&args[0], span)?;
+                let Some(widened) = seal_interp::numeric::widening_mul(value, other, width) else {
+                    return Err(self.unsupported("unsupported widening width", span));
+                };
+                let widened_ty = match width {
+                    8 => self.env.types().uint_ty(UintTy::U16),
+                    16 => self.env.types().uint_ty(UintTy::U32),
+                    32 => self.env.types().uint_ty(UintTy::U64),
+                    64 => self.env.types().uint_ty(UintTy::U128),
+                    _ => return Err(self.unsupported("unsupported widening width", span)),
+                };
+                return Ok(ConstValue::Int {
+                    bits: widened,
+                    ty: widened_ty,
+                });
+            }
             other => {
                 return Err(self.unsupported(format!("`{other:?}` in the integer family"), span));
             }
         };
         let _ = same;
         Ok(ConstValue::Int { bits: result, ty })
+    }
+
+    fn byte_array_argument(&mut self, operand: &Operand, span: Span) -> Result<Vec<u8>, VmError> {
+        let value = self.read_operand(operand, span)?;
+        let ConstValue::Array(elements) = value else {
+            return Err(self.shape_fault("byte array argument", "a non-array", span));
+        };
+        let mut bytes = Vec::with_capacity(elements.len());
+        for element in elements {
+            let ConstValue::Int { bits, .. } = element else {
+                return Err(self.shape_fault("byte array argument", "a non-integer element", span));
+            };
+            bytes.push(bits as u8);
+        }
+        Ok(bytes)
     }
 
     /// Executes one floating-point method.

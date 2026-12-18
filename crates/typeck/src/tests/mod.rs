@@ -44,6 +44,7 @@ mod match_expr;
 mod match_guards;
 mod match_place;
 mod methods;
+mod numeric_methods;
 mod offset_of;
 mod operators;
 mod owned_views;
