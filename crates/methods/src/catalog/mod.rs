@@ -14,6 +14,12 @@ pub(crate) mod string;
 pub(super) const NONE: &[ParamKind] = &[];
 pub(super) const SELF_ONE: &[ParamKind] = &[ParamKind::SelfValue];
 pub(super) const SELF_TWO: &[ParamKind] = &[ParamKind::SelfValue, ParamKind::SelfValue];
+pub(super) const SELF_THREE: &[ParamKind] = &[
+    ParamKind::SelfValue,
+    ParamKind::SelfValue,
+    ParamKind::SelfValue,
+];
+pub(super) const SELF_BOOL: &[ParamKind] = &[ParamKind::SelfValue, ParamKind::Bool];
 pub(super) const USIZE_TWO: &[ParamKind] = &[ParamKind::Usize, ParamKind::Usize];
 pub(super) const U32_ONE: &[ParamKind] = &[ParamKind::U32];
 pub(super) const ELEMENT_ONE: &[ParamKind] = &[ParamKind::Element];

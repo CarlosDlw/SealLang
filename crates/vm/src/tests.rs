@@ -18,6 +18,7 @@ mod heap;
 mod host;
 mod limits;
 mod memory;
+mod numeric_methods;
 mod ops;
 mod panics;
 mod performance;

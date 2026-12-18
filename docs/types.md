@@ -2039,34 +2039,170 @@ words.
 
 ### Signed and unsigned integers
 
-Both families share these methods; `Self` is the receiver's exact integer type.
+Both families share these methods on every width (`u8` through `u128`, `usize`,
+`i8` through `i128`, `isize`); `Self` is the receiver's exact type and `N` its
+bit width. Integer methods receive the value by copy unless a row says the
+receiver is exclusive. All pure methods are available in constant contexts.
+
+#### Arithmetic, comparison, and rounding
 
 | Method | Signature | Behavior |
 |--------|-----------|----------|
 | `min` | `(other: Self) -> Self` | Smaller value, signed comparison for `Int` |
 | `max` | `(other: Self) -> Self` | Larger value, signed comparison for `Int` |
 | `clamp` | `(min: Self, max: Self) -> Self` | Panics unless `min <= max` |
-| `wrapping_add` | `(other: Self) -> Self` | Addition modulo 2^N |
-| `wrapping_sub` | `(other: Self) -> Self` | Subtraction modulo 2^N |
-| `wrapping_mul` | `(other: Self) -> Self` | Multiplication modulo 2^N |
-| `saturating_add` | `(other: Self) -> Self` | Clamps overflow to the type's bounds |
-| `saturating_sub` | `(other: Self) -> Self` | Clamps underflow to the type's bounds |
-| `saturating_mul` | `(other: Self) -> Self` | Clamps overflow to the type's bounds |
-| `count_ones` | `() -> u32` | Population count |
-| `leading_zeros` | `() -> u32` | Zero bits before the highest set bit; the width for zero |
-| `trailing_zeros` | `() -> u32` | Zero bits after the lowest set bit; the width for zero |
-| `rotate_left` | `(amount: u32) -> Self` | Rotates left by `amount` modulo the bit width |
-| `rotate_right` | `(amount: u32) -> Self` | Rotates right by `amount` modulo the bit width |
-| `swap_bytes` | `() -> Self` | Reverses byte order; a no-op below 16 bits |
+| `abs_diff` | `(other: Self) -> UnsignedSame` | `abs(self - other)` without overflow; signed inputs return the unsigned same-width type |
+| `midpoint` | `(other: Self) -> Self` | Floor average `(self & other) + ((self ^ other) >> 1)` |
+| `pow` | `(exp: u32) -> Self` | Exponentiation by squaring; wraps on overflow, `exp = 0` yields `1` |
+| `isqrt` | `() -> Self` | Floor square root; panics when the receiver is negative |
+| `div_euclid` | `(rhs: Self) -> Self` | Euclidean quotient; panics on zero divisor or signed overflow |
+| `rem_euclid` | `(rhs: Self) -> Self` | Euclidean remainder; panics on zero divisor or signed overflow |
+| `div_ceil` | `(rhs: Self) -> Self` | Ceiling quotient; panics on zero divisor, wraps on overflow |
+| `next_multiple_of` | `(rhs: Self) -> Self` | Smallest multiple `>= self`; panics on zero divisor, wraps on overflow |
+| `is_multiple_of` | `(rhs: Self) -> bool` | `self % rhs == 0`; `0.is_multiple_of(0)` is true and any non-zero value modulo zero is false |
+| `is_power_of_two` | `() -> bool` | True for an unsigned value with one set bit, or a positive signed power of two |
+| `next_power_of_two` | `() -> Self` (unsigned only) | Smallest power of two `>= self`; `0` and `1` map to `1`, and overflow wraps to `0` |
+| `ilog` | `(base: Self) -> u32` | Floor logarithm; panics unless `self > 0` and `base >= 2` |
+| `ilog2` | `() -> u32` | Floor base-2 logarithm; panics unless `self > 0` |
+| `ilog10` | `() -> u32` | Floor base-10 logarithm; panics unless `self > 0` |
 
-Signed integers add:
+`div_ceil`, `pow`, `next_multiple_of`, and `next_power_of_two` follow Seal's
+wrapping integer arithmetic when the mathematical result exceeds `Self`'s range.
+Unlike Rust, this does not depend on the optimization level or on debug versus
+release builds. `div_euclid` and `rem_euclid` are checked like ordinary division:
+zero divisor and signed `MIN / -1` panic. `midpoint` rounds toward negative
+infinity for signed operands.
+
+#### Wrapping, saturating, overflowing, strict, and unchecked forms
+
+`wrapping_*` covers `add`, `sub`, `mul`, `div`, `div_euclid`, `rem`, `rem_euclid`,
+`neg`, `shl`, `shr`, and `pow`; `saturating_*` covers `add`, `sub`, `mul`, `div`,
+and `pow`; `overflowing_*` covers `add`, `sub`, `mul`, `div`, `div_euclid`, `rem`,
+`rem_euclid`, `neg`, `shl`, `shr`, and `pow`; `strict_*` covers `add`, `sub`,
+`mul`, `div`, `div_euclid`, `rem`, `rem_euclid`, `neg`, `shl`, `shr`, and `pow`.
+`pow` is also available as the ordinary `pow` method above.
+Unsigned integers additionally provide `wrapping_add_signed`,
+`wrapping_sub_signed`, `saturating_add_signed`, `saturating_sub_signed`,
+`overflowing_add_signed`, `overflowing_sub_signed`, `strict_add_signed`, and
+`strict_sub_signed`, whose parameter is the signed integer of the same width
+(`u16` takes `i16`). Their right-hand side is interpreted as a signed value and
+the result is clamped or wrapped to the unsigned receiver's range.
+
+| Family | Signature | Behavior |
+|--------|-----------|----------|
+| `wrapping_add/sub/mul/neg/shl/shr/pow` | `(rhs: Self) -> Self` or `() -> Self` | Result modulo 2^N; shift counts are masked by `N - 1` |
+| `wrapping_div/div_euclid/rem/rem_euclid` | `(rhs: Self) -> Self` | Panics on zero divisor; signed `MIN / -1` wraps |
+| `saturating_add/sub/mul/div/pow` | `(rhs: Self) -> Self` | Clamps to the receiver's bounds; division by zero still panics |
+| `overflowing_add/sub/mul/div/div_euclid/rem/rem_euclid/neg/shl/shr/pow` | `(rhs: Self) -> (Self, bool)` or `() -> (Self, bool)` | Wrapped value and an overflow flag; division by zero panics, signed `MIN / -1` reports overflow with wrapped value, and shift flags are true when the unmasked count is `>= N` |
+| `strict_add/sub/mul/div/div_euclid/rem/rem_euclid/neg/shl/shr/pow` | `(rhs: Self) -> Self` or `() -> Self` | Panics on any overflow, zero divisor, or shift count `>= N`; never wraps |
+| `unchecked_add/sub/mul` | `(rhs: Self) -> Self` | Unsafe; requires no overflow |
+| `unchecked_shl/shr` | `(rhs: u32) -> Self` | Unsafe; requires `rhs < N` |
+
+`wrapping_*`, `saturating_*`, `overflowing_*`, and `strict_*` division and
+remainder methods still panic on a zero divisor, and the Euclid variants keep
+the Euclidean remainder in `0..|rhs|`. The `unchecked_*` methods require an
+`unsafe` block and an explicit documented precondition. Const evaluation and
+the VM report a deterministic precondition violation; code generation emits the
+unchecked operation without guards, so violating the precondition there is
+undefined behavior, like other unsafe operations.
+
+`strict_*` panics are never disabled by optimization flags. The panic messages
+are `attempt to divide by zero`, `attempt to compute an overflow`,
+`attempt to shift by an out-of-range amount`, and
+`unchecked integer operation precondition violated`; the logarithm messages are
+`argument of integer logarithm must be positive` and
+`base of integer logarithm must be at least 2`, and the square-root message is
+`argument of integer square root cannot be negative`.
+
+#### Bits, carries, and bytes
 
 | Method | Signature | Behavior |
 |--------|-----------|----------|
-| `abs` | `() -> Self` | Absolute value; `MIN.abs()` returns `MIN` (wrapping) |
-| `signum` | `() -> Self` | `-1`, `0`, or `1` according to the sign |
+| `count_ones` | `() -> u32` | Population count |
+| `count_zeros` | `() -> u32` | `N - count_ones()` |
+| `leading_zeros` | `() -> u32` | Zero bits before the highest set bit; `N` for zero |
+| `trailing_zeros` | `() -> u32` | Zero bits after the lowest set bit; `N` for zero |
+| `leading_ones` | `() -> u32` | One bits before the highest clear bit; `N` for all ones |
+| `trailing_ones` | `() -> u32` | One bits after the lowest clear bit; `N` for all ones |
+| `bit_width` | `() -> u32` | `0` for zero, otherwise `N - leading_zeros()` |
+| `isolate_highest_one` | `() -> Self` | Highest set bit alone, or `0` for zero |
+| `isolate_lowest_one` | `() -> Self` | Lowest set bit alone, or `0` for zero |
+| `reverse_bits` | `() -> Self` | Reverses all `N` bits |
+| `rotate_left` | `(amount: u32) -> Self` | Rotates left by `amount` modulo `N` |
+| `rotate_right` | `(amount: u32) -> Self` | Rotates right by `amount` modulo `N` |
+| `swap_bytes` | `() -> Self` | Reverses byte order; a no-op below 16 bits |
+| `unbounded_shl` | `(rhs: u32) -> Self` | Shifts left; returns `0` when `rhs >= N` |
+| `unbounded_shr` | `(rhs: u32) -> Self` | Shifts right; returns `0` for unsigned and the sign fill for signed when `rhs >= N` |
+| `carrying_add` | `(rhs: Self, carry: bool) -> (Self, bool)` (unsigned only) | Low `N` bits and carry-out of `self + rhs + carry` |
+| `borrowing_sub` | `(rhs: Self, borrow: bool) -> (Self, bool)` (unsigned only) | Low `N` bits and borrow-out of `self - rhs - borrow` |
+| `carrying_mul` | `(rhs: Self, carry: Self) -> (Self, Self)` (unsigned only) | `(low, high)` of the exact `2N`-bit `self * rhs + carry` |
+| `carrying_mul_add` | `(rhs: Self, carry: Self, add: Self) -> (Self, Self)` (unsigned only) | `(low, high)` of the exact `2N`-bit `self * rhs + carry + add` |
+| `to_be` / `to_le` / `from_be` / `from_le` | `() -> Self` | Converts to or from big/little-endian byte order; identity on `u8` |
+| `to_be_bytes` / `to_le_bytes` / `to_ne_bytes` | `() -> [u8; N / 8]` | Byte representation in the stated order; native order follows target endianness |
+| `from_be_bytes` / `from_le_bytes` / `from_ne_bytes` | `(bytes: [u8; N / 8]) -> Self` | Rebuilds the integer from its byte representation |
 
-Integer methods receive the value by copy. No method can change its receiver.
+The carry and borrow operations use the full width for every unsigned type,
+including `u8`; `(low, high)` can be destructured or accessed by field.
+`carrying_mul_add(rhs, carry, add)` computes `self * rhs + carry + add` without
+losing the high bits. Byte arrays for `usize`/`isize` use the target pointer
+width. Bit counts, shifts, and reversals operate on the two's-complement bit
+pattern for signed types.
+
+#### Signed-only and unsigned-family extras
+
+| Owner | Method | Signature | Behavior |
+|-------|--------|-----------|----------|
+| `Int` | `abs` | `() -> Self` | Absolute value; `MIN.abs()` returns `MIN` (wrapping) |
+| `Int` | `signum` | `() -> Self` | `-1`, `0`, or `1` according to the sign |
+| `Uint` | `cast_signed` | `() -> SignedSame` | Reinterprets the `N` bits as the signed same-width type |
+| `Uint` | `widening_mul` | `(rhs: Self) -> WidenedSame` | Exact `2N`-bit unsigned product; fixed widths up to 64 bits only (absent on `u128` and pointer-sized types) |
+
+#### ASCII byte methods (`u8` only)
+
+These methods exist only on fixed-width unsigned 8-bit values; `u16`, signed
+integers, and `usize` do not receive them. They classify all 256 byte values and
+leave non-ASCII bytes unchanged where a conversion applies.
+
+| Method | Signature | Behavior |
+|--------|-----------|----------|
+| `is_ascii` | `() -> bool` | `0x00..=0x7F` |
+| `is_ascii_uppercase` | `() -> bool` | `A..=Z` |
+| `is_ascii_lowercase` | `() -> bool` | `a..=z` |
+| `is_ascii_alphabetic` | `() -> bool` | `A..=Z` or `a..=z` |
+| `is_ascii_alphanumeric` | `() -> bool` | ASCII letter or digit |
+| `is_ascii_digit` | `() -> bool` | `0..=9` |
+| `is_ascii_hexdigit` | `() -> bool` | `0..=9`, `A..=F`, or `a..=f` |
+| `is_ascii_punctuation` | `() -> bool` | ASCII graphic characters excluding letters, digits, and space |
+| `is_ascii_graphic` | `() -> bool` | `0x21..=0x7E` |
+| `is_ascii_whitespace` | `() -> bool` | Tab, line feed, vertical tab (`0x0B`), form feed (`0x0C`), carriage return, and space |
+| `is_ascii_control` | `() -> bool` | `0x00..=0x1F` or `0x7F` |
+| `to_ascii_uppercase` | `() -> u8` | Uppercases ASCII letters; other bytes unchanged |
+| `to_ascii_lowercase` | `() -> u8` | Lowercases ASCII letters; other bytes unchanged |
+| `eq_ignore_ascii_case` | `(other: u8) -> bool` | Case-insensitive equality for ASCII letters; other bytes compare exactly |
+| `make_ascii_uppercase` | `() -> ()` | Exclusive receiver; writes the uppercased byte in place, non-const |
+| `make_ascii_lowercase` | `() -> ()` | Exclusive receiver; writes the lowercased byte in place, non-const |
+| `as_ascii_unchecked` | `() -> char` | Unsafe; requires `self <= 0x7F` and returns the corresponding ASCII character |
+
+`make_ascii_uppercase` and `make_ascii_lowercase` write through the exclusive
+receiver and preserve every other byte. They are not available in constant
+contexts because Seal constant signatures reject mutable receivers (`E4022`);
+this differs from Rust, where those methods are constant. `is_ascii_whitespace`
+includes vertical tab (`0x0B`), unlike Rust's stable ASCII whitespace
+predicate.
+
+#### Differences from Rust
+
+- Methods take the receiver by value; only `make_ascii_uppercase` and
+  `make_ascii_lowercase` take an exclusive receiver and mutate it in place.
+- `pow`, `next_multiple_of`, `next_power_of_two`, and `div_ceil` wrap on
+  overflow in both debug and release builds, following Seal's ordinary integer
+  semantics. The `strict_*` methods always detect overflow; `checked_*` wrappers
+  return `Option` and are provided by `core` where listed in the standard
+  library documentation.
+- Mutating ASCII case conversion is unavailable in constant contexts.
+- Violating an `unchecked_*` precondition is deterministic in constant
+  evaluation and the VM (a diagnostic with the exact message above) and
+  undefined behavior in optimized native code, as expected for unsafe code.
 
 ### Floating point
 

@@ -76,6 +76,115 @@ fn representative_methods_run_at_both_optimization_levels() {
 }
 
 #[test]
+fn exhaustive_u8_methods_run_at_both_optimization_levels() {
+    let source = include_str!("fixtures/u8_methods_exhaustive.sl");
+    let fixture = fixture("exhaustive");
+    let path = write(&fixture.root, "exhaustive.sl", source);
+    for level in ["0", "2"] {
+        let output = run(&["run", path.to_str().expect("path is UTF-8"), "-O", level]);
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "-O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn runtime_panic_messages_match_the_shared_contract() {
+    let fixture = fixture("runtime-panics");
+    let cases = [
+        (
+            "func main() -> i32 { let _ = 1u8.wrapping_div(0u8); 0 }",
+            seal_methods::INT_DIVISION_BY_ZERO,
+        ),
+        (
+            "func main() -> i32 { let _ = 250u8.strict_add(10u8); 0 }",
+            seal_methods::INT_OVERFLOW,
+        ),
+        (
+            "func main() -> i32 { let _ = 1u8.strict_shl(8u32); 0 }",
+            seal_methods::INT_INVALID_SHIFT,
+        ),
+        (
+            "func main() -> i32 { let _ = 0u8.ilog2(); 0 }",
+            seal_methods::INT_NON_POSITIVE_LOG,
+        ),
+        (
+            "func main() -> i32 { let _ = 8u8.ilog(1u8); 0 }",
+            seal_methods::INT_INVALID_LOG_BASE,
+        ),
+        (
+            "func main() -> i32 { let _ = (-1i8).isqrt(); 0 }",
+            seal_methods::INT_NEGATIVE_SQRT,
+        ),
+    ];
+    for (index, (source, message)) in cases.iter().enumerate() {
+        let path = write(&fixture.root, &format!("panic{index}.sl"), source);
+        for level in ["0", "2"] {
+            let output = run(&["run", path.to_str().expect("path is UTF-8"), "-O", level]);
+            assert_eq!(output.status.code(), Some(101), "{source}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(&format!("panic: {message} at ")),
+                "{source} at -O{level}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn const_panic_messages_match_the_shared_contract() {
+    let fixture = fixture("const-panics");
+    let cases = [
+        (
+            "const C: u8 = 1u8.wrapping_div(0u8);\nfunc main() { let _ = C; }\n",
+            seal_methods::INT_DIVISION_BY_ZERO,
+        ),
+        (
+            "const C: u8 = 250u8.strict_add(10u8);\nfunc main() { let _ = C; }\n",
+            seal_methods::INT_OVERFLOW,
+        ),
+        (
+            "const C: u8 = 1u8.strict_shl(8u32);\nfunc main() { let _ = C; }\n",
+            seal_methods::INT_INVALID_SHIFT,
+        ),
+        (
+            "const C: u8 = unsafe { 250u8.unchecked_add(10u8) };\nfunc main() { let _ = C; }\n",
+            seal_methods::INT_UNCHECKED_PRECONDITION,
+        ),
+        (
+            "const C: u32 = 0u8.ilog2();\nfunc main() { let _ = C; }\n",
+            seal_methods::INT_NON_POSITIVE_LOG,
+        ),
+        (
+            "const C: u32 = 8u8.ilog(1u8);\nfunc main() { let _ = C; }\n",
+            seal_methods::INT_INVALID_LOG_BASE,
+        ),
+        (
+            "const C: i8 = (-1i8).isqrt();\nfunc main() { let _ = C; }\n",
+            seal_methods::INT_NEGATIVE_SQRT,
+        ),
+    ];
+    for (index, (source, message)) in cases.iter().enumerate() {
+        let path = write(&fixture.root, &format!("const{index}.sl"), source);
+        let output = run(&["check", path.to_str().expect("path is UTF-8")]);
+        assert!(!output.status.success(), "{source}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("E4027") && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn domains_hide_ascii_and_widening_methods_on_other_widths() {
     let fixture = fixture("domains");
     let ascii = write(

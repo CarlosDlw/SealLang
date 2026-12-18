@@ -35,6 +35,16 @@ use crate::place::Resolved;
 mod pointer;
 mod sequence;
 
+struct NumericCall<'a> {
+    op: seal_methods::IntNumericOp,
+    value: u128,
+    width: u32,
+    signed: bool,
+    receiver_ty: TyId,
+    args: &'a [Operand],
+    span: Span,
+}
+
 impl Machine<'_> {
     /// Executes one catalog method.
     pub(crate) fn intrinsic(
@@ -75,10 +85,13 @@ impl Machine<'_> {
             self.write_resolved(&resolved, ConstValue::Bool(!value), span)?;
             return Ok(ConstValue::Unit);
         }
-        if definition.intrinsic == IntrinsicOp::IntMakeAsciiUppercase {
+        if matches!(
+            definition.intrinsic,
+            IntrinsicOp::IntMakeAsciiUppercase | IntrinsicOp::IntMakeAsciiLowercase
+        ) {
             let IntrinsicReceiver::Place(place) = receiver else {
                 return Err(self.shape_fault(
-                    "`make_ascii_uppercase`",
+                    "an ASCII mutation method",
                     "a non-place receiver",
                     span,
                 ));
@@ -86,12 +99,16 @@ impl Machine<'_> {
             let resolved = self.resolve_place(place, span)?;
             let ConstValue::Int { bits, ty } = self.read_resolved(&resolved, span)? else {
                 return Err(self.shape_fault(
-                    "`make_ascii_uppercase`",
+                    "an ASCII mutation method",
                     "a non-integer receiver",
                     span,
                 ));
             };
-            let byte = seal_interp::numeric::make_ascii_uppercase(bits as u8);
+            let byte = if definition.intrinsic == IntrinsicOp::IntMakeAsciiUppercase {
+                seal_interp::numeric::make_ascii_uppercase(bits as u8)
+            } else {
+                seal_interp::numeric::make_ascii_lowercase(bits as u8)
+            };
             self.write_resolved(
                 &resolved,
                 ConstValue::Int {
@@ -180,6 +197,17 @@ impl Machine<'_> {
         let signed = signed && matches!(self.kind(ty), TyKind::Int(_));
         let value = ops::truncate(bits, width);
         let count_ty = self.env.types().uint_ty(UintTy::U32);
+        if let IntrinsicOp::IntNumeric(op) = intrinsic {
+            return self.numeric_intrinsic(NumericCall {
+                op,
+                value,
+                width,
+                signed,
+                receiver_ty: ty,
+                args,
+                span,
+            });
+        }
         let result = match intrinsic {
             IntrinsicOp::IntAbs => {
                 let value = ops::sign_extend(value, width);
@@ -393,6 +421,136 @@ impl Machine<'_> {
         };
         let _ = same;
         Ok(ConstValue::Int { bits: result, ty })
+    }
+
+    fn numeric_intrinsic(&mut self, call: NumericCall<'_>) -> Result<ConstValue, VmError> {
+        let NumericCall {
+            op,
+            value,
+            width,
+            signed,
+            receiver_ty,
+            args,
+            span,
+        } = call;
+        let bytes = if matches!(
+            op,
+            seal_methods::IntNumericOp::FromLeBytes | seal_methods::IntNumericOp::FromNeBytes
+        ) {
+            Some(self.byte_array_argument(&args[0], span)?)
+        } else {
+            None
+        };
+        let mut numeric_args = Vec::with_capacity(args.len());
+        for (index, operand) in args.iter().enumerate() {
+            if bytes.is_some() && index == 0 {
+                continue;
+            }
+            let argument = self.read_operand(operand, span)?;
+            let raw = match argument {
+                ConstValue::Int { bits, .. } => bits,
+                ConstValue::Bool(flag) => u128::from(flag),
+                _ => {
+                    return Err(self.shape_fault(
+                        "numeric method argument",
+                        crate::store::shape(&argument),
+                        span,
+                    ));
+                }
+            };
+            numeric_args.push(raw);
+        }
+        let outcome = seal_interp::numeric::eval_int_numeric(
+            op,
+            value,
+            width,
+            signed,
+            &numeric_args,
+            bytes.as_deref(),
+        )
+        .map_err(|fault| {
+            let message = match fault {
+                seal_interp::numeric::NumericFault::DivisionByZero => {
+                    seal_methods::INT_DIVISION_BY_ZERO
+                }
+                seal_interp::numeric::NumericFault::Overflow => seal_methods::INT_OVERFLOW,
+                seal_interp::numeric::NumericFault::InvalidShift => seal_methods::INT_INVALID_SHIFT,
+                seal_interp::numeric::NumericFault::NonPositiveLog => {
+                    seal_methods::INT_NON_POSITIVE_LOG
+                }
+                seal_interp::numeric::NumericFault::InvalidLogBase => {
+                    seal_methods::INT_INVALID_LOG_BASE
+                }
+                seal_interp::numeric::NumericFault::NegativeSqrt => seal_methods::INT_NEGATIVE_SQRT,
+                seal_interp::numeric::NumericFault::Precondition
+                | seal_interp::numeric::NumericFault::InvalidWidth => {
+                    seal_methods::INT_UNCHECKED_PRECONDITION
+                }
+            };
+            self.panic(message.to_owned(), None, span)
+        })?;
+        let count_ty = self.env.types().uint_ty(UintTy::U32);
+        let unsigned_same = || match width {
+            8 => self.env.types().uint_ty(UintTy::U8),
+            16 => self.env.types().uint_ty(UintTy::U16),
+            32 => self.env.types().uint_ty(UintTy::U32),
+            64 => self.env.types().uint_ty(UintTy::U64),
+            128 => self.env.types().uint_ty(UintTy::U128),
+            _ => self.env.types().uint_ty(UintTy::Usize),
+        };
+        match outcome {
+            seal_interp::numeric::NumericValue::Int(bits) => {
+                let result_ty = match op {
+                    seal_methods::IntNumericOp::CountZeros
+                    | seal_methods::IntNumericOp::LeadingOnes
+                    | seal_methods::IntNumericOp::TrailingOnes
+                    | seal_methods::IntNumericOp::BitWidth
+                    | seal_methods::IntNumericOp::Ilog
+                    | seal_methods::IntNumericOp::Ilog2
+                    | seal_methods::IntNumericOp::Ilog10 => count_ty,
+                    seal_methods::IntNumericOp::AbsDiff if signed => unsigned_same(),
+                    _ => receiver_ty,
+                };
+                Ok(ConstValue::Int {
+                    bits,
+                    ty: result_ty,
+                })
+            }
+            seal_interp::numeric::NumericValue::Bool(flag) => Ok(ConstValue::Bool(flag)),
+            seal_interp::numeric::NumericValue::IntBool(bits, overflow) => {
+                Ok(ConstValue::Tuple(vec![
+                    ConstValue::Int {
+                        bits,
+                        ty: receiver_ty,
+                    },
+                    ConstValue::Bool(overflow),
+                ]))
+            }
+            seal_interp::numeric::NumericValue::IntInt(first, second) => {
+                Ok(ConstValue::Tuple(vec![
+                    ConstValue::Int {
+                        bits: first,
+                        ty: receiver_ty,
+                    },
+                    ConstValue::Int {
+                        bits: second,
+                        ty: receiver_ty,
+                    },
+                ]))
+            }
+            seal_interp::numeric::NumericValue::Bytes(bytes, count) => {
+                let element = self.env.types().uint_ty(UintTy::U8);
+                Ok(ConstValue::Array(
+                    bytes[..count]
+                        .iter()
+                        .map(|byte| ConstValue::Int {
+                            bits: u128::from(*byte),
+                            ty: element,
+                        })
+                        .collect(),
+                ))
+            }
+        }
     }
 
     fn byte_array_argument(&mut self, operand: &Operand, span: Span) -> Result<Vec<u8>, VmError> {

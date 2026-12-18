@@ -338,7 +338,7 @@ impl Checker<'_> {
 fn const_intrinsic_allowed(op: IntrinsicOp, receiver_is_local: bool) -> bool {
     match op {
         IntrinsicOp::Fill | IntrinsicOp::Swap | IntrinsicOp::Reverse => receiver_is_local,
-        IntrinsicOp::IntMakeAsciiUppercase => false,
+        IntrinsicOp::IntMakeAsciiUppercase | IntrinsicOp::IntMakeAsciiLowercase => false,
         _ => true,
     }
 }

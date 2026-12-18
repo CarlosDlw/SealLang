@@ -5,6 +5,12 @@
 //! module never inspects host state, so both interpreters produce identical
 //! results and diagnostics.
 
+mod int;
+#[cfg(test)]
+mod int_tests;
+
+pub use int::{NumericValue, eval_int_numeric};
+
 /// A deterministic arithmetic or precondition failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumericFault {
@@ -16,6 +22,12 @@ pub enum NumericFault {
     InvalidShift,
     /// An unsafe operation's documented precondition was violated.
     Precondition,
+    /// An integer logarithm was requested for a non-positive value.
+    NonPositiveLog,
+    /// An integer logarithm was requested with a base below two.
+    InvalidLogBase,
+    /// An integer square root was requested for a negative value.
+    NegativeSqrt,
     /// The requested width or operation shape is not supported.
     InvalidWidth,
 }
@@ -161,6 +173,129 @@ pub const fn as_ascii_unchecked(byte: u8) -> Result<char, NumericFault> {
         return Err(NumericFault::Precondition);
     }
     Ok(byte as char)
+}
+
+/// Returns whether `byte` is ASCII.
+pub const fn is_ascii(byte: u8) -> bool {
+    byte <= 0x7f
+}
+
+/// Returns whether `byte` is an ASCII alphabetic letter.
+pub const fn is_ascii_alphabetic(byte: u8) -> bool {
+    (byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z')
+}
+
+/// Returns whether `byte` is an ASCII lowercase letter.
+pub const fn is_ascii_lowercase(byte: u8) -> bool {
+    byte >= b'a' && byte <= b'z'
+}
+
+/// Returns whether `byte` is an ASCII decimal digit.
+pub const fn is_ascii_digit(byte: u8) -> bool {
+    byte >= b'0' && byte <= b'9'
+}
+
+/// Returns whether `byte` is an ASCII letter or digit.
+pub const fn is_ascii_alphanumeric(byte: u8) -> bool {
+    is_ascii_alphabetic(byte) || is_ascii_digit(byte)
+}
+
+/// Returns whether `byte` is an ASCII hexadecimal digit.
+pub const fn is_ascii_hexdigit(byte: u8) -> bool {
+    is_ascii_digit(byte) || (byte >= b'A' && byte <= b'F') || (byte >= b'a' && byte <= b'f')
+}
+
+/// Returns whether `byte` is an ASCII punctuation character.
+pub const fn is_ascii_punctuation(byte: u8) -> bool {
+    (byte >= 0x21 && byte <= 0x2f)
+        || (byte >= 0x3a && byte <= 0x40)
+        || (byte >= 0x5b && byte <= 0x60)
+        || (byte >= 0x7b && byte <= 0x7e)
+}
+
+/// Returns whether `byte` is an ASCII graphic character.
+pub const fn is_ascii_graphic(byte: u8) -> bool {
+    byte >= 0x21 && byte <= 0x7e
+}
+
+/// Returns whether `byte` is ASCII whitespace.
+pub const fn is_ascii_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// Returns whether `byte` is an ASCII control character.
+pub const fn is_ascii_control(byte: u8) -> bool {
+    byte <= 0x1f || byte == 0x7f
+}
+
+/// Converts an ASCII lowercase letter to uppercase, leaving other bytes intact.
+pub const fn to_ascii_uppercase(byte: u8) -> u8 {
+    if is_ascii_lowercase(byte) {
+        byte - 32
+    } else {
+        byte
+    }
+}
+
+/// Converts an ASCII uppercase letter to lowercase, leaving other bytes intact.
+pub const fn to_ascii_lowercase(byte: u8) -> u8 {
+    if is_ascii_uppercase(byte) {
+        byte + 32
+    } else {
+        byte
+    }
+}
+
+/// Converts an ASCII uppercase letter to lowercase in place, leaving other bytes
+/// intact.
+pub const fn make_ascii_lowercase(byte: u8) -> u8 {
+    to_ascii_lowercase(byte)
+}
+
+/// Compares two bytes ignoring ASCII case.
+pub const fn eq_ignore_ascii_case(left: u8, right: u8) -> bool {
+    to_ascii_lowercase(left) == to_ascii_lowercase(right)
+}
+
+/// Reverses the byte order of a `width`-bit integer.
+pub const fn swap_bytes(value: u128, width: u32) -> u128 {
+    if width <= 8 {
+        return truncate(value, width);
+    }
+    let bytes = (width / 8) as usize;
+    let mut swapped = 0u128;
+    let mut index = 0;
+    while index < bytes {
+        swapped = (swapped << 8) | ((value >> (index * 8)) & 0xff);
+        index += 1;
+    }
+    swapped
+}
+
+/// Builds an integer from little-endian bytes.
+pub const fn from_le_bytes(bytes: &[u8]) -> u128 {
+    let mut value = 0u128;
+    let mut index = bytes.len();
+    while index > 0 {
+        index -= 1;
+        value = (value << 8) | bytes[index] as u128;
+    }
+    value
+}
+
+/// Returns the little-endian bytes of `value` in `width / 8` bytes.
+pub const fn to_le_bytes(value: u128, width: u32) -> Option<[u8; 16]> {
+    if width == 0 || width > 128 || width % 8 != 0 {
+        return None;
+    }
+    let count = (width / 8) as usize;
+    let mut bytes = [0u8; 16];
+    let mut index = 0;
+    while index < count {
+        bytes[index] = ((value >> (index * 8)) & 0xff) as u8;
+        index += 1;
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]

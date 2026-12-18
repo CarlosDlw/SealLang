@@ -1467,6 +1467,12 @@ fn numeric_method_completion_filters_by_width_and_renders_new_shapes() {
     assert!(u8_labels.contains(&"overflowing_add"), "{u8_labels:?}");
     assert!(u8_labels.contains(&"to_be_bytes"), "{u8_labels:?}");
     assert!(u8_labels.contains(&"widening_mul"), "{u8_labels:?}");
+    assert!(u8_labels.contains(&"carrying_mul"), "{u8_labels:?}");
+    assert!(u8_labels.contains(&"make_ascii_lowercase"), "{u8_labels:?}");
+    assert!(u8_labels.contains(&"eq_ignore_ascii_case"), "{u8_labels:?}");
+    assert!(u8_labels.contains(&"isqrt"), "{u8_labels:?}");
+    assert!(u8_labels.contains(&"strict_add"), "{u8_labels:?}");
+    assert!(u8_labels.contains(&"unchecked_add"), "{u8_labels:?}");
     let overflowing = find(&u8_result, "overflowing_add");
     assert!(
         overflowing
@@ -1491,6 +1497,14 @@ fn numeric_method_completion_filters_by_width_and_renders_new_shapes() {
             .is_some_and(|detail| detail.contains("u16")),
         "widened result is rendered: {widened:?}"
     );
+    let carrying = find(&u8_result, "carrying_mul");
+    assert!(
+        carrying
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("(u8, u8)")),
+        "wide pair result is rendered: {carrying:?}"
+    );
     let u16_result = at("func main(value: u16) {\n  value.<|>\n}\n");
     let u16_labels = labels(&u16_result);
     assert!(
@@ -1501,9 +1515,44 @@ fn numeric_method_completion_filters_by_width_and_renders_new_shapes() {
         !u16_labels.contains(&"as_ascii_unchecked"),
         "{u16_labels:?}"
     );
+    assert!(
+        !u16_labels.contains(&"eq_ignore_ascii_case"),
+        "{u16_labels:?}"
+    );
     assert!(u16_labels.contains(&"overflowing_add"), "{u16_labels:?}");
+    assert!(
+        u16_labels.contains(&"wrapping_add_signed"),
+        "{u16_labels:?}"
+    );
+    let signed_rhs = find(&u16_result, "wrapping_add_signed");
+    assert!(
+        signed_rhs
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("i16")),
+        "signed rhs parameter is rendered: {signed_rhs:?}"
+    );
+    let int_result = at("func main(value: i8) {\n  value.<|>\n}\n");
+    let int_labels = labels(&int_result);
+    assert!(int_labels.contains(&"isqrt"), "{int_labels:?}");
+    assert!(int_labels.contains(&"abs_diff"), "{int_labels:?}");
+    assert!(!int_labels.contains(&"is_ascii"), "{int_labels:?}");
+    assert!(!int_labels.contains(&"next_power_of_two"), "{int_labels:?}");
+    assert!(
+        !int_labels.contains(&"wrapping_add_signed"),
+        "{int_labels:?}"
+    );
+    let abs_diff = find(&int_result, "abs_diff");
+    assert!(
+        abs_diff
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("u8")),
+        "signed abs_diff result is rendered: {abs_diff:?}"
+    );
     let u128_result = at("func main(value: u128) {\n  value.<|>\n}\n");
     assert!(!labels(&u128_result).contains(&"widening_mul"));
+    assert!(labels(&u128_result).contains(&"carrying_add"));
 }
 
 #[test]

@@ -63,6 +63,7 @@ toml.workspace = true
 # The budget seam is the one host switch a test needs: a bound reachable without
 # spending a million tokens. Production builds never enable it.
 seal-macro-host = { workspace = true, features = ["test-seams"] }
+seal-methods.workspace = true
 seal-plan.workspace = true
 seal-remote.workspace = true
 seal-remote-server = { path = "../remote-server" }

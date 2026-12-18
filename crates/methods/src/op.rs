@@ -179,4 +179,152 @@ pub enum IntrinsicOp {
     PtrCopy,
     /// Copy elements that do not overlap.
     PtrCopyNonOverlapping,
+    /// One of the extended numeric arithmetic, bit, byte-order, or ASCII
+    /// operations selected by an [`IntNumericOp`].
+    IntNumeric(IntNumericOp),
+    /// Convert an ASCII uppercase byte to lowercase in place.
+    IntMakeAsciiLowercase,
+}
+
+/// The arithmetic operation selected by a mode-qualified integer method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntArithmeticOp {
+    /// Addition.
+    Add,
+    /// Subtraction.
+    Sub,
+    /// Multiplication.
+    Mul,
+    /// Addition with a same-width signed operand.
+    AddSigned,
+    /// Subtraction with a same-width signed operand.
+    SubSigned,
+    /// Truncating division.
+    Div,
+    /// Euclidean division.
+    DivEuclid,
+    /// Truncating remainder.
+    Rem,
+    /// Euclidean remainder.
+    RemEuclid,
+    /// Two's-complement negation.
+    Neg,
+    /// Left shift by a `u32` amount.
+    Shl,
+    /// Right shift by a `u32` amount.
+    Shr,
+    /// Exponentiation by a `u32` exponent.
+    Pow,
+}
+
+/// The overflow contract of an integer arithmetic operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntNumericMode {
+    /// Wrap modulo `2^N`.
+    Wrapping,
+    /// Clamp to the representable range.
+    Saturating,
+    /// Return `(wrapped_value, overflowed)`.
+    Overflowing,
+    /// Panic on overflow, zero divisor, or invalid shift.
+    Strict,
+    /// Require a full-domain precondition; violating it is unsafe.
+    Unchecked,
+}
+
+/// Compiler operations shared by arithmetic, bit, byte-order, and ASCII methods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntNumericOp {
+    /// Mode-qualified arithmetic operation.
+    Arithmetic(IntNumericMode, IntArithmeticOp),
+    /// Absolute difference without overflow.
+    AbsDiff,
+    /// Overflow-free midpoint.
+    Midpoint,
+    /// Ceiling division.
+    DivCeil,
+    /// Next multiple, wrapping on overflow.
+    NextMultipleOf,
+    /// Divisibility query that treats a zero divisor as non-panicking.
+    IsMultipleOf,
+    /// Smallest power of two at least the value, wrapping on overflow.
+    NextPowerOfTwo,
+    /// Whether exactly one bit is set.
+    IsPowerOfTwo,
+    /// Floor square root.
+    Isqrt,
+    /// Integer logarithm in a general base.
+    Ilog,
+    /// Base-two integer logarithm.
+    Ilog2,
+    /// Base-ten integer logarithm.
+    Ilog10,
+    /// Number of zero bits.
+    CountZeros,
+    /// Number of leading one bits.
+    LeadingOnes,
+    /// Number of trailing one bits.
+    TrailingOnes,
+    /// Bit length, zero for zero.
+    BitWidth,
+    /// Isolate the highest set bit.
+    IsolateHighestOne,
+    /// Isolate the lowest set bit.
+    IsolateLowestOne,
+    /// Reverse all bits.
+    ReverseBits,
+    /// Shift left, yielding zero for an amount at least the width.
+    UnboundedShl,
+    /// Shift right, yielding zero or sign fill for an amount at least the width.
+    UnboundedShr,
+    /// Convert to big-endian representation.
+    ToBe,
+    /// Convert to little-endian representation.
+    ToLe,
+    /// Convert from big-endian representation.
+    FromBe,
+    /// Convert from little-endian representation.
+    FromLe,
+    /// Little-endian bytes.
+    ToLeBytes,
+    /// Native-endian bytes.
+    ToNeBytes,
+    /// Integer from little-endian bytes.
+    FromLeBytes,
+    /// Integer from native-endian bytes.
+    FromNeBytes,
+    /// Addition with a carry input.
+    CarryingAdd,
+    /// Subtraction with a borrow input.
+    BorrowingSub,
+    /// Full-width multiplication with a carry input.
+    CarryingMul,
+    /// Full-width multiply-add with carry and addend.
+    CarryingMulAdd,
+    /// Whether the byte is ASCII.
+    IsAscii,
+    /// Convert an ASCII lowercase byte to uppercase.
+    AsciiToUpper,
+    /// Convert an ASCII uppercase byte to lowercase.
+    AsciiToLower,
+    /// Compare two ASCII bytes ignoring case.
+    EqIgnoreAsciiCase,
+    /// Whether the byte is an ASCII alphabetic letter.
+    IsAsciiAlphabetic,
+    /// Whether the byte is an ASCII lowercase letter.
+    IsAsciiLowercase,
+    /// Whether the byte is an ASCII letter or digit.
+    IsAsciiAlphanumeric,
+    /// Whether the byte is an ASCII decimal digit.
+    IsAsciiDigit,
+    /// Whether the byte is an ASCII hexadecimal digit.
+    IsAsciiHexdigit,
+    /// Whether the byte is ASCII punctuation.
+    IsAsciiPunctuation,
+    /// Whether the byte is an ASCII graphic character.
+    IsAsciiGraphic,
+    /// Whether the byte is ASCII whitespace.
+    IsAsciiWhitespace,
+    /// Whether the byte is an ASCII control character.
+    IsAsciiControl,
 }

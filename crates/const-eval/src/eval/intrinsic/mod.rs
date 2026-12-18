@@ -71,11 +71,14 @@ impl<'a> Interpreter<'a> {
             };
             resolved.slice = None;
             returned_unit(self.write_place(&resolved, ConstValue::Bool(!value), span))
-        } else if intrinsic == IntrinsicOp::IntMakeAsciiUppercase {
+        } else if matches!(
+            intrinsic,
+            IntrinsicOp::IntMakeAsciiUppercase | IntrinsicOp::IntMakeAsciiLowercase
+        ) {
             let IntrinsicReceiver::Place(place) = receiver else {
                 return Err(self.error(
                     EvalErrorKind::Internal(
-                        "`make_ascii_uppercase` has a non-place receiver".into(),
+                        "an ASCII mutation method has a non-place receiver".into(),
                     ),
                     span,
                 ));
@@ -84,13 +87,15 @@ impl<'a> Interpreter<'a> {
             let value = self.read_place_raw(&resolved, span)?;
             let ConstValue::Int { bits, ty } = value else {
                 return Err(self.error(
-                    EvalErrorKind::Internal(
-                        "`make_ascii_uppercase` receiver is not an integer".into(),
-                    ),
+                    EvalErrorKind::Internal("an ASCII mutation receiver is not an integer".into()),
                     span,
                 ));
             };
-            let byte = seal_interp::numeric::make_ascii_uppercase(bits as u8);
+            let byte = if intrinsic == IntrinsicOp::IntMakeAsciiUppercase {
+                seal_interp::numeric::make_ascii_uppercase(bits as u8)
+            } else {
+                seal_interp::numeric::make_ascii_lowercase(bits as u8)
+            };
             resolved.slice = None;
             returned_unit(self.write_place(
                 &resolved,
@@ -139,7 +144,8 @@ impl<'a> Interpreter<'a> {
             | IntrinsicOp::IntCastSigned
             | IntrinsicOp::IntIsAsciiUppercase
             | IntrinsicOp::IntAsAsciiUnchecked
-            | IntrinsicOp::IntWideningMul => {
+            | IntrinsicOp::IntWideningMul
+            | IntrinsicOp::IntNumeric(_) => {
                 self.integer_intrinsic(owner, intrinsic, value, args, result_ty, span)
             }
             IntrinsicOp::FloatAbs
@@ -286,6 +292,7 @@ impl<'a> Interpreter<'a> {
             }
             IntrinsicOp::BoolToggle
             | IntrinsicOp::IntMakeAsciiUppercase
+            | IntrinsicOp::IntMakeAsciiLowercase
             | IntrinsicOp::Len
             | IntrinsicOp::StrSlice
             | IntrinsicOp::StrAsBytes

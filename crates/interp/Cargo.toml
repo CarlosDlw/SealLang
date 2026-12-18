@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 seal-def.workspace = true
 seal-index.workspace = true
+seal-methods.workspace = true
 seal-symbol.workspace = true
 seal-ty.workspace = true
 

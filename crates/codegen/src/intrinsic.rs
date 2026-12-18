@@ -19,6 +19,10 @@ use seal_ty::TyKind;
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
 
+mod arith;
+mod int_value_ext;
+mod numeric;
+
 /// A sequence receiver split into its elements pointer and runtime length.
 struct Sequence<'ctx> {
     data: PointerValue<'ctx>,
@@ -82,12 +86,16 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             self.build(self.builder.build_store(pointer, toggled), "toggle store")?;
             return Ok(self.unit_value());
         }
-        if intrinsic == IntrinsicOp::IntMakeAsciiUppercase {
+        if matches!(
+            intrinsic,
+            IntrinsicOp::IntMakeAsciiUppercase | IntrinsicOp::IntMakeAsciiLowercase
+        ) {
             let IntrinsicReceiver::Place(place) = receiver else {
                 return Err(CodegenError::internal(
-                    "`make_ascii_uppercase` has a non-place receiver",
+                    "an ASCII mutation method has a non-place receiver",
                 ));
             };
+            let to_upper = intrinsic == IntrinsicOp::IntMakeAsciiUppercase;
             let pointer = self.place_ptr(place)?;
             let int_ty = self.context.i8_type();
             let value = self
@@ -96,11 +104,16 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     "ascii load",
                 )?
                 .into_int_value();
+            let (range_low, range_high) = if to_upper {
+                (u64::from(b'a'), u64::from(b'z'))
+            } else {
+                (u64::from(b'A'), u64::from(b'Z'))
+            };
             let lower = self.build(
                 self.builder.build_int_compare(
                     IntPredicate::UGE,
                     value,
-                    int_ty.const_int(u64::from(b'a'), false),
+                    int_ty.const_int(range_low, false),
                     "ascii lower bound",
                 ),
                 "ascii lower compare",
@@ -109,23 +122,37 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 self.builder.build_int_compare(
                     IntPredicate::ULE,
                     value,
-                    int_ty.const_int(u64::from(b'z'), false),
+                    int_ty.const_int(range_high, false),
                     "ascii upper bound",
                 ),
                 "ascii upper compare",
             )?;
             let is_lower = self.build(
-                self.builder.build_and(lower, upper, "ascii lower"),
-                "ascii lower",
+                self.builder.build_and(lower, upper, "ascii case"),
+                "ascii case",
             )?;
-            let uppercased = self.build(
-                self.builder
-                    .build_int_sub(value, int_ty.const_int(32, false), "ascii uppercase"),
-                "ascii subtract",
-            )?;
+            let adjusted = if to_upper {
+                self.build(
+                    self.builder.build_int_sub(
+                        value,
+                        int_ty.const_int(32, false),
+                        "ascii uppercase",
+                    ),
+                    "ascii subtract",
+                )?
+            } else {
+                self.build(
+                    self.builder.build_int_add(
+                        value,
+                        int_ty.const_int(32, false),
+                        "ascii lowercase",
+                    ),
+                    "ascii add",
+                )?
+            };
             let result = self.build(
                 self.builder
-                    .build_select(is_lower, uppercased, value, "ascii result"),
+                    .build_select(is_lower, adjusted, value, "ascii result"),
                 "ascii select",
             )?;
             self.build(self.builder.build_store(pointer, result), "ascii store")?;
@@ -326,6 +353,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 Ok(result.into())
             }
             IntrinsicOp::IntCastSigned => Ok(value.into_int_value().into()),
+            IntrinsicOp::IntNumeric(numeric) => {
+                self.int_numeric_intrinsic(owner, numeric, value.into_int_value(), args, span)
+            }
             IntrinsicOp::IntIsAsciiUppercase => {
                 let value = value.into_int_value();
                 let int_ty = value.get_type();
@@ -659,6 +689,9 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
             }
             IntrinsicOp::BoolToggle => Err(CodegenError::internal(
                 "`bool::toggle` reached the value path after its special case",
+            )),
+            IntrinsicOp::IntMakeAsciiLowercase => Err(CodegenError::internal(
+                "`make_ascii_lowercase` reached the value path after its special case",
             )),
             IntrinsicOp::IntMakeAsciiUppercase => Err(CodegenError::internal(
                 "`make_ascii_uppercase` reached the value path after its special case",

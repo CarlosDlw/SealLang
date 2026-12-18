@@ -2,6 +2,17 @@
 
 use super::*;
 
+struct NumericCall<'a> {
+    op: seal_methods::IntNumericOp,
+    value: u128,
+    width: u32,
+    signed: bool,
+    receiver_ty: TyId,
+    args: &'a [Operand],
+    result_ty: TyId,
+    span: Span,
+}
+
 impl<'a> Interpreter<'a> {
     pub(super) fn integer_intrinsic(
         &mut self,
@@ -21,6 +32,18 @@ impl<'a> Interpreter<'a> {
         let (width, signed) = self.integer_info(*ty, span)?;
         let signed = signed && owner == MethodOwner::Int;
         let value = ops::truncate(*bits, width);
+        if let IntrinsicOp::IntNumeric(op) = intrinsic {
+            return self.numeric_intrinsic(NumericCall {
+                op,
+                value,
+                width,
+                signed,
+                receiver_ty: *ty,
+                args,
+                result_ty,
+                span,
+            });
+        }
         let result = match intrinsic {
             IntrinsicOp::IntAbs => {
                 let value = ops::sign_extend(value, width);
@@ -229,6 +252,122 @@ impl<'a> Interpreter<'a> {
             *ty
         };
         Ok(ConstValue::Int { bits: result, ty })
+    }
+
+    fn numeric_intrinsic(&mut self, call: NumericCall<'_>) -> Result<ConstValue, EvalError> {
+        let NumericCall {
+            op,
+            value,
+            width,
+            signed,
+            receiver_ty,
+            args,
+            result_ty,
+            span,
+        } = call;
+        let bytes = if matches!(
+            op,
+            seal_methods::IntNumericOp::FromLeBytes | seal_methods::IntNumericOp::FromNeBytes
+        ) {
+            Some(self.byte_array_argument(&args[0], span)?)
+        } else {
+            None
+        };
+        let mut numeric_args = Vec::with_capacity(args.len());
+        for (index, operand) in args.iter().enumerate() {
+            if bytes.is_some() && index == 0 {
+                continue;
+            }
+            let argument = self.read_operand(operand, span)?;
+            let raw = match argument {
+                ConstValue::Int { bits, .. } => bits,
+                ConstValue::Bool(flag) => u128::from(flag),
+                _ => {
+                    return Err(self.error(
+                        EvalErrorKind::Internal("numeric method argument is not scalar".into()),
+                        span,
+                    ));
+                }
+            };
+            numeric_args.push(raw);
+        }
+        let outcome = seal_interp::numeric::eval_int_numeric(
+            op,
+            value,
+            width,
+            signed,
+            &numeric_args,
+            bytes.as_deref(),
+        )
+        .map_err(|fault| {
+            let message = match fault {
+                seal_interp::numeric::NumericFault::DivisionByZero => {
+                    seal_methods::INT_DIVISION_BY_ZERO
+                }
+                seal_interp::numeric::NumericFault::Overflow => seal_methods::INT_OVERFLOW,
+                seal_interp::numeric::NumericFault::InvalidShift => seal_methods::INT_INVALID_SHIFT,
+                seal_interp::numeric::NumericFault::NonPositiveLog => {
+                    seal_methods::INT_NON_POSITIVE_LOG
+                }
+                seal_interp::numeric::NumericFault::InvalidLogBase => {
+                    seal_methods::INT_INVALID_LOG_BASE
+                }
+                seal_interp::numeric::NumericFault::NegativeSqrt => seal_methods::INT_NEGATIVE_SQRT,
+                seal_interp::numeric::NumericFault::Precondition
+                | seal_interp::numeric::NumericFault::InvalidWidth => {
+                    seal_methods::INT_UNCHECKED_PRECONDITION
+                }
+            };
+            self.error(EvalErrorKind::Panic(message.to_owned()), span)
+        })?;
+        match outcome {
+            seal_interp::numeric::NumericValue::Int(bits) => Ok(ConstValue::Int {
+                bits,
+                ty: result_ty,
+            }),
+            seal_interp::numeric::NumericValue::Bool(flag) => Ok(ConstValue::Bool(flag)),
+            seal_interp::numeric::NumericValue::IntBool(bits, overflow) => {
+                Ok(ConstValue::Tuple(vec![
+                    ConstValue::Int {
+                        bits,
+                        ty: receiver_ty,
+                    },
+                    ConstValue::Bool(overflow),
+                ]))
+            }
+            seal_interp::numeric::NumericValue::IntInt(first, second) => {
+                Ok(ConstValue::Tuple(vec![
+                    ConstValue::Int {
+                        bits: first,
+                        ty: receiver_ty,
+                    },
+                    ConstValue::Int {
+                        bits: second,
+                        ty: receiver_ty,
+                    },
+                ]))
+            }
+            seal_interp::numeric::NumericValue::Bytes(bytes, count) => {
+                let element = match self.hir.ty_ctxt().kind(result_ty) {
+                    TyKind::Array { element, .. } => element,
+                    _ => {
+                        return Err(self.error(
+                            EvalErrorKind::Internal("integer bytes result is not an array".into()),
+                            span,
+                        ));
+                    }
+                };
+                Ok(ConstValue::Array(
+                    bytes[..count]
+                        .iter()
+                        .map(|byte| ConstValue::Int {
+                            bits: u128::from(*byte),
+                            ty: element,
+                        })
+                        .collect(),
+                ))
+            }
+        }
     }
 
     fn byte_array_argument(&mut self, operand: &Operand, span: Span) -> Result<Vec<u8>, EvalError> {

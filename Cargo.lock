@@ -2003,6 +2003,7 @@ dependencies = [
  "seal-macro-host",
  "seal-manifest",
  "seal-metadata",
+ "seal-methods",
  "seal-mir",
  "seal-mono",
  "seal-parser",
@@ -2174,6 +2175,7 @@ version = "0.1.0"
 dependencies = [
  "seal-def",
  "seal-index",
+ "seal-methods",
  "seal-symbol",
  "seal-ty",
 ]

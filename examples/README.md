@@ -141,6 +141,12 @@ method slice: overflowing addition tuples, big-endian byte arrays and
 conversion, signed casts, widening multiplication, ASCII predicates and
 in-place uppercase mutation, and the unsafe ASCII conversion. It exits `42`.
 
+[`092_u8_methods.sl`](092_u8_methods.sl) is the extended integer method tour:
+wrapping, saturating, overflowing, strict, and unchecked arithmetic; carry and
+borrow tuples; bit inspection; byte order and byte arrays; integer roots and
+logarithms; ASCII predicates and case conversion; and in-place ASCII mutation.
+It exits `42`.
+
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
 $ seal run --project /tmp/multi-module

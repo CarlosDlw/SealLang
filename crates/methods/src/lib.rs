@@ -16,7 +16,7 @@ mod catalog;
 mod op;
 mod signature;
 
-pub use op::IntrinsicOp;
+pub use op::{IntArithmeticOp, IntNumericMode, IntNumericOp, IntrinsicOp};
 pub use signature::{
     Availability, MethodDef, MethodDomain, MethodOwner, ParamKind, PrimitiveShape, ReceiverMode,
     ReturnKind,
@@ -33,6 +33,27 @@ pub const STR_INVALID_UTF8: &str = "string contains invalid UTF-8";
 
 /// Panic message for a violated `as_ascii_unchecked` precondition.
 pub const ASCII_UNCHECKED_PRECONDITION: &str = "as_ascii_unchecked requires a value <= 0x7F";
+
+/// Panic message for integer division by zero.
+pub const INT_DIVISION_BY_ZERO: &str = "attempt to divide by zero";
+
+/// Panic message for a strict or checked integer overflow.
+pub const INT_OVERFLOW: &str = "attempt to compute an overflow";
+
+/// Panic message for an out-of-range integer shift.
+pub const INT_INVALID_SHIFT: &str = "attempt to shift by an out-of-range amount";
+
+/// Panic message for a violated unchecked integer precondition.
+pub const INT_UNCHECKED_PRECONDITION: &str = "unchecked integer operation precondition violated";
+
+/// Panic message for an integer logarithm of a non-positive value.
+pub const INT_NON_POSITIVE_LOG: &str = "argument of integer logarithm must be positive";
+
+/// Panic message for an integer logarithm with a base below two.
+pub const INT_INVALID_LOG_BASE: &str = "base of integer logarithm must be at least 2";
+
+/// Panic message for an integer square root of a negative value.
+pub const INT_NEGATIVE_SQRT: &str = "argument of integer square root cannot be negative";
 
 /// A stable catalog family. Family names and order are part of identifiers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

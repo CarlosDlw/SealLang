@@ -1,8 +1,24 @@
 //! ASCII byte catalog entries.
 
-use super::{NONE, method, unsafe_method, with_domain};
-use crate::op::IntrinsicOp;
+use super::{NONE, SELF_ONE, method, unsafe_method, with_domain};
+use crate::op::{IntNumericOp as N, IntrinsicOp};
 use crate::signature::{MethodDef, MethodDomain, MethodOwner, ReceiverMode, ReturnKind};
+
+macro_rules! ascii_value {
+    ($name:literal, $params:expr, $ret:expr, $op:expr) => {
+        with_domain(
+            method(
+                MethodOwner::Uint,
+                $name,
+                ReceiverMode::Value,
+                $params,
+                $ret,
+                IntrinsicOp::IntNumeric($op),
+            ),
+            MethodDomain::U8Only,
+        )
+    };
+}
 
 pub(crate) const ENTRIES: &[MethodDef] = &[
     with_domain(
@@ -35,6 +51,85 @@ pub(crate) const ENTRIES: &[MethodDef] = &[
             NONE,
             ReturnKind::Char,
             IntrinsicOp::IntAsAsciiUnchecked,
+        ),
+        MethodDomain::U8Only,
+    ),
+    ascii_value!("is_ascii", NONE, ReturnKind::Bool, N::IsAscii),
+    ascii_value!(
+        "to_ascii_uppercase",
+        NONE,
+        ReturnKind::Same,
+        N::AsciiToUpper
+    ),
+    ascii_value!(
+        "to_ascii_lowercase",
+        NONE,
+        ReturnKind::Same,
+        N::AsciiToLower
+    ),
+    ascii_value!(
+        "eq_ignore_ascii_case",
+        SELF_ONE,
+        ReturnKind::Bool,
+        N::EqIgnoreAsciiCase
+    ),
+    ascii_value!(
+        "is_ascii_alphabetic",
+        NONE,
+        ReturnKind::Bool,
+        N::IsAsciiAlphabetic
+    ),
+    ascii_value!(
+        "is_ascii_lowercase",
+        NONE,
+        ReturnKind::Bool,
+        N::IsAsciiLowercase
+    ),
+    ascii_value!(
+        "is_ascii_alphanumeric",
+        NONE,
+        ReturnKind::Bool,
+        N::IsAsciiAlphanumeric
+    ),
+    ascii_value!("is_ascii_digit", NONE, ReturnKind::Bool, N::IsAsciiDigit),
+    ascii_value!(
+        "is_ascii_hexdigit",
+        NONE,
+        ReturnKind::Bool,
+        N::IsAsciiHexdigit
+    ),
+    ascii_value!(
+        "is_ascii_punctuation",
+        NONE,
+        ReturnKind::Bool,
+        N::IsAsciiPunctuation
+    ),
+    ascii_value!(
+        "is_ascii_graphic",
+        NONE,
+        ReturnKind::Bool,
+        N::IsAsciiGraphic
+    ),
+    ascii_value!(
+        "is_ascii_whitespace",
+        NONE,
+        ReturnKind::Bool,
+        N::IsAsciiWhitespace
+    ),
+    ascii_value!(
+        "is_ascii_control",
+        NONE,
+        ReturnKind::Bool,
+        N::IsAsciiControl
+    ),
+    with_domain(
+        method(
+            MethodOwner::Uint,
+            "make_ascii_lowercase",
+            ReceiverMode::Exclusive,
+            NONE,
+            ReturnKind::Unit,
+            IntrinsicOp::IntMakeAsciiLowercase,
         ),
         MethodDomain::U8Only,
     ),
