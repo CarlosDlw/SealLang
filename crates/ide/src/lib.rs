@@ -71,6 +71,7 @@ mod stamp;
 mod symbol_kind;
 mod symbols;
 mod tokens;
+mod view;
 
 pub use analysis::Analysis;
 pub use cancel::{Cancellable, CancellationToken, Cancelled};
@@ -104,3 +105,4 @@ pub use stamp::AnalysisStamp;
 pub use symbol_kind::SymbolKind;
 pub use symbols::DocumentSymbol;
 pub use tokens::{SemanticToken, SemanticTokenKind, TokenModifiers};
+pub use view::SnapshotHandle;

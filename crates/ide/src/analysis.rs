@@ -69,6 +69,12 @@ impl Analysis {
         &self.workspace
     }
 
+    /// Returns the database this snapshot observes.
+    #[cfg(test)]
+    pub(crate) fn database(&self) -> &RootDatabase {
+        &self.db
+    }
+
     /// Returns the size and hit count of this revision's semantic cache.
     pub fn semantic_cache_stats(&self) -> SemanticCacheStats {
         self.db.semantic_cache_stats()

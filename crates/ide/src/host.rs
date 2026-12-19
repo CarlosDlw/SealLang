@@ -1,12 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::Arc;
 
 use seal_ide_db::{Project, ProjectError, RootDatabase};
 use seal_vfs::{FileId, Vfs, VfsChange};
 use seal_workspace::Workspace;
 
 use crate::cache::AnalysisCache;
+use crate::view::{SnapshotHandle, ViewSlot, create_database};
 use crate::{Analysis, AnalysisStamp};
 
 /// The mutable world owned by the server's main loop.
@@ -29,13 +29,12 @@ use crate::{Analysis, AnalysisStamp};
 /// it declares. The base view is never released: it answers for files outside
 /// every target and is the editor's default.
 pub struct AnalysisHost {
-    /// The databases of the views that have been materialized.
+    /// One isolated slot per installed view, base first.
     ///
-    /// Index `view` of this vector is the database of view `view`; `None` means
-    /// the view is installed but its database has not been created (or was
-    /// released). The mutex lets a read-only request materialize an idle view
-    /// through `&self`, which keeps every feature call site unchanged.
-    dbs: Mutex<Vec<Option<RootDatabase>>>,
+    /// The host metadata is mutated only by the main loop. A slot owns its
+    /// database lock, pending input queue, and generation, so workers catch up
+    /// and query without holding any host-wide lock.
+    slots: Vec<Arc<ViewSlot>>,
     /// The installed views, base first. Their models are cheap: they describe
     /// packages and files, not analysis results.
     models: Vec<Project>,
@@ -43,9 +42,6 @@ pub struct AnalysisHost {
     vfs: Arc<Vfs>,
     workspace: Arc<Workspace>,
     cache: Arc<AnalysisCache>,
-    /// The generation of each view database, bumped whenever a database is
-    /// created or released so results from the old one are rejected.
-    view_generations: Mutex<Vec<u64>>,
     /// The generation of the installed project model.
     project_generation: u64,
     revision: u64,
@@ -55,13 +51,17 @@ impl AnalysisHost {
     /// Creates a host over an existing snapshot and workspace.
     pub fn new(vfs: Arc<Vfs>, workspace: Workspace) -> Self {
         Self {
-            dbs: Mutex::new(vec![Some(RootDatabase::new())]),
+            slots: vec![Arc::new(ViewSlot::new(
+                None,
+                Some(RootDatabase::new()),
+                0,
+                0,
+            ))],
             models: Vec::new(),
             file_views: HashMap::new(),
             vfs,
             workspace: Arc::new(workspace),
             cache: Arc::new(AnalysisCache::default()),
-            view_generations: Mutex::new(vec![0]),
             project_generation: 0,
             revision: 0,
         }
@@ -97,7 +97,40 @@ impl AnalysisHost {
     /// that names the file answers. A file outside every view still parses
     /// through the base database, but package-wide features answer nothing.
     pub fn snapshot_for(&self, file: FileId) -> Analysis {
-        self.snapshot_with_expansions(self.view_of(file), Some(file))
+        self.snapshot_handle(file).snapshot()
+    }
+
+    /// Returns a lightweight handle that a worker turns into a snapshot.
+    ///
+    /// The handle captures the current revision, project generation, view
+    /// generation, VFS, and workspace without locking any view database. The
+    /// worker catches up the view only up to the captured revision.
+    pub fn snapshot_handle(&self, file: FileId) -> SnapshotHandle {
+        self.view_handle(self.view_of(file), Some(file))
+    }
+
+    /// Returns a lightweight handle for the whole view.
+    pub fn snapshot_view_handle(&self, view: usize) -> SnapshotHandle {
+        self.view_handle(view, None)
+    }
+
+    fn view_handle(&self, view: usize, body: Option<FileId>) -> SnapshotHandle {
+        let index = view.min(self.slots.len().saturating_sub(1));
+        let slot = Arc::clone(&self.slots[index]);
+        let stamp = AnalysisStamp {
+            revision: self.revision,
+            project_generation: self.project_generation,
+            view_generation: slot.generation(),
+            view: index,
+        };
+        SnapshotHandle::new(
+            slot,
+            stamp,
+            Arc::clone(&self.vfs),
+            Arc::clone(&self.workspace),
+            Arc::clone(&self.cache),
+            body,
+        )
     }
 
     /// Returns the index of the view that answers requests for `file`.
@@ -119,19 +152,10 @@ impl AnalysisHost {
         if !file.is_synthetic() {
             return None;
         }
-        let dbs = lock(&self.dbs);
-        for (view, db) in dbs.iter().enumerate() {
-            let Some(db) = db else {
-                continue;
-            };
-            if db
-                .expansions()
-                .is_some_and(|expansions| expansions.for_file(file).is_some())
-            {
-                return Some(view);
-            }
-        }
-        None
+        self.slots
+            .iter()
+            .enumerate()
+            .find_map(|(view, slot)| slot.owns_generated(file).then_some(view))
     }
 
     /// Returns the number of installed views.
@@ -141,7 +165,7 @@ impl AnalysisHost {
 
     /// Returns whether a view's database is currently materialized.
     pub fn view_loaded(&self, view: usize) -> bool {
-        lock(&self.dbs).get(view).is_some_and(Option::is_some)
+        self.slots.get(view).is_some_and(|slot| slot.is_loaded())
     }
 
     /// Releases a view's database, keeping its model.
@@ -154,14 +178,7 @@ impl AnalysisHost {
         if view == 0 {
             return false;
         }
-        let released = lock(&self.dbs)
-            .get_mut(view)
-            .and_then(Option::take)
-            .is_some();
-        if released {
-            self.bump_view_generation(view);
-        }
-        released
+        self.slots.get(view).is_some_and(|slot| slot.release())
     }
 
     /// Returns the files one view names, in model order.
@@ -177,58 +194,16 @@ impl AnalysisHost {
 
     /// Captures a snapshot of one view, materializing it when it is idle.
     ///
-    /// The generated documents of the revision are installed before the
-    /// snapshot is handed out: the header query already ran the macro host, so
-    /// its output is written as inputs here, once per revision, under the lock
-    /// that serializes writers. A snapshot that skipped this step would answer
-    /// from the previous revision's expansions after an edit.
+    /// This synchronous helper is a thin wrapper over the worker-side path:
+    /// the view catches up its pending inputs and then clones a Salsa snapshot.
     pub fn snapshot_view(&self, view: usize) -> Analysis {
-        self.snapshot_with_expansions(view, None)
-    }
-
-    /// Captures a snapshot and refreshes the body documents of `file`.
-    ///
-    /// The body documents are installed on demand for the file a request is
-    /// about. A snapshot of the whole view does not know which body to lower,
-    /// so it refreshes only the header documents.
-    fn snapshot_with_expansions(&self, view: usize, file: Option<FileId>) -> Analysis {
-        let lock_started = Instant::now();
-        let mut dbs = lock(&self.dbs);
-        seal_metrics::record_stage(seal_metrics::Stage::LockWait, lock_started.elapsed());
-        let _snapshot = seal_metrics::Timer::start(seal_metrics::Stage::Snapshot);
-        let index = view.min(dbs.len().saturating_sub(1));
-        self.materialize(&mut dbs, index);
-        let db = dbs[index]
-            .as_mut()
-            .expect("a materialized view has a database");
-        // The refresh writes the revision's generated documents as inputs. It
-        // runs on the view's own database, not on a clone: a salsa write needs
-        // the only handle of the storage, and a clone kept here would wait for
-        // itself.
-        match file {
-            Some(file) => {
-                db.refresh_expansions_for(file);
-            }
-            None => {
-                db.refresh_expansions();
-            }
-        }
-        let snapshot = db.clone();
-        let stamp = self.analysis_stamp(index);
-        Analysis::new(
-            snapshot,
-            Arc::clone(&self.vfs),
-            Arc::clone(&self.workspace),
-            Arc::clone(&self.cache),
-            stamp,
-        )
+        self.snapshot_view_handle(view).snapshot()
     }
 
     /// Returns the stamp of `view` at the current revision and generations.
     pub fn analysis_stamp(&self, view: usize) -> AnalysisStamp {
-        let index = view.min(self.models.len().max(1).saturating_sub(1));
-        let generations = lock(&self.view_generations);
-        let view_generation = generations.get(index).copied().unwrap_or(0);
+        let index = view.min(self.slots.len().saturating_sub(1));
+        let view_generation = self.slots[index].generation();
         AnalysisStamp {
             revision: self.revision,
             project_generation: self.project_generation,
@@ -237,67 +212,12 @@ impl AnalysisHost {
         }
     }
 
-    /// Bumps the generation of one view database.
-    fn bump_view_generation(&self, view: usize) {
-        let mut generations = lock(&self.view_generations);
-        if generations.len() <= view {
-            generations.resize(view + 1, 0);
-        }
-        generations[view] = generations[view].wrapping_add(1);
-    }
-
-    /// Creates the database of `view` from the VFS when absent.
-    ///
-    /// A view that is not installed falls back to the base view, so an
-    /// out-of-range index answers with the editor's default instead of failing.
-    fn materialize(&self, dbs: &mut [Option<RootDatabase>], view: usize) {
-        let index = view.min(dbs.len().saturating_sub(1));
-        if dbs[index].is_none() {
-            let db = self
-                .models
-                .get(index)
-                .map_or_else(RootDatabase::new, |project| self.create_database(project));
-            dbs[index] = Some(db);
-            self.bump_view_generation(index);
-        }
-    }
-
-    /// Builds one view's database from its model and the effective texts.
-    ///
-    /// An open document is included even when the model no longer names it: a
-    /// file the editor still shows keeps answering from its overlay after a
-    /// project reload dropped it.
-    fn create_database(&self, project: &Project) -> RootDatabase {
-        let mut db = RootDatabase::new();
-        let model = project
-            .packages
-            .iter()
-            .flat_map(|package| package.files.iter().map(|file| file.file));
-        for file in model.chain(self.vfs.open_files()) {
-            let Some(text) = self.vfs.text(file) else {
-                continue;
-            };
-            db.set_file_text(file, Arc::clone(text));
-        }
-        // The model was validated when the host installed it, so a failure here
-        // means a programming error; the view still answers syntax-only requests
-        // with the database it has instead of taking the server down.
-        let installed = db.set_project(project.clone());
-        debug_assert!(
-            installed.is_ok(),
-            "a validated view must install: {installed:?}"
-        );
-        db
-    }
-
     /// Returns the size and hit count of the base view's semantic cache.
     pub fn semantic_cache_stats(&self) -> seal_ide_db::SemanticCacheStats {
-        self.dbs
-            .lock()
-            .ok()
-            .and_then(|dbs| dbs.first().cloned().flatten())
-            .map_or_else(seal_ide_db::SemanticCacheStats::default, |db| {
-                db.semantic_cache_stats()
+        self.slots
+            .first()
+            .map_or_else(seal_ide_db::SemanticCacheStats::default, |slot| {
+                slot.cache_stats()
             })
     }
 
@@ -326,30 +246,26 @@ impl AnalysisHost {
     /// with identical content, a disk event for an open document, and a file
     /// state change without text do not create a revision.
     pub fn apply_vfs_change(&mut self, change: &VfsChange) {
-        let mut wrote = false;
+        let mut changes: Vec<(FileId, Option<Arc<str>>)> = Vec::new();
         for file in &change.changed {
             if !file.text_changed {
                 continue;
             }
-            match &file.text {
-                Some(text) => {
-                    for db in lock(&self.dbs).iter_mut().flatten() {
-                        db.set_file_text(file.id, Arc::clone(text));
-                    }
-                    wrote = true;
-                }
-                None => {
-                    for db in lock(&self.dbs).iter_mut().flatten() {
-                        if db.remove_file(file.id) {
-                            wrote = true;
-                        }
-                    }
-                }
+            let relevant = file.text.is_some()
+                || self.file_views.contains_key(&file.id)
+                || self.vfs.is_open(file.id);
+            if relevant {
+                changes.push((file.id, file.text.clone()));
             }
         }
         self.vfs = Arc::clone(&change.vfs);
-        if wrote {
-            self.revision += 1;
+        if changes.is_empty() {
+            return;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        let revision = self.revision;
+        for slot in &self.slots {
+            slot.enqueue(revision, &changes);
         }
     }
 
@@ -378,26 +294,42 @@ impl AnalysisHost {
         if self.models == projects {
             return Ok(false);
         }
-        let base = self.create_database(&projects[0]);
-        let count = projects.len();
-        self.models = projects;
-        self.file_views.clear();
-        for (view, project) in self.models.iter().enumerate() {
+        let next_revision = self.revision.wrapping_add(1);
+        let next_project_generation = self.project_generation.wrapping_add(1);
+        let mut file_views = HashMap::new();
+        for (view, project) in projects.iter().enumerate() {
             for package in &project.packages {
                 for file in &package.files {
-                    self.file_views.entry(file.file).or_insert(view);
+                    file_views.entry(file.file).or_insert(view);
                 }
             }
         }
         // Only the base view is materialized here. Every other view is created
         // when a request needs it and released when it goes idle, so installing
         // a workspace with many targets stays cheap.
-        let mut dbs = vec![None; count];
-        dbs[0] = Some(base);
-        *lock(&self.dbs) = dbs;
-        *lock(&self.view_generations) = vec![0; count];
-        self.project_generation = self.project_generation.wrapping_add(1);
-        self.revision += 1;
+        let mut slots = Vec::with_capacity(projects.len());
+        for (view, project) in projects.iter().enumerate() {
+            let generation = self
+                .slots
+                .get(view)
+                .map_or(0, |slot| slot.generation().wrapping_add(1));
+            let db = if view == 0 {
+                Some(create_database(Some(project), &self.vfs))
+            } else {
+                None
+            };
+            slots.push(Arc::new(ViewSlot::new(
+                Some(project.clone()),
+                db,
+                next_revision,
+                generation,
+            )));
+        }
+        self.models = projects;
+        self.file_views = file_views;
+        self.slots = slots;
+        self.project_generation = next_project_generation;
+        self.revision = next_revision;
         Ok(true)
     }
 
@@ -411,16 +343,16 @@ impl AnalysisHost {
     pub fn snapshot(&self) -> Analysis {
         self.snapshot_view(0)
     }
+
+    /// Returns one slot for a test that models a busy worker.
+    #[cfg(test)]
+    pub(crate) fn test_slot(&self, view: usize) -> Arc<ViewSlot> {
+        Arc::clone(&self.slots[view])
+    }
 }
 
-/// Locks a mutex, recovering from a panicked writer.
-///
-/// The guarded value is a plain vector of databases, so a panic while the lock
-/// is held cannot leave it in a broken state; recovering keeps the next request
-/// answering instead of poisoning the host.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|error| error.into_inner())
-}
+#[cfg(test)]
+mod concurrency_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2866,8 +2798,8 @@ mod tests {
             1,
         );
         {
-            let dbs = host.dbs.lock().unwrap_or_else(|error| error.into_inner());
-            let db = dbs[0].as_ref().expect("the base database exists");
+            let snapshot = host.snapshot();
+            let db = snapshot.database();
             host.cache.locals(db, first).expect("locals for first");
             host.cache
                 .declarations(db, first)
@@ -2888,8 +2820,8 @@ mod tests {
             2,
         );
         {
-            let dbs = host.dbs.lock().unwrap_or_else(|error| error.into_inner());
-            let db = dbs[0].as_ref().expect("the base database exists");
+            let snapshot = host.snapshot();
+            let db = snapshot.database();
             let second_locals = host
                 .cache
                 .locals(db, second)

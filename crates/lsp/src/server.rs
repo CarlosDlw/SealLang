@@ -32,7 +32,7 @@ use lsp_types::{
 };
 use seal_ide::{
     AnalysisHost, AnalysisStamp, Cancellable, CancellationToken, Cancelled, CompletionOptions,
-    CompletionTarget, Diagnostic, InlayHints, ProjectError,
+    CompletionTarget, Diagnostic, InlayHints, ProjectError, SnapshotHandle,
 };
 use seal_lsp_rpc::outgoing::{OutgoingQueue, OutgoingSender, OutgoingStats};
 use seal_lsp_rpc::queue::RecvTimeoutError;
@@ -1657,18 +1657,19 @@ impl Server {
         attempts: u32,
         started: Instant,
     ) {
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = snapshot.folding_ranges(file, &token);
                 let outcome = prepare_outcome(result, &freshness, &token, |ranges| {
                     let response = match (ranges, vfs.line_index(file).or(fallback)) {
@@ -1726,18 +1727,19 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = (|| {
                     let targets = snapshot.expansion_targets(file, &token)?;
                     let path = if file.is_synthetic() {
@@ -1899,18 +1901,19 @@ impl Server {
         attempts: u32,
         started: Instant,
     ) {
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = (|| {
                     let mut chains = Vec::with_capacity(offsets.len());
                     let mut has_text = true;
@@ -1981,18 +1984,19 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = snapshot.document_symbols(file, &token);
                 let outcome = prepare_outcome(result, &freshness, &token, |symbols| {
                     let response = match vfs.line_index(file).or(fallback) {
@@ -3048,8 +3052,8 @@ impl Server {
         started: Instant,
         previous: Option<semantic::PackedTokens>,
     ) {
-        let snapshot = self.host.snapshot_for(file);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let handle = self.host.snapshot_handle(file);
+        let stamp = self.handle_stamp(&handle, file);
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let test_delay = self.test_tokens_delay;
@@ -3070,6 +3074,7 @@ impl Server {
                 }
             }
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = snapshot.semantic_tokens(file, &token);
                 let mut cache = None;
                 let mut remove_cache = false;
@@ -3327,13 +3332,13 @@ impl Server {
             attempts,
             started,
         } = attempt;
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
         let client = self.completion_client;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let presentation = self.completion_client.presentation();
         let test_delay = self.test_completion_delay;
         let events = self.events.clone();
@@ -3348,6 +3353,7 @@ impl Server {
                 }
             }
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = snapshot.completion(file, offset, options, &token);
                 let mut present = false;
                 let mut items = 0usize;
@@ -3444,16 +3450,17 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot_for(file);
+        let handle = self.host.snapshot_handle(file);
         let client = self.completion_client;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = snapshot.resolve_completion(&target, &token);
                 let mut resolved = false;
                 let outcome = prepare_outcome(result, &freshness, &token, |docs| {
@@ -3618,12 +3625,12 @@ impl Server {
         let Some(group) = self.inlay_groups.get(&file) else {
             return;
         };
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let retries = group.retries;
         let incomplete_retried = group.incomplete_retried;
         let started = group.started;
@@ -3640,7 +3647,8 @@ impl Server {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
                 let result = match preloaded {
                     Some(hints) => Ok(Some(hints)),
-                    None => snapshot
+                    None => handle
+                        .snapshot()
                         .inlay_hints(file, &token)
                         .map(|hints| hints.map(Arc::new)),
                 };
@@ -3731,8 +3739,7 @@ impl Server {
             token,
             attempts,
         } = request;
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let vfs = Arc::clone(self.host.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
@@ -4026,17 +4033,18 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let message_id = id.clone();
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = match feature {
                     NavigationFeature::Definition => snapshot.definition(file, offset, &token),
                     NavigationFeature::Declaration => snapshot.declaration(file, offset, &token),
@@ -4091,8 +4099,8 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
         let format = if self.hover_markdown {
@@ -4102,7 +4110,7 @@ impl Server {
         };
         let actions_supported = self.hover_actions_supported;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let message_id = id.clone();
@@ -4110,6 +4118,7 @@ impl Server {
         let started = Instant::now();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = snapshot.hover(file, offset, &token);
                 let mut truncated = false;
                 let mut actions = 0usize;
@@ -4212,11 +4221,11 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot_for(file);
+        let handle = self.host.snapshot_handle(file);
         let client = self.signature_client;
         let docs_cache = Arc::clone(&self.signature_docs);
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let events = self.events.clone();
         let task_id = id.clone();
         let message_id = id.clone();
@@ -4224,6 +4233,7 @@ impl Server {
         let started = Instant::now();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = snapshot.signature_help(file, offset, previous.as_deref(), &token);
                 let mut present = false;
                 let mut signatures = 0usize;
@@ -4277,10 +4287,10 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let encoding = self.encoding;
         let max_per_file = self.config.diagnostics.max_per_file;
         let events = self.events.clone();
@@ -4289,6 +4299,7 @@ impl Server {
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = (|| {
                     let mut diagnostics = snapshot.file_diagnostics(file, &token)?;
                     diagnostics.truncate(max_per_file);
@@ -4328,10 +4339,10 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let encoding = self.encoding;
         let max_per_file = self.config.diagnostics.max_per_file;
         let check = self.check_lists.get(&file).cloned();
@@ -4341,6 +4352,7 @@ impl Server {
         let response_id = id.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let result = snapshot.file_diagnostics(file, &token);
                 let outcome = prepare_outcome(result, &freshness, &token, |diagnostics| {
                     let mut converted = Vec::new();
@@ -4816,11 +4828,11 @@ impl Server {
         }
     }
 
-    /// Captures the combined stamp of `file` from a fresh snapshot.
-    fn snapshot_stamp(&self, snapshot: &seal_ide::Analysis, file: FileId) -> FreshnessStamp {
+    /// Captures the combined stamp of `file` from a snapshot handle.
+    fn handle_stamp(&self, handle: &SnapshotHandle, file: FileId) -> FreshnessStamp {
         FreshnessStamp {
             document: self.document_stamp(file),
-            analysis: snapshot.stamp(),
+            analysis: handle.stamp(),
         }
     }
 
@@ -5961,17 +5973,18 @@ impl Server {
 
     /// Spawns a diagnostics task and reports whether the pool accepted it.
     fn spawn_diagnostics(&mut self, file: FileId, version: Option<i32>, full: bool) -> bool {
-        let snapshot = self.host.snapshot_for(file);
-        let vfs = Arc::clone(snapshot.vfs());
+        let handle = self.host.snapshot_handle(file);
+        let vfs = Arc::clone(handle.vfs());
         let encoding = self.encoding;
         let max_per_file = self.config.diagnostics.max_per_file;
-        let stamp = self.snapshot_stamp(&snapshot, file);
+        let stamp = self.handle_stamp(&handle, file);
         let generation = self.generation;
         let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
         let events = self.events.clone();
         self.running_diagnostics.insert(file, generation);
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
+                let snapshot = handle.snapshot();
                 let (result, body, header) = if full {
                     let result = snapshot.file_diagnostics(file, &token);
                     let body = snapshot
@@ -6238,8 +6251,8 @@ impl Server {
             if files.is_empty() {
                 continue;
             }
-            let snapshot = self.host.snapshot_view(view);
-            let stamp = snapshot.stamp();
+            let handle = self.host.snapshot_view_handle(view);
+            let stamp = handle.stamp();
             let generation = self.generation;
             let token = CancellationToken::new().with_deadline(DIAGNOSTIC_DEADLINE);
             let events = self.events.clone();
@@ -6247,6 +6260,7 @@ impl Server {
             self.header_pass_active = Some(view);
             let task = Task::new(move || {
                 let result = match panic::catch_unwind(AssertUnwindSafe(|| {
+                    let snapshot = handle.snapshot();
                     let mut headers = Vec::with_capacity(files.len());
                     for file in files {
                         headers.push((file, snapshot.header_diagnostics(file, &token)?));
