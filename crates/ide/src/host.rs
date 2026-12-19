@@ -1183,6 +1183,49 @@ public func use_it(user: *User) -> i32 { user.probe_USER() }\n";
     }
 
     #[test]
+    fn a_salsa_cancel_inside_generated_diagnostics_is_stale() {
+        const SOURCE: &str = "use std::supermacro::DeriveInput;\n\
+use std::supermacro::Expansion;\n\
+use std::supermacro::ImplBuilder;\n\
+use std::supermacro::Items;\n\
+use std::supermacro::Outcome;\n\
+use std::supermacro::failed;\n\
+use std::supermacro::items;\n\
+use std::supermacro::ok;\n\
+\n\
+@supermacro(form = derive, capabilities(emit))\n\
+func mark_USER(input: DeriveInput) -> Outcome<Items> {\n\
+  let _ = input;\n\
+  let builder = ImplBuilder::new(quote_text(\"User\"));\n\
+  let _ = builder.self_type(quote_text(\"User\"));\n\
+  let _ = builder.item(quote_text(\"func probe_USER(self: *User) -> i32 { 7 }\"));\n\
+  let decl = match builder.build() {\n\
+    Result::Ok(decl) => decl,\n\
+    Result::Err(_) => { return failed(\"the impl builder refused the output\"); }\n\
+  };\n\
+  let list = items();\n\
+  let _ = list.push(decl);\n\
+  ok(Expansion::of(list.to_tokens()))\n\
+}\n\
+\n\
+@derive(mark_USER)\n\
+public struct User { id: i32 }\n\
+\n\
+public func use_it(user: *User) -> i32 { user.probe_USER() }\n";
+        let (_scratch, host, file, _path) =
+            stdlib_project_host("generated-diagnostics-cancellation", SOURCE);
+        let snapshot = host.snapshot();
+        crate::analysis::set_before_expansion_diagnostics_hook(|| {
+            std::panic::resume_unwind(Box::new(salsa::Cancelled::PendingWrite));
+        });
+        let result = snapshot.file_diagnostics(file, &CancellationToken::new());
+        assert!(
+            matches!(result, Err(Cancelled::Stale)),
+            "a cancellation unwind inside the generated diagnostic query is reported as stale"
+        );
+    }
+
+    #[test]
     fn identical_text_does_not_create_a_revision() {
         let (mut host, _, path) = host_with("func stable() {}\n");
         assert_eq!(host.revision(), 1);

@@ -1,6 +1,9 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+#[cfg(test)]
+use std::cell::RefCell;
+
 use seal_ide_db::{Diagnostic, Parse, RootDatabase, SemanticCacheStats};
 use seal_vfs::{FileId, TextRange, Vfs, VfsPath};
 use seal_workspace::Workspace;
@@ -327,48 +330,51 @@ impl Analysis {
             return Ok(Vec::new());
         }
         cancel.check()?;
-        let Some(expansions) = self.run(cancel, || Ok(self.db.expansions()))? else {
-            return Ok(Vec::new());
-        };
-        let expansions = Arc::clone(&expansions);
-        let mut output = Vec::new();
-        for expansion in expansions.files() {
-            cancel.check()?;
-            let Some(call) = expansions.root_call_site(expansion.file) else {
-                continue;
+        self.run(cancel, || {
+            let Some(expansions) = self.db.expansions() else {
+                return Ok(Vec::new());
             };
-            if call.file != file {
-                continue;
-            }
-            let Some(inside) = self.db.expansion_diagnostics(expansion.file) else {
-                continue;
-            };
-            let index = self.cache.line_index(&expansion.text);
-            // The note names the call the reader can open, not the compiler's
-            // name for the document: the call is what produced the code and
-            // what the author edits.
-            let document = expansions::site_text(&self.vfs, call.file, call.range)
-                .unwrap_or_else(|| expansions::name(&self.vfs, expansion));
-            for diagnostic in inside.as_ref() {
-                let mut diagnostic = diagnostic.clone();
-                let note = match &index {
-                    Some(index) => {
-                        let (line, column) = index
-                            .position(diagnostic.range.start, seal_vfs::PositionEncoding::Utf8);
-                        format!(
-                            "in the expansion of `{document}` at line {}, column {}",
-                            line + 1,
-                            column + 1
-                        )
-                    }
-                    None => format!("in the expansion of `{document}`"),
+            let mut output = Vec::new();
+            for expansion in expansions.files() {
+                self.check(cancel)?;
+                let Some(call) = expansions.root_call_site(expansion.file) else {
+                    continue;
                 };
-                diagnostic.notes.push(note);
-                diagnostic.range = call.range;
-                output.push(diagnostic);
+                if call.file != file {
+                    continue;
+                }
+                run_before_expansion_diagnostics_hook();
+                let Some(inside) = self.db.expansion_diagnostics(expansion.file) else {
+                    continue;
+                };
+                self.check(cancel)?;
+                let index = self.cache.line_index(&expansion.text);
+                // The note names the call the reader can open, not the compiler's
+                // name for the document: the call is what produced the code and
+                // what the author edits.
+                let document = expansions::site_text(&self.vfs, call.file, call.range)
+                    .unwrap_or_else(|| expansions::name(&self.vfs, expansion));
+                for diagnostic in inside.as_ref() {
+                    let mut diagnostic = diagnostic.clone();
+                    let note = match &index {
+                        Some(index) => {
+                            let (line, column) = index
+                                .position(diagnostic.range.start, seal_vfs::PositionEncoding::Utf8);
+                            format!(
+                                "in the expansion of `{document}` at line {}, column {}",
+                                line + 1,
+                                column + 1
+                            )
+                        }
+                        None => format!("in the expansion of `{document}`"),
+                    };
+                    diagnostic.notes.push(note);
+                    diagnostic.range = call.range;
+                    output.push(diagnostic);
+                }
             }
-        }
-        Ok(output)
+            Ok(output)
+        })
     }
 
     /// Returns the declarations of the module `file` belongs to.
@@ -691,6 +697,34 @@ impl Analysis {
         .map_err(|_| Cancelled::Stale)?
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_EXPANSION_DIAGNOSTICS: RefCell<Option<Box<dyn FnOnce()>>> =
+        const { RefCell::new(None) };
+}
+
+/// Installs a one-shot hook that runs before the next generated diagnostic
+/// query on this thread.
+///
+/// The test uses it to inject a Salsa cancellation after the expansion query
+/// has run, proving the feature boundary converts the unwind into
+/// [`Cancelled::Stale`] instead of letting it escape to the dispatcher.
+#[cfg(test)]
+pub(crate) fn set_before_expansion_diagnostics_hook(hook: impl FnOnce() + 'static) {
+    BEFORE_EXPANSION_DIAGNOSTICS.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+fn run_before_expansion_diagnostics_hook() {
+    let hook = BEFORE_EXPANSION_DIAGNOSTICS.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(not(test))]
+fn run_before_expansion_diagnostics_hook() {}
 
 /// Sorts and deduplicates a merged diagnostic list.
 ///
