@@ -1415,3 +1415,548 @@ fn register_files_is_sorted_and_keeps_shared_text() {
         assert_eq!(registered.len(), shared.len() as u32);
     }
 }
+
+thread_local! {
+    static HEADER_STATE_RUNS: Cell<usize> = const { Cell::new(0) };
+    static OWNER_BODY_RUNS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[salsa::tracked]
+fn counted_header_state(db: &dyn Db, workspace: WorkspaceInput, package: u32) -> u128 {
+    HEADER_STATE_RUNS.with(|runs| runs.set(runs.get() + 1));
+    super::package::package_header_lowering_query(db, workspace, package)
+        .map_or(0, |state| state.key())
+}
+
+#[salsa::tracked]
+fn counted_owner_body(
+    db: &dyn Db,
+    workspace: WorkspaceInput,
+    package: u32,
+    file: FileId,
+    item: u32,
+) -> u128 {
+    OWNER_BODY_RUNS.with(|runs| runs.set(runs.get() + 1));
+    super::owner::owner_body_query(db, workspace, package, file, item)
+        .map_or(0, |result| result.key())
+}
+
+fn header_runs(db: &RootDatabase, package: u32) -> u128 {
+    let workspace = db.workspace_input().expect("the workspace is installed");
+    *counted_header_state(db, workspace, package)
+}
+
+fn owner_runs(db: &RootDatabase, package: u32, file: FileId, item: u32) -> u128 {
+    let workspace = db.workspace_input().expect("the workspace is installed");
+    *counted_owner_body(db, workspace, package, file, item)
+}
+
+#[test]
+fn header_item_tree_tracks_header_tokens_and_ignores_bodies() {
+    let (mut db, files) = setup(&[
+        "public func answer() -> i32 { 42 }\nmacro make -> item { () => { func generated() {} } }\n",
+        "public func other() {}\n",
+    ]);
+    let workspace = db.workspace_input().expect("the workspace is installed");
+    let before = super::header_tree::header_item_tree(&db, workspace, files[0])
+        .expect("the header tree exists");
+    assert!(!before.is_empty());
+    let layout_before = super::header_tree::header_layout_query(&db, workspace, files[0])
+        .expect("the layout exists");
+    for body in [
+        "public func answer() -> i32 { 43 }\nmacro make -> item { () => { func generated() {} } }\n",
+        "public func answer() -> i32 {\n    40 + 2\n}\nmacro make -> item { () => { func generated() {} } }\n",
+    ] {
+        db.set_file_text(files[0], Arc::from(body));
+        let after = super::header_tree::header_item_tree(&db, workspace, files[0])
+            .expect("the header tree exists");
+        assert_eq!(*after, *before, "a body edit keeps the header tree equal");
+        let layout_after = super::header_tree::header_layout_query(&db, workspace, files[0])
+            .expect("the current layout exists");
+        if body.contains("40 + 2") {
+            let last = u32::try_from(layout_before.len() - 1).expect("small");
+            assert_ne!(
+                layout_before.lexeme(last),
+                layout_after.lexeme(last),
+                "the current layout moves the header tokens after the body"
+            );
+            assert_ne!(layout_before.text_len(), layout_after.text_len());
+        }
+    }
+    let original = "public func answer() -> i32 { 42 }\nmacro make -> item { () => { func generated() {} } }\n";
+    for header in [
+        "func answer() -> i32 { 42 }\nmacro make -> item { () => { func generated() {} } }\n",
+        "public func answer() -> i64 { 42 }\nmacro make -> item { () => { func generated() {} } }\n",
+        "use dependency::item;\npublic func answer() -> i32 { 42 }\nmacro make -> item { () => { func generated() {} } }\n",
+        "@deprecated(since: \"0.2.0\")\npublic func answer() -> i32 { 42 }\nmacro make -> item { () => { func generated() {} } }\n",
+        "public func answer() -> i32 { 42 }\nmacro make -> item { () => { func renamed() {} } }\n",
+    ] {
+        db.set_file_text(files[0], Arc::from(header));
+        let changed = super::header_tree::header_item_tree(&db, workspace, files[0])
+            .expect("the header tree exists");
+        assert_ne!(
+            *changed, *before,
+            "a header edit changes the tree: {header}"
+        );
+    }
+    db.set_file_text(files[0], Arc::from(original));
+    db.set_file_text(files[1], Arc::from("public func other() -> i32 { 1 }\n"));
+    let unrelated = super::header_tree::header_item_tree(&db, workspace, files[0])
+        .expect("the header tree exists");
+    assert_eq!(*unrelated, *before, "another file does not change the tree");
+}
+
+#[test]
+fn utf8_body_edits_keep_header_ranges_in_bytes() {
+    let source = "func first() -> i32 {\n    1\n}\nfunc duplicate() {}\nfunc duplicate() {}\n";
+    let (mut db, files) = setup(&[source]);
+    let before = db
+        .header_diagnostics(0)
+        .expect("diagnostics lower")
+        .entries()
+        .last()
+        .expect("duplicate is reported")
+        .diagnostic
+        .range;
+    let inserted = "    // αβγ 日本\n";
+    let edited = source.replace("    1\n", &format!("    1\n{inserted}"));
+    db.set_file_text(files[0], Arc::from(edited));
+    let after = db
+        .header_diagnostics(0)
+        .expect("diagnostics lower")
+        .entries()
+        .last()
+        .expect("duplicate is reported")
+        .diagnostic
+        .range;
+    let delta = u32::try_from(inserted.len()).expect("the insertion is small");
+    assert_eq!(after.start, before.start + delta);
+    assert_eq!(after.end, before.end + delta);
+}
+
+#[test]
+fn body_line_shift_rebases_header_diagnostics_without_rerunning_headers() {
+    let (mut db, files) = setup(&["func shift_target() -> i32 {\n    1\n}\n\
+         func duplicate() {}\nfunc duplicate() {}\n"]);
+    let before_facts = db.package_facts(0).expect("the package lowers");
+    let before_diag = db.header_diagnostics(0).expect("diagnostics lower");
+    let before_range = before_diag
+        .entries()
+        .last()
+        .expect("duplicate is reported")
+        .diagnostic
+        .range;
+    HEADER_STATE_RUNS.with(|runs| runs.set(0));
+    let _ = header_runs(&db, 0);
+    assert_eq!(HEADER_STATE_RUNS.with(Cell::get), 1);
+
+    db.set_file_text(
+        files[0],
+        Arc::from(
+            "func shift_target() -> i32 {\n    1\n    + 2\n    + 3\n}\n\
+             func duplicate() {}\nfunc duplicate() {}\n",
+        ),
+    );
+    let after_facts = db.package_facts(0).expect("the package lowers");
+    assert_eq!(before_facts, after_facts, "header facts stay equal");
+    let _ = header_runs(&db, 0);
+    assert_eq!(
+        HEADER_STATE_RUNS.with(Cell::get),
+        1,
+        "body edit with a line shift must not rerun the header state"
+    );
+    let after_diag = db.header_diagnostics(0).expect("diagnostics lower");
+    let after_range = after_diag
+        .entries()
+        .last()
+        .expect("duplicate is reported")
+        .diagnostic
+        .range;
+    assert!(after_range.start > before_range.start, "diagnostic moved");
+    assert_eq!(
+        after_range.start - before_range.start,
+        16,
+        "range shifts by the inserted body text"
+    );
+    assert_eq!(
+        after_range.end - before_range.end,
+        16,
+        "end shifts by the inserted body text"
+    );
+}
+
+#[test]
+fn header_token_changes_invalidate_the_package_state() {
+    let (mut db, files) = setup(&["public func answer() -> i32 { 42 }\n"]);
+    let before = db.package_facts(0).expect("the package lowers");
+    HEADER_STATE_RUNS.with(|runs| runs.set(0));
+    let mut key = header_runs(&db, 0);
+    assert_eq!(HEADER_STATE_RUNS.with(Cell::get), 1);
+    assert_ne!(key, 0);
+    for text in [
+        "internal func answer() -> i32 { 42 }\n",
+        "public func answer(value: i32) -> i32 { 42 }\n",
+        "public func answer() -> i64 { 42 }\n",
+        "public func renamed() -> i32 { 42 }\n",
+    ] {
+        db.set_file_text(files[0], Arc::from(text));
+        let next = header_runs(&db, 0);
+        assert_ne!(key, next, "header change must change the state: {text}");
+        key = next;
+    }
+    let after = db.package_facts(0).expect("the package lowers");
+    assert_ne!(before, after, "renamed declaration changes the facts");
+    assert!(
+        HEADER_STATE_RUNS.with(Cell::get) > 1,
+        "header token edits rerun the package header state"
+    );
+}
+
+#[test]
+fn editing_one_owner_rechecks_only_that_owner() {
+    let (mut db, files) = setup(&["func first() -> i32 {\n    1\n}\n\
+         func second() -> i32 {\n    2\n}\n"]);
+    OWNER_BODY_RUNS.with(|runs| runs.set(0));
+    let first_before = owner_runs(&db, 0, files[0], 0);
+    let second_before = owner_runs(&db, 0, files[0], 1);
+    assert_ne!(first_before, 0);
+    assert_ne!(second_before, 0);
+    assert_eq!(OWNER_BODY_RUNS.with(Cell::get), 2);
+    HEADER_STATE_RUNS.with(|runs| runs.set(0));
+    let _ = header_runs(&db, 0);
+    let headers_before = HEADER_STATE_RUNS.with(Cell::get);
+
+    db.set_file_text(
+        files[0],
+        Arc::from(
+            "func first() -> i32 {\n    10\n    + 20\n}\n\
+             func second() -> i32 {\n    2\n}\n",
+        ),
+    );
+    let first_after = owner_runs(&db, 0, files[0], 0);
+    assert_ne!(first_before, first_after, "edited owner reruns");
+    let second_after = owner_runs(&db, 0, files[0], 1);
+    assert_eq!(second_before, second_after, "other owner backdates");
+    let _ = header_runs(&db, 0);
+    assert_eq!(
+        HEADER_STATE_RUNS.with(Cell::get),
+        headers_before,
+        "editing a body does not rerun package headers"
+    );
+    assert_eq!(
+        OWNER_BODY_RUNS.with(Cell::get),
+        3,
+        "only the edited owner executes its body query again"
+    );
+}
+
+#[test]
+fn const_trait_default_and_closure_bodies_are_owners() {
+    let source = "trait Shape {\n    func label(self: *Self) -> i32 { true }\n}\nconst LIMIT: i32 = 3;\nfunc with_closure(value: i32) -> i32 {\n    let add = |item: i32| item + 1;\n    add(value)\n}\n";
+    let (mut db, files) = setup(&[source]);
+    let diagnostics = db.file_body_diagnostics(files[0]).expect("the file lowers");
+    assert!(
+        diagnostics
+            .for_file(files[0])
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
+        "the trait default body is checked: {:?}",
+        diagnostics.entries()
+    );
+    let snapshot = db.semantic_snapshot(files[0]).expect("snapshot builds");
+    assert!(
+        snapshot
+            .file
+            .returns()
+            .iter()
+            .any(|fact| fact.kind == super::ReturnKind::Closure),
+        "the closure has return facts: {:?}",
+        snapshot.file.returns()
+    );
+    assert!(
+        snapshot.file.expressions().iter().any(|fact| fact
+            .callable
+            .as_ref()
+            .is_some_and(|callable| callable.parameters.len() == 1)),
+        "the closure expression keeps its callable shape: {:?}",
+        snapshot.file.expressions()
+    );
+    HEADER_STATE_RUNS.with(|runs| runs.set(0));
+    let _ = header_runs(&db, 0);
+    assert_eq!(HEADER_STATE_RUNS.with(Cell::get), 1);
+    let edited = source.replace("{ true }", "{ 1 }");
+    db.set_file_text(files[0], Arc::from(edited));
+    let after = db.file_body_diagnostics(files[0]).expect("the file lowers");
+    assert!(
+        !after
+            .for_file(files[0])
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
+        "the fixed trait default body clears the error: {:?}",
+        after.entries()
+    );
+    let _ = header_runs(&db, 0);
+    assert_eq!(
+        HEADER_STATE_RUNS.with(Cell::get),
+        1,
+        "editing a trait default body does not rerun package headers"
+    );
+}
+
+#[test]
+fn multi_file_batch_edits_only_rerun_the_changed_owner() {
+    let (mut db, files) = setup(&[
+        "func one() -> i32 { 1 }\nfunc two() -> i32 { 2 }\n",
+        "func three() -> i32 { 3 }\nfunc four() -> i32 { 4 }\n",
+    ]);
+    let one_before = owner_runs(&db, 0, files[0], 0);
+    let two_before = owner_runs(&db, 0, files[0], 1);
+    let three_before = owner_runs(&db, 0, files[1], 0);
+    let four_before = owner_runs(&db, 0, files[1], 1);
+    assert!(one_before != 0 && two_before != 0 && three_before != 0 && four_before != 0);
+    HEADER_STATE_RUNS.with(|runs| runs.set(0));
+    let _ = header_runs(&db, 0);
+    let headers_before = HEADER_STATE_RUNS.with(Cell::get);
+    db.set_file_text(
+        files[0],
+        Arc::from("func one() -> i32 { 10 }\nfunc two() -> i32 { 2 }\n"),
+    );
+    assert_ne!(owner_runs(&db, 0, files[0], 0), one_before);
+    assert_eq!(owner_runs(&db, 0, files[0], 1), two_before);
+    assert_eq!(owner_runs(&db, 0, files[1], 0), three_before);
+    assert_eq!(owner_runs(&db, 0, files[1], 1), four_before);
+    let _ = header_runs(&db, 0);
+    assert_eq!(HEADER_STATE_RUNS.with(Cell::get), headers_before);
+}
+
+#[test]
+fn transitive_export_changes_invalidate_dependent_packages() {
+    let files = allocate(3);
+    let mut db = RootDatabase::new();
+    db.set_file_text(
+        files[0],
+        Arc::from("public func base() -> i32 { 1 }\nfunc hidden() -> i32 { 2 }\n"),
+    );
+    db.set_file_text(
+        files[1],
+        Arc::from("use base::base;\npublic func mid() -> i32 { base() }\n"),
+    );
+    db.set_file_text(
+        files[2],
+        Arc::from("use mid::mid;\npublic func call() -> i32 { mid() }\n"),
+    );
+    let mut base = project(&files[0..1]).packages.remove(0);
+    base.name = "base".to_owned();
+    let mut mid = project(&files[1..2]).packages.remove(0);
+    mid.name = "mid".to_owned();
+    mid.dependencies = vec![Dependency {
+        alias: "base".to_owned(),
+        package: 0,
+    }];
+    let mut app = project(&files[2..3]).packages.remove(0);
+    app.name = "app".to_owned();
+    app.exposed = Vec::new();
+    app.dependencies = vec![Dependency {
+        alias: "mid".to_owned(),
+        package: 1,
+    }];
+    let model = Project {
+        packages: vec![base, mid, app],
+        primary: 2,
+    };
+    db.set_project(model).expect("the project is valid");
+
+    HEADER_STATE_RUNS.with(|runs| runs.set(0));
+    let base_before = header_runs(&db, 0);
+    let mid_before = header_runs(&db, 1);
+    let app_before = header_runs(&db, 2);
+    assert_eq!(HEADER_STATE_RUNS.with(Cell::get), 3);
+    db.set_file_text(
+        files[0],
+        Arc::from("public func base() -> i32 { 10 }\nfunc hidden() -> i32 { 2 }\n"),
+    );
+    let _ = header_runs(&db, 0);
+    let _ = header_runs(&db, 1);
+    let _ = header_runs(&db, 2);
+    assert_eq!(
+        HEADER_STATE_RUNS.with(Cell::get),
+        3,
+        "a private body edit in the base package reruns no header"
+    );
+    db.set_file_text(
+        files[0],
+        Arc::from("public func base() -> i64 { 10 }\nfunc hidden() -> i32 { 2 }\n"),
+    );
+    let base_after = header_runs(&db, 0);
+    let mid_after = header_runs(&db, 1);
+    let app_after = header_runs(&db, 2);
+    assert_ne!(base_after, base_before);
+    assert_ne!(mid_after, mid_before);
+    assert_ne!(app_after, app_before);
+    assert_eq!(
+        HEADER_STATE_RUNS.with(Cell::get),
+        6,
+        "an exported signature edit reruns the package and every transitive dependent"
+    );
+}
+
+#[test]
+fn dependency_body_edits_and_export_changes_invalidate_by_package() {
+    let files = allocate(2);
+    let mut db = RootDatabase::new();
+    db.set_file_text(
+        files[0],
+        Arc::from("public func dep_value() -> i32 { 1 }\nfunc hidden() -> i32 { 2 }\n"),
+    );
+    db.set_file_text(
+        files[1],
+        Arc::from("module app;\nuse dep::dep_value;\npublic func call() -> i32 { dep_value() }\n"),
+    );
+    let mut model = project(&files[..1]);
+    model.packages[0].name = "dep".to_owned();
+    model.packages[0].exposed = vec![Vec::new()];
+    let mut main = project(&files[1..]).packages.remove(0);
+    main.name = "main".to_owned();
+    main.exposed = Vec::new();
+    main.dependencies = vec![Dependency {
+        alias: "dep".to_owned(),
+        package: 0,
+    }];
+    model.packages.push(main);
+    model.primary = 1;
+    db.set_project(model).expect("the project is valid");
+
+    HEADER_STATE_RUNS.with(|runs| runs.set(0));
+    let dep_before = header_runs(&db, 0);
+    let main_before = header_runs(&db, 1);
+    assert_ne!(dep_before, 0);
+    assert_ne!(main_before, 0);
+    let runs = HEADER_STATE_RUNS.with(Cell::get);
+    assert_eq!(runs, 2);
+
+    db.set_file_text(
+        files[0],
+        Arc::from("public func dep_value() -> i32 { 10 }\nfunc hidden() -> i32 { 2 }\n"),
+    );
+    let _ = header_runs(&db, 0);
+    let _ = header_runs(&db, 1);
+    assert_eq!(
+        HEADER_STATE_RUNS.with(Cell::get),
+        runs,
+        "a dependency body edit must not rerun any package header"
+    );
+
+    db.set_file_text(
+        files[0],
+        Arc::from("public func dep_value() -> i32 { 10 }\nfunc hidden() -> i64 { 2 }\n"),
+    );
+    let _ = header_runs(&db, 0);
+    let main_private_before = header_runs(&db, 1);
+    assert_eq!(main_private_before, main_before);
+    let runs_after_private = HEADER_STATE_RUNS.with(Cell::get);
+    assert_eq!(
+        runs_after_private,
+        runs + 1,
+        "a private header edit reruns its package but not the dependent"
+    );
+
+    db.set_file_text(
+        files[0],
+        Arc::from("public func dep_value() -> i64 { 10 }\nfunc hidden() -> i64 { 2 }\n"),
+    );
+    let dep_after = header_runs(&db, 0);
+    let main_after = header_runs(&db, 1);
+    assert_ne!(dep_before, dep_after);
+    assert_ne!(main_before, main_after);
+    assert!(
+        HEADER_STATE_RUNS.with(Cell::get) >= runs + 2,
+        "an exported signature edit reruns the dependency and its dependent"
+    );
+}
+
+#[test]
+fn multi_file_macro_call_sites_follow_body_line_shifts() {
+    let files = allocate(2);
+    let mut db = RootDatabase::new();
+    let dependency = "module dep;\nmacro inner -> expr { () => 1; }\npublic macro outer -> expr { () => inner!() }\n";
+    let application = "module app;\nuse dep::outer;\nfunc first() -> i32 {\n    1\n}\nfunc main() -> i32 { outer!() }\n";
+    db.set_file_text(files[0], Arc::from(dependency));
+    db.set_file_text(files[1], Arc::from(application));
+    db.set_project(project(&files))
+        .expect("the project is valid");
+    let before = db.semantic_snapshot(files[1]).expect("snapshot builds");
+    let old_offset = application.find("outer!(").expect("the call");
+    assert!(
+        before
+            .file
+            .expansion_at(u32::try_from(old_offset + 1).expect("small"))
+            .is_some()
+    );
+    let shifted = application.replace("    1\n", "    1\n    + 2\n    + 3\n");
+    let delta = u32::try_from(shifted.len() - application.len()).expect("small");
+    db.set_file_text(files[1], Arc::from(shifted.as_str()));
+    let after = db.semantic_snapshot(files[1]).expect("snapshot rebuilds");
+    let new_offset = u32::try_from(old_offset).expect("small") + delta;
+    let fact = after.file.expansion_at(new_offset + 1).unwrap_or_else(|| {
+        panic!(
+            "the call follows the line shift at {new_offset}: {:?}",
+            after.file.expansions()
+        )
+    });
+    assert_eq!(fact.range.start, new_offset);
+    assert_eq!(fact.macro_name, "outer");
+}
+
+#[test]
+fn nested_macro_expansions_keep_their_source_call_sites() {
+    let source = "module nested;\nmacro inner -> expr { () => 1; }\nmacro outer -> expr { () => inner!() }\nfunc main() -> i32 { outer!() }\n";
+    let (db, files) = setup(&[source]);
+    let snapshot = db.semantic_snapshot(files[0]).expect("snapshot builds");
+    eprintln!("expansions: {:?}", snapshot.file.expansions());
+    assert!(
+        snapshot
+            .file
+            .expansions()
+            .iter()
+            .any(|fact| fact.macro_name == "inner" && fact.chain == vec!["outer", "inner"]),
+        "nested expansion is recorded: {:?}",
+        snapshot.file.expansions()
+    );
+    let inner_offset = source.find("inner!(").expect("the nested call");
+    assert!(
+        snapshot
+            .file
+            .expansion_at(u32::try_from(inner_offset + 1).expect("the source is small"))
+            .is_some_and(|fact| fact.range.start == u32::try_from(inner_offset).expect("small")),
+        "the nested call keeps its exact source range: {:?}",
+        snapshot.file.expansions()
+    );
+}
+
+#[test]
+fn nested_macro_template_ranges_rebase_after_a_body_line_shift() {
+    let source = "func first() -> i32 {\n    1\n}\n\
+                  macro inner -> expr { () => 1; }\n\
+                  macro outer -> expr { () => inner!() }\n\
+                  func main() -> i32 { outer!() }\n";
+    let (mut db, files) = setup(&[source]);
+    let before = db.semantic_snapshot(files[0]).expect("snapshot builds");
+    let old_offset = source.find("inner!(").expect("the nested call");
+    assert!(
+        before
+            .file
+            .expansion_at(u32::try_from(old_offset + 1).expect("small"))
+            .is_some()
+    );
+    let shifted = source.replace("    1\n", "    1\n    + 2\n    + 3\n");
+    let delta = (shifted.len() - source.len()) as u32;
+    db.set_file_text(files[0], Arc::from(shifted.as_str()));
+    let after = db.semantic_snapshot(files[0]).expect("snapshot rebuilds");
+    let new_offset = u32::try_from(old_offset).expect("small") + delta;
+    let fact = after.file.expansion_at(new_offset + 1).unwrap_or_else(|| {
+        panic!(
+            "the nested call follows the line shift at {new_offset}: {:?}",
+            after.file.expansions()
+        )
+    });
+    assert_eq!(fact.range.start, new_offset);
+    assert_eq!(fact.macro_name, "inner");
+}

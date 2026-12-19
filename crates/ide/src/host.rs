@@ -1183,6 +1183,94 @@ public func use_it(user: *User) -> i32 { user.probe_USER() }\n";
     }
 
     #[test]
+    fn generated_document_bodies_are_checked_and_described_in_place() {
+        const SOURCE: &str = "use std::supermacro::DeriveInput;\n\
+use std::supermacro::Expansion;\n\
+use std::supermacro::ImplBuilder;\n\
+use std::supermacro::Items;\n\
+use std::supermacro::Outcome;\n\
+use std::supermacro::failed;\n\
+use std::supermacro::items;\n\
+use std::supermacro::ok;\n\
+\n\
+@supermacro(form = derive, capabilities(emit))\n\
+func mark_USER(input: DeriveInput) -> Outcome<Items> {\n\
+  let _ = input;\n\
+  let builder = ImplBuilder::new(quote_text(\"User\"));\n\
+  let _ = builder.self_type(quote_text(\"User\"));\n\
+  let _ = builder.item(quote_text(\"func probe_USER(self: *User) -> i32 { true }\"));\n\
+  let decl = match builder.build() {\n\
+    Result::Ok(decl) => decl,\n\
+    Result::Err(_) => { return failed(\"the impl builder refused the output\"); }\n\
+  };\n\
+  let list = items();\n\
+  let _ = list.push(decl);\n\
+  ok(Expansion::of(list.to_tokens()))\n\
+}\n\
+\n\
+@derive(mark_USER)\n\
+public struct User { id: i32 }\n\
+\n\
+public func use_it(user: *User) -> i32 { user.probe_USER() }\n";
+        let (_scratch, host, _file, _path) =
+            stdlib_project_host("generated-document-semantics", SOURCE);
+        let snapshot = host.snapshot();
+        let expansions = snapshot.expansions().expect("the package lowers");
+        let document = expansions
+            .files()
+            .iter()
+            .find(|document| document.text.contains("probe_USER"))
+            .expect("the derive produces its document");
+        let db = snapshot.database();
+        let diagnostics = db
+            .file_body_diagnostics(document.file)
+            .expect("the generated document body is checked");
+        assert!(
+            diagnostics.for_file(document.file).next().is_some(),
+            "the generated body's mismatched return type is reported: {:?}",
+            diagnostics.entries()
+        );
+        let combined = db
+            .expansion_diagnostics(document.file)
+            .expect("generated diagnostics are available");
+        assert!(
+            combined.iter().any(|diagnostic| diagnostics
+                .for_file(document.file)
+                .any(|body| body == diagnostic)),
+            "the generated diagnostic view includes the body diagnostic: {combined:?}"
+        );
+        let semantics = db
+            .semantic_snapshot(document.file)
+            .expect("the generated document has a snapshot");
+        let probe = u32::try_from(document.text.find("probe_USER").expect("the name"))
+            .expect("the document is small");
+        let returned = semantics
+            .file
+            .returns()
+            .iter()
+            .find(|fact| fact.range.start == probe)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the generated method has return facts at {probe}: {:?}",
+                    semantics.file.returns()
+                )
+            });
+        assert_eq!(returned.ty.as_deref(), Some("i32"));
+        assert!(
+            document
+                .tokens
+                .iter()
+                .any(|token| matches!(token.origin, seal_ide_db::TokenOrigin::Template(_)))
+                || document
+                    .tokens
+                    .iter()
+                    .any(|token| matches!(token.origin, seal_ide_db::TokenOrigin::Caller(_))),
+            "generated tokens keep their provenance: {:?}",
+            document.tokens
+        );
+    }
+
+    #[test]
     fn a_salsa_cancel_inside_generated_diagnostics_is_stale() {
         const SOURCE: &str = "use std::supermacro::DeriveInput;\n\
 use std::supermacro::Expansion;\n\

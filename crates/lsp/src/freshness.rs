@@ -136,7 +136,7 @@ pub(crate) fn token_result_id(stamp: &FreshnessStamp) -> String {
         stamp.analysis.revision,
         stamp.analysis.project_generation,
         stamp.analysis.view_generation,
-        stamp.document.file.as_u32(),
+        stamp.document.file.as_u128(),
         stamp.document.open_generation,
         stamp.document.text,
         version

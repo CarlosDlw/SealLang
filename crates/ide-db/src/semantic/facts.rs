@@ -320,6 +320,11 @@ impl SpanFiles {
         self.by_span.contains_key(&span.as_usize())
     }
 
+    /// Returns the VFS file a span names, when the mapping contains it.
+    pub(crate) fn try_get(&self, span: seal_span::FileId) -> Option<FileId> {
+        self.by_span.get(&span.as_usize()).copied()
+    }
+
     /// Returns the VFS file a span names.
     pub(crate) fn get(&self, span: seal_span::FileId) -> FileId {
         match self.by_span.get(&span.as_usize()) {

@@ -112,24 +112,3 @@ pub(crate) fn locate(
     });
     entries
 }
-
-/// Splits located diagnostics by the package that owns their file.
-pub(crate) fn group(
-    entries: Vec<LocatedDiagnostic>,
-    owners: &BTreeMap<FileId, usize>,
-    packages: usize,
-    complete: bool,
-) -> Vec<HeaderDiagnostics> {
-    let mut grouped: Vec<Vec<LocatedDiagnostic>> = vec![Vec::new(); packages];
-    for entry in entries {
-        let Some(&package) = owners.get(&entry.file) else {
-            debug_assert!(false, "every located diagnostic names a planned file");
-            continue;
-        };
-        grouped[package].push(entry);
-    }
-    grouped
-        .into_iter()
-        .map(|entries| HeaderDiagnostics { entries, complete })
-        .collect()
-}

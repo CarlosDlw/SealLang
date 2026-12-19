@@ -173,7 +173,7 @@ mod wrappers;
 pub use headers::PackageHeaders;
 pub use queue::Job;
 pub(crate) use snapshot::lower_package_header_snapshot;
-pub use snapshot::{HeaderSnapshot, LoweredBody};
+pub use snapshot::{HeaderSnapshot, LoweredBody, OwnerSource};
 
 pub(crate) use closure::CaptureContext;
 pub(crate) use types::intern_primitives;

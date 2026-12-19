@@ -451,9 +451,8 @@ impl RootDatabase {
         if package >= model.packages.len() {
             return None;
         }
-        let results = crate::semantic::project_facts(self, workspace);
-        let facts = results.get(package)?;
-        facts.facts.is_complete().then(|| Arc::clone(&facts.facts))
+        let facts = crate::semantic::package_facts_query(self, workspace, package as u32)?;
+        facts.is_complete().then_some(facts)
     }
 
     /// Returns the header diagnostics of a package.
@@ -467,12 +466,9 @@ impl RootDatabase {
         if package >= model.packages.len() {
             return None;
         }
-        let results = crate::semantic::project_facts(self, workspace);
-        let package = results.get(package)?;
-        package
-            .diagnostics
-            .is_complete()
-            .then(|| Arc::clone(&package.diagnostics))
+        let diagnostics =
+            crate::semantic::package_header_diagnostics_query(self, workspace, package as u32)?;
+        diagnostics.is_complete().then_some(diagnostics)
     }
 
     /// Returns the compact semantic snapshot of `file`.
@@ -588,7 +584,7 @@ impl RootDatabase {
             hasher.write_str(&package.name);
             hasher.write_usize(package.files.len());
             for entry in &package.files {
-                hasher.write_u32(entry.file.as_u32());
+                hasher.write_u128(entry.file.as_u128());
                 hasher.write_u8(u8::from(entry.primary));
                 match files.get(&entry.file) {
                     Some(data) => hasher.write_u128(data.fingerprint),

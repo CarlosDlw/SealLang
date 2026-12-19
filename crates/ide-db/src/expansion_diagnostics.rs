@@ -14,7 +14,7 @@ use std::sync::Arc;
 use seal_vfs::FileId;
 
 use crate::db::Db;
-use crate::semantic::{file_body_lowering, project_facts};
+use crate::semantic::{file_body_lowering, package_header_diagnostics_query, synthetic_package};
 use crate::workspace::WorkspaceInput;
 
 /// Returns the header and body diagnostics of one generated document.
@@ -28,18 +28,13 @@ pub(crate) fn expansion_diagnostics_query(
     if !file.is_synthetic() {
         return Arc::new(Vec::new());
     }
-    let results = project_facts(db, workspace);
-    let package = results.expansions().package_of(file).or_else(|| {
-        crate::workspace::generated_expansion_query(db, workspace, file)
-            .and_then(|expansions| expansions.package_of(file))
-    });
-    let Some(package) = package else {
+    let Some(package) = synthetic_package(db, workspace, file) else {
         return Arc::new(Vec::new());
     };
-    let Some(facts) = results.get(package) else {
+    let Some(header) = package_header_diagnostics_query(db, workspace, package as u32) else {
         return Arc::new(Vec::new());
     };
-    if !facts.diagnostics.is_complete() {
+    if !header.is_complete() {
         return Arc::new(Vec::new());
     }
     let lowered = file_body_lowering(db, workspace, file);
@@ -47,7 +42,7 @@ pub(crate) fn expansion_diagnostics_query(
         return Arc::new(Vec::new());
     }
     let mut diagnostics = Vec::new();
-    diagnostics.extend(facts.diagnostics.for_file(file).cloned());
+    diagnostics.extend(header.for_file(file).cloned());
     diagnostics.extend(lowered.diagnostics.for_file(file).cloned());
     Arc::new(diagnostics)
 }

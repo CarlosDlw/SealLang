@@ -11,6 +11,7 @@
 //! that runs before the bodies, the body check, and the macro definition check.
 
 use seal_span::Span;
+use seal_symbol::Symbol;
 use seal_ty::TyId;
 
 /// The signature a function declaration promises.
@@ -28,6 +29,12 @@ pub struct FunctionSignature {
     /// definitions do not exist yet; the span is what lets a diagnostic about a
     /// declared type point at the parameter that wrote it.
     pub param_spans: Vec<Span>,
+    /// The declared name of each parameter, in the same order.
+    ///
+    /// The names are part of the declaration, so consumers that render or
+    /// describe a signature read them from the header phase without lowering
+    /// the body.
+    pub param_names: Vec<Symbol>,
     /// The return type; `None` means `()`.
     pub ret: Option<TyId>,
     /// Whether the declaration is `unsafe func`.

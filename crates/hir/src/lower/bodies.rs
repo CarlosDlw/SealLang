@@ -223,11 +223,13 @@ impl Lowering<'_> {
         let ret_id = ret;
         let ret = ret.map(|ty| self.lower_type(ty));
         let mut param_spans = Vec::with_capacity(params.len());
+        let mut param_names = Vec::with_capacity(params.len());
         let params: Vec<TyId> = params
             .iter()
             .map(|param| {
                 let declaration = self.ast.param(*param);
                 param_spans.push(declaration.span);
+                param_names.push(declaration.name);
                 self.lower_type(declaration.ty)
             })
             .collect();
@@ -240,6 +242,7 @@ impl Lowering<'_> {
         FunctionSignature {
             params,
             param_spans,
+            param_names,
             ret,
             is_unsafe,
             is_const,

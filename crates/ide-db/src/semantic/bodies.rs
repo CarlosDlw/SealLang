@@ -1,43 +1,41 @@
 //! Body and type-checking diagnostics for one file.
 //!
-//! The query lowers the package, keeps the header diagnostics apart from the
-//! body ones, builds the declaration table once, and type-checks only the bodies
-//! whose owner span belongs to the requested file. The whole package's headers
-//! are lowered because the type checker reads signatures from them; only the
-//! requested file's bodies are lowered. A closure belongs to the expression that
-//! creates it, so only the enclosing body checks it. Every other owner is
-//! checked on its own, including a local static and a const initializer.
+//! The per-file query composes the package's header state, declaration checks,
+//! per-owner body results, and the file's body-phase validation. Each owner is
+//! lowered and type-checked in its own query against the frozen package header,
+//! so an edit to one owner backdates every other owner's result. The composition
+//! resolves anchored diagnostics against the current file layouts and returns
+//! both the header and body views used by diagnostic consumers.
 //!
-//! Body values keep absolute spans. A body result is valid only for the
-//! revision that produced it; nothing is remapped or reused after an edit moves
-//! the text. The per-file query returns all three views of the same lowering:
-//! header diagnostics, body diagnostics, and their merged frontend list, so a
-//! consumer reads header and body facts without lowering a second time.
+//! Synthetic files belong to the expansion that produced them. Their composition
+//! collects the owner results whose touched file set includes the generated
+//! document, so generated bodies and diagnostics stay position-independent too.
 
 // `salsa::tracked` expands a helper that clippy attributes to a newer MSRV.
 // The generated helper is not const-evaluated on the supported compiler.
 #![allow(clippy::incompatible_msrv)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use seal_hir::BodyKind;
-use seal_ty::CAbiProperties;
-use seal_ty::TyCtxt;
 use seal_vfs::FileId;
 
-use super::diagnostics::{self, HeaderDiagnostics, LocatedDiagnostic};
-use super::{ExpansionFiles, prepare};
+use super::ExpansionFiles;
+use super::anchors::AnchorTable;
+use super::diagnostics::{HeaderDiagnostics, LocatedDiagnostic};
+use super::owner::{
+    declaration_check_query, file_validation_query, owner_body_query, resolve_diagnostics,
+};
+use super::package::{
+    PackageHeaderLowering, current_anchor_table, header_expansions_query,
+    package_header_diagnostics_query, package_header_lowering_query,
+};
+use super::semantics::synthetic_matches;
 use crate::db::Db;
+use crate::project::Project;
 use crate::workspace::WorkspaceInput;
 
-/// The pointer width used by the IDE type checker.
-///
-/// The analysis lowers with the default C ABI (LP64), so the C scalar names and
-/// `isize`/`usize` ranges use the same width. A workspace target option can make
-/// this per package when targets become part of the IDE project model.
-const POINTER_WIDTH: u8 = 64;
-
-/// The body and type-checking diagnostics of one file.
+/// The header diagnostics of one file, complete when the package lowered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileBodyDiagnostics {
     entries: Vec<LocatedDiagnostic>,
@@ -77,14 +75,9 @@ impl FileBodyDiagnostics {
 }
 
 /// The result of lowering the bodies of one file.
-///
-/// The diagnostics belong to the requested file. The documents are the
-/// body-phase expansions the lowering produced from calls written in that
-/// file; the header documents belong to the header query and are not repeated
-/// here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BodyLowering {
-    /// The body and type-checking diagnostics of the file.
+    /// The declaration, body, and validation diagnostics of the file.
     pub(crate) diagnostics: Arc<FileBodyDiagnostics>,
     /// The header diagnostics located in the file.
     pub(crate) header: Arc<HeaderDiagnostics>,
@@ -95,7 +88,6 @@ pub(crate) struct BodyLowering {
 }
 
 impl BodyLowering {
-    /// Returns a lowering result that could not run.
     fn empty(complete: bool) -> Self {
         Self {
             diagnostics: Arc::new(FileBodyDiagnostics::empty(complete)),
@@ -107,7 +99,7 @@ impl BodyLowering {
 }
 
 /// Keeps only `file`'s entries and orders them deterministically.
-fn normalize_entries(entries: &mut Vec<LocatedDiagnostic>, file: FileId) {
+pub(crate) fn normalize_entries(entries: &mut Vec<LocatedDiagnostic>, file: FileId) {
     entries.retain(|entry| entry.file == file);
     entries.sort_by(|left, right| {
         left.diagnostic
@@ -120,103 +112,107 @@ fn normalize_entries(entries: &mut Vec<LocatedDiagnostic>, file: FileId) {
     entries.dedup_by(|left, right| left.file == right.file && left.diagnostic == right.diagnostic);
 }
 
-/// Computes the body diagnostics and the body-phase documents of `file`.
-#[salsa::tracked]
-pub(crate) fn file_body_lowering(
+fn resolve_filtered(
+    db: &dyn Db,
+    workspace: WorkspaceInput,
+    anchored: &[super::anchors::AnchoredDiagnostic],
+    lengths: &BTreeMap<FileId, u32>,
+    file: FileId,
+) -> Vec<LocatedDiagnostic> {
+    let mut entries = resolve_diagnostics(db, workspace, anchored, lengths);
+    normalize_entries(&mut entries, file);
+    entries
+}
+
+fn anchor_files_for(
+    anchored_diagnostics: &[super::anchors::AnchoredDiagnostic],
+    expansions: &super::expansions::AnchoredExpansions,
+) -> Vec<FileId> {
+    let mut files = Vec::new();
+    for diagnostic in anchored_diagnostics {
+        diagnostic.layout_files(&mut files);
+    }
+    expansions.layout_files(&mut files);
+    files.sort_unstable();
+    files.dedup();
+    files
+}
+
+fn build_real(
     db: &dyn Db,
     workspace: WorkspaceInput,
     requested: FileId,
-) -> BodyLowering {
-    let Some(model) = workspace.project(db).as_deref() else {
-        return BodyLowering::empty(false);
-    };
-    let named = model.package_of_file(requested).is_some();
-    if !named && !requested.is_synthetic() {
-        return BodyLowering::empty(false);
-    }
-    let Some(prepared) = prepare(db, workspace, model) else {
-        return BodyLowering::empty(false);
-    };
-    let scope = if requested.is_synthetic() {
-        super::LoweringScope::Bodies
-    } else {
-        super::LoweringScope::FileBodies(requested)
-    };
-    let Some(mut lowered) = super::lower_headers(
-        db,
-        workspace,
-        model,
-        &prepared,
-        TyCtxt::with_c_abi(CAbiProperties::default()),
-        scope,
-    ) else {
-        return BodyLowering::empty(false);
-    };
-    if model.package_of_file(requested).is_none()
-        && lowered.expansions.for_file(requested).is_none()
-    {
-        return BodyLowering::empty(false);
-    }
-    let mut lengths = prepared.lengths.clone();
-    for expansion in lowered.expansions.files() {
-        lengths.insert(expansion.file, expansion.len());
-    }
-    let header_diagnostics = lowered.take_header_diagnostics();
-    let hir = &lowered.hir;
-    let files = &lowered.files;
-    let dcx = lowered.diag();
-    let mut header_entries = diagnostics::locate(header_diagnostics, files, &lengths);
-    normalize_entries(&mut header_entries, requested);
-    let mut entries = diagnostics::locate(lowered.take_diagnostics(), files, &lengths);
-    let _body = seal_metrics::Timer::start(seal_metrics::Stage::Body);
-    let declarations =
-        seal_typeck::check_declarations(hir, dcx, db.symbols().as_ref(), POINTER_WIDTH);
-    entries.extend(diagnostics::locate(
-        lowered.take_diagnostics(),
-        files,
-        &lengths,
-    ));
+    package: usize,
+    state: &PackageHeaderLowering,
+) -> Option<BodyLowering> {
+    let header = package_header_diagnostics_query(db, workspace, package as u32)?;
+    let declarations = declaration_check_query(db, workspace, package as u32)?;
+    state.snapshot.as_ref()?;
+    let validation = file_validation_query(db, workspace, package as u32, requested);
 
-    let owners: Vec<_> = hir
-        .definitions()
-        .iter_enumerated()
-        .filter(|(definition, data)| {
-            files.get(data.span.file()) == requested
-                || (requested.is_synthetic()
-                    && super::body_touches_file(hir, files, *definition, requested))
-        })
-        .map(|(definition, _)| definition)
-        .collect();
-    for owner in owners {
-        salsa::Database::unwind_if_revision_cancelled(db);
-        let Some(body) = hir.body_id_of(owner) else {
-            continue;
-        };
-        // A closure's signature comes from its expected type at the creating
-        // expression, so only the enclosing body checks it.
-        if hir.body(body).kind == BodyKind::Closure {
-            continue;
+    let mut lengths = (*state.lengths).clone();
+    let mut owners = Vec::new();
+    for slot in state.owners.for_file(requested) {
+        let result = owner_body_query(db, workspace, package as u32, slot.file, slot.item)?;
+        for (document, _) in result.expansions.entries() {
+            lengths.insert(
+                document.file,
+                u32::try_from(document.text.len()).unwrap_or(u32::MAX),
+            );
         }
-        let _ = seal_typeck::check_body(
-            hir,
-            dcx,
-            db.symbols().as_ref(),
-            POINTER_WIDTH,
-            &declarations,
-            body,
-        );
-        entries.extend(diagnostics::locate(
-            lowered.take_diagnostics(),
-            files,
-            &lengths,
-        ));
+        owners.push(result);
     }
+    let mut anchor_files = anchor_files_for(&declarations.diagnostics, &Default::default());
+    for result in &owners {
+        anchor_files.extend(anchor_files_for(&result.diagnostics, &result.expansions));
+    }
+    anchor_files.extend(anchor_files_for(
+        &validation.diagnostics,
+        &Default::default(),
+    ));
+    anchor_files.sort_unstable();
+    anchor_files.dedup();
+    let table: AnchorTable = current_anchor_table(db, workspace, anchor_files, &lengths);
 
+    let mut entries = resolve_diagnostics(db, workspace, &declarations.diagnostics, &lengths);
     normalize_entries(&mut entries, requested);
+    for result in &owners {
+        let mut owner_entries: Vec<LocatedDiagnostic> = result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.resolve(&table))
+            .collect();
+        normalize_entries(&mut owner_entries, requested);
+        entries.extend(owner_entries);
+    }
+    let mut validation_entries: Vec<LocatedDiagnostic> = validation
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.resolve(&table))
+        .collect();
+    normalize_entries(&mut validation_entries, requested);
+    entries.extend(validation_entries);
+    normalize_entries(&mut entries, requested);
+
+    let mut header_entries: Vec<LocatedDiagnostic> = header
+        .entries()
+        .iter()
+        .filter(|entry| entry.file == requested)
+        .cloned()
+        .collect();
+    normalize_entries(&mut header_entries, requested);
+
+    let mut expanded = ExpansionFiles::default();
+    for result in &owners {
+        let resolved = result.expansions.resolve(&table);
+        expanded.append(&resolved);
+    }
+    let expansions = expanded.body_for(requested);
+
     let mut frontend_entries = header_entries.clone();
     frontend_entries.extend(entries.iter().cloned());
     normalize_entries(&mut frontend_entries, requested);
-    BodyLowering {
+    Some(BodyLowering {
         diagnostics: Arc::new(FileBodyDiagnostics {
             entries,
             complete: true,
@@ -226,6 +222,165 @@ pub(crate) fn file_body_lowering(
             entries: frontend_entries,
             complete: true,
         }),
-        expansions: Arc::new(lowered.expansions.body_for(requested)),
+        expansions: Arc::new(expansions),
+    })
+}
+
+pub(super) fn candidate_packages(
+    db: &dyn Db,
+    workspace: WorkspaceInput,
+    model: &Project,
+    requested: FileId,
+) -> (Option<usize>, Vec<usize>) {
+    let header = header_expansions_query(db, workspace);
+    let header_package = header.for_file(requested).map(|document| document.package);
+    let mut packages = Vec::new();
+    if let Some(package) = header_package {
+        packages.push(package);
+    }
+    if let Some(producer) = db.generated_producer(requested) {
+        if let Some(package) = model.package_of_file(producer) {
+            if !packages.contains(&package) {
+                packages.push(package);
+            }
+        } else if let Some(document) = header.for_file(producer)
+            && !packages.contains(&document.package)
+        {
+            packages.push(document.package);
+        }
+    }
+    if packages.is_empty() {
+        packages.extend(0..model.packages.len());
+    }
+    (header_package, packages)
+}
+
+fn build_synthetic(
+    db: &dyn Db,
+    workspace: WorkspaceInput,
+    model: &Project,
+    requested: FileId,
+) -> Option<BodyLowering> {
+    let (header_package, candidates) = candidate_packages(db, workspace, model, requested);
+    let (_, matched) = synthetic_matches(db, workspace, model, requested);
+    let mut header_diagnostics: Option<(usize, Arc<HeaderDiagnostics>)> = None;
+    let mut declaration_diagnostics = Vec::new();
+    let mut lengths = BTreeMap::new();
+    let matched_packages: std::collections::BTreeSet<usize> =
+        matched.iter().map(|(package, _, _)| *package).collect();
+
+    for package in &candidates {
+        let Some(state) = package_header_lowering_query(db, workspace, *package as u32) else {
+            continue;
+        };
+        if let Some(header_pkg) = header_package
+            && header_pkg == *package
+        {
+            header_diagnostics = package_header_diagnostics_query(db, workspace, *package as u32)
+                .map(|diagnostics| (*package, diagnostics));
+            if let Some(declarations) = declaration_check_query(db, workspace, *package as u32) {
+                declaration_diagnostics = declarations.diagnostics.clone();
+            }
+        }
+        if matched_packages.contains(package) || header_package == Some(*package) {
+            lengths.extend(state.lengths.iter().map(|(file, length)| (*file, *length)));
+        }
+    }
+    for (_, _, result) in &matched {
+        for (document, _) in result.expansions.entries() {
+            lengths.insert(
+                document.file,
+                u32::try_from(document.text.len()).unwrap_or(u32::MAX),
+            );
+        }
+    }
+    if header_package.is_none() && matched.is_empty() {
+        return None;
+    }
+
+    let mut anchor_files: Vec<FileId> = Vec::new();
+    for (_, _, result) in &matched {
+        anchor_files.extend(anchor_files_for(&result.diagnostics, &result.expansions));
+    }
+    anchor_files.extend(anchor_files_for(
+        &declaration_diagnostics,
+        &Default::default(),
+    ));
+    anchor_files.sort_unstable();
+    anchor_files.dedup();
+    let table = current_anchor_table(db, workspace, anchor_files, &lengths);
+
+    let mut header_entries = Vec::new();
+    if let Some((_, diagnostics)) = &header_diagnostics {
+        header_entries.extend(
+            diagnostics
+                .entries()
+                .iter()
+                .filter(|entry| entry.file == requested)
+                .cloned(),
+        );
+    }
+    normalize_entries(&mut header_entries, requested);
+
+    let mut entries =
+        resolve_filtered(db, workspace, &declaration_diagnostics, &lengths, requested);
+    for (_, _, result) in &matched {
+        let mut owner_entries: Vec<LocatedDiagnostic> = result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.resolve(&table))
+            .collect();
+        normalize_entries(&mut owner_entries, requested);
+        entries.extend(owner_entries);
+    }
+    normalize_entries(&mut entries, requested);
+
+    let mut expanded = ExpansionFiles::default();
+    for (_, _, result) in &matched {
+        let resolved = result.expansions.resolve(&table);
+        expanded.append(&resolved);
+    }
+    let expansions = expanded.body_for(requested);
+
+    let mut frontend_entries = header_entries.clone();
+    frontend_entries.extend(entries.iter().cloned());
+    normalize_entries(&mut frontend_entries, requested);
+    Some(BodyLowering {
+        diagnostics: Arc::new(FileBodyDiagnostics {
+            entries,
+            complete: true,
+        }),
+        header: Arc::new(HeaderDiagnostics::from_entries(header_entries, true)),
+        frontend: Arc::new(FileBodyDiagnostics {
+            entries: frontend_entries,
+            complete: true,
+        }),
+        expansions: Arc::new(expansions),
+    })
+}
+
+/// Computes the body diagnostics and the body-phase documents of `file`.
+#[salsa::tracked]
+pub(crate) fn file_body_lowering(
+    db: &dyn Db,
+    workspace: WorkspaceInput,
+    requested: FileId,
+) -> BodyLowering {
+    salsa::Database::unwind_if_revision_cancelled(db);
+    let Some(model) = workspace.project(db).as_deref() else {
+        return BodyLowering::empty(false);
+    };
+    if !requested.is_synthetic() {
+        let Some(package) = model.package_of_file(requested) else {
+            return BodyLowering::empty(false);
+        };
+        let Some(state) = package_header_lowering_query(db, workspace, package as u32) else {
+            return BodyLowering::empty(false);
+        };
+        build_real(db, workspace, requested, package, &state)
+            .unwrap_or_else(|| BodyLowering::empty(false))
+    } else {
+        build_synthetic(db, workspace, model, requested)
+            .unwrap_or_else(|| BodyLowering::empty(false))
     }
 }

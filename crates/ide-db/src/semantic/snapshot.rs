@@ -18,9 +18,7 @@ use seal_index::Idx;
 use seal_layout::LayoutCtxt;
 use seal_span::Span;
 use seal_symbol::{Interner, Symbol};
-use seal_ty::{
-    CAbiProperties, GenericParamDef, Instance, TraitImplDef, TraitRef, TyCtxt, TyId, TyKind,
-};
+use seal_ty::{GenericParamDef, Instance, TraitImplDef, TraitRef, TyCtxt, TyId, TyKind};
 use seal_typeck::{MethodKind, ResolvedMethod, TypeckResults};
 use seal_vfs::{FileId, TextRange};
 
@@ -46,6 +44,29 @@ impl PackageSemantics {
     /// Returns whether every file of the package was lowered.
     pub fn is_complete(&self) -> bool {
         self.complete
+    }
+
+    /// Marks the members whose declarations have a body in the package.
+    pub(crate) fn mark_bodies(&mut self, keys: &std::collections::HashSet<DeclKey>) {
+        for item in self
+            .items
+            .values_mut()
+            .chain(self.builtin_traits.values_mut())
+            .chain(self.builtin_types.values_mut())
+        {
+            for member in &mut item.members {
+                if keys.contains(&member.key) {
+                    member.has_body = true;
+                }
+            }
+        }
+        for members in self.primitive_impls.values_mut() {
+            for member in members {
+                if keys.contains(&member.key) {
+                    member.has_body = true;
+                }
+            }
+        }
     }
 
     /// Returns the facts of one declaration.
@@ -447,6 +468,14 @@ pub struct LayoutFacts {
     pub align: u64,
 }
 
+/// Facts from one owner that belong to another source item.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OutsideFacts {
+    pub(crate) rest: FileSemantics,
+    pub(crate) expansions: Vec<CallExpansionFacts>,
+    pub(crate) supermacro_calls: Vec<SupermacroCallFacts>,
+}
+
 /// The compact facts of one file's bodies.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileSemantics {
@@ -463,6 +492,224 @@ pub struct FileSemantics {
 }
 
 impl FileSemantics {
+    /// Adds the facts of one owner into this file value.
+    pub(crate) fn merge(&mut self, other: FileSemantics) {
+        self.methods.extend(other.methods);
+        self.fields.extend(other.fields);
+        self.variants.extend(other.variants);
+        self.calls.extend(other.calls);
+        self.constants.extend(other.constants);
+        self.locals.extend(other.locals);
+        self.expressions.extend(other.expressions);
+        self.returns.extend(other.returns);
+        self.expansions.extend(other.expansions);
+        self.supermacro_calls.extend(other.supermacro_calls);
+    }
+
+    /// Maps every source range in the value.
+    pub(crate) fn map_ranges(
+        &mut self,
+        mut range: impl FnMut(&mut TextRange),
+        mut point: impl FnMut(&mut u32),
+    ) {
+        for method in &mut self.methods {
+            range(&mut method.range);
+            for argument in &mut method.argument_ranges {
+                range(argument);
+            }
+        }
+        for field in &mut self.fields {
+            range(&mut field.range);
+        }
+        for variant in &mut self.variants {
+            range(&mut variant.range);
+        }
+        for call in &mut self.calls {
+            range(&mut call.range);
+            for argument in &mut call.argument_ranges {
+                range(argument);
+            }
+        }
+        for constant in &mut self.constants {
+            range(&mut constant.range);
+        }
+        for local in &mut self.locals {
+            range(&mut local.range);
+            for used in &mut local.uses {
+                range(used);
+            }
+            if let Some(initializer) = &mut local.initializer {
+                range(initializer);
+            }
+        }
+        for expression in &mut self.expressions {
+            range(&mut expression.range);
+        }
+        for returned in &mut self.returns {
+            range(&mut returned.range);
+            point(&mut returned.position);
+        }
+        for expansion in &mut self.expansions {
+            range(&mut expansion.range);
+            range(&mut expansion.call_range);
+        }
+        for call in &mut self.supermacro_calls {
+            range(&mut call.range);
+            range(&mut call.call_range);
+        }
+    }
+
+    /// Moves every fact that lies outside the owner's item ranges into a
+    /// separate value, keeping its absolute source range.
+    ///
+    /// Most body facts belong to the owner item and are stored relative to its
+    /// start so a line-shifting edit inside that owner resolves exactly. A
+    /// macro expansion record can point at the template definition of another
+    /// item; that range is not owner-relative and is anchored to the header
+    /// lexeme it came from instead.
+    pub(crate) fn split_outside(
+        &mut self,
+        item: TextRange,
+        old_item: Option<TextRange>,
+    ) -> OutsideFacts {
+        let inside = |range: TextRange| {
+            (range.start >= item.start && range.end <= item.end)
+                || old_item.is_some_and(|old| range.start >= old.start && range.end <= old.end)
+        };
+        let mut outside = OutsideFacts::default();
+        let partition = |source: &mut Vec<MethodFacts>, target: &mut Vec<MethodFacts>| {
+            let mut kept = Vec::new();
+            for fact in std::mem::take(source) {
+                if inside(fact.range) && fact.argument_ranges.iter().all(|range| inside(*range)) {
+                    kept.push(fact);
+                } else {
+                    target.push(fact);
+                }
+            }
+            *source = kept;
+        };
+        partition(&mut self.methods, &mut outside.rest.methods);
+        let mut fields = Vec::new();
+        for fact in std::mem::take(&mut self.fields) {
+            if inside(fact.range) {
+                fields.push(fact);
+            } else {
+                outside.rest.fields.push(fact);
+            }
+        }
+        self.fields = fields;
+        let mut variants = Vec::new();
+        for fact in std::mem::take(&mut self.variants) {
+            if inside(fact.range) {
+                variants.push(fact);
+            } else {
+                outside.rest.variants.push(fact);
+            }
+        }
+        self.variants = variants;
+        let mut calls = Vec::new();
+        for fact in std::mem::take(&mut self.calls) {
+            if inside(fact.range) && fact.argument_ranges.iter().all(|range| inside(*range)) {
+                calls.push(fact);
+            } else {
+                outside.rest.calls.push(fact);
+            }
+        }
+        self.calls = calls;
+        let mut constants = Vec::new();
+        for fact in std::mem::take(&mut self.constants) {
+            if inside(fact.range) {
+                constants.push(fact);
+            } else {
+                outside.rest.constants.push(fact);
+            }
+        }
+        self.constants = constants;
+        let mut locals = Vec::new();
+        for fact in std::mem::take(&mut self.locals) {
+            let contained = inside(fact.range)
+                && fact.uses.iter().all(|range| inside(*range))
+                && fact.initializer.is_none_or(&inside);
+            if contained {
+                locals.push(fact);
+            } else {
+                outside.rest.locals.push(fact);
+            }
+        }
+        self.locals = locals;
+        let mut expressions = Vec::new();
+        for fact in std::mem::take(&mut self.expressions) {
+            if inside(fact.range) {
+                expressions.push(fact);
+            } else {
+                outside.rest.expressions.push(fact);
+            }
+        }
+        self.expressions = expressions;
+        let mut returns = Vec::new();
+        for fact in std::mem::take(&mut self.returns) {
+            if inside(fact.range) && inside(TextRange::new(fact.position, fact.position)) {
+                returns.push(fact);
+            } else {
+                outside.rest.returns.push(fact);
+            }
+        }
+        self.returns = returns;
+        let mut expansions = Vec::new();
+        for fact in std::mem::take(&mut self.expansions) {
+            if inside(fact.range) && inside(fact.call_range) {
+                expansions.push(fact);
+            } else {
+                outside.expansions.push(fact);
+            }
+        }
+        self.expansions = expansions;
+        let mut supermacro_calls = Vec::new();
+        for fact in std::mem::take(&mut self.supermacro_calls) {
+            if inside(fact.range) && inside(fact.call_range) {
+                supermacro_calls.push(fact);
+            } else {
+                outside.supermacro_calls.push(fact);
+            }
+        }
+        self.supermacro_calls = supermacro_calls;
+        outside
+    }
+
+    /// Adds one call expansion fact.
+    pub(crate) fn push_expansion(&mut self, fact: CallExpansionFacts) {
+        self.expansions.push(fact);
+    }
+
+    /// Adds one supermacro call fact.
+    pub(crate) fn push_supermacro_call(&mut self, fact: SupermacroCallFacts) {
+        self.supermacro_calls.push(fact);
+    }
+
+    /// Sorts the fact lists into the source order the full-file build uses.
+    pub(crate) fn sort(&mut self) {
+        self.methods
+            .sort_by_key(|fact| (fact.range.start, fact.range.end));
+        self.fields
+            .sort_by_key(|fact| (fact.range.start, fact.range.end));
+        self.variants
+            .sort_by_key(|fact| (fact.range.start, fact.range.end));
+        self.calls
+            .sort_by_key(|fact| (fact.range.start, fact.range.end));
+        self.constants
+            .sort_by_key(|fact| (fact.range.start, fact.range.end));
+        self.locals
+            .sort_by_key(|local| (local.range.start, local.range.end, local.name.clone()));
+        self.expressions
+            .sort_by_key(|expression| (expression.range.start, expression.range.end));
+        self.returns
+            .sort_by_key(|fact| (fact.position, fact.range.start, fact.range.end));
+        self.expansions
+            .sort_by_key(|fact| (fact.range.start, fact.range.end));
+        self.supermacro_calls
+            .sort_by_key(|fact| (fact.range.start, fact.range.end));
+    }
+
     /// Returns the method call whose name covers `offset`.
     pub fn method_at(&self, offset: u32) -> Option<&MethodFacts> {
         self.methods.iter().find(|fact| fact.range.contains(offset))
@@ -897,168 +1144,6 @@ impl SemanticSnapshot {
     }
 }
 
-/// Returns the compact semantic snapshot for one file, memoized per revision.
-#[salsa::tracked]
-pub(crate) fn file_semantics_query(
-    db: &dyn crate::Db,
-    workspace: crate::workspace::WorkspaceInput,
-    requested: FileId,
-) -> Arc<SemanticSnapshot> {
-    let Some(model) = workspace.project(db).as_deref() else {
-        return Arc::new(SemanticSnapshot::empty());
-    };
-    let named = model.package_of_file(requested).is_some();
-    if !named && !requested.is_synthetic() {
-        return Arc::new(SemanticSnapshot::empty());
-    }
-    let Some(prepared) = super::prepare(db, workspace, model) else {
-        return Arc::new(SemanticSnapshot::empty());
-    };
-    Arc::new(build(db, workspace, model, prepared, requested))
-}
-
-/// Returns the compact package facts for a cross-package target.
-#[salsa::tracked]
-pub(crate) fn package_semantics_query(
-    db: &dyn crate::Db,
-    workspace: crate::workspace::WorkspaceInput,
-    package: u32,
-) -> Arc<PackageSemantics> {
-    let Some(model) = workspace.project(db).as_deref() else {
-        return Arc::new(PackageSemantics::default());
-    };
-    let package = package as usize;
-    if package >= model.packages.len() {
-        return Arc::new(PackageSemantics::default());
-    }
-    let Some(prepared) = super::prepare(db, workspace, model) else {
-        return Arc::new(PackageSemantics::default());
-    };
-    let Some(lowered) = super::lower_headers(
-        db,
-        workspace,
-        model,
-        &prepared,
-        TyCtxt::with_c_abi(CAbiProperties::default()),
-        super::LoweringScope::Bodies,
-    ) else {
-        return Arc::new(PackageSemantics::default());
-    };
-    let results = seal_typeck::check_declarations(
-        &lowered.hir,
-        lowered.diag(),
-        db.symbols().as_ref(),
-        POINTER_WIDTH,
-    );
-    let keys = declarations_keys(&lowered.hir, &lowered.files);
-    Arc::new(build_package(
-        &lowered.hir,
-        &results,
-        package,
-        &keys,
-        &lowered.files,
-        db.symbols(),
-    ))
-}
-
-/// Builds the compact semantic snapshot for one file.
-///
-/// The package is lowered once, declarations are checked once, and only the
-/// requested file's bodies are checked. A closure is checked by its creating
-/// expression and is not checked on its own, matching the diagnostics query.
-pub(crate) fn build(
-    db: &dyn crate::Db,
-    workspace: crate::workspace::WorkspaceInput,
-    model: &crate::Project,
-    prepared: super::Prepared,
-    file: FileId,
-) -> SemanticSnapshot {
-    let super::Prepared { asts, .. } = &prepared;
-    let scope = if file.is_synthetic() {
-        super::LoweringScope::Bodies
-    } else {
-        super::LoweringScope::FileBodies(file)
-    };
-    let Some(lowered) = super::lower_headers(
-        db,
-        workspace,
-        model,
-        &prepared,
-        TyCtxt::with_c_abi(CAbiProperties::default()),
-        scope,
-    ) else {
-        return SemanticSnapshot::empty();
-    };
-    let Some(package_index) = model
-        .package_of_file(file)
-        .or_else(|| lowered.expansions.package_of(file))
-    else {
-        return SemanticSnapshot::empty();
-    };
-    let hir = &lowered.hir;
-    let files = &lowered.files;
-    let dcx = lowered.diag();
-    let _body = seal_metrics::Timer::start(seal_metrics::Stage::Body);
-    let declarations =
-        seal_typeck::check_declarations(hir, dcx, db.symbols().as_ref(), POINTER_WIDTH);
-    let _ = lowered.take_diagnostics();
-
-    let mut results = declarations;
-    for (owner, data) in hir.definitions().iter_enumerated() {
-        if data.file.is_none() {
-            continue;
-        }
-        if files.get(data.span.file()) != file
-            && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
-        {
-            continue;
-        }
-        let Some(body) = hir.body_id_of(owner) else {
-            continue;
-        };
-        if hir.body(body).kind == BodyKind::Closure {
-            continue;
-        }
-        let checked = seal_typeck::check_body(
-            hir,
-            dcx,
-            db.symbols().as_ref(),
-            POINTER_WIDTH,
-            &results,
-            body,
-        );
-        let _ = lowered.take_diagnostics();
-        results.merge(checked);
-    }
-
-    let keys = declarations_keys(hir, files);
-    // A generated document has no entry in the prepared parse table: it is not
-    // a project file. Its parse is the same input the editor reads through the
-    // database, so the tree a feature walks and the tree the lowering saw are
-    // one text with one span file.
-    let parsed = crate::db::parse_workspace_file(db, workspace, file);
-    let ast = asts
-        .iter()
-        .find(|(span, _)| files.get(*span) == file)
-        .map(|(_, parse)| &parse.ast)
-        .or_else(|| parsed.as_ref().map(|parse| &parse.ast));
-    let package = build_package(hir, &results, package_index, &keys, files, db.symbols());
-    let file_facts = build_file(
-        hir,
-        ast.map(|ast| ast.as_ref()),
-        files,
-        &results,
-        file,
-        &keys,
-        model,
-        db.symbols(),
-    );
-    SemanticSnapshot {
-        package: Arc::new(package),
-        file: Arc::new(file_facts),
-    }
-}
-
 /// The stable key of every declaration and member.
 pub(crate) type DeclarationKeys = HashMap<DefId, DeclKey>;
 
@@ -1173,7 +1258,7 @@ fn member_kind(
     }
 }
 
-fn build_package(
+pub(super) fn build_package(
     hir: &Hir,
     results: &TypeckResults,
     package_index: usize,
@@ -1892,6 +1977,7 @@ fn member_params(
         return Vec::new();
     };
     let body = hir.body_of(def);
+    let declared = hir.declared_signature(def);
     let skip = usize::from(member_has_receiver(hir, def, interner));
     signature
         .params
@@ -1902,6 +1988,11 @@ fn member_params(
             name: body
                 .and_then(|body| body.params.get(index))
                 .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+                .or_else(|| {
+                    declared
+                        .and_then(|declared| declared.param_names.get(index))
+                        .map(|name| hir_display_name(interner, *name))
+                })
                 .unwrap_or_else(|| "arg".to_owned()),
             ty: display(interner, hir.ty_ctxt(), *ty),
         })
@@ -2084,12 +2175,18 @@ fn callable_facts(
     let signature = results.signature(def)?;
     let ctxt = hir.ty_ctxt();
     let body = hir.body_of(def);
+    let declared = hir.declared_signature(def);
     let has_receiver = member_has_receiver(hir, def, interner);
     let mut parameters = Vec::with_capacity(signature.params.len());
     for (index, ty) in signature.params.iter().enumerate() {
         let name = body
             .and_then(|body| body.params.get(index))
-            .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name));
+            .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+            .or_else(|| {
+                declared
+                    .and_then(|declared| declared.param_names.get(index))
+                    .map(|name| hir_display_name(interner, *name))
+            });
         parameters.push(SignatureParameterFacts {
             name,
             ty: display(interner, ctxt, *ty),
@@ -2166,6 +2263,7 @@ fn closure_callable(
     let signature = results.signature(def)?;
     let ctxt = hir.ty_ctxt();
     let body = hir.body_of(def);
+    let declared = hir.declared_signature(def);
     let parameters = signature
         .params
         .iter()
@@ -2173,7 +2271,12 @@ fn closure_callable(
         .map(|(index, ty)| SignatureParameterFacts {
             name: body
                 .and_then(|body| body.params.get(index))
-                .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name)),
+                .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+                .or_else(|| {
+                    declared
+                        .and_then(|declared| declared.param_names.get(index))
+                        .map(|name| hir_display_name(interner, *name))
+                }),
             ty: display(interner, ctxt, *ty),
             receiver: false,
         })
@@ -2227,10 +2330,12 @@ fn signature_prefix(hir: &Hir, def: DefId, kind: DefKind) -> String {
         prefix.push_str(data.visibility.as_str());
         prefix.push(' ');
     }
-    if let Some(body) = hir.body_of(def) {
-        if body.is_const {
-            prefix.push_str("const ");
-        }
+    if hir.body_of(def).is_some_and(|body| body.is_const)
+        || hir
+            .declared_signature(def)
+            .is_some_and(|signature| signature.is_const)
+    {
+        prefix.push_str("const ");
     }
     if hir.is_unsafe_function(def) {
         prefix.push_str("unsafe ");
@@ -2349,7 +2454,7 @@ pub(super) fn hir_display_name(interner: &Interner, symbol: Symbol) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_file(
+pub(super) fn build_file(
     hir: &Hir,
     ast: Option<&seal_ast::Ast>,
     files: &SpanFiles,
@@ -2358,6 +2463,8 @@ fn build_file(
     keys: &DeclarationKeys,
     model: &crate::Project,
     interner: &Interner,
+    expansion_start: usize,
+    supermacro_start: usize,
 ) -> FileSemantics {
     let mut methods = Vec::new();
     let mut fields = Vec::new();
@@ -2640,7 +2747,7 @@ fn build_file(
     }
     constants.sort_by_key(|fact| (fact.range.start, fact.range.end));
     let mut expansions = Vec::new();
-    for record in hir.expansions() {
+    for record in hir.expansions().iter().skip(expansion_start) {
         if files.get(record.call_path.file()) != file {
             continue;
         }
@@ -2670,7 +2777,7 @@ fn build_file(
             produced: productions.get(&record.call_span).cloned(),
         });
     }
-    for record in hir.supermacro_expansions() {
+    for record in hir.supermacro_expansions().iter().skip(supermacro_start) {
         if files.get(record.call_path.file()) != file {
             continue;
         }
@@ -3033,14 +3140,23 @@ fn resolved_method_def(method: &ResolvedMethod) -> Option<DefId> {
 
 /// Returns the target's parameter names, excluding an explicit receiver.
 fn parameter_names(hir: &Hir, interner: &Interner, def: DefId) -> Vec<String> {
-    let Some(body) = hir.body_of(def) else {
+    let skip = usize::from(hir.receiver(def).is_some());
+    if let Some(body) = hir.body_of(def) {
+        return body
+            .params
+            .iter()
+            .skip(skip)
+            .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+            .collect();
+    }
+    let Some(signature) = hir.declared_signature(def) else {
         return Vec::new();
     };
-    let skip = usize::from(hir.receiver(def).is_some());
-    body.params
+    signature
+        .param_names
         .iter()
         .skip(skip)
-        .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+        .map(|name| hir_display_name(interner, *name))
         .collect()
 }
 

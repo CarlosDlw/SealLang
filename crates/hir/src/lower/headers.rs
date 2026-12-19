@@ -219,11 +219,12 @@ impl<'a> PackageHeaders<'a> {
     ///
     /// A pass without a runtime keeps `None`: no definition is compiled, so no
     /// invocation has a handle to run and none reaches a host.
-    /// Rebuilds the body requests after item expansion appended units.
+    /// Rebuilds the body requests after the header phase finishes.
+    ///
+    /// The header fixed point and the macro host can both append units, so
+    /// every declaration source that exists at the end of the header phase gets
+    /// its body request, including generated items.
     fn refresh_requests(&mut self) {
-        if !self.lowering.deferred_item_calls {
-            return;
-        }
         self.requests = self.lowering.body_requests();
         self.request_index = self
             .requests

@@ -27,6 +27,22 @@ pub struct LoweredBody {
     pub owner: DefId,
 }
 
+/// Where the source item of one lowerable body lives.
+///
+/// The raw item id is an index into the file's AST arena. It stays stable across
+/// body edits because parser recovery inside a body does not add top-level item
+/// nodes, so a cached body query can find the owner's current item span without
+/// holding the header AST alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OwnerSource {
+    /// The span-space file of the item.
+    pub file: FileId,
+    /// The raw index of the item in that file's AST arena.
+    pub item: u32,
+    /// Whether the item lives in an expanded fragment unit.
+    pub generated: bool,
+}
+
 /// The header phase of one package plan, without any live borrows.
 ///
 /// The snapshot is not shared across threads because the HIR's type arenas use
@@ -697,6 +713,47 @@ impl HeaderSnapshot {
         self.requests.iter().map(|request| request.owner)
     }
 
+    /// Returns the source item of a lowerable body.
+    pub fn owner_source(&self, owner: DefId) -> Option<OwnerSource> {
+        let index = *self.request_index.get(&owner)?;
+        let request = self.requests[index];
+        let unit = self.state.files.get(request.item.unit)?;
+        let span = unit.ast.item(request.item.id).span;
+        Some(OwnerSource {
+            file: span.file(),
+            item: u32::try_from(request.item.id.as_usize()).ok()?,
+            generated: unit.origin.is_some(),
+        })
+    }
+
+    /// Returns whether the owner's source item declares a body.
+    ///
+    /// A required trait method has a body request but no body in its source
+    /// item; consumers that only describe declarations must not mark it as a
+    /// default implementation.
+    pub fn owner_has_body(&self, owner: DefId) -> bool {
+        let Some(index) = self.request_index.get(&owner) else {
+            return false;
+        };
+        let request = self.requests[*index];
+        let Some(unit) = self.state.files.get(request.item.unit) else {
+            return false;
+        };
+        let item = unit.ast.item(request.item.id);
+        match &item.kind {
+            seal_ast::ItemKind::Func(function) => function.body.is_some(),
+            seal_ast::ItemKind::Const(_) | seal_ast::ItemKind::Static(_) => true,
+            seal_ast::ItemKind::TraitMethod(method) => method.body.is_some(),
+            seal_ast::ItemKind::AssocConst(constant) => constant.value.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Returns the number of header macro expansion records in the snapshot.
+    pub fn header_expansion_count(&self) -> usize {
+        self.state.hir.supermacro_expansions().len()
+    }
+
     /// Lowers one owner's body against the frozen header.
     ///
     /// Returns `None` for an owner with no independently lowerable body. The
@@ -708,15 +765,94 @@ impl HeaderSnapshot {
         dcx: &DiagCtxt,
         host: &mut dyn MacroHost,
     ) -> Option<LoweredBody> {
+        self.lower_body_from_header_with_ast(owner, None, dcx, host)
+    }
+
+    /// Lowers one owner's body using a current AST for the owner's file.
+    ///
+    /// Header definitions keep the spans of the header revision; the AST the
+    /// body is read from carries the current positions. Every other pass is
+    /// identical to [`Self::lower_body_from_header`].
+    pub fn lower_body_from_header_with_ast(
+        &self,
+        owner: DefId,
+        ast: Option<Arc<Ast>>,
+        dcx: &DiagCtxt,
+        host: &mut dyn MacroHost,
+    ) -> Option<LoweredBody> {
         let index = *self.request_index.get(&owner)?;
         let request = self.requests[index];
         let mut lowering = self.state.begin(dcx);
+        if let Some(ast) = ast
+            && let Some(file) = lowering.files.get(request.item.unit).map(|unit| unit.file)
+        {
+            for unit in &mut lowering.files {
+                if unit.origin.is_none() && unit.file == file {
+                    unit.ast = ast_ref::AstRef::shared(Arc::clone(&ast));
+                }
+            }
+            if lowering.current_unit == request.item.unit {
+                lowering.ast = ast_ref::AstRef::shared(ast);
+            }
+        }
         lowering.install_host(host);
         lowering.lower_owner(request);
         lowering.flush_deferred_bodies();
         let body = lowering.hir.body_id_of(owner)?;
         let hir = lowering.into_hir();
         Some(LoweredBody { hir, body, owner })
+    }
+
+    /// Lowers every body of one source file, runs `before_validations` after
+    /// body lowering and before the declaration-driven body passes, then runs
+    /// those passes.
+    ///
+    /// This is the validation half of a per-file body query: the caller keeps
+    /// per-owner diagnostics and facts from the owner queries, and takes the
+    /// `validate_api`, `validate_dyn_types`, and `finish_imports` diagnostics
+    /// from the callback boundary here.
+    pub fn lower_file_bodies_from_header(
+        &self,
+        span_file: FileId,
+        ast: Option<Arc<Ast>>,
+        dcx: &DiagCtxt,
+        host: &mut dyn MacroHost,
+        before_validations: impl FnOnce(),
+    ) -> Option<Hir> {
+        let mut lowering = self.state.begin(dcx);
+        if let Some(ast) = ast {
+            let units: Vec<usize> = lowering
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, unit)| unit.origin.is_none() && unit.file == span_file)
+                .map(|(index, _)| index)
+                .collect();
+            for index in units {
+                lowering.files[index].ast = ast_ref::AstRef::shared(Arc::clone(&ast));
+                if lowering.current_unit == index {
+                    lowering.ast = ast_ref::AstRef::shared(Arc::clone(&ast));
+                }
+            }
+        }
+        lowering.install_host(host);
+        let selected: Vec<BodyRequest> = self
+            .requests
+            .iter()
+            .copied()
+            .filter(|request| {
+                self.state.hir.definitions().get(request.owner).file == Some(span_file)
+            })
+            .collect();
+        for request in selected {
+            lowering.lower_owner(request);
+        }
+        lowering.flush_deferred_bodies();
+        before_validations();
+        lowering.validate_api();
+        lowering.validate_dyn_types();
+        lowering.finish_imports();
+        Some(lowering.into_hir())
     }
 
     /// Lowers every body against the frozen header and runs the passes that

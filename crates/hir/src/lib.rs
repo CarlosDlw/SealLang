@@ -80,7 +80,7 @@ pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};
 pub use generics::InherentImpl;
 pub use host::HostFunction;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
-pub use lower::{HeaderSnapshot, Job, LoweredBody, PackageHeaders};
+pub use lower::{HeaderSnapshot, Job, LoweredBody, OwnerSource, PackageHeaders};
 pub use macro_host::{
     AttributeInvocation, ConstValue, ContextError, DefinitionOutcome, DeriveInvocation, EmptyHost,
     Expansion, ExpansionRequest, GeneratedSource, HelperMember, HelperMemberKind,

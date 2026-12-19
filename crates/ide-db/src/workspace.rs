@@ -20,7 +20,7 @@ use seal_vfs::{FileId, Vfs};
 use crate::Parse;
 use crate::compiler;
 use crate::db::{Db, span_file};
-use crate::semantic::{ExpansionFile, ExpansionFiles, file_body_lowering, project_facts};
+use crate::semantic::{ExpansionFile, ExpansionFiles, file_body_lowering, header_expansions_query};
 
 /// The effective text and identity of one analysis file.
 ///
@@ -146,9 +146,9 @@ pub(crate) fn generated_expansion_query(
     workspace: WorkspaceInput,
     file: FileId,
 ) -> Option<Arc<ExpansionFiles>> {
-    let header = project_facts(db, workspace).expansions();
+    let header = header_expansions_query(db, workspace);
     if header.for_file(file).is_some() {
-        return Some(Arc::clone(header));
+        return Some(header);
     }
     if let Some(producer) = db.generated_producer(file) {
         let lowered = file_body_lowering(db, workspace, producer);
@@ -164,21 +164,20 @@ pub(crate) fn generated_expansion_query(
             queue.push_back(expansion.file);
         }
     }
+    let header_callers: HashSet<FileId> = header
+        .files()
+        .iter()
+        .filter(|expansion| expansion.text.contains('!'))
+        .filter_map(|expansion| expansion.call_site.map(|site| site.file))
+        .collect();
     for package in &model.packages {
         for entry in &package.files {
             if queued.contains(&entry.file) {
                 continue;
             }
-            let Some(data) = workspace.files(db).get(&entry.file) else {
-                continue;
-            };
-            let header_calls = header.files().iter().any(|expansion| {
-                expansion.text.contains('!')
-                    && expansion
-                        .call_site
-                        .is_some_and(|site| site.file == entry.file)
-            });
-            if data.text.contains('!') || header_calls {
+            if file_may_expand_query(db, workspace, entry.file)
+                || header_callers.contains(&entry.file)
+            {
                 queued.insert(entry.file);
                 queue.push_back(entry.file);
             }
@@ -201,6 +200,16 @@ pub(crate) fn generated_expansion_query(
     None
 }
 
+/// Reports whether one file's text can invoke a macro, cached per file.
+///
+/// The query flows through [`file_data_query`], whose equality backdates when
+/// the text is unchanged, so editing another file leaves this answer cached
+/// and does not invalidate the synthetic expansion lookup.
+#[salsa::tracked(returns(clone))]
+fn file_may_expand_query(db: &dyn Db, workspace: WorkspaceInput, file: FileId) -> bool {
+    file_data_query(db, workspace, file).is_some_and(|data| data.text.contains('!'))
+}
+
 /// Returns the expansion table for one request scope.
 ///
 /// The header documents are always present. When the request names `body`, the
@@ -212,7 +221,7 @@ pub(crate) fn expansion_scope_query(
     workspace: WorkspaceInput,
     body: Option<FileId>,
 ) -> Arc<ExpansionFiles> {
-    let header = Arc::clone(project_facts(db, workspace).expansions());
+    let header = header_expansions_query(db, workspace);
     let Some(body) = body else {
         return header;
     };

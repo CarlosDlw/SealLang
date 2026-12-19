@@ -951,7 +951,7 @@ impl Checker<'_> {
                 .hir
                 .trait_definition(implementation.trait_ref.trait_def)
                 .and_then(|definition| definition.method(name).cloned())
-                .filter(|method| self.hir.body_of(method.def).is_some())?;
+                .filter(|method| method.has_body)?;
             method.receiver?;
             TraitCandidateKind::Default {
                 trait_ref: self.instantiate_trait_ref(&implementation, self_ty, &seed, &const_seed),
