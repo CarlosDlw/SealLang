@@ -973,12 +973,17 @@ pub(crate) fn build(
     file: FileId,
 ) -> SemanticSnapshot {
     let super::Prepared { asts, .. } = &prepared;
+    let scope = if file.is_synthetic() {
+        super::LoweringScope::Bodies
+    } else {
+        super::LoweringScope::FileBodies(file)
+    };
     let Some(lowered) = super::lower_headers(
         db,
         model,
         &prepared,
         TyCtxt::with_c_abi(CAbiProperties::default()),
-        super::LoweringScope::Bodies,
+        scope,
     ) else {
         return SemanticSnapshot::empty();
     };

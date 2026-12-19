@@ -5972,17 +5972,19 @@ impl Server {
         self.running_diagnostics.insert(file, generation);
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
-                let (result, body) = if full {
+                let (result, body, header) = if full {
                     let result = snapshot.file_diagnostics(file, &token);
                     let body = snapshot
                         .body_diagnostics(file, &token)
                         .ok()
                         .map(|diagnostics| diagnostics.len());
-                    (result, body)
+                    let header = snapshot.file_header_diagnostics(file, &token).ok();
+                    (result, body, header)
                 } else {
-                    (snapshot.syntax_header_diagnostics(file, &token), None)
+                    let result = snapshot.syntax_header_diagnostics(file, &token);
+                    let header = snapshot.header_diagnostics(file, &token).ok();
+                    (result, None, header)
                 };
-                let header = snapshot.header_diagnostics(file, &token).ok();
                 let (result, digest) = match result {
                     Ok(diagnostics) => {
                         let mut converted = Vec::new();

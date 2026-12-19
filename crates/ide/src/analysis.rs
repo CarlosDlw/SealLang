@@ -259,17 +259,47 @@ impl Analysis {
         })
     }
 
+    /// Returns the header diagnostics located in `file` from the per-file
+    /// lowering.
+    ///
+    /// The entries share the lowering with [`Analysis::body_diagnostics`] and
+    /// [`Analysis::file_diagnostics`], so reading the header part of a file does
+    /// not lower its package a second time. A file outside the project answers
+    /// an empty list.
+    pub fn file_header_diagnostics(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Cancellable<Vec<Diagnostic>> {
+        cancel.check()?;
+        self.run(cancel, || {
+            let Some(diagnostics) = self.db.file_header_diagnostics(file) else {
+                return Ok(Vec::new());
+            };
+            self.check(cancel)?;
+            Ok(diagnostics.for_file(file).cloned().collect())
+        })
+    }
+
     /// Returns every frontend diagnostic of `file`.
     ///
     /// This is the complete set the editor displays: syntax, header, bodies,
-    /// and type checking, deduplicated and ordered once.
+    /// and type checking, deduplicated and ordered once. The header and body
+    /// parts come from one per-file lowering instead of two package lowerings.
     pub fn file_diagnostics(
         &self,
         file: FileId,
         cancel: &CancellationToken,
     ) -> Cancellable<Vec<Diagnostic>> {
-        let mut diagnostics = self.syntax_header_diagnostics(file, cancel)?;
-        diagnostics.extend(self.body_diagnostics(file, cancel)?);
+        let mut diagnostics = self.syntax_diagnostics(file, cancel)?;
+        let frontend = self.run(cancel, || {
+            let Some(diagnostics) = self.db.file_frontend_diagnostics(file) else {
+                return Ok(Vec::new());
+            };
+            self.check(cancel)?;
+            Ok(diagnostics.for_file(file).cloned().collect::<Vec<_>>())
+        })?;
+        diagnostics.extend(frontend);
         diagnostics.extend(self.generated_diagnostics(file, cancel)?);
         Ok(merge_diagnostics(diagnostics))
     }

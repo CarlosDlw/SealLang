@@ -1,18 +1,18 @@
 //! Body and type-checking diagnostics for one file.
 //!
-//! The query lowers the package, discards the header diagnostics (the header
-//! query already owns them), builds the declaration table once, and type-checks
-//! only the bodies whose owner span belongs to the requested file. The whole
-//! package is lowered because the type checker reads signatures from lowered
-//! bodies; the item tree removes that interim cost. A closure belongs to the
-//! expression that creates it, so only the enclosing body checks it. Every other
-//! owner is checked on its own, including a local static and a const
-//! initializer.
+//! The query lowers the package, keeps the header diagnostics apart from the
+//! body ones, builds the declaration table once, and type-checks only the bodies
+//! whose owner span belongs to the requested file. The whole package's headers
+//! are lowered because the type checker reads signatures from them; only the
+//! requested file's bodies are lowered. A closure belongs to the expression that
+//! creates it, so only the enclosing body checks it. Every other owner is
+//! checked on its own, including a local static and a const initializer.
 //!
 //! Body values keep absolute spans. A body result is valid only for the
 //! revision that produced it; nothing is remapped or reused after an edit moves
-//! the text. The package-wide lowering is the same granule the header facts use,
-//! and the performance gate decides whether it needs the item-tree work later.
+//! the text. The per-file query returns all three views of the same lowering:
+//! header diagnostics, body diagnostics, and their merged frontend list, so a
+//! consumer reads header and body facts without lowering a second time.
 
 // `salsa::tracked` expands a helper that clippy attributes to a newer MSRV.
 // The generated helper is not const-evaluated on the supported compiler.
@@ -25,7 +25,7 @@ use seal_ty::CAbiProperties;
 use seal_ty::TyCtxt;
 use seal_vfs::FileId;
 
-use super::diagnostics::{self, LocatedDiagnostic};
+use super::diagnostics::{self, HeaderDiagnostics, LocatedDiagnostic};
 use super::{ExpansionFiles, prepare};
 use crate::db::{Db, FileText, ProjectModel};
 
@@ -85,6 +85,10 @@ impl FileBodyDiagnostics {
 pub(crate) struct BodyLowering {
     /// The body and type-checking diagnostics of the file.
     pub(crate) diagnostics: Arc<FileBodyDiagnostics>,
+    /// The header diagnostics located in the file.
+    pub(crate) header: Arc<HeaderDiagnostics>,
+    /// The header and body diagnostics merged for the file.
+    pub(crate) frontend: Arc<FileBodyDiagnostics>,
     /// The body-phase documents produced by calls in the file.
     pub(crate) expansions: Arc<ExpansionFiles>,
 }
@@ -94,9 +98,25 @@ impl BodyLowering {
     fn empty(complete: bool) -> Self {
         Self {
             diagnostics: Arc::new(FileBodyDiagnostics::empty(complete)),
+            header: Arc::new(HeaderDiagnostics::empty(complete)),
+            frontend: Arc::new(FileBodyDiagnostics::empty(complete)),
             expansions: Arc::new(ExpansionFiles::default()),
         }
     }
+}
+
+/// Keeps only `file`'s entries and orders them deterministically.
+fn normalize_entries(entries: &mut Vec<LocatedDiagnostic>, file: FileId) {
+    entries.retain(|entry| entry.file == file);
+    entries.sort_by(|left, right| {
+        left.diagnostic
+            .range
+            .start
+            .cmp(&right.diagnostic.range.start)
+            .then_with(|| left.diagnostic.range.end.cmp(&right.diagnostic.range.end))
+            .then_with(|| left.diagnostic.cmp(&right.diagnostic))
+    });
+    entries.dedup_by(|left, right| left.file == right.file && left.diagnostic == right.diagnostic);
 }
 
 /// Computes the body diagnostics and the body-phase documents of `file`.
@@ -119,12 +139,17 @@ pub(crate) fn file_body_lowering(
     let Some(prepared) = prepare(db, model) else {
         return BodyLowering::empty(false);
     };
-    let Some(lowered) = super::lower_headers(
+    let scope = if requested.is_synthetic() {
+        super::LoweringScope::Bodies
+    } else {
+        super::LoweringScope::FileBodies(requested)
+    };
+    let Some(mut lowered) = super::lower_headers(
         db,
         model,
         &prepared,
         TyCtxt::with_c_abi(CAbiProperties::default()),
-        super::LoweringScope::Bodies,
+        scope,
     ) else {
         return BodyLowering::empty(false);
     };
@@ -137,9 +162,12 @@ pub(crate) fn file_body_lowering(
     for expansion in lowered.expansions.files() {
         lengths.insert(expansion.file, expansion.len());
     }
+    let header_diagnostics = lowered.take_header_diagnostics();
     let hir = &lowered.hir;
     let files = &lowered.files;
     let dcx = lowered.diag();
+    let mut header_entries = diagnostics::locate(header_diagnostics, files, &lengths);
+    normalize_entries(&mut header_entries, requested);
     let mut entries = diagnostics::locate(lowered.take_diagnostics(), files, &lengths);
     let _body = seal_metrics::Timer::start(seal_metrics::Stage::Body);
     let declarations =
@@ -185,19 +213,18 @@ pub(crate) fn file_body_lowering(
         ));
     }
 
-    entries.retain(|entry| entry.file == requested);
-    entries.sort_by(|left, right| {
-        left.diagnostic
-            .range
-            .start
-            .cmp(&right.diagnostic.range.start)
-            .then_with(|| left.diagnostic.range.end.cmp(&right.diagnostic.range.end))
-            .then_with(|| left.diagnostic.cmp(&right.diagnostic))
-    });
-    entries.dedup_by(|left, right| left.file == right.file && left.diagnostic == right.diagnostic);
+    normalize_entries(&mut entries, requested);
+    let mut frontend_entries = header_entries.clone();
+    frontend_entries.extend(entries.iter().cloned());
+    normalize_entries(&mut frontend_entries, requested);
     BodyLowering {
         diagnostics: Arc::new(FileBodyDiagnostics {
             entries,
+            complete: true,
+        }),
+        header: Arc::new(HeaderDiagnostics::from_entries(header_entries, true)),
+        frontend: Arc::new(FileBodyDiagnostics {
+            entries: frontend_entries,
             complete: true,
         }),
         expansions: Arc::new(lowered.expansions.body_for(requested)),

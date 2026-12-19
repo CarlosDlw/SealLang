@@ -39,7 +39,7 @@ use crate::db::{Db, ProjectModel, parse_file, span_file};
 use crate::project::Project;
 
 pub use bodies::FileBodyDiagnostics;
-pub(crate) use bodies::file_body_lowering;
+pub(crate) use bodies::{BodyLowering, file_body_lowering};
 pub use cache::{SemanticCache, SemanticCacheStats};
 pub use declaration::{
     DeclKey, DeclKind, Declaration, ItemKey, MemberKind, ModuleScope, Namespace,
@@ -268,6 +268,8 @@ pub(crate) struct Lowered {
     pub(crate) files: SpanFiles,
     /// The documents the expansions produced.
     pub(crate) expansions: Arc<ExpansionFiles>,
+    /// Diagnostics emitted before the first body of a body-scope lowering.
+    header_diagnostics: Vec<seal_diagnostics::Diagnostic>,
     session: seal_session::Session,
     recorder: Recording,
 }
@@ -278,7 +280,12 @@ impl Lowered {
         self.session.diag()
     }
 
-    /// Takes the diagnostics the lowering recorded.
+    /// Takes the header diagnostics collected before the body phase.
+    pub(crate) fn take_header_diagnostics(&mut self) -> Vec<seal_diagnostics::Diagnostic> {
+        std::mem::take(&mut self.header_diagnostics)
+    }
+
+    /// Takes the diagnostics the lowering recorded after the header checkpoint.
     pub(crate) fn take_diagnostics(&self) -> Vec<seal_diagnostics::Diagnostic> {
         self.recorder.take()
     }
@@ -291,6 +298,13 @@ pub(crate) enum LoweringScope {
     Declarations,
     /// Declarations and every body of the package.
     Bodies,
+    /// Declarations and only the bodies declared in `FileId`.
+    ///
+    /// A real file analysis reads the facts and diagnostics of that file only,
+    /// so every other package file keeps its bodies out of the lowering. A
+    /// synthetic document uses [`Self::Bodies`] because its generated owners
+    /// are discovered from the lowered bodies themselves.
+    FileBodies(FileId),
 }
 
 /// Lowers a project's headers with a macro host installed.
@@ -331,6 +345,7 @@ pub(crate) fn lower_headers(
     let registered = session.source_map().len();
     let timings = seal_macro_host::timings::MacroTimings::disabled();
     let mut host = seal_macro_host::DefinitionHost::new(&session, "ide", &timings);
+    let mut header_diagnostics = Vec::new();
     let hir = {
         let views: Vec<(seal_span::FileId, &seal_ast::Ast)> = prepared
             .asts
@@ -347,7 +362,16 @@ pub(crate) fn lower_headers(
         );
         match scope {
             LoweringScope::Declarations => headers.into_declarations(),
-            LoweringScope::Bodies => headers.finish(),
+            LoweringScope::Bodies => {
+                headers.finish_selected(|| header_diagnostics = recorder.take(), |_, _| true)
+            }
+            LoweringScope::FileBodies(file) => {
+                let span = crate::db::span_file(file);
+                headers.finish_selected(
+                    || header_diagnostics = recorder.take(),
+                    |hir, owner| hir.definitions().get(owner).file == Some(span),
+                )
+            }
         }
     };
     let mut files = prepared.files.clone();
@@ -361,6 +385,7 @@ pub(crate) fn lower_headers(
         hir,
         files,
         expansions,
+        header_diagnostics,
         session,
         recorder,
     })

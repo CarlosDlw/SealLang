@@ -1282,6 +1282,74 @@ fn a_revision_cancelled_by_a_write_stores_nothing() {
 }
 
 #[test]
+fn per_file_diagnostics_split_header_body_and_frontend_from_one_lowering() {
+    let (db, files) =
+        setup(&["func same() {}\nfunc same() {}\npublic func broken() -> i32 { true }\n"]);
+    let header = db.header_diagnostics(0).expect("the package lowers");
+    let file_header = db
+        .file_header_diagnostics(files[0])
+        .expect("the file lowers");
+    assert_eq!(file_header.entries(), header.entries());
+    assert!(
+        file_header
+            .for_file(files[0])
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E2001")),
+        "the header error is located in the file"
+    );
+    let body = db.file_body_diagnostics(files[0]).expect("the file lowers");
+    assert!(
+        body.for_file(files[0])
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
+        "the body error is reported: {:?}",
+        body.entries()
+    );
+    assert!(
+        !body
+            .for_file(files[0])
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E2001")),
+        "the body query excludes the header error: {:?}",
+        body.entries()
+    );
+    let frontend = db
+        .file_frontend_diagnostics(files[0])
+        .expect("the file lowers");
+    let codes: Vec<Option<&str>> = frontend
+        .for_file(files[0])
+        .map(|diagnostic| diagnostic.code.as_deref())
+        .collect();
+    assert!(codes.contains(&Some("E2001")), "{codes:?}");
+    assert!(codes.contains(&Some("E3001")), "{codes:?}");
+}
+
+#[test]
+fn per_file_body_diagnostics_check_the_requested_file_of_a_multi_file_package() {
+    let (db, files) = setup(&[
+        "module app;\npublic func broken() -> i32 { true }\n",
+        "module util;\npublic func other() -> i32 { false }\n",
+    ]);
+    let app = db
+        .file_body_diagnostics(files[0])
+        .expect("the first file lowers");
+    assert!(
+        app.for_file(files[0])
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
+        "{:?}",
+        app.entries()
+    );
+    assert!(app.for_file(files[1]).next().is_none());
+    let util = db
+        .file_body_diagnostics(files[1])
+        .expect("the second file lowers");
+    assert!(
+        util.for_file(files[1])
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
+        "{:?}",
+        util.entries()
+    );
+    assert!(util.for_file(files[0]).next().is_none());
+}
+
+#[test]
 fn prepare_reuses_the_cached_parse_arcs_without_cloning_trees() {
     let (db, files) = setup(&[
         "module app;\npublic func one() -> i32 { 1 }\n",

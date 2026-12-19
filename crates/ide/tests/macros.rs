@@ -106,9 +106,23 @@ impl Drop for Scratch {
 /// Installs a workspace with the shipped standard library and returns the
 /// host and the fixture's own source file.
 fn fixture(name: &str, source: &str) -> (AnalysisHost, FileId) {
+    let (host, main, _) = fixture_with(name, source, &[]);
+    (host, main)
+}
+
+/// Installs a workspace with the shipped standard library and returns the
+/// host, `src/lib.sl`, and every extra source file in the order given.
+fn fixture_with(
+    name: &str,
+    source: &str,
+    extra: &[(&str, &str)],
+) -> (AnalysisHost, FileId, Vec<FileId>) {
     let scratch = Scratch::new(name);
     scratch.write("seal.toml", MANIFEST);
     scratch.write("src/lib.sl", source);
+    for (relative, text) in extra {
+        scratch.write(&format!("src/{relative}"), text);
+    }
     let root = VfsPath::parse(scratch.root().to_str().expect("a UTF-8 scratch path"))
         .expect("the path parses");
     let mut workspace = Workspace::new();
@@ -146,16 +160,42 @@ fn fixture(name: &str, source: &str) -> (AnalysisHost, FileId) {
         &host,
         views.into_iter().next().expect("the base view exists"),
     );
-    let main = project
+    let demo = project
         .packages
         .iter()
         .find(|package| package.name == "demo")
-        .and_then(|package| package.files.first())
+        .expect("the fixture names its demo package");
+    let main = demo
+        .files
+        .iter()
+        .find(|entry| {
+            host.vfs()
+                .path(entry.file)
+                .and_then(|path| path.file_name())
+                .is_some_and(|name| name == "lib.sl")
+        })
+        .or_else(|| demo.files.first())
         .map(|file| file.file)
         .expect("the fixture names its source");
+    let extras = extra
+        .iter()
+        .map(|(relative, _)| {
+            let file_name = relative.rsplit('/').next().unwrap_or(relative);
+            demo.files
+                .iter()
+                .find(|entry| {
+                    host.vfs()
+                        .path(entry.file)
+                        .and_then(|path| path.file_name())
+                        .is_some_and(|name| name == file_name)
+                })
+                .map(|file| file.file)
+                .unwrap_or_else(|| panic!("the extra fixture file {relative:?} is in the package"))
+        })
+        .collect();
     host.set_project(project)
         .expect("the fixture project is valid");
-    (host, main)
+    (host, main, extras)
 }
 
 /// Converts discovered sources into the analysis model.
@@ -288,6 +328,11 @@ public func answer() -> i32 { 42 }
 
 /// Replaces the fixture's source with `text` and applies the revision.
 fn edit(host: &mut AnalysisHost, file: FileId, text: &str) {
+    edit_at(host, file, text, 2);
+}
+
+/// Replaces one fixture file at `version` and applies the revision.
+fn edit_at(host: &mut AnalysisHost, file: FileId, text: &str, version: i32) {
     let path = host
         .vfs()
         .path(file)
@@ -297,10 +342,51 @@ fn edit(host: &mut AnalysisHost, file: FileId, text: &str) {
     batch.push(Change::SetOverlay {
         path,
         text: Arc::from(text),
-        version: 2,
+        version,
     });
     let change = host.vfs().apply(&batch);
     host.apply_vfs_change(&change);
+}
+
+#[test]
+fn a_macro_neutral_edit_keeps_the_installed_generated_document() {
+    let (mut host, main, extras) = fixture_with(
+        "neutral-cache",
+        SOURCE,
+        &[("helpers.sl", "public func helper() -> i32 { 1 }\n")],
+    );
+    let helper = extras[0];
+    let initial = host.snapshot();
+    let before = initial.expansions().expect("the project answers");
+    assert_eq!(before.files().len(), 1, "{before:?}");
+    let document = before.files()[0].clone();
+    drop(initial);
+
+    edit_at(&mut host, helper, "public func helper() -> i32 { 7 }\n", 2);
+    let analysis = host.snapshot();
+    let after = analysis.expansions().expect("the project answers");
+    assert_eq!(after.files().len(), 1, "{after:?}");
+    assert_eq!(after.files()[0].file, document.file);
+    assert_eq!(after.files()[0].span_file, document.span_file);
+    assert_eq!(after.files()[0].text, document.text);
+    assert_eq!(
+        analysis.file_text(document.file).as_deref(),
+        Some(document.text.as_ref()),
+        "the generated document stays installed"
+    );
+    drop(analysis);
+
+    edit_at(&mut host, main, "public func answer() -> i32 { 42 }\n", 2);
+    let analysis = host.snapshot();
+    let removed = analysis.expansions().expect("the project answers");
+    assert!(
+        removed.files().is_empty(),
+        "removing the derive removes its generated document: {removed:?}"
+    );
+    assert!(
+        analysis.file_text(document.file).is_none(),
+        "the stale generated document is uninstalled"
+    );
 }
 
 #[test]

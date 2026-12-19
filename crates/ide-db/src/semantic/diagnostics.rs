@@ -44,6 +44,11 @@ impl HeaderDiagnostics {
         }
     }
 
+    /// Wraps diagnostics already located in one file.
+    pub(crate) fn from_entries(entries: Vec<LocatedDiagnostic>, complete: bool) -> Self {
+        Self { entries, complete }
+    }
+
     /// Returns whether every file the project names had an input.
     ///
     /// The database method returns `None` instead of a partial result when this
