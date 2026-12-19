@@ -2441,7 +2441,7 @@ public func use_it(user: *User) -> i32 { user.probe_USER() }\n";
             method
                 .signature
                 .as_ref()
-                .is_some_and(|signature| signature.text.contains("func get(self) -> i32")),
+                .is_some_and(|signature| signature.text.contains("func get(self: Point) -> i32")),
             "{method:?}"
         );
 

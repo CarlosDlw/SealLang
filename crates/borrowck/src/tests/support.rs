@@ -194,11 +194,11 @@ pub(crate) fn check_errors(source: &str) -> Fixture {
     fixture
 }
 
-/// Returns the owner of the first body, for tests that build their own body.
+/// Returns the owner of the first user body, for tests that build their own body.
 pub(crate) fn main_owner(hir: &Hir) -> DefId {
     hir.bodies()
         .iter()
-        .next()
+        .find(|body| !hir.is_builtin_def(body.owner))
         .expect("the source declares at least one body")
         .owner
 }

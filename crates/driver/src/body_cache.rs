@@ -329,7 +329,10 @@ mod tests {
         .expect("hir")
     }
 
-    /// Type-checks every non-closure body of one HIR and returns how many ran.
+    /// Type-checks every non-closure user body of one HIR and returns how many ran.
+    ///
+    /// Compiler-owned builtin bodies are skipped: they are not part of the
+    /// unit's source and stay cached independently.
     fn check_bodies(session: &Session, unit_key: &str, lowered: &Lowered) -> usize {
         let hir = lowered
             .hir
@@ -353,7 +356,7 @@ mod tests {
         );
         let mut checked = 0;
         for body in hir.bodies() {
-            if body.kind == BodyKind::Closure {
+            if body.kind == BodyKind::Closure || hir.is_builtin_def(body.owner) {
                 continue;
             }
             typeck_body(&unit, body.id(), &query).expect("the body is type-checked");

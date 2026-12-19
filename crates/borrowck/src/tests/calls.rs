@@ -12,15 +12,16 @@ fn exclusive_owner(hir: &Hir, mir: &Mir) -> DefId {
     mir.bodies()
         .iter()
         .find(|body| {
-            body.args().any(|argument| {
-                matches!(
-                    hir.ty_ctxt().kind(argument.ty),
-                    TyKind::Ref {
-                        kind: RefKind::Exclusive,
-                        ..
-                    }
-                )
-            })
+            !hir.is_builtin_def(body.owner)
+                && body.args().any(|argument| {
+                    matches!(
+                        hir.ty_ctxt().kind(argument.ty),
+                        TyKind::Ref {
+                            kind: RefKind::Exclusive,
+                            ..
+                        }
+                    )
+                })
         })
         .expect("the test declares an exclusive-reference parameter")
         .owner

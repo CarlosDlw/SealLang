@@ -273,6 +273,7 @@ impl Parser<'_> {
                     self.builder.push_pattern(
                         PatternKind::Binding {
                             name: symbol,
+                            name_span: token.span,
                             ctx: token.ctx,
                             mutable: false,
                             by_ref: None,
@@ -703,6 +704,7 @@ impl Parser<'_> {
                 self.builder.push_pattern(
                     PatternKind::Binding {
                         name: field_name,
+                        name_span: field_name_span,
                         ctx: field_ctx,
                         mutable,
                         by_ref,
@@ -998,6 +1000,7 @@ impl Parser<'_> {
             return self.builder.push_pattern(
                 PatternKind::Binding {
                     name,
+                    name_span: token.span,
                     ctx: token.ctx,
                     mutable,
                     by_ref,

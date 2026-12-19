@@ -2074,6 +2074,18 @@ mod tests {
         fn hits(&self, kind: QueryKind) -> u64 {
             self.stats.by_kind.get(&kind).map_or(0, |stats| stats.hits)
         }
+
+        /// Queries that ran and produced a changed result.
+        ///
+        /// Compiler-owned builtin bodies rerun with the unit but keep the same
+        /// fingerprint, so they count as backdated misses rather than changed
+        /// results.
+        fn changed(&self, kind: QueryKind) -> u64 {
+            self.stats
+                .by_kind
+                .get(&kind)
+                .map_or(0, |stats| stats.misses.saturating_sub(stats.backdated))
+        }
     }
 
     /// Compiles `before`, resets the statistics, compiles `after`, and returns
@@ -2184,7 +2196,7 @@ mod tests {
         // the unit's own bodies are lowered again; what it must not do is make
         // the edit look like an error.
         assert!(
-            second.misses(QueryKind::TypeckBody) <= 3,
+            second.changed(QueryKind::TypeckBody) <= 3,
             "only the unit's own bodies are refreshed: {:?}",
             second.stats
         );

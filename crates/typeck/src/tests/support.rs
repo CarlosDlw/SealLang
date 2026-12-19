@@ -419,11 +419,14 @@ pub(crate) fn function<'a>(fixture: &Fixture, hir: &'a Hir, name: &str) -> (DefI
 
 /// Returns every expression of every body, with the body that owns it.
 pub(crate) fn exprs(hir: &Hir) -> impl Iterator<Item = (&Body, HirExprId, &Expr)> {
-    hir.bodies().iter().flat_map(|body| {
-        body.exprs()
-            .iter_enumerated()
-            .map(move |(id, expr)| (body, id, expr))
-    })
+    hir.bodies()
+        .iter()
+        .filter(|body| !hir.is_builtin_def(body.owner))
+        .flat_map(|body| {
+            body.exprs()
+                .iter_enumerated()
+                .map(move |(id, expr)| (body, id, expr))
+        })
 }
 
 pub(crate) fn statements(body: &Body) -> &[HirStmtId] {

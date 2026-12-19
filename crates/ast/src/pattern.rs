@@ -70,6 +70,12 @@ pub enum PatternKind {
     Binding {
         /// The bound name.
         name: Symbol,
+        /// The span of the bound name token.
+        ///
+        /// The span excludes any binding modifier or `@` subpattern, so a
+        /// consumer that records a definition or a diagnostic highlights the
+        /// name itself.
+        name_span: Span,
         /// The syntax context the name was written in.
         ctx: SyntaxContextId,
         /// Whether the binding local is declared mutable with `mut`.

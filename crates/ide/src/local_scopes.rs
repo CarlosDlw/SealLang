@@ -664,6 +664,7 @@ impl Builder<'_> {
             | PatternKind::Error => {}
             PatternKind::Binding {
                 name,
+                name_span,
                 ctx,
                 mutable,
                 pattern: subpattern,
@@ -676,7 +677,7 @@ impl Builder<'_> {
                 };
                 self.bind(
                     *name,
-                    pattern.span,
+                    *name_span,
                     *ctx,
                     SemanticTokenKind::Variable,
                     modifiers,

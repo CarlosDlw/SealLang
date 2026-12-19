@@ -144,6 +144,7 @@ impl Lowering<'_> {
             AstPatternKind::Wildcard => RawPatternKind::Wildcard,
             AstPatternKind::Binding {
                 name,
+                name_span,
                 ctx,
                 mutable,
                 by_ref,
@@ -151,7 +152,7 @@ impl Lowering<'_> {
             } => RawPatternKind::Binding {
                 name,
                 ctx,
-                span,
+                span: name_span,
                 mutable,
                 by_ref,
                 pattern: pattern.map(|pattern| Box::new(self.build_raw_pattern(pattern))),
