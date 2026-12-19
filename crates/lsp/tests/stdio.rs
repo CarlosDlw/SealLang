@@ -1911,6 +1911,37 @@ printf '{"schema_version":1,"level":"error","code":"E9001","message":"check fail
     assert_eq!(client.wait_exit(), Some(0));
 }
 
+#[test]
+fn pull_diagnostics_accept_usize_max_and_min() {
+    let scratch = Scratch::new("usize-associated-constants");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    let source = "func main() -> usize {\n  usize::MAX - usize::MIN\n}\n";
+    scratch.file("src/main.sl", source);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let report = client.request(
+        2,
+        "textDocument/diagnostic",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let items = report["result"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the pull request answers items: {report}"));
+    assert!(
+        items.is_empty(),
+        "usize::MAX and usize::MIN resolve on the host target: {report}"
+    );
+    finish(&mut client, 3);
+}
+
 #[cfg(unix)]
 #[test]
 fn pull_diagnostics_include_the_check_source() {

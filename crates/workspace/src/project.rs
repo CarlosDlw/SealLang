@@ -41,6 +41,40 @@ pub struct ProjectSources {
     pub warnings: Vec<String>,
 }
 
+/// The target facts every package of one analysis view is compiled with.
+///
+/// The compiler resolves these from the target triple. The editor model keeps
+/// the same facts so `cfg(target)` conditions select the same items as a
+/// default build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetSources {
+    /// Target operating system string.
+    pub target_os: String,
+    /// Target architecture string.
+    pub target_arch: String,
+    /// Target environment string.
+    pub target_env: String,
+    /// Pointer width in bits.
+    pub pointer_width: u8,
+    /// Whether debug assertions are active in the default profile.
+    pub debug_assertions: bool,
+}
+
+impl TargetSources {
+    /// Returns the facts of the host target and default `dev` profile.
+    fn host() -> Self {
+        let triple = seal_target::host_triple();
+        let spec = triple.spec();
+        Self {
+            target_os: triple.os().as_str().to_owned(),
+            target_arch: triple.arch().as_str().to_owned(),
+            target_env: String::new(),
+            pointer_width: spec.pointer_width(),
+            debug_assertions: true,
+        }
+    }
+}
+
 /// One package and the files that make it up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageSources {
@@ -65,6 +99,10 @@ pub struct PackageSources {
     pub test: bool,
     /// Whether this view builds the package with `cfg(bench)` active.
     pub bench: bool,
+    /// Target facts shared by every package of this view.
+    pub target: TargetSources,
+    /// Declared environment values visible to `cfg(env("..."))`.
+    pub env: BTreeMap<String, String>,
 }
 
 /// One test or benchmark target that needs its own analysis view.
@@ -250,6 +288,8 @@ fn build_view(base: &ProjectSources, recipe: &ViewRecipe) -> Option<ProjectSourc
             stdlib: false,
             test,
             bench,
+            target: owning.target.clone(),
+            env: owning.env.clone(),
         });
         packages.len() - 1
     };
@@ -328,6 +368,8 @@ fn load_stdlib(warnings: &mut Vec<String>) -> Option<StdlibSources> {
             stdlib: true,
             test: false,
             bench: false,
+            target: TargetSources::host(),
+            env: BTreeMap::new(),
         });
     }
 
@@ -501,6 +543,13 @@ fn manifest_root(
             stdlib: false,
             test: local,
             bench: false,
+            target: TargetSources::host(),
+            env: package
+                .manifest
+                .env
+                .iter()
+                .map(|(name, value)| (name.clone(), value.value().to_owned()))
+                .collect(),
         });
         if local {
             for target in &package.targets {
@@ -733,6 +782,8 @@ fn loose_package(name: &str, files: Vec<SourceFile>) -> PackageSources {
         stdlib: false,
         test: true,
         bench: false,
+        target: TargetSources::host(),
+        env: BTreeMap::new(),
     }
 }
 
@@ -874,6 +925,26 @@ mod tests {
         assert_eq!(package.files.len(), 2, "{:?}", package.files);
         assert_eq!(package.files[0].path, path("/ws/alpha.sl"));
         assert_eq!(package.files[1].path, path("/ws/beta.sl"));
+    }
+
+    #[test]
+    fn packages_carry_host_target_facts_and_declared_env() {
+        let scratch = Scratch::new("target-facts");
+        scratch.file("seal.toml", &demo_manifest("\n[env]\nMODE = \"fast\"\n"));
+        scratch.file("src/main.sl", "func main() {}\n");
+        let root = path(scratch.root.to_str().expect("UTF-8 path"));
+
+        let sources = load(&RealFs, &[root]);
+        let demo = package(&sources, "demo");
+        let triple = seal_target::host_triple();
+        assert_eq!(demo.target.target_os, triple.os().as_str());
+        assert_eq!(demo.target.target_arch, triple.arch().as_str());
+        assert_eq!(demo.target.pointer_width, triple.spec().pointer_width());
+        assert!(demo.target.debug_assertions);
+        assert_eq!(demo.env.get("MODE").map(String::as_str), Some("fast"));
+        let stdlib = package(&sources, "core");
+        assert_eq!(stdlib.target.pointer_width, demo.target.pointer_width);
+        assert!(stdlib.env.is_empty());
     }
 
     #[test]

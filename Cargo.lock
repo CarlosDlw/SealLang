@@ -2716,6 +2716,7 @@ dependencies = [
  "seal-manifest",
  "seal-project",
  "seal-stdlib",
+ "seal-target",
  "seal-version",
  "seal-vfs",
 ]

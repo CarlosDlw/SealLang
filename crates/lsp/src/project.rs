@@ -104,6 +104,8 @@ fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
             .collect();
         let test = package.test;
         let bench = package.bench;
+        let target = package.target;
+        let env = package.env;
         let mut converted = Package {
             name: package.name,
             edition: package.edition,
@@ -126,6 +128,12 @@ fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
         };
         converted.cfg.test = test;
         converted.cfg.bench = bench;
+        converted.cfg.target_os = target.target_os;
+        converted.cfg.target_arch = target.target_arch;
+        converted.cfg.target_env = target.target_env;
+        converted.cfg.pointer_width = target.pointer_width;
+        converted.cfg.debug_assertions = target.debug_assertions;
+        converted.cfg.env = env;
         packages.push(converted);
     }
     if packages.is_empty() {

@@ -13,5 +13,6 @@ seal-fs.workspace = true
 seal-manifest.workspace = true
 seal-project.workspace = true
 seal-stdlib.workspace = true
+seal-target.workspace = true
 seal-version.workspace = true
 seal-vfs.workspace = true
