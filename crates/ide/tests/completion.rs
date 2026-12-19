@@ -1603,6 +1603,29 @@ func main(wrapper: Wrapper) {
 }
 
 #[test]
+fn a_shorthand_receiver_offers_self_fields_and_methods_inside_an_impl() {
+    let result = at(r#"struct Person {
+  name: *str,
+  age: u8
+}
+
+impl Person {
+  func new(name: *str) -> Self {
+    Self { name, age: 0 }
+  }
+
+  func birthday(*mut self) {
+    (*self).<|>
+  }
+}
+"#);
+    assert_eq!(find(&result, "name").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "age").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "birthday").kind, CompletionKind::Method);
+    assert!(!labels(&result).contains(&"new"));
+}
+
+#[test]
 fn a_field_access_on_a_dereferenced_reference_offers_fields_and_methods() {
     let result = at(r#"struct Point {
   x: i32,

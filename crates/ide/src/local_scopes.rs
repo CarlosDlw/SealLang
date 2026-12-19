@@ -77,6 +77,8 @@ struct CollectedBinding {
     visible_to: u32,
     declaration_start: u32,
     declared_type: Option<TypeId>,
+    /// The name span of a receiver shorthand's synthetic `Self` path.
+    synthetic_self: Option<Span>,
 }
 
 /// The local bindings and uses of one file, keyed by the start of the name.
@@ -163,7 +165,7 @@ impl LocalScopes {
                 declaration_start: binding.declaration_start,
                 declared_type: binding
                     .declared_type
-                    .and_then(|id| type_text(ast, text, id)),
+                    .and_then(|id| type_text(ast, text, id, binding.synthetic_self)),
             });
         }
         visible
@@ -252,6 +254,7 @@ impl Builder<'_> {
         definition: bool,
         visible_from: u32,
         declared_type: Option<TypeId>,
+        synthetic_self: Option<Span>,
     ) {
         if !ctx.is_root() {
             return;
@@ -266,6 +269,7 @@ impl Builder<'_> {
             visible_to: u32::MAX,
             declaration_start: span.lo().to_u32(),
             declared_type,
+            synthetic_self,
         });
         self.scopes
             .last_mut()
@@ -395,6 +399,8 @@ impl Builder<'_> {
     fn params(&mut self, params: &[seal_ast::ParamId]) {
         for id in params {
             let parameter = self.ast.param(*id);
+            let synthetic_self = resolve::is_synthetic_self_param(self.ast, &parameter)
+                .then_some(parameter.name_span);
             self.bind(
                 parameter.name,
                 parameter.name_span,
@@ -404,6 +410,7 @@ impl Builder<'_> {
                 false,
                 parameter.name_span.hi().to_u32(),
                 Some(parameter.ty),
+                synthetic_self,
             );
         }
     }
@@ -442,6 +449,7 @@ impl Builder<'_> {
                     true,
                     visible_from,
                     binding.ty,
+                    None,
                 );
             }
             StmtKind::Const(constant) => {
@@ -455,6 +463,7 @@ impl Builder<'_> {
                     true,
                     self.ast.expr(constant.init).span.hi().to_u32(),
                     Some(constant.ty),
+                    None,
                 );
             }
             StmtKind::Static(stat) => {
@@ -468,6 +477,7 @@ impl Builder<'_> {
                     true,
                     self.ast.expr(stat.init).span.hi().to_u32(),
                     Some(stat.ty),
+                    None,
                 );
             }
             StmtKind::Return(value) => {
@@ -592,6 +602,7 @@ impl Builder<'_> {
                         true,
                         parameter.name_span.hi().to_u32(),
                         parameter.ty,
+                        None,
                     );
                 }
                 self.expr(*body);
@@ -672,6 +683,7 @@ impl Builder<'_> {
                     true,
                     pattern.span.hi().to_u32(),
                     None,
+                    None,
                 );
                 if let Some(subpattern) = subpattern {
                     self.pattern(*subpattern);
@@ -693,6 +705,7 @@ impl Builder<'_> {
                         TokenModifiers::READONLY,
                         true,
                         pattern.span.hi().to_u32(),
+                        None,
                         None,
                     );
                 }
@@ -752,10 +765,31 @@ impl Builder<'_> {
 }
 
 /// Renders the declared type written at `id`.
-fn type_text(ast: &Ast, text: &str, id: TypeId) -> Option<String> {
+fn type_text(ast: &Ast, text: &str, id: TypeId, synthetic_self: Option<Span>) -> Option<String> {
     let span = ast.ty(id).span;
     let rendered = text.get(span.lo().to_usize()..span.hi().to_usize())?.trim();
-    (!rendered.is_empty()).then(|| rendered.to_owned())
+    if rendered.is_empty() {
+        return None;
+    }
+    // A receiver shorthand desugars to a synthetic `Self` path whose span is
+    // the `self` token. Render that path as `Self`, so `*mut self` resolves
+    // like the explicit `self: *mut Self` form.
+    if let Some(name_span) = synthetic_self {
+        let type_start = span.lo().to_usize();
+        let type_end = span.hi().to_usize();
+        let name_start = name_span.lo().to_usize();
+        let name_end = name_span.hi().to_usize();
+        if type_start <= name_start
+            && name_end <= type_end
+            && let (Some(before), Some(after)) = (
+                text.get(type_start..name_start),
+                text.get(name_end..type_end),
+            )
+        {
+            return Some(format!("{before}Self{after}").trim().to_owned());
+        }
+    }
+    Some(rendered.to_owned())
 }
 
 #[cfg(test)]
@@ -846,5 +880,20 @@ mod tests {
             .find(|binding| binding.name == "value")
             .expect("the parameter is visible");
         assert_eq!(parameter.declared_type.as_deref(), Some("i32"));
+    }
+
+    #[test]
+    fn a_receiver_shorthand_declares_its_self_type() {
+        let source = "struct Person { age: u8 }\nimpl Person {\n  func birthday(*mut self) {\n    \n  }\n}\n";
+        let offset = source.rfind("    \n").expect("the body") + 4;
+        let (db, file) = fixture(source);
+        let parse = db.parse(file).expect("parse");
+        let scopes = LocalScopes::collect(&db, file, &parse.ast);
+        let visible = scopes.visible_at(&db, &parse.ast, source, offset as u32);
+        let receiver = visible
+            .iter()
+            .find(|binding| binding.name == "self")
+            .expect("the receiver is visible");
+        assert_eq!(receiver.declared_type.as_deref(), Some("*mut Self"));
     }
 }
