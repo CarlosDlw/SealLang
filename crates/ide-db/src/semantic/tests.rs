@@ -348,25 +348,30 @@ fn the_analysis_agrees_with_the_compiler_module_scopes() {
     let facts = db.package_facts(0).expect("the package lowers");
     let interner = db.symbols();
     let plan = db.project().expect("a project").to_plan(interner);
-    let asts: Vec<(seal_span::FileId, seal_ast::Ast)> = files
+    let parses: Vec<_> = files
         .iter()
         .map(|file| {
             let parse = db.parse(*file).expect("the file has an input");
-            (crate::span_file(*file), parse.ast.clone())
+            (crate::span_file(*file), parse)
         })
+        .collect();
+    let asts: Vec<(seal_span::FileId, &seal_ast::Ast)> = parses
+        .iter()
+        .map(|(file, parse)| (*file, parse.ast.as_ref()))
         .collect();
     let recorder = crate::compiler::Recording::default();
     let dcx = seal_diagnostics::DiagCtxt::new(
         Box::new(recorder.clone()),
         Arc::new(seal_span::SourceMap::new()),
     );
-    let hir = seal_hir::lower_package(
+    let hir = seal_hir::lower_package_headers_borrowed(
         &plan,
         &asts,
         &dcx,
         interner,
         seal_ty::CAbiProperties::default(),
-    );
+    )
+    .finish();
 
     for module in hir.modules().iter() {
         if module.package != hir.primary_package() {

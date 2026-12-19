@@ -109,7 +109,7 @@ impl Lowering<'_> {
                 let ty = self
                     .hir
                     .ty_ctxt()
-                    .display_with(field.ty, self.interner)
+                    .display_with(field.ty, &self.interner)
                     .to_string();
                 let help = if !definition.is_struct() {
                     "only a struct may have a dynamically sized tail"

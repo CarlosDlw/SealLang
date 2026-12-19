@@ -52,6 +52,9 @@ mod trace;
 #[cfg(test)]
 mod tests;
 
+use std::ops::Deref;
+use std::sync::Arc;
+
 use seal_ast::{MacroKind, TokenTree};
 use seal_hash::{Fingerprint, StableHasher};
 use seal_lexer::Token;
@@ -95,13 +98,34 @@ pub struct Expansion {
     pub captures: Vec<CaptureRecord>,
 }
 
+/// How an expansion engine holds the symbol table it resolves names with.
+#[derive(Clone)]
+enum InternerRef<'a> {
+    /// Borrowed for one synchronous compilation.
+    Borrowed(&'a Interner),
+    /// Shared with a cached lowering snapshot that outlives one call.
+    Shared(Arc<Interner>),
+}
+
+impl Deref for InternerRef<'_> {
+    type Target = Interner;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(interner) => interner,
+            Self::Shared(interner) => interner,
+        }
+    }
+}
+
 /// The expansion engine.
 ///
 /// One engine lives for one compilation. [`Expander::reset`] returns it to its
 /// initial state; reusing it across compilations without a reset would let a
 /// previous run's marks leak into the next one.
+#[derive(Clone)]
 pub struct Expander<'a> {
-    interner: &'a Interner,
+    interner: InternerRef<'a>,
     hygiene: Hygiene,
     traces: TraceTable,
     limits: Limits,
@@ -126,11 +150,48 @@ impl<'a> Expander<'a> {
     /// Creates an engine with explicit limits, for tests and tooling.
     pub fn with_limits(interner: &'a Interner, limits: Limits) -> Self {
         Self {
-            interner,
+            interner: InternerRef::Borrowed(interner),
             hygiene: Hygiene::new(),
             traces: TraceTable::new(),
             limits,
         }
+    }
+
+    /// Creates an engine over an intern table shared with a cached snapshot.
+    pub fn shared(interner: Arc<Interner>) -> Self {
+        Self::with_limits_shared(interner, Limits::LANGUAGE)
+    }
+
+    /// Creates an engine over a shared intern table with explicit limits.
+    pub fn with_limits_shared(interner: Arc<Interner>, limits: Limits) -> Self {
+        Self {
+            interner: InternerRef::Shared(interner),
+            hygiene: Hygiene::new(),
+            traces: TraceTable::new(),
+            limits,
+        }
+    }
+
+    /// Returns an owned copy that no longer borrows its intern table.
+    ///
+    /// A snapshot always owns its intern table, so the conversion is an
+    /// identity after the shared handle is installed.
+    pub fn into_owned(self) -> Option<Expander<'static>> {
+        let Self {
+            interner,
+            hygiene,
+            traces,
+            limits,
+        } = self;
+        let InternerRef::Shared(interner) = interner else {
+            return None;
+        };
+        Some(Expander {
+            interner: InternerRef::Shared(interner),
+            hygiene,
+            traces,
+            limits,
+        })
     }
 
     /// Returns the limits the engine enforces.
@@ -155,7 +216,7 @@ impl<'a> Expander<'a> {
 
     /// Returns the intern table the engine was built with.
     pub fn interner(&self) -> &Interner {
-        self.interner
+        &self.interner
     }
 
     /// Interns a definition site.
@@ -208,7 +269,7 @@ impl<'a> Expander<'a> {
         let tokens = flatten(arguments);
         let input = Input::new(tokens);
         let (rule_index, captures) =
-            match try_match(&definition.rules, &input, budget, self.interner)? {
+            match try_match(&definition.rules, &input, budget, &self.interner)? {
                 MatchOutcome::Matched { rule, captures } => (rule, captures),
                 MatchOutcome::NoMatch { attempts } => {
                     return Err(ExpandError::NoRule {
@@ -225,14 +286,14 @@ impl<'a> Expander<'a> {
             ctx,
             definition_ctx: definition.def_ctx,
             caller_ctx,
-            interner: self.interner,
+            interner: &self.interner,
             budget,
         };
         let emitted = template::emit(&rule.template, &mut emit_context)?;
 
         if rule.template.has_splice() {
             let kind = FragmentKind::of_macro(definition.kind);
-            if let Err(error) = try_parse_fragment(kind, &emitted, StopSet::new(), self.interner) {
+            if let Err(error) = try_parse_fragment(kind, &emitted, StopSet::new(), &self.interner) {
                 let span = rule
                     .template
                     .splices()

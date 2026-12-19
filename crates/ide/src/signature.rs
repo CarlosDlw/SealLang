@@ -86,7 +86,7 @@ pub(crate) fn signature_help(
     };
     let offset = offset.min(text.len() as u32);
     let parse = db.parse(file);
-    let ast = parse.as_ref().map(|parse| &parse.ast);
+    let ast = parse.as_ref().map(|parse| parse.ast.as_ref());
     let Some(site) = scan::scan(&lexed, ast, offset, text) else {
         return Ok(None);
     };

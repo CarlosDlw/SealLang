@@ -38,7 +38,7 @@ pub(crate) fn evaluate(db: &dyn crate::Db, prepared: Prepared, key: &DeclKey) ->
     let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));
     let views: Vec<(seal_span::FileId, &seal_ast::Ast)> = asts
         .iter()
-        .map(|(span, parse)| (*span, &parse.ast))
+        .map(|(span, parse)| (*span, parse.ast.as_ref()))
         .collect();
     let headers = lower_package_headers_borrowed(
         &plan,

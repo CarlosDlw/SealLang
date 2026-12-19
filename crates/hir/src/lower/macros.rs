@@ -340,7 +340,7 @@ impl<'a> Lowering<'a> {
             }
         };
         let trace = self.expander.traces().get(expansion.trace);
-        let interner = self.interner;
+        let interner = &*self.interner;
         let record = crate::ExpansionRecord {
             definition,
             call_span: call.span,
@@ -374,8 +374,8 @@ impl<'a> Lowering<'a> {
         let fragment = parse_fragment(
             FragmentKind::of_macro(expected),
             &expansion.tokens,
-            self.dcx,
-            self.interner,
+            &self.dcx,
+            &self.interner,
         );
         self.expansion_stack.push((definition, fingerprint));
         Some(ExpandedFragment {
@@ -502,9 +502,9 @@ impl<'a> Lowering<'a> {
             FragmentKind::of_macro(expected)
         };
         let parsed = if fragment_kind == FragmentKind::Item {
-            try_parse_item_fragment(&tokens, self.interner)
+            try_parse_item_fragment(&tokens, &self.interner)
         } else {
-            try_parse_fragment(fragment_kind, &tokens, StopSet::new(), self.interner)
+            try_parse_fragment(fragment_kind, &tokens, StopSet::new(), &self.interner)
         };
         let fragment = match parsed {
             Ok(fragment) => fragment,
@@ -527,7 +527,7 @@ impl<'a> Lowering<'a> {
             }
         };
         let fragment = if fragment_kind == FragmentKind::Item {
-            match try_parse_fragment(FragmentKind::Items, &tokens, StopSet::new(), self.interner) {
+            match try_parse_fragment(FragmentKind::Items, &tokens, StopSet::new(), &self.interner) {
                 Ok(fragment) => fragment,
                 Err(_) => return None,
             }
@@ -703,7 +703,7 @@ impl<'a> Lowering<'a> {
             return None;
         }
         let parsed =
-            try_parse_fragment(FragmentKind::Items, &tokens, StopSet::new(), self.interner);
+            try_parse_fragment(FragmentKind::Items, &tokens, StopSet::new(), &self.interner);
         let fragment = match parsed {
             Ok(fragment) => fragment,
             Err(error) => {

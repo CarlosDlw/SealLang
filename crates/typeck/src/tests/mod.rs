@@ -60,6 +60,7 @@ mod self_type;
 mod sized;
 mod slice_patterns;
 mod slices;
+mod snapshot;
 mod str_methods;
 mod structs;
 mod support;

@@ -70,7 +70,7 @@ impl TypeQueries for Lowering<'_> {
             FragmentKind::Capture(CaptureKind::Ty),
             tokens,
             StopSet::new(),
-            self.interner,
+            &self.interner,
         ) {
             Ok(fragment) => fragment,
             Err(error) => {
@@ -100,7 +100,10 @@ impl TypeQueries for Lowering<'_> {
         }
 
         let collector = Collector::default();
-        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let captured = Arc::new(DiagCtxt::new(
+            Box::new(collector.clone()),
+            Arc::new(SourceMap::new()),
+        ));
         let previous_ast = std::mem::replace(&mut self.ast, AstRef::owned(fragment.ast));
         let previous_suppress = std::mem::replace(&mut self.suppress_projection_errors, false);
         let previous_query = self.query_dcx.replace(captured);
@@ -141,7 +144,10 @@ impl TypeQueries for Lowering<'_> {
         let (trait_path, ast) = self.parse_trait_query(tokens, span)?;
 
         let collector = Collector::default();
-        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let captured = Arc::new(DiagCtxt::new(
+            Box::new(collector.clone()),
+            Arc::new(SourceMap::new()),
+        ));
         let previous_ast = std::mem::replace(&mut self.ast, AstRef::owned(ast));
         let previous_suppress = std::mem::replace(&mut self.suppress_projection_errors, false);
         let previous_query = self.query_dcx.replace(captured);
@@ -184,7 +190,10 @@ impl TypeQueries for Lowering<'_> {
         }
 
         let collector = Collector::default();
-        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let captured = Arc::new(DiagCtxt::new(
+            Box::new(collector.clone()),
+            Arc::new(SourceMap::new()),
+        ));
         let previous_query = self.query_dcx.replace(captured);
         debug_assert!(
             previous_query.is_none(),
@@ -240,7 +249,10 @@ impl TypeQueries for Lowering<'_> {
             .map_or(seal_symbol::SyntaxContextId::ROOT, |token| token.ctx);
 
         let collector = Collector::default();
-        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let captured = Arc::new(DiagCtxt::new(
+            Box::new(collector.clone()),
+            Arc::new(SourceMap::new()),
+        ));
         let previous_query = self.query_dcx.replace(captured);
         debug_assert!(
             previous_query.is_none(),
@@ -398,7 +410,10 @@ impl TypeQueries for Lowering<'_> {
             .map_or(seal_symbol::SyntaxContextId::ROOT, |token| token.ctx);
 
         let collector = Collector::default();
-        let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+        let captured = Arc::new(DiagCtxt::new(
+            Box::new(collector.clone()),
+            Arc::new(SourceMap::new()),
+        ));
         let previous_query = self.query_dcx.replace(captured);
         debug_assert!(
             previous_query.is_none(),
@@ -454,7 +469,10 @@ impl TypeQueries for Lowering<'_> {
                 .first()
                 .map_or(seal_symbol::SyntaxContextId::ROOT, |token| token.ctx);
             let collector = Collector::default();
-            let captured = DiagCtxt::new(Box::new(collector.clone()), Arc::new(SourceMap::new()));
+            let captured = Arc::new(DiagCtxt::new(
+                Box::new(collector.clone()),
+                Arc::new(SourceMap::new()),
+            ));
             let previous_query = self.query_dcx.replace(captured);
             let resolved = self.resolve_module_only(&path, ctx);
             self.query_dcx = previous_query;
@@ -553,7 +571,7 @@ impl TypeQueries for Lowering<'_> {
             FragmentKind::Capture(CaptureKind::Expr),
             tokens,
             StopSet::new(),
-            self.interner,
+            &self.interner,
         ) {
             Ok(fragment) => fragment,
             Err(error) => {
@@ -864,7 +882,7 @@ impl Lowering<'_> {
             FragmentKind::Capture(CaptureKind::Path),
             tokens,
             StopSet::new(),
-            self.interner,
+            &self.interner,
         )
         .map_err(|error| TypeQueryError::new(TypeQueryKind::NotAType, error.message, error.span))?;
         let FragmentRoot::Path(path) = fragment.root else {
@@ -901,7 +919,7 @@ impl Lowering<'_> {
             FragmentKind::Capture(CaptureKind::Path),
             tokens,
             StopSet::new(),
-            self.interner,
+            &self.interner,
         ) {
             Ok(fragment) => fragment,
             Err(error) => {

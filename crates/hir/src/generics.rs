@@ -33,13 +33,13 @@ pub struct InherentImpl {
 }
 
 /// A stack of generic-parameter ribs, innermost last.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct GenericScopes {
     ribs: Vec<GenericRib>,
 }
 
 /// One owner's parameters, in both namespaces.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct GenericRib {
     types: FxHashMap<(Symbol, SyntaxContextId), ParamTyId>,
     consts: FxHashMap<(Symbol, SyntaxContextId), ConstParamId>,

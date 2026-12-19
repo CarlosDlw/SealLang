@@ -684,6 +684,25 @@ pub struct Expansion {
     pub record: Arc<crate::SupermacroExpansion>,
 }
 
+impl<T: MacroHost + ?Sized> MacroHost for &mut T {
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> DefinitionOutcome {
+        (**self).compile_definition(request)
+    }
+
+    fn expand(&mut self, request: ExpansionRequest<'_>) -> Option<Expansion> {
+        (**self).expand(request)
+    }
+
+    fn expand_batch(
+        &mut self,
+        queries: &mut dyn TypeQueries,
+        hir: Rc<Hir>,
+        jobs: Vec<crate::lower::Job<'_>>,
+    ) -> Vec<Option<Expansion>> {
+        (**self).expand_batch(queries, hir, jobs)
+    }
+}
+
 /// A host that compiles nothing.
 ///
 /// [`crate::PackageHeaders::finish`] uses it, so lowering a package without a

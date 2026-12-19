@@ -1043,7 +1043,16 @@ pub(crate) fn build(
         .map(|(_, parse)| &parse.ast)
         .or_else(|| parsed.as_ref().map(|parse| &parse.ast));
     let package = build_package(hir, &results, package_index, &keys, files, db.symbols());
-    let file_facts = build_file(hir, ast, files, &results, file, &keys, model, db.symbols());
+    let file_facts = build_file(
+        hir,
+        ast.map(|ast| ast.as_ref()),
+        files,
+        &results,
+        file,
+        &keys,
+        model,
+        db.symbols(),
+    );
     SemanticSnapshot {
         package: Arc::new(package),
         file: Arc::new(file_facts),

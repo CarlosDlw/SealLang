@@ -43,6 +43,8 @@ mod generics;
 mod host;
 mod id;
 mod lower;
+
+use std::sync::Arc;
 mod macro_host;
 mod macros;
 mod module;
@@ -78,7 +80,7 @@ pub use extern_decl::{ExternFunction, ExternStatic, LinkDirective};
 pub use generics::InherentImpl;
 pub use host::HostFunction;
 pub use id::{BodyId, HirBlockId, HirExprId, HirPatternId, HirStmtId};
-pub use lower::{Job, PackageHeaders};
+pub use lower::{HeaderSnapshot, Job, LoweredBody, PackageHeaders};
 pub use macro_host::{
     AttributeInvocation, ConstValue, ContextError, DefinitionOutcome, DeriveInvocation, EmptyHost,
     Expansion, ExpansionRequest, GeneratedSource, HelperMember, HelperMemberKind,
@@ -176,7 +178,7 @@ pub struct ConstParamUse {
 }
 
 /// The lowered representation of one file.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Hir {
     definitions: Definitions,
     bodies: IndexVec<BodyId, Body>,
@@ -1213,6 +1215,17 @@ impl Hir {
         self.supermacro_defs.insert(def, id);
     }
 
+    /// Clears the compiled definition handles before a body pass against a
+    /// fresh host.
+    ///
+    /// A formula's handle names a unit the host compiled. A cached header
+    /// snapshot keeps the declaration image, not the host table, so a body
+    /// pass with its own host must compile each invoked definition against
+    /// that host instead of trusting a stale handle.
+    pub(crate) fn clear_supermacro_defs(&mut self) {
+        self.supermacro_defs.clear();
+    }
+
     /// Returns the mode a macro definition produces, as written in
     /// `Outcome<M>`.
     pub fn supermacro_mode(&self, def: DefId) -> Option<Symbol> {
@@ -1948,6 +1961,26 @@ pub fn lower_package_headers_borrowed<'a>(
     c_abi: CAbiProperties,
 ) -> PackageHeaders<'a> {
     lower::lower_package_headers_borrowed(plan, asts, dcx, interner, TyCtxt::with_c_abi(c_abi))
+}
+
+/// Lowers a package plan into an owned header snapshot.
+///
+/// The trees and contexts are shared behind [`Arc`](std::sync::Arc), so the
+/// returned snapshot owns its declaration image without borrowing the caller.
+/// It can be frozen and cached, and each
+/// [`HeaderSnapshot::lower_body_from_header`] call lowers one owner against it.
+/// Returns `None` when a pass cannot be frozen (an internal invariant).
+pub fn lower_package_header_snapshot(
+    plan: &PackagePlan,
+    asts: &[(FileId, Arc<seal_ast::Ast>)],
+    dcx: Arc<DiagCtxt>,
+    interner: Arc<Interner>,
+    ty_ctxt: TyCtxt,
+    host: &mut dyn MacroHost,
+) -> Option<HeaderSnapshot> {
+    let _lower = seal_metrics::Timer::start(seal_metrics::Stage::Lowering);
+    ty_ctxt.reset_hir_registries();
+    lower::lower_package_header_snapshot(plan, asts, dcx, interner, ty_ctxt, host)
 }
 
 /// Lowers a package plan into the header phase with an explicit pointer width.

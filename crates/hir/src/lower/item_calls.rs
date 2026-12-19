@@ -272,7 +272,7 @@ impl Lowering<'_> {
             }
         };
         let trace = self.expander.traces().get(expansion.trace);
-        let interner = self.interner;
+        let interner = &*self.interner;
         let record = crate::ExpansionRecord {
             definition,
             call_span: call.span,
@@ -306,8 +306,8 @@ impl Lowering<'_> {
         let fragment = seal_parser::parse_fragment(
             seal_parser::FragmentKind::Items,
             &expansion.tokens,
-            self.dcx,
-            self.interner,
+            &self.dcx,
+            &self.interner,
         );
         if let Some(module) = self.generated_module(&fragment.ast) {
             self.error(codes::E2243, module, "a macro cannot generate a module")
@@ -439,7 +439,7 @@ impl Lowering<'_> {
             host,
         } = generated;
         let item_ids = ast.program().items().to_vec();
-        let item_tokens = Self::item_token_ranges(&tokens, self.interner, item_ids.len());
+        let item_tokens = Self::item_token_ranges(&tokens, &self.interner, item_ids.len());
         let def_site = self.expander.hygiene().def_site_of(ctx);
         let invocation = &self.files[item.unit];
         let (file_index, file, module, package, instance) = (
@@ -490,7 +490,7 @@ impl Lowering<'_> {
         let generated = self.files[unit].ast.clone();
         let cfg = self.hir.package(package).cfg.clone();
         self.graph
-            .collect_item_names(module, &generated, &cfg, self.interner);
+            .collect_item_names(module, &generated, &cfg, &self.interner);
         // The unit's `use` declarations join the table of the expansion that
         // wrote them, so the items collected next and the next round resolve
         // them like any other name at that context.
@@ -604,7 +604,7 @@ impl Lowering<'_> {
             .iter()
             .filter(|item| {
                 ast.item_cfg(**item)
-                    .is_none_or(|condition| cfg.evaluate(&ast, condition, self.interner))
+                    .is_none_or(|condition| cfg.evaluate(&ast, condition, &self.interner))
             })
             .filter_map(|item| match &ast.item(*item).kind {
                 ItemKind::Use(declaration) if declaration.visibility.is_none() => {
@@ -621,8 +621,8 @@ impl Lowering<'_> {
                 package,
                 module,
                 &path,
-                self.dcx,
-                self.interner,
+                &self.dcx,
+                &self.interner,
             );
         }
     }
@@ -646,8 +646,8 @@ impl Lowering<'_> {
                 package,
                 module,
             }],
-            self.dcx,
-            self.interner,
+            &self.dcx,
+            &self.interner,
         );
         if pending.is_empty() {
             return;
@@ -655,8 +655,8 @@ impl Lowering<'_> {
         super::reexports::resolve_pending(
             &mut self.graph,
             pending.clone(),
-            self.dcx,
-            self.interner,
+            &self.dcx,
+            &self.interner,
             false,
         );
         self.generated_reexports.extend(pending);

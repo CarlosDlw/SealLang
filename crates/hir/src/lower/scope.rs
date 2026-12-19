@@ -31,7 +31,7 @@ struct Entry {
 /// Insertion order is what makes a tie deterministic: the later binding of one
 /// name in one rib shadows the earlier one, and a diagnostic never depends on
 /// hash order.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Rib {
     entries: Vec<Entry>,
     exact: FxHashMap<(Symbol, SyntaxContextId), usize>,
@@ -54,7 +54,7 @@ pub(crate) enum Lookup {
 }
 
 /// A stack of scopes, innermost last.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Scopes {
     ribs: Vec<Rib>,
 }

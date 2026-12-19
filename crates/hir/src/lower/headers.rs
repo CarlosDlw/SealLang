@@ -176,6 +176,25 @@ impl<'a> PackageHeaders<'a> {
         self.lowering.into_hir()
     }
 
+    /// Runs the header-level passes that finish the declaration image.
+    ///
+    /// Item expansion, deferred host item calls, and macro definition
+    /// compilation all complete before bodies start; a snapshot stores that
+    /// finished image and never repeats these passes.
+    pub(super) fn finish_header_only(&mut self) {
+        self.lowering.install_builtin_bodies();
+        self.lowering.lower_deferred_item_calls();
+        self.lowering.prepare_macro_definitions();
+        self.refresh_requests();
+    }
+
+    /// Freezes the finished header pass into an owned snapshot.
+    pub(super) fn into_snapshot(mut self) -> Option<super::snapshot::HeaderSnapshot> {
+        self.lowering.clear_host();
+        self.lowering
+            .into_snapshot(self.requests, self.request_index)
+    }
+
     /// Finishes the declarations of a consumer that reads no body.
     ///
     /// The item and attribute fixed point runs here, because a generated item is

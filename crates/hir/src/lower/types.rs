@@ -164,7 +164,7 @@ impl Lowering<'_> {
                     let base_text = self
                         .hir
                         .ty_ctxt()
-                        .display_with(base, self.interner)
+                        .display_with(base, &self.interner)
                         .to_string();
                     self.error(
                         codes::E3129,
@@ -1207,7 +1207,7 @@ impl Lowering<'_> {
         let text = self
             .hir
             .ty_ctxt()
-            .display_with(ty, self.interner)
+            .display_with(ty, &self.interner)
             .to_string();
         self.error(
             codes::E3010,

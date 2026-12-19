@@ -178,6 +178,37 @@ pub fn check_body(
     checker::Checker::for_body(hir, dcx, interner, pointer_width, declarations).run_body(body)
 }
 
+/// Type-checks one body lowered against a frozen header snapshot.
+///
+/// `declarations` must be built once from [`HeaderSnapshot::hir`](seal_hir::HeaderSnapshot::hir)
+/// and shared by every body check of that snapshot. `hir` is the tree returned
+/// by [`seal_hir::HeaderSnapshot::lower_body_from_header`](seal_hir::HeaderSnapshot::lower_body_from_header),
+/// which contains the same header definitions plus the one requested body.
+/// The header parameter ties the call to that frozen image; in debug builds the
+/// definitions are checked to match the header before the body runs.
+pub fn check_body_against(
+    header: &seal_hir::HeaderSnapshot,
+    hir: &Hir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    declarations: &TypeckResults,
+    body: BodyId,
+) -> TypeckResults {
+    debug_assert!(
+        header
+            .hir()
+            .definitions()
+            .iter_enumerated()
+            .all(|(id, data)| {
+                let body_data = hir.definitions().get(id);
+                body_data.kind == data.kind && body_data.name == data.name
+            }),
+        "a body tree lowered from the header shares every header definition"
+    );
+    check_body(hir, dcx, interner, pointer_width, declarations, body)
+}
+
 /// Type-checks one body with a const-expression evaluator.
 pub fn check_body_with_evaluator(
     hir: &Hir,

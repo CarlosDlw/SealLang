@@ -9,8 +9,10 @@
 
 mod render;
 
+use std::sync::Arc;
+
 use seal_def::{DefId, DefKind};
-use seal_ty::CAbiProperties;
+use seal_ty::{CAbiProperties, TyCtxt};
 
 use crate::tests::support::Fixture;
 use crate::{Body, ExprKind, Hir, StmtKind};
@@ -310,6 +312,159 @@ fn finishing_a_partial_header_lowers_the_rest() {
             .any(|diagnostic| diagnostic.message().contains("never used")),
         "finish reports the import no body used"
     );
+}
+
+#[test]
+fn a_frozen_header_snapshot_matches_the_whole_plan_for_every_body() {
+    fn assert_send<T: Send>() {}
+    assert_send::<crate::HeaderSnapshot>();
+
+    let batch_fixture = package();
+    let batch = batch_fixture.lower_package();
+    let expected_diagnostics = batch_fixture.diagnostics();
+
+    let fixture = package();
+    let (plan, asts) = fixture.package_plan(&[]);
+    let asts: Vec<_> = asts
+        .into_iter()
+        .map(|(file, ast)| (file, Arc::new(ast)))
+        .collect();
+    let dcx = fixture.snapshot_dcx();
+    let mut host = crate::EmptyHost;
+    let snapshot = crate::lower_package_header_snapshot(
+        &plan,
+        &asts,
+        Arc::clone(&dcx),
+        fixture.shared_interner(),
+        TyCtxt::with_c_abi(CAbiProperties::default()),
+        &mut host,
+    )
+    .expect("the shared pass freezes into a snapshot");
+
+    // Every header body (compiler-owned defaults included) already exists in
+    // the snapshot; every user owner lowers one at a time and matches the batch
+    // body node for node.
+    let owners: Vec<DefId> = snapshot.body_owners().collect();
+    for body in batch.bodies() {
+        let batch_rendering = Rendering::new(&batch_fixture, &batch).body(body);
+        if let Some(snapshot_body) = snapshot.hir().body_id_of(body.owner) {
+            let frozen =
+                Rendering::new(&fixture, snapshot.hir()).body(snapshot.hir().body(snapshot_body));
+            assert_eq!(
+                frozen, batch_rendering,
+                "the frozen header body of {:?} matches the batch",
+                body.owner
+            );
+            continue;
+        }
+        if !owners.contains(&body.owner) {
+            // A closure or local static belongs to its enclosing body and is
+            // compared through `lower_all_from_header` below.
+            continue;
+        }
+        let lowered = snapshot
+            .lower_body_from_header(body.owner, &dcx, &mut host)
+            .unwrap_or_else(|| panic!("the snapshot lowers {:?}", body.owner));
+        let on_demand = Rendering::new(&fixture, &lowered.hir).body(lowered.hir.body(lowered.body));
+        assert_eq!(
+            on_demand, batch_rendering,
+            "the snapshot body of {:?} matches the batch",
+            body.owner
+        );
+    }
+
+    let all = snapshot.lower_all_from_header(&dcx, &mut host);
+    assert_eq!(all.bodies().len(), batch.bodies().len());
+    for body in batch.bodies() {
+        let expected = Rendering::new(&batch_fixture, &batch).body(body);
+        let actual_body = all
+            .body_id_of(body.owner)
+            .unwrap_or_else(|| panic!("the snapshot plan lowers {:?}", body.owner));
+        let actual = Rendering::new(&fixture, &all).body(all.body(actual_body));
+        assert_eq!(actual, expected, "body {:?} matches the batch", body.owner);
+    }
+    assert_eq!(
+        fixture.diagnostics(),
+        expected_diagnostics,
+        "the snapshot path emits the same diagnostics as the whole plan"
+    );
+}
+
+#[test]
+fn a_frozen_header_snapshot_matches_a_macro_package() {
+    let source = "\
+        public struct Carrier { value: i32 }\n\
+        macro make -> item { () => { public func #made(input: Carrier) -> i32 { input.value } } }\n\
+        macro twice -> expr { ($value:expr) => { $value + $value } }\n\
+        make!();\n\
+        public const LIMIT: i32 = twice!(3);\n\
+        public static GLOBAL: i32 = twice!(4);\n\
+        public trait Shape {\n\
+            func area(self) -> i32;\n\
+            func label(self) -> i32 { 9 }\n\
+        }\n\
+        public struct Unit { x: i32 }\n\
+        impl Shape for Unit { func area(self) -> i32 { self.x } }\n\
+        public func main(unit: Unit) -> i32 {\n\
+            let add = |value: i32| value + 1;\n\
+            made(unit) + LIMIT + GLOBAL + unit.area() + unit.label() + add(2)\n\
+        }\n";
+    let batch_fixture = Fixture::package(&[("main.sl", source)]);
+    let batch = batch_fixture.lower_package();
+    let expected_diagnostics = batch_fixture.diagnostics();
+
+    let fixture = Fixture::package(&[("main.sl", source)]);
+    let (plan, asts) = fixture.package_plan(&[]);
+    let asts: Vec<_> = asts
+        .into_iter()
+        .map(|(file, ast)| (file, Arc::new(ast)))
+        .collect();
+    let dcx = fixture.snapshot_dcx();
+    let mut host = crate::EmptyHost;
+    let snapshot = crate::lower_package_header_snapshot(
+        &plan,
+        &asts,
+        Arc::clone(&dcx),
+        fixture.shared_interner(),
+        TyCtxt::with_c_abi(CAbiProperties::default()),
+        &mut host,
+    )
+    .expect("the shared pass freezes into a snapshot");
+
+    let owners: Vec<DefId> = snapshot.body_owners().collect();
+    for body in batch.bodies() {
+        let batch_rendering = Rendering::new(&batch_fixture, &batch).body(body);
+        if let Some(snapshot_body) = snapshot.hir().body_id_of(body.owner) {
+            let frozen =
+                Rendering::new(&fixture, snapshot.hir()).body(snapshot.hir().body(snapshot_body));
+            assert_eq!(frozen, batch_rendering);
+            continue;
+        }
+        if !owners.contains(&body.owner) {
+            continue;
+        }
+        let lowered = snapshot
+            .lower_body_from_header(body.owner, &dcx, &mut host)
+            .unwrap_or_else(|| panic!("the snapshot lowers {:?}", body.owner));
+        let on_demand = Rendering::new(&fixture, &lowered.hir).body(lowered.hir.body(lowered.body));
+        assert_eq!(
+            on_demand, batch_rendering,
+            "the snapshot body of {:?} matches the batch",
+            body.owner
+        );
+    }
+
+    let all = snapshot.lower_all_from_header(&dcx, &mut host);
+    assert_eq!(all.bodies().len(), batch.bodies().len());
+    for body in batch.bodies() {
+        let expected = Rendering::new(&batch_fixture, &batch).body(body);
+        let actual_body = all
+            .body_id_of(body.owner)
+            .unwrap_or_else(|| panic!("the snapshot plan lowers {:?}", body.owner));
+        let actual = Rendering::new(&fixture, &all).body(all.body(actual_body));
+        assert_eq!(actual, expected, "body {:?} matches the batch", body.owner);
+    }
+    assert_eq!(fixture.diagnostics(), expected_diagnostics);
 }
 
 #[test]

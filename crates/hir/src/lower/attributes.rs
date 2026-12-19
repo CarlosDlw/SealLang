@@ -157,7 +157,7 @@ impl Lowering<'_> {
         let attributes = item.attributes.clone();
         let modifiers = item.modifiers;
         let validation =
-            seal_attributes::validate(&attributes, target, &LowerContext::new(self.interner));
+            seal_attributes::validate(&attributes, target, &LowerContext::new(&self.interner));
         for error in validation.errors {
             self.record_attribute_error(error, target, Some(item_id));
         }
@@ -288,7 +288,7 @@ impl Lowering<'_> {
         let validation = seal_attributes::validate(
             &field.attributes,
             AttributeTarget::Field,
-            &LowerContext::new(self.interner),
+            &LowerContext::new(&self.interner),
         );
         for error in validation.errors {
             self.record_attribute_error(error, AttributeTarget::Field, None);
@@ -305,7 +305,7 @@ impl Lowering<'_> {
         let validation = seal_attributes::validate(
             &variant.attributes,
             AttributeTarget::Variant,
-            &LowerContext::new(self.interner),
+            &LowerContext::new(&self.interner),
         );
         for error in validation.errors {
             self.record_attribute_error(error, AttributeTarget::Variant, None);
@@ -578,7 +578,7 @@ impl Lowering<'_> {
             }
             AttributeError::InvalidArguments { name, span, detail } => {
                 let written = self.interner.resolve(*name);
-                let message = argument_message(detail, self.interner);
+                let message = argument_message(detail, &self.interner);
                 if matches!(written, "supermacro" | "host" | "derive") {
                     // A structured attribute points at the argument that is
                     // wrong, so the diagnostic carries its span, not the

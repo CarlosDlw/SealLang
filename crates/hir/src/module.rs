@@ -771,7 +771,7 @@ pub(crate) struct ItemInfo {
 }
 
 /// The module tree, file membership, and pre-lowering item names.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ModuleGraph {
     pub(crate) modules: IndexVec<ModuleId, ModuleData>,
     pub(crate) packages: IndexVec<PackageId, PackageData>,

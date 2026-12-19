@@ -43,7 +43,7 @@ impl Recording {
 pub(crate) struct Fixture {
     map: Arc<SourceMap>,
     pub(crate) dcx: DiagCtxt,
-    pub(crate) interner: Interner,
+    pub(crate) interner: Arc<Interner>,
     pub(crate) file: Arc<SourceFile>,
     files: Vec<seal_span::FileId>,
     package_files: Vec<Vec<seal_span::FileId>>,
@@ -93,7 +93,7 @@ impl Fixture {
         Self {
             map,
             dcx,
-            interner: Interner::new(),
+            interner: Arc::new(Interner::new()),
             file,
             files: vec![id],
             package_files: Vec::new(),
@@ -125,7 +125,7 @@ impl Fixture {
         Self {
             map,
             dcx,
-            interner: Interner::new(),
+            interner: Arc::new(Interner::new()),
             file,
             files: ids.clone(),
             package_files: vec![ids],
@@ -167,7 +167,7 @@ impl Fixture {
         Self {
             map,
             dcx,
-            interner: Interner::new(),
+            interner: Arc::new(Interner::new()),
             file,
             files,
             package_files,
@@ -263,6 +263,20 @@ impl Fixture {
     /// Returns the interners the fixture's sources are lowered against.
     pub(crate) fn interner(&self) -> &Interner {
         &self.interner
+    }
+
+    /// Returns the shared symbol table for snapshot-based lowering.
+    pub(crate) fn shared_interner(&self) -> Arc<Interner> {
+        Arc::clone(&self.interner)
+    }
+
+    /// Returns a shared diagnostic context over the fixture's source map and
+    /// the same recording sink the fixture reads.
+    pub(crate) fn snapshot_dcx(&self) -> Arc<DiagCtxt> {
+        Arc::new(DiagCtxt::new(
+            Box::new(self.recording.clone()),
+            Arc::clone(&self.map),
+        ))
     }
 
     pub(crate) fn package_plan(

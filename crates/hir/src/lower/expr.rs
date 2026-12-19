@@ -2853,7 +2853,7 @@ impl Lowering<'_> {
         else {
             return false;
         };
-        self.hir.builtin_function(function, self.interner) == Some(BuiltinFunction::Forget)
+        self.hir.builtin_function(function, &self.interner) == Some(BuiltinFunction::Forget)
     }
 
     /// Returns `true` when `callee` is the core-private `__location` builtin.
@@ -2953,7 +2953,7 @@ impl Lowering<'_> {
         else {
             return None;
         };
-        let builtin = self.hir.builtin_function(function, self.interner)?;
+        let builtin = self.hir.builtin_function(function, &self.interner)?;
         let name = match builtin {
             BuiltinFunction::Location => "location",
             BuiltinFunction::ModulePath => "module_path",
@@ -3075,7 +3075,7 @@ impl Lowering<'_> {
         if module.path.is_root() {
             package.to_owned()
         } else {
-            let path = module.path.display(self.interner);
+            let path = module.path.display(&self.interner);
             format!("{package}::{path}")
         }
     }

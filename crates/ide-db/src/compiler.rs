@@ -42,7 +42,7 @@ pub(crate) fn parse_text(
         span_file,
     ) else {
         return Arc::new(Parse {
-            ast: seal_ast::Ast::default(),
+            ast: Arc::new(seal_ast::Ast::default()),
             lexed: Arc::new(Lexed::default()),
             diagnostics: Vec::new(),
             symbols,
@@ -66,7 +66,7 @@ pub(crate) fn parse_text(
         })
         .collect();
     Arc::new(Parse {
-        ast,
+        ast: Arc::new(ast),
         lexed,
         diagnostics,
         symbols,

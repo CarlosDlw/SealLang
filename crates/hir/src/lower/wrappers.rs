@@ -25,7 +25,7 @@ impl Lowering<'_> {
             self.enter_unit(item.unit);
             if self
                 .hir
-                .compiler_wrapper(definition, self.interner)
+                .compiler_wrapper(definition, &self.interner)
                 .is_none()
             {
                 continue;

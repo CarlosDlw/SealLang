@@ -44,7 +44,7 @@ pub(crate) struct Fixture {
     #[allow(dead_code)]
     map: Arc<SourceMap>,
     dcx: DiagCtxt,
-    interner: Interner,
+    interner: Arc<Interner>,
     file_id: FileId,
     files: Vec<(FileId, Arc<SourceFile>)>,
     recording: Recording,
@@ -62,7 +62,7 @@ impl Fixture {
         Self {
             map,
             dcx,
-            interner: Interner::new(),
+            interner: Arc::new(Interner::new()),
             file_id: id,
             files: vec![(id, file)],
             recording,
@@ -88,7 +88,7 @@ impl Fixture {
         Self {
             map,
             dcx,
-            interner: Interner::new(),
+            interner: Arc::new(Interner::new()),
             file_id: registered[0].0,
             files: registered,
             recording,
@@ -295,12 +295,55 @@ impl Fixture {
     }
 
     pub(crate) fn interner(&self) -> &Interner {
-        &self.interner
+        self.interner.as_ref()
     }
 
     /// Returns the diagnostic context, for queries run after `check`.
     pub(crate) fn dcx(&self) -> &DiagCtxt {
         &self.dcx
+    }
+
+    /// Returns a shared diagnostic context over the fixture's recording sink.
+    pub(crate) fn snapshot_dcx(&self) -> Arc<DiagCtxt> {
+        Arc::new(DiagCtxt::new(
+            Box::new(self.recording.clone()),
+            Arc::clone(&self.map),
+        ))
+    }
+
+    /// Returns the symbol table behind an `Arc` for a frozen snapshot pass.
+    pub(crate) fn shared_interner(&self) -> Arc<Interner> {
+        Arc::clone(&self.interner)
+    }
+
+    /// Returns the package plan and parsed trees behind shared `Arc`s.
+    pub(crate) fn shared_package_plan(
+        &self,
+        package: &str,
+    ) -> (seal_hir::PackagePlan, Vec<(FileId, Arc<Ast>)>) {
+        let asts: Vec<_> = self
+            .files
+            .iter()
+            .map(|(id, file)| {
+                let lexed = seal_lexer::lex(file, &self.dcx, &self.interner);
+                (
+                    *id,
+                    Arc::new(seal_parser::parse(&lexed, &self.dcx, &self.interner)),
+                )
+            })
+            .collect();
+        let mut plan = seal_hir::PackagePlan::single(self.interner.intern(package), self.file_id);
+        plan.packages[0].stdlib = package == "core";
+        plan.packages[0].files = self
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, (file, _))| PackagePlanFile {
+                file: *file,
+                primary: index == 0,
+            })
+            .collect();
+        (plan, asts)
     }
 }
 

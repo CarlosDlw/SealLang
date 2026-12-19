@@ -138,7 +138,7 @@ impl Lowering<'_> {
                 let ty = self
                     .hir
                     .ty_ctxt()
-                    .display_with(field.ty, self.interner)
+                    .display_with(field.ty, &self.interner)
                     .to_string();
                 self.error(
                     codes::E2112,

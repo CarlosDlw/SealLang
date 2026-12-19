@@ -29,7 +29,7 @@ use seal_ty::{
 use crate::Hir;
 
 /// The stable definition IDs of every compiler-provided trait.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct BuiltinTraits {
     /// The iteration, indexing, and propagation protocols.
     pub(crate) protocols: protocols::ProtocolDefs,

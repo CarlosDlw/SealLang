@@ -684,3 +684,69 @@ fn a_qualified_call_resolves() {
         "an unknown qualified name is still reported"
     );
 }
+
+/// A host that counts every compiled definition and produces no expansion.
+struct Counting {
+    compiled: Vec<DefId>,
+}
+
+impl Counting {
+    fn new() -> Self {
+        Self {
+            compiled: Vec::new(),
+        }
+    }
+}
+
+impl MacroHost for Counting {
+    fn compile_definition(&mut self, request: MacroDefinition<'_>) -> DefinitionOutcome {
+        self.compiled.push(request.owner);
+        DefinitionOutcome::Compiled
+    }
+
+    fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<crate::Expansion> {
+        None
+    }
+}
+
+#[test]
+fn a_body_pass_against_a_snapshot_recompiles_definitions_on_its_own_host() {
+    let source = format!(
+        "{TYPES}\
+         @supermacro\nfunc list(input: Invocation) -> Outcome<Items> {{ let _ = input; }}\
+         @supermacro\nfunc value(input: Invocation) -> Outcome<Expr> {{ let _ = input; }}\
+         list!();\n\
+         func main() {{ let _ = value!(1); }}\n"
+    );
+    let fixture = Fixture::package(&[("main.sl", &source)]);
+    let (plan, asts) = fixture.package_plan(&[]);
+    let asts: Vec<_> = asts
+        .into_iter()
+        .map(|(file, ast)| (file, std::sync::Arc::new(ast)))
+        .collect();
+    let dcx = fixture.snapshot_dcx();
+    let mut header_host = Counting::new();
+    let snapshot = crate::lower_package_header_snapshot(
+        &plan,
+        &asts,
+        std::sync::Arc::clone(&dcx),
+        fixture.shared_interner(),
+        seal_ty::TyCtxt::with_c_abi(seal_ty::CAbiProperties::default()),
+        &mut header_host,
+    )
+    .expect("the shared pass freezes into a snapshot");
+    assert!(
+        !header_host.compiled.is_empty(),
+        "the header item call compiles the definitions"
+    );
+    let main = definition(&fixture, snapshot.hir(), "main");
+    let mut body_host = Counting::new();
+    let lowered = snapshot
+        .lower_body_from_header(main, &dcx, &mut body_host)
+        .expect("the snapshot lowers the body");
+    assert!(
+        !body_host.compiled.is_empty(),
+        "the body pass compiles the definitions its host runs"
+    );
+    assert!(lowered.hir.body_id_of(main).is_some());
+}

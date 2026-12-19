@@ -63,7 +63,7 @@ pub struct ClosureDef {
 /// whose body is currently being lowered. Nested closures push a new frame on
 /// top; the outer frames stay reachable because a nested closure may need to
 /// capture a value through them.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ClosureEnv {
     /// The closure this frame belongs to.
     pub closure: DefId,

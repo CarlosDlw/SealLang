@@ -75,7 +75,7 @@ pub struct Session {
     target: TargetSpec,
     source_map: Arc<SourceMap>,
     interner: Arc<Interner>,
-    diag: DiagCtxt,
+    diag: Arc<DiagCtxt>,
     gates: FeatureGates,
     profiler: Profiler,
     queries: QueryDb,
@@ -142,7 +142,7 @@ impl Session {
         source_map.set_remapper(remapper);
 
         let emitter = emitter.unwrap_or_else(|| default_emitter(&options));
-        let diag = DiagCtxt::new(emitter, Arc::clone(&source_map));
+        let diag = Arc::new(DiagCtxt::new(emitter, Arc::clone(&source_map)));
         diag.set_error_limit(options.max_errors);
         apply_lint_policy(&diag, &options);
 
@@ -239,6 +239,15 @@ impl Session {
     #[inline]
     pub fn diag(&self) -> &DiagCtxt {
         &self.diag
+    }
+
+    /// Returns a shared handle to the diagnostic context.
+    ///
+    /// A frozen header snapshot keeps the context alive across queries while
+    /// collecting body diagnostics into its own sink.
+    #[inline]
+    pub fn diag_arc(&self) -> Arc<DiagCtxt> {
+        Arc::clone(&self.diag)
     }
 
     /// Returns the feature gates.

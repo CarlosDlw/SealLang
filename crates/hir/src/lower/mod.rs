@@ -17,7 +17,9 @@
 //! to lower one body at a time.
 
 use std::cell::RefCell;
+use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use seal_ast::{
     Ast, BlockId as AstBlockId, ExprId as AstExprId, ExprKind as AstExprKind, FieldDeclId,
@@ -158,6 +160,7 @@ mod quote;
 mod reexports;
 mod scope;
 mod self_type;
+mod snapshot;
 mod stmt;
 mod structs;
 mod supermacro;
@@ -169,9 +172,52 @@ mod wrappers;
 
 pub use headers::PackageHeaders;
 pub use queue::Job;
+pub(crate) use snapshot::lower_package_header_snapshot;
+pub use snapshot::{HeaderSnapshot, LoweredBody};
 
 pub(crate) use closure::CaptureContext;
 pub(crate) use types::intern_primitives;
+
+/// How the pass holds a shared compiler context.
+///
+/// Ordinary compilations borrow the context for one call. A cached header
+/// snapshot owns its contexts so it can outlive the call that built it.
+pub(crate) enum ContextRef<'a, T> {
+    /// Borrowed for one synchronous compilation.
+    Borrowed(&'a T),
+    /// Shared with a cached snapshot.
+    Shared(Arc<T>),
+}
+
+impl<T> Clone for ContextRef<'_, T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Borrowed(context) => Self::Borrowed(context),
+            Self::Shared(context) => Self::Shared(Arc::clone(context)),
+        }
+    }
+}
+
+impl ContextRef<'_, Interner> {
+    /// Returns an owned reference when the symbol table is shared.
+    pub(crate) fn into_owned(self) -> Option<ContextRef<'static, Interner>> {
+        match self {
+            Self::Borrowed(_) => None,
+            Self::Shared(interner) => Some(ContextRef::Shared(interner)),
+        }
+    }
+}
+
+impl<T> Deref for ContextRef<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(context) => context,
+            Self::Shared(context) => context,
+        }
+    }
+}
 
 /// One tree that contributes items to a module.
 ///
@@ -180,6 +226,25 @@ pub(crate) use types::intern_primitives;
 /// other items of that module while keeping their own tree. The file is the one
 /// whose imports and diagnostics the unit uses; a generated unit shares the
 /// invocation's file, because the call sits there.
+impl AstUnit<'_> {
+    /// Returns an owned unit when its tree is already shared.
+    pub(crate) fn into_owned(self) -> Option<AstUnit<'static>> {
+        Some(AstUnit {
+            file_index: self.file_index,
+            file: self.file,
+            ast: self.ast.into_owned()?,
+            module: self.module,
+            package: self.package,
+            instance: self.instance,
+            origin: self.origin,
+            ctx: self.ctx,
+            def_site: self.def_site,
+            host: self.host,
+        })
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct AstUnit<'a> {
     /// The position of the unit's file among the plan's files.
     pub(crate) file_index: usize,
@@ -354,7 +419,15 @@ fn lower_plan<'a>(
             }
         })
         .collect();
-    let mut lowering = Lowering::new(files, graph, imports, plan.primary, dcx, interner, ty_ctxt);
+    let mut lowering = Lowering::new(
+        files,
+        graph,
+        imports,
+        plan.primary,
+        ContextRef::Borrowed(dcx),
+        ContextRef::Borrowed(interner),
+        ty_ctxt,
+    );
     if let Some(host) = host {
         lowering.install_host(host);
     }
@@ -362,6 +435,7 @@ fn lower_plan<'a>(
 }
 
 /// One lowering pass over every file of a package plan.
+#[derive(Clone)]
 pub(crate) struct Lowering<'a> {
     /// Every tree that contributes items, in append order. Item expansion
     /// appends one unit per call, so this vector grows before bodies are read.
@@ -431,8 +505,8 @@ pub(crate) struct Lowering<'a> {
     pub(super) current_module: ModuleId,
     pub(super) current_package: PackageId,
     pub(super) current_instance: PackageInstanceId,
-    pub(super) dcx: &'a DiagCtxt,
-    pub(super) interner: &'a Interner,
+    pub(super) dcx: ContextRef<'a, DiagCtxt>,
+    pub(super) interner: ContextRef<'a, Interner>,
     /// The tree the pass is building.
     ///
     /// It is shared, not owned outright: an invocation lends the same tree to
@@ -445,7 +519,7 @@ pub(crate) struct Lowering<'a> {
     /// A query is a question, not a report: its lowering runs against this
     /// captured sink, so a name that does not resolve becomes an error value and
     /// never a diagnostic. It is installed only for the duration of one query.
-    query_dcx: Option<DiagCtxt>,
+    query_dcx: Option<Arc<DiagCtxt>>,
     pub(super) imports: Vec<ImportTable>,
     used_imports: RefCell<Vec<FxHashSet<Symbol>>>,
     /// Parent generic parameters referenced while lowering one type-level
@@ -734,6 +808,7 @@ pub(crate) struct Lowering<'a> {
 }
 
 /// One owner's bounds waiting for every type definition to be collected.
+#[derive(Clone)]
 struct PendingBounds {
     owner: DefId,
     /// The unit that owns `params` and the bound IDs.
@@ -745,6 +820,7 @@ struct PendingBounds {
 }
 
 /// One const parameter waiting for its scalar type to be lowered.
+#[derive(Clone)]
 struct PendingConstParamType {
     /// The unit that owns the parameter's type syntax.
     unit: usize,
@@ -755,6 +831,7 @@ struct PendingConstParamType {
 }
 
 /// One owner's generic list waiting for its defaults to be lowered.
+#[derive(Clone)]
 struct PendingDefault {
     owner: DefId,
     /// The unit that owns `params` and the default type IDs.
@@ -763,6 +840,7 @@ struct PendingDefault {
 }
 
 /// One unknown attribute awaiting attribute-macro resolution.
+#[derive(Clone)]
 struct PendingAttribute {
     /// The unit whose file contains the attribute.
     unit: usize,
@@ -777,6 +855,7 @@ struct PendingAttribute {
 }
 
 /// One derive group awaiting the item it annotates.
+#[derive(Clone)]
 struct DeriveGroup {
     /// The complete `@derive(...)` attribute, for diagnostics.
     span: Span,
@@ -853,8 +932,8 @@ impl<'a> Lowering<'a> {
         graph: crate::module::ModuleGraph,
         imports: Vec<ImportTable>,
         primary_package: PackageId,
-        dcx: &'a DiagCtxt,
-        interner: &'a Interner,
+        dcx: ContextRef<'a, DiagCtxt>,
+        interner: ContextRef<'a, Interner>,
         ty_ctxt: TyCtxt,
     ) -> Self {
         let imports_by_file: FxHashMap<FileId, ImportTable> = files
@@ -862,7 +941,7 @@ impl<'a> Lowering<'a> {
             .zip(imports.iter())
             .map(|(unit, table)| (unit.file, table.clone()))
             .collect();
-        let mut hir = Hir::empty(ty_ctxt, interner);
+        let mut hir = Hir::empty(ty_ctxt, &interner);
         hir.install_graph(
             graph.modules.clone(),
             graph.packages.clone(),
@@ -902,6 +981,11 @@ impl<'a> Lowering<'a> {
         let (module, package, instance) = (first.module, first.package, first.instance);
         let import_count = imports.len();
         let ast = files[0].ast.clone();
+        let expander = match &interner {
+            ContextRef::Borrowed(interner) => seal_expand::Expander::new(interner),
+            ContextRef::Shared(interner) => seal_expand::Expander::shared(Arc::clone(interner)),
+        };
+        let self_symbol = interner.intern("Self");
         Self {
             files,
             lowered_types: FxHashSet::default(),
@@ -952,7 +1036,7 @@ impl<'a> Lowering<'a> {
             scopes: scope::Scopes::default(),
             body_frames: Vec::new(),
             deferred_bodies: Vec::new(),
-            expander: seal_expand::Expander::new(interner),
+            expander,
             expansion_traces: Vec::new(),
             expansion_callers: Vec::new(),
             expansion_call_sites: Vec::new(),
@@ -999,7 +1083,7 @@ impl<'a> Lowering<'a> {
             generic_scopes: GenericScopes::default(),
             generic_owner_stack: Vec::new(),
             const_expr_cache: FxHashMap::default(),
-            self_symbol: interner.intern("Self"),
+            self_symbol,
             self_ty: None,
             function: None,
             loop_depth: 0,
@@ -1035,6 +1119,11 @@ impl<'a> Lowering<'a> {
     /// it would add are skipped in query mode.
     pub(super) fn hir_mut(&mut self) -> &mut Hir {
         Rc::get_mut(&mut self.hir).expect("the pass owns its HIR outside an invocation's query")
+    }
+
+    /// Drops the borrowed host a finished header phase no longer runs.
+    pub(super) fn clear_host(&mut self) {
+        self.queue.clear_host();
     }
 
     /// Runs every pass that does not need a body, then hands the pass over to
@@ -1111,15 +1200,20 @@ impl<'a> Lowering<'a> {
     /// of a public const or static from its body, and `finish_imports` reports
     /// an import as unused from the names the bodies resolved.
     fn finish_body_phase(&mut self) {
+        self.flush_deferred_bodies();
+        self.validate_api();
+        self.validate_dyn_types();
+        self.finish_imports();
+    }
+
+    /// Moves completed deferred bodies into the tree.
+    pub(super) fn flush_deferred_bodies(&mut self) {
         let deferred = std::mem::take(&mut self.deferred_bodies);
         for body in deferred.into_iter().rev() {
             let owner = body.owner;
             let body_id = self.hir_mut().push_body(body);
             self.hir_mut().set_body_of(owner, body_id);
         }
-        self.validate_api();
-        self.validate_dyn_types();
-        self.finish_imports();
     }
 
     fn into_hir(self) -> Hir {
@@ -1363,7 +1457,7 @@ impl<'a> Lowering<'a> {
         }
         let source = &self.files[unit];
         let cfg = &self.hir.package(source.package).cfg;
-        if !crate::cfg::module_enabled(&source.ast, cfg, self.interner) {
+        if !crate::cfg::module_enabled(&source.ast, cfg, &self.interner) {
             return false;
         }
         let modifiers = source.ast.item(id).modifiers;
@@ -1375,7 +1469,7 @@ impl<'a> Lowering<'a> {
             return false;
         }
         let condition = self.typed_cfg(unit, id).or(modifiers.cfg);
-        !condition.is_some_and(|condition| !cfg.evaluate(&source.ast, condition, self.interner))
+        !condition.is_some_and(|condition| !cfg.evaluate(&source.ast, condition, &self.interner))
     }
 
     /// Resolves a name against the local scopes, then the module namespaces.
@@ -1629,7 +1723,7 @@ impl<'a> Lowering<'a> {
         if self.query_dcx.is_some() || self.current_owner_is_deprecated() {
             return;
         }
-        crate::warn_deprecated(&self.hir, self.dcx, self.interner, definition, use_span);
+        crate::warn_deprecated(&self.hir, &self.dcx, &self.interner, definition, use_span);
     }
 
     /// Returns whether the body being lowered belongs to a deprecated item.
@@ -2992,7 +3086,7 @@ impl<'a> Lowering<'a> {
     /// reports the ones that never did.
     fn finish_generated_reexports(&mut self) {
         let pending = std::mem::take(&mut self.generated_reexports);
-        reexports::resolve_pending(&mut self.graph, pending, self.dcx, self.interner, true);
+        reexports::resolve_pending(&mut self.graph, pending, &self.dcx, &self.interner, true);
         let exports = self.graph.exports.clone();
         self.hir_mut().refresh_exports(exports);
     }
@@ -3112,7 +3206,7 @@ impl<'a> Lowering<'a> {
         span: Span,
         message: impl Into<String>,
     ) -> ErrorBuilder<'_> {
-        let dcx = self.query_dcx.as_ref().unwrap_or(self.dcx);
+        let dcx = self.query_dcx.as_deref().unwrap_or(&self.dcx);
         let builder = dcx.error(message).code(code.diag_code()).primary(span, "");
         // A body error is inside the expansion that is running; a generated
         // declaration is read later, so its expansion is the unit it came from.
@@ -3379,7 +3473,7 @@ impl<'a> Lowering<'a> {
             .definitions_mut()
             .set_doc_span(definition, docs);
         if let Some(condition) = typed_cfg.or(modifiers.cfg) {
-            let text = crate::cfg::format(&self.ast, condition, self.interner);
+            let text = crate::cfg::format(&self.ast, condition, &self.interner);
             let symbol = self.interner.intern(&text);
             self.hir_mut()
                 .definitions_mut()

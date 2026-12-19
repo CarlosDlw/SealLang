@@ -15,7 +15,10 @@ use crate::Diagnostic;
 pub struct Parse {
     /// The resilient syntax tree. Missing constructs are error nodes, so the
     /// tree is complete for every valid id.
-    pub ast: Ast,
+    ///
+    /// The tree is shared so a lowering pass can hold it without borrowing the
+    /// parse value or cloning the nodes.
+    pub ast: Arc<Ast>,
     /// The token stream of the parsed text, shared with every feature that
     /// needs trivia or literal spans instead of lexing the file again.
     pub lexed: Arc<Lexed>,

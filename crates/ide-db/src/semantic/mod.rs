@@ -359,7 +359,7 @@ pub(crate) fn lower_headers(
         let views: Vec<(seal_span::FileId, &seal_ast::Ast)> = prepared
             .asts
             .iter()
-            .map(|(span, parse)| (*span, &parse.ast))
+            .map(|(span, parse)| (*span, parse.ast.as_ref()))
             .collect();
         let headers = seal_hir::lower_package_headers_in_arena_with_host_borrowed(
             &prepared.plan,

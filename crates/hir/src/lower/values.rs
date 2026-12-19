@@ -146,7 +146,7 @@ impl Lowering<'_> {
         render_const_expr(
             &finished,
             value,
-            self.interner,
+            &self.interner,
             self.hir.definitions(),
             &mut text,
         );
@@ -174,7 +174,7 @@ impl Lowering<'_> {
         render_const_expr(
             &finished,
             value,
-            self.interner,
+            &self.interner,
             self.hir.definitions(),
             &mut text,
         );

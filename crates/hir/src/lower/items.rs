@@ -41,6 +41,7 @@ pub(super) struct TraitMethodSig {
 }
 
 /// One `impl Trait for Type` block waiting for signature validation.
+#[derive(Clone)]
 pub(super) struct PendingTraitImpl {
     pub(super) impl_def: DefId,
     pub(super) trait_ref: TraitRef,
@@ -57,6 +58,7 @@ pub(super) struct PendingTraitImpl {
 /// The definitions are collected with the header but lowered after every type
 /// declaration exists, because a right-hand side may name a struct, enum, or
 /// alias whose semantic form is only built in a later pass.
+#[derive(Clone)]
 pub(super) struct PendingImplAssoc {
     /// The implementation the definitions belong to.
     pub(super) impl_def: DefId,
@@ -71,6 +73,7 @@ pub(super) struct PendingImplAssoc {
 }
 
 /// One associated type an implementation supplies, in either spelling.
+#[derive(Clone)]
 pub(super) struct PendingAssocDef {
     /// The name as written.
     pub(super) name: Symbol,
@@ -448,7 +451,7 @@ impl Lowering<'_> {
                 .collect(),
         };
         let compilation =
-            match seal_expand::compile(&source, &seal_expand::Limits::LANGUAGE, self.interner) {
+            match seal_expand::compile(&source, &seal_expand::Limits::LANGUAGE, &self.interner) {
                 Ok(compilation) => compilation,
                 Err(errors) => {
                     for error in &errors {
@@ -482,7 +485,7 @@ impl Lowering<'_> {
             };
         }
         let module = self.current_module;
-        let interner = self.interner;
+        let interner = self.interner.clone();
         self.hir_mut().insert_macro_def(
             definition,
             crate::MacroDef {
@@ -498,9 +501,9 @@ impl Lowering<'_> {
                     .map(|rule| crate::MacroRuleText {
                         matcher: seal_expand::print_tree(
                             std::slice::from_ref(&rule.matcher),
-                            interner,
+                            &interner,
                         ),
-                        template: seal_expand::print_tree(&rule.template, interner),
+                        template: seal_expand::print_tree(&rule.template, &interner),
                     })
                     .collect(),
             },
@@ -3097,7 +3100,7 @@ impl Lowering<'_> {
     pub(super) fn display_ty(&self, ty: TyId) -> String {
         self.hir
             .ty_ctxt()
-            .display_with(ty, self.interner)
+            .display_with(ty, &self.interner)
             .to_string()
     }
 

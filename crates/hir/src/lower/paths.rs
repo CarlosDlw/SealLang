@@ -513,7 +513,7 @@ impl Lowering<'_> {
             span,
             format!(
                 "the module `{}` is private to its package",
-                self.hir.module(module).path.display(self.interner)
+                self.hir.module(module).path.display(&self.interner)
             ),
         )
         .help("expose the module in `[package.api]`, or keep the path inside its package")

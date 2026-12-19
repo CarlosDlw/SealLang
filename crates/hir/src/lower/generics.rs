@@ -261,7 +261,7 @@ impl Lowering<'_> {
                 let display = self
                     .hir
                     .ty_ctxt()
-                    .display_with(ty, self.interner)
+                    .display_with(ty, &self.interner)
                     .to_string();
                 if declaration {
                     self.error(
@@ -2323,12 +2323,12 @@ impl Lowering<'_> {
             let found = self
                 .hir
                 .ty_ctxt()
-                .display_with(data.ty, self.interner)
+                .display_with(data.ty, &self.interner)
                 .to_string();
             let wanted = self
                 .hir
                 .ty_ctxt()
-                .display_with(expected, self.interner)
+                .display_with(expected, &self.interner)
                 .to_string();
             self.error(
                 codes::E3155,
@@ -2398,7 +2398,7 @@ impl Lowering<'_> {
         let expected_text = self
             .hir
             .ty_ctxt()
-            .display_with(expected, self.interner)
+            .display_with(expected, &self.interner)
             .to_string();
         self.error(
             codes::E3155,
@@ -2419,7 +2419,7 @@ impl Lowering<'_> {
         let expected_text = self
             .hir
             .ty_ctxt()
-            .display_with(expected, self.interner)
+            .display_with(expected, &self.interner)
             .to_string();
         let signed = if negative {
             format!("-{value}")
@@ -2647,7 +2647,7 @@ impl Lowering<'_> {
                         let ty_text = self
                             .hir
                             .ty_ctxt()
-                            .display_with(ty, self.interner)
+                            .display_with(ty, &self.interner)
                             .to_string();
                         self.error(
                             codes::E3156,

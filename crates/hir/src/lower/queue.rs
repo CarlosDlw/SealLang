@@ -117,10 +117,29 @@ pub(super) struct ExpansionQueue<'a> {
     /// A pass without a host still resolves calls and records nothing: the job
     /// is refused with `None`, exactly as an expansion refused for another
     /// reason, and the call becomes an error expression.
-    host: Option<&'a mut dyn crate::MacroHost>,
+    host: Option<Box<dyn crate::MacroHost + 'a>>,
+}
+
+impl Clone for ExpansionQueue<'_> {
+    fn clone(&self) -> Self {
+        assert!(
+            self.host.is_none(),
+            "only a finished lowering without a host can be cloned"
+        );
+        Self { host: None }
+    }
 }
 
 impl<'a> ExpansionQueue<'a> {
+    /// Clears the host a finished phase no longer runs.
+    pub(super) fn clear_host(&mut self) {
+        self.host = None;
+    }
+
+    /// Returns whether a host is currently installed.
+    pub(super) fn has_host(&self) -> bool {
+        self.host.is_some()
+    }
     /// Creates a queue for a pass that has no host yet.
     pub(super) const fn new() -> Self {
         Self { host: None }
@@ -131,7 +150,7 @@ impl<'a> ExpansionQueue<'a> {
     /// The header phase calls this before any body is lowered, and a pass that
     /// never installs one expands nothing.
     pub(super) fn install(&mut self, host: &'a mut dyn crate::MacroHost) {
-        self.host = Some(host);
+        self.host = Some(Box::new(host));
     }
 
     /// Compiles one definition through the host.

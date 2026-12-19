@@ -278,7 +278,7 @@ impl super::Lowering<'_> {
             Some(first) if has_separator => first.span().cover(trees[cursor - 1].span()),
             _ => hole.span,
         };
-        let separator = seal_expand::print_tree(&trees[group + 1..cursor], self.interner);
+        let separator = seal_expand::print_tree(&trees[group + 1..cursor], &self.interner);
         let separator = self.push_expr(Expr {
             kind: ExprKind::Lit(seal_ast::Literal::Str(self.interner.intern(&separator))),
             span: separator_span,
@@ -310,7 +310,7 @@ impl super::Lowering<'_> {
         let span = first.span().cover(run[run.len() - 1].span());
         // The text lexes back to the same tokens: the printer separates tokens
         // with the spaces the lexer needs, and reproduces delimiters.
-        let text = seal_expand::print_tree(run, self.interner);
+        let text = seal_expand::print_tree(run, &self.interner);
         run.clear();
         let literal = self.push_expr(Expr {
             kind: ExprKind::Lit(seal_ast::Literal::Str(self.interner.intern(&text))),

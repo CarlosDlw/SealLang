@@ -88,7 +88,7 @@ impl TraitConstLookup {
 }
 
 /// Every trait implementation in one file, in declaration order.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct TraitImpls {
     entries: Vec<TraitImpl>,
 }
@@ -109,7 +109,7 @@ pub(crate) enum ImplOwner {
 }
 
 /// One `impl Trait for Type` block.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct TraitImpl {
     trait_ref: TraitRef,
     owner: ImplOwner,
