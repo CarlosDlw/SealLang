@@ -8,8 +8,8 @@ use seal_hir::ModulePath;
 use seal_index::Idx;
 use seal_vfs::{Change, ChangeBatch, FileId, FileState, Vfs, VfsPath};
 
-use crate::db::ProjectModel;
 use crate::project::{Dependency, Package, PackageFile, Prelude, Project};
+use crate::workspace::WorkspaceInput;
 use crate::{
     Db, ExpressionCategory, Imported, LocalCaptureStorage, LocalKind, Namespace, ReturnKind,
     RootDatabase,
@@ -24,16 +24,16 @@ thread_local! {
 /// Salsa re-executes it only when `package_facts` produces a different value,
 /// which is exactly the backdating property the position-free value must have.
 #[salsa::tracked]
-fn dependent_module_count(db: &dyn Db, project: ProjectModel, package: usize) -> usize {
+fn dependent_module_count(db: &dyn Db, workspace: WorkspaceInput, package: usize) -> usize {
     DEPENDENT_RUNS.with(|runs| runs.set(runs.get() + 1));
-    super::project_facts(db, project)
+    super::project_facts(db, workspace)
         .get(package)
         .map_or(0, |facts| facts.facts.modules().len())
 }
 
 /// Runs the dependent query for the installed project.
 fn dependent_modules(db: &RootDatabase) -> usize {
-    let input = db.project_input().expect("the project is installed");
+    let input = db.workspace_input().expect("the workspace is installed");
     *dependent_module_count(db, input, 0)
 }
 
@@ -455,7 +455,7 @@ fn every_package_of_the_project_answers_separately() {
     };
     assert_eq!(key.file, files[0], "the target lives in the dependency");
 
-    let input = db.project_input().expect("the project is installed");
+    let input = db.workspace_input().expect("the workspace is installed");
     assert_eq!(super::project_facts(&db, input).len(), 2);
     assert!(
         db.header_diagnostics(0)
@@ -1240,7 +1240,7 @@ fn a_revision_cancelled_by_a_write_stores_nothing() {
     ]);
     let before = db.expansions().expect("the package lowers");
     let files_before = db.file_count();
-    let mut stale = db.clone();
+    let stale = db.clone();
     let mut writer = db;
     let started = Arc::new(Barrier::new(2));
     let worker_gate = Arc::clone(&started);
@@ -1256,22 +1256,15 @@ fn a_revision_cancelled_by_a_write_stores_nothing() {
                 break;
             }
         }
-        // The install path of the cancelled revision runs after the query that
-        // was cancelled, and it must not write anything either.
-        let installed = stale.refresh_expansions();
-        (cancelled, installed, stale.file_count())
+        (cancelled, stale.file_count())
     });
     started.wait();
     writer.set_file_text(files[0], Arc::from("public func other() -> i32 { 7 }\n"));
-    let (cancelled, installed, files_after) = worker.join().expect("the worker finishes");
+    let (cancelled, files_after) = worker.join().expect("the worker finishes");
     assert!(cancelled, "the write cancels the query that was running");
-    assert!(
-        !installed,
-        "a cancelled revision installs no generated document"
-    );
     assert_eq!(
         files_after, files_before,
-        "the cancelled revision stores no file input"
+        "the cancelled revision stores no generated input"
     );
     assert!(
         before.is_empty(),
@@ -1355,12 +1348,12 @@ fn prepare_reuses_the_cached_parse_arcs_without_cloning_trees() {
         "module app;\npublic func one() -> i32 { 1 }\n",
         "module helper;\npublic func two() -> i32 { 2 }\n",
     ]);
+    let workspace = db.workspace_input().expect("the workspace is installed");
     let model = db.project().expect("the project is installed");
-    let prepared = super::prepare(&db, model).expect("the package prepares");
+    let prepared = super::prepare(&db, workspace, model).expect("the package prepares");
     assert_eq!(prepared.asts.len(), files.len());
     for (index, file) in files.iter().enumerate() {
-        let input = db.file(*file).expect("the file has an input");
-        let parsed = crate::db::parse_file(&db, input);
+        let parsed = db.parse(*file).expect("the file parses");
         assert!(
             Arc::ptr_eq(&prepared.asts[index].1, &parsed),
             "file {file} borrows its cached parse instead of cloning the AST"
@@ -1402,7 +1395,8 @@ fn register_files_is_sorted_and_keeps_shared_text() {
     let session = seal_session::Session::with_emitter(seal_session::Options::default(), None)
         .expect("the session builds")
         .share_interner(Arc::clone(db.symbols()));
-    super::register_files(&db, &model, &session);
+    let workspace = db.workspace_input().expect("the workspace is installed");
+    super::register_files(&db, workspace, &model, &session);
     let map = session.source_map();
     assert_eq!(map.len(), 2, "every named file registers once");
     for (id, expected) in files.iter().enumerate() {
@@ -1410,7 +1404,7 @@ fn register_files_is_sorted_and_keeps_shared_text() {
         let registered = map.file(span_id).expect("the id is registered");
         let shared = db.text(*expected).expect("the input has text");
         assert!(
-            Arc::ptr_eq(registered.shared_text(), shared),
+            Arc::ptr_eq(registered.shared_text(), &shared),
             "file {id} keeps the database text allocation"
         );
         assert_eq!(registered.len(), shared.len() as u32);

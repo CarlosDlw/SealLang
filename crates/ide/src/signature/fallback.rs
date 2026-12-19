@@ -44,6 +44,7 @@ impl SyntacticSignature {
 pub(crate) fn signature(db: &RootDatabase, key: &DeclKey) -> Option<SyntacticSignature> {
     let parse = db.parse(key.file)?;
     let text = db.text(key.file)?;
+    let text = text.as_ref();
     let Some(Found::Item { item, .. }) =
         declaration::find_decl_by_key(db, &parse.ast, key.file, text, key)
     else {

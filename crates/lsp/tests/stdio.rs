@@ -623,6 +623,7 @@ fn initialization_loads_the_workspace_sources() {
     let initialize = client.initialize_at(1, &scratch.uri());
     assert!(initialize["result"]["capabilities"].is_object());
     client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
 
     let status = client.request(2, "seal/status", json!({}));
     let status = &status["result"];
@@ -653,6 +654,7 @@ fn initialization_loads_the_workspace_sources() {
         "textDocument/didSave",
         json!({"textDocument": {"uri": later_uri}}),
     );
+    wait_for_sweep(&mut client);
     let status = client.request(3, "seal/status", json!({}));
     assert_eq!(status["result"]["primaryFiles"], 3, "{status}");
 
@@ -660,6 +662,208 @@ fn initialization_loads_the_workspace_sources() {
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn a_slow_loader_does_not_delay_initialize_and_serves_the_last_project_while_reloading() {
+    let scratch = Scratch::new("slow-load");
+    scratch.file("main.sl", "func main() {}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_LOADER_DELAY_MS", "1000")]);
+
+    let started = Instant::now();
+    let initialize = client.initialize_at(1, &scratch.uri());
+    assert!(
+        initialize["result"]["capabilities"].is_object(),
+        "{initialize}"
+    );
+    client.notify("initialized", json!({}));
+    let loading = client.request(2, "seal/status", json!({}));
+    assert_eq!(loading["result"]["loader"]["loading"], true, "{loading}");
+    assert_eq!(loading["result"]["primaryFiles"], 0, "{loading}");
+    assert!(
+        started.elapsed() < Duration::from_millis(700),
+        "initialize waited for the loader: {:?}",
+        started.elapsed()
+    );
+
+    wait_for_sweep(&mut client);
+    let loaded = client.request(3, "seal/status", json!({}));
+    assert_eq!(loaded["result"]["primaryFiles"], 1, "{loaded}");
+    let total_files = loaded["result"]["projectFiles"]
+        .as_u64()
+        .expect("project file count");
+    assert_eq!(loaded["result"]["roots"][0]["state"], "ready", "{loaded}");
+
+    scratch.file("extra.sl", "func extra() {}\n");
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "seal/reloadProject",
+        "params": null,
+    }));
+    let during = client.request(5, "seal/status", json!({}));
+    assert_eq!(during["result"]["loader"]["loading"], true, "{during}");
+    assert_eq!(during["result"]["primaryFiles"], 1, "{during}");
+    assert_eq!(during["result"]["projectFiles"], total_files, "{during}");
+
+    let symbols_started = Instant::now();
+    let symbols = client.request(
+        6,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    assert!(
+        symbols_started.elapsed() < Duration::from_millis(700),
+        "a reload blocked an unrelated request: {:?}",
+        symbols_started.elapsed()
+    );
+    let names: Vec<&str> = symbols["result"]
+        .as_array()
+        .expect("symbols")
+        .iter()
+        .filter_map(|symbol| symbol["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["main"], "{symbols}");
+
+    let reloaded = client.wait_for(|message| message.get("id") == Some(&json!(4)));
+    assert_eq!(reloaded["result"]["files"], total_files + 1, "{reloaded}");
+    wait_for_sweep(&mut client);
+    let status = client.request(7, "seal/status", json!({}));
+    assert_eq!(status["result"]["primaryFiles"], 2, "{status}");
+    assert_eq!(status["result"]["loader"]["loading"], false, "{status}");
+    finish(&mut client, 8);
+}
+
+#[test]
+fn a_superseded_load_generation_is_discarded_and_reload_waiters_share_the_latest_install() {
+    let scratch = Scratch::new("stale-load");
+    scratch.file("main.sl", "func main() {}\n");
+    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_LOADER_DELAY_MS", "700")]);
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    scratch.file("extra.sl", "func extra() {}\n");
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "seal/reloadProject",
+        "params": null,
+    }));
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "seal/status",
+        "params": {},
+    }));
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "seal/reloadProject",
+        "params": null,
+    }));
+    let during = client.wait_for(|message| message.get("id") == Some(&json!(3)));
+    assert_eq!(during["result"]["loader"]["loading"], true, "{during}");
+    assert_eq!(during["result"]["primaryFiles"], 1, "{during}");
+    let total_files = during["result"]["projectFiles"]
+        .as_u64()
+        .expect("project file count");
+
+    let first = client.wait_for(|message| message.get("id") == Some(&json!(2)));
+    let second = client.wait_for(|message| message.get("id") == Some(&json!(4)));
+    assert_eq!(first["result"]["files"], total_files + 1, "{first}");
+    assert_eq!(second["result"]["files"], total_files + 1, "{second}");
+    wait_for_sweep(&mut client);
+
+    let status = client.request(5, "seal/status", json!({}));
+    let loader = &status["result"]["loader"];
+    assert!(
+        loader["stale"].as_u64().is_some_and(|count| count >= 1),
+        "{status}"
+    );
+    assert!(
+        loader["installed"].as_u64().is_some_and(|count| count >= 2),
+        "{status}"
+    );
+    assert_eq!(status["result"]["primaryFiles"], 2, "{status}");
+    assert_eq!(status["result"]["roots"][0]["state"], "ready", "{status}");
+    finish(&mut client, 6);
+}
+
+#[test]
+fn a_failed_loader_load_answers_deferred_requests_and_marks_roots_failed() {
+    let scratch = Scratch::new("failed-load");
+    scratch.file("main.sl", "func main() {}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+    let mut client = Client::start_with_env(&[
+        ("SEAL_LSP_TEST_LOADER_DELAY_MS", "400"),
+        ("SEAL_LSP_TEST_LOADER_FAIL", "simulated loader failure"),
+    ]);
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/documentSymbol",
+        "params": {"textDocument": {"uri": main_uri}},
+    }));
+    let during = client.request(3, "seal/status", json!({}));
+    assert_eq!(during["result"]["loader"]["loading"], true, "{during}");
+    assert_eq!(during["result"]["primaryFiles"], 0, "{during}");
+
+    let deferred = client.wait_for(|message| message.get("id") == Some(&json!(2)));
+    assert!(
+        deferred["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("simulated loader failure")),
+        "{deferred}"
+    );
+    let status = client.request(4, "seal/status", json!({}));
+    assert_eq!(status["result"]["loader"]["loading"], false, "{status}");
+    assert_eq!(status["result"]["loader"]["failures"], 1, "{status}");
+    assert_eq!(status["result"]["roots"][0]["state"], "failed", "{status}");
+    finish(&mut client, 5);
+}
+
+#[test]
+fn a_slow_save_read_does_not_block_other_requests() {
+    let scratch = Scratch::new("slow-save");
+    scratch.file("main.sl", "func main() {}\n");
+    let main_uri = file_uri(&scratch, "main.sl");
+    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_LOADER_READ_DELAY_MS", "900")]);
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let started = Instant::now();
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let during = client.request(2, "seal/status", json!({}));
+    assert_eq!(during["result"]["loader"]["queuedReads"], 1, "{during}");
+    let symbols = client.request(
+        3,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": main_uri}}),
+    );
+    let names: Vec<&str> = symbols["result"]
+        .as_array()
+        .expect("symbols")
+        .iter()
+        .filter_map(|symbol| symbol["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["main"], "{symbols}");
+    assert!(
+        started.elapsed() < Duration::from_millis(700),
+        "the save read blocked the dispatcher: {:?}",
+        started.elapsed()
+    );
+    wait_for_sweep(&mut client);
+    let settled = client.request(4, "seal/status", json!({}));
+    assert_eq!(settled["result"]["loader"]["queuedReads"], 0, "{settled}");
+    finish(&mut client, 5);
 }
 
 #[test]
@@ -3596,6 +3800,7 @@ fn watched_creations_reload_the_project_once_per_notification() {
     let mut client = Client::start();
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
     let before = client.request(2, "seal/status", json!(null));
     let before = before["result"]["projectFiles"].as_u64().expect("a count");
 
@@ -3610,6 +3815,7 @@ fn watched_creations_reload_the_project_once_per_notification() {
             ]
         }),
     );
+    wait_for_sweep(&mut client);
     let status = client.request(3, "seal/status", json!(null));
     assert_eq!(
         status["result"]["projectFiles"].as_u64(),
@@ -3646,6 +3852,7 @@ fn watched_changes_never_replace_an_open_overlay() {
     let mut client = Client::start();
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
     client.notify(
         "textDocument/didOpen",
         json!({
@@ -3685,12 +3892,14 @@ fn watched_deletions_remove_a_closed_file_from_the_model() {
     let mut client = Client::start();
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
     client.wait_for(|message| published_for(message, &extra, true));
     let before = client.request(2, "seal/status", json!(null));
     let before = before["result"]["projectFiles"].as_u64().expect("a count");
 
     std::fs::remove_file(scratch.path("extra.sl")).expect("the file is removed");
     client.notify("workspace/didChangeWatchedFiles", watched(&extra, 3));
+    wait_for_sweep(&mut client);
     client.wait_for(|message| published_for(message, &extra, false));
     let status = client.request(4, "seal/status", json!(null));
     assert_eq!(
@@ -3711,6 +3920,7 @@ fn a_deleted_open_file_keeps_its_overlay_and_diagnostics() {
     let mut client = Client::start();
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
     let before = client.request(2, "seal/status", json!(null));
     let before = before["result"]["projectFiles"].as_u64().expect("a count");
     client.notify(
@@ -3728,6 +3938,7 @@ fn a_deleted_open_file_keeps_its_overlay_and_diagnostics() {
 
     std::fs::remove_file(scratch.path("extra.sl")).expect("the file is removed");
     client.notify("workspace/didChangeWatchedFiles", watched(&extra, 3));
+    wait_for_sweep(&mut client);
     client.wait_for(|message| published_for(message, &extra, false));
     client.wait_for(|message| published_for(message, &extra, true));
     let status = client.request(3, "seal/status", json!(null));
@@ -3764,11 +3975,13 @@ fn watched_manifest_changes_reload_the_project() {
     let mut client = Client::start();
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
     let before = client.request(2, "seal/status", json!(null));
     assert_eq!(before["result"]["primaryPackage"], json!("demo"));
 
     scratch.file("seal.toml", "this is not toml");
     client.notify("workspace/didChangeWatchedFiles", watched(&manifest, 2));
+    wait_for_sweep(&mut client);
     let after = client.request(3, "seal/status", json!(null));
     assert_ne!(after["result"]["primaryPackage"], json!("demo"));
     assert_eq!(after["result"]["primaryFiles"], json!(1), "{after}");
@@ -3836,6 +4049,7 @@ fn the_reload_request_reports_the_new_counts() {
     let mut client = Client::start();
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
     let before = client.request(2, "seal/status", json!(null));
     let before = before["result"]["projectFiles"].as_u64().expect("a count");
 
@@ -3933,7 +4147,9 @@ fn full_range(source: &str) -> Value {
 fn status_is_idle(result: &Value) -> bool {
     let background = &result["background"];
     let gauges = &result["metrics"]["gauges"];
-    result["sweepRemaining"] == json!(0)
+    result["loader"]["loading"] == json!(false)
+        && result["loader"]["queuedReads"] == json!(0)
+        && result["sweepRemaining"] == json!(0)
         && result["pendingDiagnostics"] == json!(0)
         && background["headerPassRunning"] == json!(false)
         && background["runningDiagnostics"] == json!(0)

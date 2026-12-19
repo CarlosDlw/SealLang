@@ -1,19 +1,24 @@
-use std::collections::{BTreeMap, HashMap};
-use std::panic::AssertUnwindSafe;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use salsa::{Durability, Setter};
+use seal_hash::StableHasher;
 use seal_index::Idx;
 use seal_symbol::{Interner, Symbol};
 use seal_vfs::FileId;
 
+use crate::Parse;
 use crate::project::{Project, ProjectError};
 use crate::semantic::{
     DeclKey, ExpansionFiles, FileBodyDiagnostics, HeaderDiagnostics, HeaderFacts, PackageSemantics,
-    SemanticCache, SemanticCacheStats, SemanticSnapshot, file_body_lowering, file_semantics_query,
-    package_semantics_query,
+    SemanticCache, SemanticCacheStats, SemanticSnapshot, SemanticStamp, file_body_lowering,
+    file_semantics_query, package_semantics_query,
 };
-use crate::{Parse, compiler};
+use crate::workspace::{
+    FileData, WorkspaceInput, expansion_scope_query, file_data_query, parse_file,
+};
+
+pub(crate) use crate::workspace::parse_file as parse_workspace_file;
 
 /// Returns the span-space id of a VFS file.
 ///
@@ -24,45 +29,6 @@ use crate::{Parse, compiler};
 #[inline]
 pub fn span_file(file: FileId) -> seal_span::FileId {
     seal_span::FileId::from_usize(file.as_usize())
-}
-
-#[allow(missing_docs)]
-pub(crate) mod input {
-    use std::sync::Arc;
-
-    use seal_vfs::FileId;
-
-    /// The source text of one file, as the analysis sees it.
-    ///
-    /// The input stores only text, not its path or version: identity is
-    /// [`FileId`](seal_vfs::FileId), and the text is what queries depend on.
-    /// Writing the same text twice still starts a revision, so the server only
-    /// writes when [`seal_vfs::ChangedFile::text_changed`] is set.
-    #[salsa::input]
-    pub struct FileText {
-        /// The VFS identity of the file, fixed at creation.
-        pub file: FileId,
-        /// The span-space identity of the file, fixed at creation.
-        ///
-        /// It equals the file's VFS id (see [`span_file`]). Changing it would
-        /// move every span the file ever produced, so the input exposes a
-        /// setter only because salsa generates one; the database never calls
-        /// it.
-        pub span_file: seal_span::FileId,
-        /// The effective text of the file.
-        #[returns(ref)]
-        pub text: Arc<str>,
-    }
-}
-
-pub use input::FileText;
-
-/// The project model, as a salsa input.
-#[salsa::input]
-pub(crate) struct ProjectModel {
-    /// The packages, files, and configuration the analysis lowers.
-    #[returns(ref)]
-    pub(crate) model: Arc<Project>,
 }
 
 /// The analysis database interface shared by every query.
@@ -79,21 +45,21 @@ pub trait Db: salsa::Database {
     /// the table is only appended to.
     fn symbols(&self) -> &Arc<Interner>;
 
-    /// Returns the input of a file, when the database has one.
+    /// Returns the effective data of a file, when the database has one.
     ///
-    /// Queries that span a package need the input of every file the project
-    /// model names. A file the database does not know is not an error: the
-    /// project model may be newer than the loaded files, so callers degrade.
-    fn file(&self, file: FileId) -> Option<FileText>;
-}
+    /// Queries that span a package need the data of every file the project
+    /// model names. Generated documents are resolved from the lowering queries;
+    /// they are never stored as inputs. A file the database does not know is
+    /// not an error: the model may be newer than the loaded files, so callers
+    /// degrade.
+    fn file(&self, file: FileId) -> Option<FileData>;
 
-/// The header and body documents merged for one revision.
-#[derive(Clone)]
-struct MergedExpansions {
-    /// The header result the merge was built from.
-    header: Arc<ExpansionFiles>,
-    /// Header documents followed by the installed body documents.
-    merged: Arc<ExpansionFiles>,
+    /// Returns the caller file that produced a generated document, when the
+    /// request registered one.
+    ///
+    /// A generated body document is found directly from its producer instead
+    /// of lowering every candidate caller in the project.
+    fn generated_producer(&self, file: FileId) -> Option<FileId>;
 }
 
 /// The language server's analysis database.
@@ -104,22 +70,15 @@ struct MergedExpansions {
 #[derive(Clone, Default)]
 pub struct RootDatabase {
     storage: salsa::Storage<Self>,
-    files: HashMap<FileId, FileText>,
-    project: Option<ProjectModel>,
+    workspace: Option<WorkspaceInput>,
     symbols: Arc<Interner>,
     cache: Arc<SemanticCache>,
-    /// The body-phase documents installed for each file of this revision.
-    body_expansions: BTreeMap<FileId, Arc<ExpansionFiles>>,
-    /// The header documents of the last successful refresh.
-    ///
-    /// A real-file edit that cannot add, remove, or change macro invocations
-    /// leaves the header lowering result valid: the edited text has no `@`,
-    /// `!`, or macro definition in either the old or the new revision, so no
-    /// expansion document can depend on it. Such an edit reuses this value
-    /// instead of lowering every header of the project again.
-    header_expansions: Option<Arc<ExpansionFiles>>,
-    /// The cached union of the header documents and `body_expansions`.
-    merged_expansions: Option<MergedExpansions>,
+    /// Generation of the installed project model, used by semantic cache stamps.
+    project_generation: u64,
+    /// The file whose body documents the next expansion lookup includes.
+    expansion_scope: Option<FileId>,
+    /// Producer mapping for generated documents handed out by the server.
+    generated_producers: Option<Arc<HashMap<FileId, FileId>>>,
 }
 
 #[salsa::db]
@@ -131,65 +90,16 @@ impl Db for RootDatabase {
         &self.symbols
     }
 
-    fn file(&self, file: FileId) -> Option<FileText> {
-        self.files.get(&file).copied()
+    fn file(&self, file: FileId) -> Option<FileData> {
+        let workspace = self.workspace?;
+        file_data_query(self, workspace, file)
     }
-}
 
-/// Parses one file.
-///
-/// `no_eq` is correct here: the parse is a pure function of the input text, so
-/// two executions with the same text always produce the same tree, and skipping
-/// the structural comparison avoids walking a large tree on every keystroke.
-#[salsa::tracked(no_eq, returns(clone))]
-pub(crate) fn parse_file(db: &dyn Db, file: FileText) -> Arc<Parse> {
-    let _stage = seal_metrics::Timer::start(seal_metrics::Stage::Parse);
-    salsa::Database::unwind_if_revision_cancelled(db);
-    compiler::parse_text(
-        *file.file(db),
-        *file.span_file(db),
-        file.text(db),
-        Arc::clone(db.symbols()),
-    )
-}
-
-/// Returns whether `text` carries no marker that can take part in a macro
-/// expansion.
-///
-/// A file without `@`, `!`, or the `macro` keyword can neither invoke a macro
-/// nor declare one. The scan is conservative: a marker in a comment or string
-/// only costs one header refresh, and it never treats a possible macro as
-/// neutral.
-fn expansion_neutral(text: &str) -> bool {
-    !text.contains('@') && !text.contains('!') && !text.contains("macro")
-}
-
-/// Returns whether any source of the project can invoke a macro.
-///
-/// Both invocation forms leave a marker in the text: a bang call writes
-/// `name!(...)` and an attribute or derive writes `@name`. A project whose
-/// sources hold neither can name no macro, so no lowering of it produces an
-/// expansion document. The scan is deliberately conservative — an `!` in a
-/// comparison or an `@` in a string only costs one header lowering — and it
-/// never answers `false` for a source that can expand.
-///
-/// The answer is a tracked query: a snapshot asks for it on every revision, and
-/// a file edit is what makes it run again. It is not part of the header facts,
-/// because an editor on a macro-free project must not lower the headers to
-/// learn that there is nothing to lower.
-#[salsa::tracked]
-pub(crate) fn may_expand_query(db: &dyn Db, project: ProjectModel) -> bool {
-    let model = project.model(db);
-    model
-        .packages
-        .iter()
-        .flat_map(|package| package.files.iter())
-        .any(|entry| {
-            db.file(entry.file).is_some_and(|input| {
-                let text = input.text(db);
-                text.contains('@') || text.contains('!')
-            })
-        })
+    fn generated_producer(&self, file: FileId) -> Option<FileId> {
+        self.generated_producers
+            .as_ref()
+            .and_then(|producers| producers.get(&file).copied())
+    }
 }
 
 impl RootDatabase {
@@ -198,349 +108,222 @@ impl RootDatabase {
         Self::default()
     }
 
+    /// Creates a database over one project and its effective file texts.
+    ///
+    /// The workspace input is installed once, so materializing a view pays one
+    /// Salsa revision regardless of how many files it contains.
+    pub fn from_sources(
+        project: Project,
+        files: impl IntoIterator<Item = (FileId, Arc<str>)>,
+    ) -> Result<Self, ProjectError> {
+        Self::from_workspace(Some(project), files)
+    }
+
+    /// Creates a database over an optional project and its effective texts.
+    ///
+    /// A missing model is valid: the view answers syntax-only requests while
+    /// the workspace has no project installed.
+    pub fn from_workspace(
+        project: Option<Project>,
+        files: impl IntoIterator<Item = (FileId, Arc<str>)>,
+    ) -> Result<Self, ProjectError> {
+        if let Some(project) = &project {
+            project.validate()?;
+        }
+        let mut table = BTreeMap::new();
+        for (file, text) in files {
+            table.insert(file, FileData::from_text(file, text));
+        }
+        let has_project = project.is_some();
+        let mut db = Self::default();
+        let workspace = WorkspaceInput::builder(Arc::new(table), project.map(Arc::new))
+            .durability(Durability::LOW)
+            .new(&db);
+        db.workspace = Some(workspace);
+        db.project_generation = u64::from(has_project);
+        Ok(db)
+    }
+
+    /// Creates a database over shared immutable inputs.
+    ///
+    /// The file table and symbol interner are shared with every other view
+    /// materialized from the same workspace snapshot; the view installs only
+    /// its own project model. The model is validated before any input is built.
+    pub fn from_shared_workspace(
+        project: Option<Arc<Project>>,
+        files: Arc<BTreeMap<FileId, FileData>>,
+        symbols: Arc<Interner>,
+    ) -> Result<Self, ProjectError> {
+        if let Some(project) = &project {
+            project.validate()?;
+        }
+        let has_project = project.is_some();
+        let mut db = Self {
+            symbols,
+            ..Self::default()
+        };
+        let workspace = WorkspaceInput::builder(files, project)
+            .durability(Durability::LOW)
+            .new(&db);
+        db.workspace = Some(workspace);
+        db.project_generation = u64::from(has_project);
+        Ok(db)
+    }
+
+    /// Returns the shared immutable file table of this view, when installed.
+    pub fn workspace_files(&self) -> Option<Arc<BTreeMap<FileId, FileData>>> {
+        self.workspace
+            .map(|workspace| Arc::clone(workspace.files(self)))
+    }
+
+    /// Applies one logical file batch as a single workspace input update.
+    ///
+    /// Returns `true` when the batch changed at least one file. Every changed
+    /// text and every removal lands in the same Salsa revision and cancellation
+    /// epoch.
+    pub fn apply_file_batch(&mut self, changes: &[(FileId, Option<Arc<str>>)]) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        let Some(workspace) = self.workspace else {
+            let mut table = BTreeMap::new();
+            if !apply_table_changes(&mut table, changes) {
+                return false;
+            }
+            let workspace = WorkspaceInput::builder(Arc::new(table), None)
+                .durability(Durability::LOW)
+                .new(&*self);
+            self.workspace = Some(workspace);
+            return true;
+        };
+        let mut files = (**workspace.files(self)).clone();
+        let changed = apply_table_changes(&mut files, changes);
+        if !changed {
+            return false;
+        }
+        workspace
+            .set_files(self)
+            .with_durability(Durability::LOW)
+            .to(Arc::new(files));
+        true
+    }
+
     /// Sets the text of a file, creating its input on first use.
     ///
     /// Returns `true` when the input was created.
     pub fn set_file_text(&mut self, file: FileId, text: Arc<str>) -> bool {
-        match self.files.get(&file).copied() {
-            Some(input) => {
-                if input.text(self).as_ref() != text.as_ref() {
-                    self.cache = Arc::new(SemanticCache::new());
-                    if !file.is_synthetic() {
-                        let previous = input.text(self);
-                        if !expansion_neutral(previous) || !expansion_neutral(&text) {
-                            self.header_expansions = None;
-                        }
-                        self.clear_body_expansions();
-                    }
-                }
-                input
-                    .set_text(self)
-                    .with_durability(Durability::LOW)
-                    .to(text);
-                false
+        if let Some(workspace) = self.workspace {
+            let updated = FileData::from_text(file, text);
+            if workspace.files(self).get(&file) == Some(&updated) {
+                return false;
             }
-            None => {
-                let input = FileText::builder(file, span_file(file), text)
-                    .durability(Durability::LOW)
-                    .new(self);
-                self.files.insert(file, input);
-                self.cache = Arc::new(SemanticCache::new());
-                if !file.is_synthetic() {
-                    self.header_expansions = None;
-                    self.clear_body_expansions();
-                }
-                true
-            }
+            let mut files = (**workspace.files(self)).clone();
+            files.insert(file, updated);
+            workspace
+                .set_files(self)
+                .with_durability(Durability::LOW)
+                .to(Arc::new(files));
+            false
+        } else {
+            let mut table = BTreeMap::new();
+            table.insert(file, FileData::from_text(file, text));
+            let workspace = WorkspaceInput::builder(Arc::new(table), None)
+                .durability(Durability::LOW)
+                .new(&*self);
+            self.workspace = Some(workspace);
+            true
         }
     }
 
-    /// Removes a file from the database.
+    /// Removes a real file from the database.
     ///
-    /// The input stays in salsa's storage until it is reclaimed, but no query
-    /// can reach it through this database.
+    /// Generated documents are query outputs, so there is no synthetic input to
+    /// remove; they disappear when the lowering that produced them changes.
     pub fn remove_file(&mut self, file: FileId) -> bool {
-        let removed = self.files.remove(&file).is_some();
-        if removed {
-            self.cache = Arc::new(SemanticCache::new());
-            if !file.is_synthetic() {
-                self.header_expansions = None;
-                self.clear_body_expansions();
-            }
+        let Some(workspace) = self.workspace else {
+            return false;
+        };
+        let mut files = (**workspace.files(self)).clone();
+        if files.remove(&file).is_none() {
+            return false;
         }
-        removed
+        workspace
+            .set_files(self)
+            .with_durability(Durability::LOW)
+            .to(Arc::new(files));
+        true
     }
 
-    /// Returns `true` when the file has an input.
+    /// Returns `true` when the file has a real input.
     pub fn has_file(&self, file: FileId) -> bool {
-        self.files.contains_key(&file)
+        self.workspace
+            .is_some_and(|workspace| workspace.files(self).contains_key(&file))
     }
 
-    /// Copies every file input from another database.
+    /// Copies every file text from another database in one workspace update.
     ///
     /// A database created for a new analysis view starts with the same text
     /// the other views already hold, so a request in the new view never parses
     /// a file the workspace loaded before the view existed.
     pub fn copy_file_inputs_from(&mut self, other: &RootDatabase) {
-        let files: Vec<(FileId, Arc<str>)> = other
-            .files
-            .iter()
-            .map(|(file, input)| (*file, Arc::clone(input.text(other))))
-            .collect();
-        for (file, text) in files {
-            self.set_file_text(file, text);
+        let Some(source) = other.workspace else {
+            return;
+        };
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        let mut files = (**workspace.files(self)).clone();
+        let mut changed = false;
+        for (file, data) in source.files(other).iter() {
+            if files.get(file) != Some(data) {
+                files.insert(*file, data.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            workspace
+                .set_files(self)
+                .with_durability(Durability::LOW)
+                .to(Arc::new(files));
         }
     }
 
-    /// Returns the text of a file.
-    pub fn text(&self, file: FileId) -> Option<&Arc<str>> {
-        self.files.get(&file).map(|input| input.text(self))
+    /// Returns the effective text of a file, real or generated.
+    ///
+    /// The value comes from the per-file query, so a generated document is
+    /// resolved through the lowering that produced it without a side input.
+    pub fn text(&self, file: FileId) -> Option<Arc<str>> {
+        let workspace = self.workspace?;
+        file_data_query(self, workspace, file).map(|data| data.text)
     }
 
-    /// Parses a file, or returns `None` when it has no input.
+    /// Parses a file, or returns `None` when the database has no such file.
     pub fn parse(&self, file: FileId) -> Option<Arc<Parse>> {
-        self.files
-            .get(&file)
-            .copied()
-            .map(|input| parse_file(self, input))
+        let workspace = self.workspace?;
+        parse_file(self, workspace, file)
     }
 
-    /// Returns the number of files with an input.
+    /// Returns the number of real files with an input.
     pub fn file_count(&self) -> usize {
-        self.files.len()
+        self.workspace
+            .map_or(0, |workspace| workspace.files(self).len())
     }
 
     /// Returns the project model the analysis lowers.
     pub fn project(&self) -> Option<&Project> {
-        self.project.map(|input| input.model(self).as_ref())
+        self.workspace
+            .and_then(|workspace| workspace.project(self).as_deref())
     }
 
-    /// Installs or updates a generated document.
+    /// Returns the generated documents visible to this request scope.
     ///
-    /// The span identity is the lowering's, not the file id's: the session that
-    /// lowered the expansion allocated the span-space id, and the parse must use
-    /// that id so a tree position equals the HIR position it describes. A real
-    /// file's span id is its own VFS id, which is what [`RootDatabase::set_file_text`]
-    /// writes.
-    ///
-    /// Returns `true` when an input was created.
-    pub fn set_generated_file_text(
-        &mut self,
-        file: FileId,
-        span_file: seal_span::FileId,
-        text: Arc<str>,
-    ) -> bool {
-        match self.files.get(&file).copied() {
-            Some(input) => {
-                let same_span = *input.span_file(self) == span_file;
-                if input.text(self).as_ref() != text.as_ref() || !same_span {
-                    if input.text(self).as_ref() != text.as_ref() {
-                        input
-                            .set_text(self)
-                            .with_durability(Durability::LOW)
-                            .to(text);
-                    }
-                    if !same_span {
-                        input
-                            .set_span_file(self)
-                            .with_durability(Durability::LOW)
-                            .to(span_file);
-                    }
-                    self.cache = Arc::new(SemanticCache::new());
-                }
-                false
-            }
-            None => {
-                let input = FileText::builder(file, span_file, text)
-                    .durability(Durability::LOW)
-                    .new(self);
-                self.files.insert(file, input);
-                self.cache = Arc::new(SemanticCache::new());
-                true
-            }
-        }
-    }
-
-    /// Drops the body documents cached for the current revision.
-    ///
-    /// A real input changed, so every body lowering may now describe the
-    /// previous text. The synthetic inputs stay until the next refresh removes
-    /// the ones the new revision no longer produces.
-    fn clear_body_expansions(&mut self) {
-        self.body_expansions.clear();
-        self.merged_expansions = None;
-    }
-
-    /// Updates the generated documents to match the header lowering.
-    ///
-    /// The documents come from the header query, which already ran the macro
-    /// host; installing their text here is what makes a generated file
-    /// readable by every query like a project file. A document a later lowering
-    /// no longer produces is removed, so a stale expansion cannot answer after
-    /// the macro that produced it changed.
-    ///
-    /// Returns `true` when any input changed.
-    ///
-    /// A revision that was cancelled while it lowered installs nothing: the
-    /// query unwinds, the documents the snapshot already had stay readable,
-    /// and the next revision computes its own. Catching the unwind here is
-    /// what keeps a cancelled request from writing a half revision.
-    pub fn refresh_expansions(&mut self) -> bool {
-        self.refresh_expansions_impl(None)
-    }
-
-    /// Updates the generated documents, including the body documents of `file`.
-    ///
-    /// Body invocations run per file, on demand: asking for the expansions of
-    /// a file lowers its bodies once and installs the documents they produced,
-    /// while the header documents are always installed. Passing `file` is the
-    /// request that makes a body call in that file produce a lens and a
-    /// document.
-    pub fn refresh_expansions_for(&mut self, file: FileId) -> bool {
-        self.refresh_expansions_impl(Some(file))
-    }
-
-    /// Refreshes the header documents and, when a file is named, its bodies.
-    fn refresh_expansions_impl(&mut self, file: Option<FileId>) -> bool {
-        let Some(project) = self.project_input() else {
-            return false;
-        };
-        let mut changed = false;
-        let may_expand =
-            match salsa::Cancelled::catch(AssertUnwindSafe(|| *may_expand_query(self, project))) {
-                Ok(answer) => answer,
-                Err(_) => return false,
-            };
-        if !may_expand {
-            // A source with no invocation cannot produce an expansion, so this
-            // revision owns no generated document. Querying the headers anyway
-            // would make an editor on a macro-free project pay for a lowering
-            // it never uses; a document a previous revision installed is
-            // removed.
-            self.header_expansions = None;
-            self.clear_body_expansions();
-            let stale: Vec<FileId> = self
-                .files
-                .keys()
-                .copied()
-                .filter(|file| file.is_synthetic())
-                .collect();
-            for file in stale {
-                changed |= self.remove_file(file);
-            }
-            return changed;
-        }
-        // An edit that leaves no macro marker in the text and names no macro
-        // definition cannot change any expansion document. Reusing the
-        // installed header result keeps a normal body keystroke from lowering
-        // the whole project's headers before the body query runs.
-        let reusable = file.is_none_or(|file| {
-            !file.is_synthetic()
-                && self
-                    .files
-                    .get(&file)
-                    .is_some_and(|input| expansion_neutral(input.text(self)))
-        });
-        let cached = reusable.then(|| self.header_expansions.clone()).flatten();
-        let (header, header_computed) = match cached {
-            Some(header) => (header, false),
-            None => {
-                let header = match salsa::Cancelled::catch(AssertUnwindSafe(|| {
-                    Arc::clone(crate::semantic::project_facts(self, project).expansions())
-                })) {
-                    Ok(expansions) => expansions,
-                    Err(_) => return false,
-                };
-                (header, true)
-            }
-        };
-        // Compute the body documents before the first write. A cancelled query
-        // then leaves the revision untouched instead of half installed.
-        let body_update: Option<(FileId, Arc<ExpansionFiles>)> = if let Some(file) = file {
-            let input = self.files.get(&file).copied();
-            let has_body_calls = input.is_some_and(|input| {
-                input.text(self).contains('!')
-                    || header.files().iter().any(|expansion| {
-                        expansion.text.contains('!')
-                            && expansion.call_site.is_some_and(|site| site.file == file)
-                    })
-            });
-            if has_body_calls {
-                let input = input.expect("a file with a body call has an input");
-                let lowered = match salsa::Cancelled::catch(AssertUnwindSafe(|| {
-                    file_body_lowering(self, project, input)
-                })) {
-                    Ok(lowered) => lowered,
-                    Err(_) => return false,
-                };
-                Some((file, Arc::clone(&lowered.expansions)))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        for expansion in header.files() {
-            changed |= self.set_generated_file_text(
-                expansion.file,
-                expansion.span_file,
-                Arc::clone(&expansion.text),
-            );
-        }
-        let mut body_changed = false;
-        if let Some((file, expansions)) = body_update {
-            let old = self.body_expansions.get(&file).cloned();
-            body_changed = match &old {
-                Some(old) => !Arc::ptr_eq(old, &expansions),
-                None => !expansions.is_empty(),
-            };
-            if body_changed {
-                if expansions.is_empty() {
-                    self.body_expansions.remove(&file);
-                } else {
-                    self.body_expansions.insert(file, Arc::clone(&expansions));
-                }
-                for expansion in expansions.files() {
-                    changed |= self.set_generated_file_text(
-                        expansion.file,
-                        expansion.span_file,
-                        Arc::clone(&expansion.text),
-                    );
-                }
-            }
-        }
-        let needs_merge = body_changed
-            || self
-                .merged_expansions
-                .as_ref()
-                .is_none_or(|merged| !Arc::ptr_eq(&merged.header, &header));
-        if needs_merge {
-            let mut merged = (*header).clone();
-            for body in self.body_expansions.values() {
-                merged.append(body);
-            }
-            self.merged_expansions = Some(MergedExpansions {
-                header: Arc::clone(&header),
-                merged: Arc::new(merged),
-            });
-        }
-        let merged = Arc::clone(
-            &self
-                .merged_expansions
-                .as_ref()
-                .expect("the merge is installed just above")
-                .merged,
-        );
-        let stale: Vec<FileId> = self
-            .files
-            .keys()
-            .copied()
-            .filter(|file| file.is_synthetic() && merged.for_file(*file).is_none())
-            .collect();
-        for file in stale {
-            changed |= self.remove_file(file);
-        }
-        if header_computed {
-            self.header_expansions = Some(header);
-        }
-        changed
-    }
-
-    /// Returns the generated documents of the installed project.
-    ///
-    /// The header documents are always included. The body documents of the
-    /// files whose bodies were lowered on demand are appended in file order.
+    /// Header documents always come from the header query. When the snapshot
+    /// was scoped to a body file, that file's body documents are derived from
+    /// the body query and appended; no generated input is ever written.
     pub fn expansions(&self) -> Option<Arc<ExpansionFiles>> {
-        let project = self.project_input()?;
-        if let Some(merged) = &self.merged_expansions {
-            return Some(Arc::clone(&merged.merged));
-        }
-        if let Some(header) = &self.header_expansions {
-            return Some(Arc::clone(header));
-        }
-        Some(Arc::clone(
-            crate::semantic::project_facts(self, project).expansions(),
-        ))
+        let workspace = self.workspace?;
+        workspace.project(self).as_ref()?;
+        Some(expansion_scope_query(self, workspace, self.expansion_scope))
     }
 
     /// Returns the package that owns `file`.
@@ -550,22 +333,36 @@ impl RootDatabase {
     /// feature resolves the owner through this method, so generated code takes
     /// the same package-wide path as written code.
     pub fn package_of(&self, file: FileId) -> Option<usize> {
-        if let Some(package) = self.project()?.package_of_file(file) {
+        let workspace = self.workspace?;
+        let model = workspace.project(self).as_deref()?;
+        if let Some(package) = model.package_of_file(file) {
             return Some(package);
         }
         if !file.is_synthetic() {
             return None;
         }
-        self.expansions()
+        crate::workspace::generated_expansion_query(self, workspace, file)
             .and_then(|expansions| expansions.package_of(file))
     }
 
-    /// Returns the input handle of the project model.
-    ///
-    /// Queries take the input, not the value: reading it inside the query is
-    /// what records the dependency on the model.
-    pub(crate) fn project_input(&self) -> Option<ProjectModel> {
-        self.project
+    /// Returns the workspace input handle, including its file table and model.
+    pub(crate) fn workspace_input(&self) -> Option<WorkspaceInput> {
+        self.workspace
+    }
+
+    /// Returns a snapshot that scopes expansion lookup to `body`.
+    pub fn with_expansion_scope(mut self, body: Option<FileId>) -> Self {
+        self.expansion_scope = body;
+        self
+    }
+
+    /// Attaches the generated-document producer mapping for this snapshot.
+    pub fn with_generated_producers(
+        mut self,
+        producers: Option<Arc<HashMap<FileId, FileId>>>,
+    ) -> Self {
+        self.generated_producers = producers;
+        self
     }
 
     /// Installs a project model.
@@ -576,31 +373,71 @@ impl RootDatabase {
     /// later queries lower an impossible plan.
     pub fn set_project(&mut self, project: Project) -> Result<bool, ProjectError> {
         project.validate()?;
-        match self.project {
-            Some(input) => {
-                if input.model(self).as_ref() == &project {
-                    return Ok(false);
-                }
-                input
-                    .set_model(self)
-                    .with_durability(Durability::MEDIUM)
-                    .to(Arc::new(project));
-                self.cache = Arc::new(SemanticCache::new());
-                self.header_expansions = None;
-                self.clear_body_expansions();
-                Ok(true)
-            }
-            None => {
-                let input = ProjectModel::builder(Arc::new(project))
-                    .durability(Durability::MEDIUM)
-                    .new(self);
-                self.project = Some(input);
-                self.cache = Arc::new(SemanticCache::new());
-                self.header_expansions = None;
-                self.clear_body_expansions();
-                Ok(true)
-            }
+        let Some(workspace) = self.workspace else {
+            let workspace =
+                WorkspaceInput::builder(Arc::new(BTreeMap::new()), Some(Arc::new(project)))
+                    .durability(Durability::LOW)
+                    .new(&*self);
+            self.workspace = Some(workspace);
+            self.project_generation = 1;
+            return Ok(true);
+        };
+        if workspace.project(self).as_deref() == Some(&project) {
+            return Ok(false);
         }
+        workspace
+            .set_project(self)
+            .with_durability(Durability::MEDIUM)
+            .to(Some(Arc::new(project)));
+        self.project_generation = self.project_generation.wrapping_add(1);
+        Ok(true)
+    }
+
+    /// Applies one project and file batch atomically in one workspace revision.
+    ///
+    /// Returns `true` when the model or any file changed. A combined model and
+    /// file update installs a new workspace input once, so readers observe both
+    /// changes together and the freshness generation advances once.
+    pub fn apply_batch(
+        &mut self,
+        project: Option<Project>,
+        changes: &[(FileId, Option<Arc<str>>)],
+    ) -> Result<bool, ProjectError> {
+        if let Some(project) = &project {
+            project.validate()?;
+        }
+        let model_changed = project
+            .as_ref()
+            .is_some_and(|project| self.project() != Some(project));
+        if !model_changed {
+            return Ok(self.apply_file_batch(changes));
+        }
+        let Some(workspace) = self.workspace else {
+            let mut files = BTreeMap::new();
+            apply_table_changes(&mut files, changes);
+            let workspace = WorkspaceInput::builder(
+                Arc::new(files),
+                Some(Arc::new(project.expect("a changed model is present"))),
+            )
+            .durability(Durability::LOW)
+            .new(&*self);
+            self.workspace = Some(workspace);
+            self.project_generation = self.project_generation.wrapping_add(1).max(1);
+            return Ok(true);
+        };
+        let mut files = (**workspace.files(self)).clone();
+        apply_table_changes(&mut files, changes);
+        let next_generation = self.project_generation.wrapping_add(1).max(1);
+        let workspace = WorkspaceInput::builder(
+            Arc::new(files),
+            Some(Arc::new(project.expect("a changed model is present"))),
+        )
+        .durability(Durability::LOW)
+        .new(&*self);
+        self.workspace = Some(workspace);
+        self.project_generation = next_generation;
+        self.expansion_scope = None;
+        Ok(true)
     }
 
     /// Returns the position-free facts of a package's header phase.
@@ -609,11 +446,12 @@ impl RootDatabase {
     /// range, or the project names a file the database does not have. A caller
     /// then degrades to an empty answer instead of lowering a partial package.
     pub fn package_facts(&self, package: usize) -> Option<Arc<HeaderFacts>> {
-        let project = self.project_input()?;
-        if package >= project.model(self).packages.len() {
+        let workspace = self.workspace_input()?;
+        let model = workspace.project(self).as_deref()?;
+        if package >= model.packages.len() {
             return None;
         }
-        let results = crate::semantic::project_facts(self, project);
+        let results = crate::semantic::project_facts(self, workspace);
         let facts = results.get(package)?;
         facts.facts.is_complete().then(|| Arc::clone(&facts.facts))
     }
@@ -624,11 +462,12 @@ impl RootDatabase {
     /// when the recomputation produces the same diagnostics. `None` has the
     /// same meaning as in [`RootDatabase::package_facts`].
     pub fn header_diagnostics(&self, package: usize) -> Option<Arc<HeaderDiagnostics>> {
-        let project = self.project_input()?;
-        if package >= project.model(self).packages.len() {
+        let workspace = self.workspace_input()?;
+        let model = workspace.project(self).as_deref()?;
+        if package >= model.packages.len() {
             return None;
         }
-        let results = crate::semantic::project_facts(self, project);
+        let results = crate::semantic::project_facts(self, workspace);
         let package = results.get(package)?;
         package
             .diagnostics
@@ -643,21 +482,17 @@ impl RootDatabase {
     /// identity. `None` means the file is outside the project or its package is
     /// missing an input.
     pub fn semantic_snapshot(&self, file: FileId) -> Option<Arc<SemanticSnapshot>> {
-        let project = self.project_input()?;
-        let named = self.project()?.package_of_file(file).is_some();
+        let workspace = self.workspace_input()?;
+        let model = workspace.project(self).as_deref()?;
+        let named = model.package_of_file(file).is_some();
         if !named && !file.is_synthetic() {
             return None;
         }
-        let input = self.files.get(&file).copied()?;
-        if let Some(cached) = self.cache.file(file) {
-            return Some(cached);
-        }
-        let value = file_semantics_query(self, project, input).clone();
-        if !value.package.is_complete() {
-            return None;
-        }
-        self.cache.insert_file(file, Arc::clone(&value));
-        Some(value)
+        let stamp = self.semantic_stamp(workspace, file)?;
+        self.cache.get_or_build_file(file, stamp, || {
+            let value = file_semantics_query(self, workspace, file).clone();
+            value.package.is_complete().then_some(value)
+        })
     }
 
     /// Returns the rendered value of a `const` or `static` declaration.
@@ -668,39 +503,105 @@ impl RootDatabase {
     /// evaluation failed, or the result could not be rendered.
     pub fn declaration_value(&self, file: FileId, key: DeclKey) -> Option<String> {
         let key = DeclKey { file, ..key };
-        if let Some(value) = self.cache.value(file, key) {
-            // An empty entry records a failed evaluation for this revision; a
-            // rendered value is never empty because even unit renders as `()`.
-            return (!value.is_empty()).then_some(value);
-        }
-        let model = self.project()?;
-        let prepared = crate::semantic::prepare(self, model)?;
-        let value = crate::semantic::values::evaluate(self, prepared, &key);
-        self.cache
-            .insert_value(file, key, value.clone().unwrap_or_default());
-        value
+        let workspace = self.workspace_input()?;
+        let stamp = self.semantic_stamp(workspace, file)?;
+        let value = self.cache.get_or_build_value(file, key, stamp, || {
+            let rendered = workspace
+                .project(self)
+                .as_deref()
+                .and_then(|model| crate::semantic::prepare(self, workspace, model))
+                .and_then(|prepared| crate::semantic::values::evaluate(self, prepared, &key));
+            Arc::new(rendered.unwrap_or_default())
+        })?;
+        // An empty entry records a failed evaluation for this stamp range; a
+        // rendered value is never empty because even unit renders as `()`.
+        (!value.is_empty()).then(|| value.as_ref().clone())
     }
 
-    /// Returns the size and hit count of the revision-bound semantic cache.
+    /// Returns the size and hit count of the semantic cache.
     pub fn semantic_cache_stats(&self) -> SemanticCacheStats {
         self.cache.stats()
     }
 
     /// Returns the compact package facts for a cross-package target.
     pub fn package_semantics(&self, package: usize) -> Option<Arc<PackageSemantics>> {
-        let project = self.project_input()?;
-        if package >= self.project()?.packages.len() {
+        let workspace = self.workspace_input()?;
+        let model = workspace.project(self).as_deref()?;
+        if package >= model.packages.len() {
             return None;
         }
-        if let Some(cached) = self.cache.package(package) {
-            return Some(cached);
+        let stamp = self.package_stamp(workspace, package)?;
+        self.cache.get_or_build_package(package, stamp, || {
+            let value = package_semantics_query(self, workspace, package as u32).clone();
+            value.is_complete().then_some(value)
+        })
+    }
+
+    /// Computes the content and package-cluster stamp of `file`.
+    fn semantic_stamp(&self, workspace: WorkspaceInput, file: FileId) -> Option<SemanticStamp> {
+        let data = crate::workspace::file_data_query(self, workspace, file)?;
+        let model = workspace.project(self).as_deref()?;
+        let package = model.package_of_file(file).or_else(|| {
+            crate::workspace::generated_expansion_query(self, workspace, file)
+                .and_then(|expansions| expansions.package_of(file))
+        })?;
+        let cluster = self.cluster_fingerprint(workspace, model, package)?;
+        Some(SemanticStamp::new(data.fingerprint, cluster))
+    }
+
+    /// Computes the package-cluster stamp of a package entry.
+    fn package_stamp(&self, workspace: WorkspaceInput, package: usize) -> Option<SemanticStamp> {
+        let model = workspace.project(self).as_deref()?;
+        let cluster = self.cluster_fingerprint(workspace, model, package)?;
+        Some(SemanticStamp::new(0, cluster))
+    }
+
+    /// Fingerprints the transitive dependency cluster of `package`.
+    ///
+    /// The hash covers the model generation, every package in the transitive
+    /// dependency closure, its dependency edges, and the fingerprints of all
+    /// files those packages name. A change outside the closure leaves the
+    /// stamp unchanged, so unrelated edits reuse cached package values.
+    fn cluster_fingerprint(
+        &self,
+        workspace: WorkspaceInput,
+        model: &Project,
+        package: usize,
+    ) -> Option<u128> {
+        let files = workspace.files(self);
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![package];
+        while let Some(index) = stack.pop() {
+            if index >= model.packages.len() || !seen.insert(index) {
+                continue;
+            }
+            for dependency in &model.packages[index].dependencies {
+                stack.push(dependency.package);
+            }
         }
-        let value = package_semantics_query(self, project, package as u32).clone();
-        if !value.is_complete() {
-            return None;
+        let mut hasher = StableHasher::new();
+        hasher.write_u64(self.project_generation);
+        hasher.write_usize(seen.len());
+        for index in seen {
+            let package = &model.packages[index];
+            hasher.write_usize(index);
+            hasher.write_str(&package.name);
+            hasher.write_usize(package.files.len());
+            for entry in &package.files {
+                hasher.write_u32(entry.file.as_u32());
+                hasher.write_u8(u8::from(entry.primary));
+                match files.get(&entry.file) {
+                    Some(data) => hasher.write_u128(data.fingerprint),
+                    None => hasher.write_u128(0),
+                }
+            }
+            hasher.write_usize(package.dependencies.len());
+            for dependency in &package.dependencies {
+                hasher.write_usize(dependency.package);
+                hasher.write_str(&dependency.alias);
+            }
         }
-        self.cache.insert_package(package, Arc::clone(&value));
-        Some(value)
+        Some(hasher.finish().as_u128())
     }
 
     /// Returns the cached header and body diagnostics of a generated file.
@@ -711,10 +612,10 @@ impl RootDatabase {
         if !file.is_synthetic() {
             return None;
         }
-        let project = self.project_input()?;
-        let input = self.files.get(&file).copied()?;
+        let workspace = self.workspace_input()?;
+        workspace.project(self).as_ref()?;
         Some(Arc::clone(
-            crate::expansion_diagnostics::expansion_diagnostics_query(self, project, input),
+            crate::expansion_diagnostics::expansion_diagnostics_query(self, workspace, file),
         ))
     }
 
@@ -761,13 +662,14 @@ impl RootDatabase {
 
     /// Runs the per-file lowering query for `file`, when the project names it.
     fn file_lowering(&self, file: FileId) -> Option<&crate::semantic::BodyLowering> {
-        let project = self.project_input()?;
-        let named = self.project()?.package_of_file(file).is_some();
+        let workspace = self.workspace_input()?;
+        let model = workspace.project(self).as_deref()?;
+        let named = model.package_of_file(file).is_some();
         if !named && !file.is_synthetic() {
             return None;
         }
-        let input = self.files.get(&file).copied()?;
-        Some(file_body_lowering(self, project, input))
+        crate::workspace::file_data_query(self, workspace, file)?;
+        Some(file_body_lowering(self, workspace, file))
     }
 
     /// Returns the text of an interned symbol.
@@ -782,6 +684,31 @@ impl RootDatabase {
     pub fn unwind_if_cancelled(&self) {
         salsa::Database::unwind_if_revision_cancelled(self);
     }
+}
+
+/// Applies file changes to a table and reports whether any entry changed.
+fn apply_table_changes(
+    files: &mut BTreeMap<FileId, FileData>,
+    changes: &[(FileId, Option<Arc<str>>)],
+) -> bool {
+    let mut changed = false;
+    for (file, text) in changes {
+        match text {
+            Some(text) => {
+                let updated = FileData::from_text(*file, Arc::clone(text));
+                if files.get(file) != Some(&updated) {
+                    files.insert(*file, updated);
+                    changed = true;
+                }
+            }
+            None => {
+                if files.remove(file).is_some() {
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 #[cfg(test)]

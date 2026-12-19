@@ -30,6 +30,7 @@ mod expansion;
 mod freshness;
 mod inlay_hints;
 mod limits;
+mod loader;
 mod logging;
 mod prepared;
 mod project;

@@ -10,12 +10,13 @@
 //! # Query graph
 //!
 //! ```text
-//! file text (input, durability LOW) + project model (input, MEDIUM)
+//! workspace input (file table + project model)
+//!   -> file_data(file) -> FileData
 //!   -> parse_file(file) -> Arc<Parse>
-//!   -> project_facts(project) -> Arc<ProjectFacts>
+//!   -> project_facts(workspace) -> Arc<ProjectFacts>
 //!        package facts          -> Arc<HeaderFacts>
 //!        located header errors  -> Arc<HeaderDiagnostics>
-//!   -> file_body_lowering(file, project) -> diagnostics + body documents
+//!   -> file_body_lowering(workspace, file) -> diagnostics + body documents
 //! ```
 //!
 //! One query lowers the whole plan and answers every package, because the
@@ -83,8 +84,9 @@ mod expansion_diagnostics;
 mod parse;
 mod project;
 mod semantic;
+mod workspace;
 
-pub use db::{Db, FileText, RootDatabase, span_file};
+pub use db::{Db, RootDatabase, span_file};
 pub use diagnostic::{
     Applicability, Diagnostic, DiagnosticTag, Expansion, RelatedDiagnostic, Severity, Suggestion,
     SuggestionEdit,
@@ -106,3 +108,4 @@ pub use semantic::{
     ReturnKind, SemanticCache, SemanticCacheStats, SemanticSnapshot, SignatureFacts,
     SignatureParameterFacts, SupermacroCallFacts, TokenOrigin, VariantFacts,
 };
+pub use workspace::{FileData, workspace_files_from_vfs};

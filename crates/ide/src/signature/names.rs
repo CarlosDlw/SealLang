@@ -23,6 +23,7 @@ pub(crate) fn parameter_names(db: &RootDatabase, key: &DeclKey) -> Vec<Option<St
     let Some(text) = db.text(key.file) else {
         return Vec::new();
     };
+    let text = text.as_ref();
     let Some(declaration::Found::Item { item, .. }) =
         declaration::find_decl_by_key(db, &parse.ast, key.file, text, key)
     else {

@@ -94,10 +94,7 @@ impl Analysis {
     /// A generated document has no VFS file: its text lives in the database
     /// input the revision installed.
     pub fn file_text(&self, file: FileId) -> Option<Arc<str>> {
-        self.db
-            .text(file)
-            .cloned()
-            .or_else(|| self.vfs.text(file).cloned())
+        self.db.text(file).or_else(|| self.vfs.text(file).cloned())
     }
 
     /// Returns the outline of a file.
@@ -145,6 +142,7 @@ impl Analysis {
             let Some(text) = self.db.text(file) else {
                 return Ok(None);
             };
+            let text = text.as_ref();
             self.check(cancel)?;
             tokens::semantic_tokens(&self.db, file, text, &parse, cancel)
         })
@@ -168,6 +166,7 @@ impl Analysis {
             let Some(text) = self.db.text(file) else {
                 return Ok(None);
             };
+            let text = text.as_ref();
             self.check(cancel)?;
             let Some(lexed) = crate::lex::lex(&self.db, file, text) else {
                 return Ok(None);
@@ -195,6 +194,7 @@ impl Analysis {
             let Some(text) = self.db.text(file) else {
                 return Ok(None);
             };
+            let text = text.as_ref();
             self.check(cancel)?;
             let Some(lexed) = crate::lex::lex(&self.db, file, text) else {
                 return Ok(None);

@@ -206,6 +206,7 @@ fn resolve_self_name(
         return None;
     }
     let text = db.text(file)?;
+    let text = text.as_ref();
     let key = self_type_key_at(db, file, ast, text, selection.start)?;
     decl_key_resolved(db, key, selection)
 }

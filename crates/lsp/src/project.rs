@@ -12,7 +12,7 @@ use seal_fs::RealFs;
 use seal_ide::{
     AnalysisHost, Dependency, Edition, Package, PackageFile, Prelude, Project, ProjectError,
 };
-use seal_vfs::{Change, ChangeBatch, FileState, VfsPath};
+use seal_vfs::{Change, ChangeBatch, FileState, Vfs, VfsPath};
 use seal_workspace::Workspace;
 use seal_workspace::project::{self, ProjectSources};
 
@@ -28,15 +28,26 @@ pub(crate) struct Installed {
     pub(crate) warnings: Vec<String>,
 }
 
-/// Discovers the workspace project and installs it.
+/// The files and model descriptions discovered before installation.
+///
+/// Loading performs discovery and every file read off the dispatcher. The
+/// prepared value is immutable and moves to the dispatcher, where installation
+/// applies the VFS batch and replaces the model atomically.
+pub(crate) struct Prepared {
+    /// The source descriptions of every analysis view.
+    views: Vec<ProjectSources>,
+    /// The disk states of every discovered file.
+    batch: ChangeBatch,
+    /// Recoverable discovery warnings.
+    warnings: Vec<String>,
+}
+
+/// Discovers the workspace project and reads its files.
 ///
 /// A file that cannot be read is left out of the model; a package keeps the
-/// files it could load. The model is always valid, so the only error is a
-/// validation failure.
-pub(crate) fn install(
-    host: &mut AnalysisHost,
-    workspace: &Workspace,
-) -> Result<Installed, ProjectError> {
+/// files it could load. This function never touches the analysis host and is
+/// safe to run on the loader actor.
+pub(crate) fn load(workspace: &Workspace) -> Prepared {
     let roots: Vec<VfsPath> = workspace
         .roots()
         .iter()
@@ -65,10 +76,31 @@ pub(crate) fn install(
             }
         }
     }
-    let change = host.vfs().apply(&batch);
-    host.apply_vfs_change(&change);
+    Prepared {
+        views,
+        batch,
+        warnings,
+    }
+}
 
-    let projects: Vec<Project> = views.into_iter().map(|view| convert(host, view)).collect();
+/// Applies one prepared load to the host on the dispatcher.
+///
+/// The VFS batch is applied once and the model replacement is a single host
+/// update. A validation failure leaves the previous model installed.
+pub(crate) fn install_prepared(
+    host: &mut AnalysisHost,
+    prepared: Prepared,
+) -> Result<Installed, ProjectError> {
+    let Prepared {
+        views,
+        batch,
+        warnings,
+    } = prepared;
+    let change = host.vfs().apply(&batch);
+    let projects: Vec<Project> = views
+        .into_iter()
+        .map(|view| convert(&change.vfs, view))
+        .collect();
     let packages = projects
         .first()
         .map(|project| project.packages.len())
@@ -80,7 +112,7 @@ pub(crate) fn install(
         .map(|file| file.file)
         .collect::<BTreeSet<_>>()
         .len();
-    host.set_projects(projects)?;
+    host.install_projects(&change, projects)?;
     Ok(Installed {
         packages,
         files,
@@ -88,15 +120,27 @@ pub(crate) fn install(
     })
 }
 
+/// Discovers the workspace project and installs it synchronously.
+///
+/// This is the test-facing helper; the server uses [`load`] on the loader
+/// actor and [`install_prepared`] on the dispatcher.
+#[cfg(test)]
+pub(crate) fn install(
+    host: &mut AnalysisHost,
+    workspace: &Workspace,
+) -> Result<Installed, ProjectError> {
+    install_prepared(host, load(workspace))
+}
+
 /// Converts discovered sources into the analysis model.
-fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
+fn convert(vfs: &Vfs, sources: ProjectSources) -> Project {
     let mut packages = Vec::with_capacity(sources.packages.len());
     for package in sources.packages {
         let files: Vec<PackageFile> = package
             .files
             .iter()
             .filter_map(|file| {
-                host.vfs().file_id(&file.path).map(|file_id| PackageFile {
+                vfs.file_id(&file.path).map(|file_id| PackageFile {
                     file: file_id,
                     primary: file.primary,
                 })
@@ -153,7 +197,14 @@ fn convert(host: &AnalysisHost, sources: ProjectSources) -> Project {
 }
 
 /// Reads a source file into a VFS state, or `None` when it cannot be analyzed.
+///
+/// Only regular files are read. A directory, FIFO, device, or socket in a
+/// workspace must not block the loader or pull unbounded data into memory.
 pub(crate) fn read_state(path: &VfsPath) -> Option<FileState> {
+    let metadata = std::fs::metadata(path.as_str()).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
     let bytes = std::fs::read(path.as_str()).ok()?;
     let state = FileState::from_bytes(&bytes, MAX_SOURCE_BYTES);
     state.is_loaded().then_some(state)

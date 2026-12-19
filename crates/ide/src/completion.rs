@@ -268,6 +268,7 @@ pub(crate) fn completion(
     let Some(text) = db.text(file) else {
         return Ok(None);
     };
+    let text = text.as_ref();
     let Some(lexed) = lex::lex(db, file, text) else {
         return Ok(None);
     };

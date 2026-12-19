@@ -35,11 +35,13 @@ use seal_vfs::FileId;
 
 use crate::Parse;
 use crate::compiler::Recording;
-use crate::db::{Db, ProjectModel, parse_file, span_file};
+use crate::db::{Db, parse_workspace_file, span_file};
 use crate::project::Project;
+use crate::workspace::WorkspaceInput;
 
 pub use bodies::FileBodyDiagnostics;
 pub(crate) use bodies::{BodyLowering, file_body_lowering};
+pub(crate) use cache::SemanticStamp;
 pub use cache::{SemanticCache, SemanticCacheStats};
 pub use declaration::{
     DeclKey, DeclKind, Declaration, ItemKey, MemberKind, ModuleScope, Namespace,
@@ -151,7 +153,7 @@ pub(crate) struct Prepared {
 /// so an unregistered file would be an expansion the analysis cannot read. A
 /// VFS id the project does not name still owns an index, so it is filled with an
 /// empty entry: every real file then keeps exactly its own id.
-pub(crate) fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
+pub(crate) fn prepare(db: &dyn Db, workspace: WorkspaceInput, model: &Project) -> Option<Prepared> {
     let plan = model.to_plan(db.symbols());
     let mut asts: Vec<(seal_span::FileId, Arc<Parse>)> = Vec::new();
     let mut span_files = Vec::new();
@@ -161,8 +163,8 @@ pub(crate) fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
         for file in &package.files {
             let span = span_file(file.file);
             span_files.push((span, file.file));
-            let input = db.file(file.file)?;
-            let parse = parse_file(db, input);
+            db.file(file.file)?;
+            let parse = parse_workspace_file(db, workspace, file.file)?;
             lengths.insert(file.file, parse.text_len);
             owners.insert(file.file, index);
             asts.push((span, parse));
@@ -214,19 +216,25 @@ pub(crate) fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
 /// file is an expansion that cannot run. Ids are dense in the VFS, so an id the
 /// project does not name still owns an index; it is filled with an empty entry
 /// and every real file then keeps its own.
-fn register_files(db: &dyn Db, model: &Project, session: &seal_session::Session) {
+fn register_files(
+    db: &dyn Db,
+    workspace: WorkspaceInput,
+    model: &Project,
+    session: &seal_session::Session,
+) {
     // The ordered map deduplicates files named by more than one package and
     // keeps registration sorted by file id. Text handles stay shared.
+    let files = workspace.files(db);
     let mut named: BTreeMap<FileId, Arc<str>> = BTreeMap::new();
     for package in &model.packages {
         for file in &package.files {
             if named.contains_key(&file.file) {
                 continue;
             }
-            let Some(input) = db.file(file.file) else {
+            let Some(data) = files.get(&file.file) else {
                 continue;
             };
-            named.insert(file.file, Arc::clone(input.text(db)));
+            named.insert(file.file, Arc::clone(&data.text));
         }
     }
     let map = session.source_map();
@@ -252,8 +260,8 @@ fn register_files(db: &dyn Db, model: &Project, session: &seal_session::Session)
 /// and every file's parse; a text edit re-runs it, and it backdates when the
 /// resulting values compare equal (a body edit does).
 #[salsa::tracked]
-pub(crate) fn project_facts(db: &dyn Db, project: ProjectModel) -> Arc<ProjectFacts> {
-    Arc::new(lower(db, project))
+pub(crate) fn project_facts(db: &dyn Db, workspace: WorkspaceInput) -> Arc<ProjectFacts> {
+    Arc::new(lower(db, workspace))
 }
 
 /// The owned result of one lowering that ran the macro host.
@@ -325,6 +333,7 @@ pub(crate) enum LoweringScope {
 /// document of its own and its produced tokens carry ranges into it.
 pub(crate) fn lower_headers(
     db: &dyn Db,
+    workspace: WorkspaceInput,
     model: &Project,
     prepared: &Prepared,
     ty_ctxt: TyCtxt,
@@ -341,7 +350,7 @@ pub(crate) fn lower_headers(
     )
     .ok()?
     .share_interner(Arc::clone(db.symbols()));
-    register_files(db, model, &session);
+    register_files(db, workspace, model, &session);
     let registered = session.source_map().len();
     let timings = seal_macro_host::timings::MacroTimings::disabled();
     let mut host = seal_macro_host::DefinitionHost::new(&session, "ide", &timings);
@@ -392,8 +401,10 @@ pub(crate) fn lower_headers(
 }
 
 /// Lowers the header phase and translates both results for every package.
-fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
-    let model = project.model(db);
+fn lower(db: &dyn Db, workspace: WorkspaceInput) -> ProjectFacts {
+    let Some(model) = workspace.project(db).as_deref() else {
+        return ProjectFacts::default();
+    };
     if model.packages.is_empty() {
         return ProjectFacts::default();
     }
@@ -415,7 +426,7 @@ fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
         };
     }
 
-    let Some(prepared) = prepare(db, model) else {
+    let Some(prepared) = prepare(db, workspace, model) else {
         return ProjectFacts {
             packages: model
                 .packages
@@ -427,6 +438,7 @@ fn lower(db: &dyn Db, project: ProjectModel) -> ProjectFacts {
     };
     let Some(lowered) = lower_headers(
         db,
+        workspace,
         model,
         &prepared,
         TyCtxt::with_c_abi(CAbiProperties::default()),

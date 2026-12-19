@@ -248,6 +248,26 @@ impl Vfs {
             })
     }
 
+    /// Returns every file with effective text, in id order.
+    ///
+    /// The analysis builds one immutable input table from this iterator, so a
+    /// loaded workspace closes over the same effective texts the VFS snapshot
+    /// exposes, including unsaved overlays.
+    pub fn loaded_files(&self) -> impl Iterator<Item = (FileId, &Arc<str>)> + '_ {
+        self.files
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page_index, page)| {
+                page.iter().enumerate().filter_map(move |(slot, entry)| {
+                    let entry = entry.as_ref()?;
+                    let text = entry.text()?;
+                    let id = page_index * FILE_PAGE + slot;
+                    Some((FileId::from_raw(id as u32), text))
+                })
+            })
+    }
+
     /// Returns the number of open documents.
     pub fn open_document_count(&self) -> usize {
         self.open_files().count()

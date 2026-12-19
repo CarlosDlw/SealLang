@@ -6,12 +6,13 @@
 //! queues; a worker drains the queue and clones a Salsa snapshot inside the
 //! slot lock, then runs every query outside it.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
-use seal_ide_db::{Project, RootDatabase};
+use seal_ide_db::{FileData, Project, RootDatabase, workspace_files_from_vfs};
+use seal_symbol::Interner;
 use seal_vfs::{FileId, Vfs};
 use seal_workspace::Workspace;
 
@@ -89,6 +90,11 @@ impl ViewSlot {
         lock(&self.generated).contains(&file)
     }
 
+    /// Records generated documents the server handed out from this view.
+    pub(crate) fn register_generated(&self, files: impl IntoIterator<Item = FileId>) {
+        lock(&self.generated).extend(files);
+    }
+
     /// Releases the database without blocking on a busy view.
     ///
     /// The generation advances immediately so snapshots from the old database
@@ -159,9 +165,9 @@ impl ViewSlot {
         }
         let detached = handle.stamp.view_generation != self.generation();
         if detached {
-            let mut db = create_database(self.model.as_ref(), &handle.vfs);
-            refresh_expansions(&mut db, handle.body);
-            let snapshot = db.clone();
+            let snapshot = create_database(self.model.as_ref(), &handle.vfs, &handle.shared)
+                .with_expansion_scope(handle.body)
+                .with_generated_producers(Some(Arc::clone(&handle.generated_producers)));
             if self.release_pending.swap(false, Ordering::AcqRel) {
                 state.db = None;
                 state.applied_revision = 0;
@@ -178,7 +184,11 @@ impl ViewSlot {
         let target = handle.stamp.revision;
         if state.db.is_none() {
             self.discard_pending_until(target);
-            state.db = Some(create_database(self.model.as_ref(), &handle.vfs));
+            state.db = Some(create_database(
+                self.model.as_ref(),
+                &handle.vfs,
+                &handle.shared,
+            ));
             state.applied_revision = target;
             self.loaded.store(true, Ordering::Release);
         } else if state.applied_revision < target {
@@ -199,18 +209,14 @@ impl ViewSlot {
             .db
             .as_mut()
             .expect("a materialized view has a database");
-        refresh_expansions(db, handle.body);
-        let generated: BTreeSet<FileId> = db
-            .expansions()
-            .map(|expansions| expansions.files().iter().map(|file| file.file).collect())
-            .unwrap_or_default();
-        let snapshot = db.clone();
+        let snapshot = db
+            .clone()
+            .with_expansion_scope(handle.body)
+            .with_generated_producers(Some(Arc::clone(&handle.generated_producers)));
         if self.release_pending.swap(false, Ordering::AcqRel) {
             state.db = None;
             state.applied_revision = 0;
             lock(&self.generated).clear();
-        } else {
-            *lock(&self.generated) = generated;
         }
         Analysis::new(
             snapshot,
@@ -235,6 +241,36 @@ pub struct SnapshotHandle {
     workspace: Arc<Workspace>,
     cache: Arc<AnalysisCache>,
     body: Option<FileId>,
+    generated_producers: Arc<HashMap<FileId, FileId>>,
+    shared: Arc<SharedInputs>,
+}
+
+/// The immutable host state a snapshot handle carries.
+pub(crate) struct SnapshotInputs {
+    vfs: Arc<Vfs>,
+    workspace: Arc<Workspace>,
+    cache: Arc<AnalysisCache>,
+    generated_producers: Arc<HashMap<FileId, FileId>>,
+    shared: Arc<SharedInputs>,
+}
+
+impl SnapshotInputs {
+    /// Bundles the shared host state for one snapshot handle.
+    pub(crate) fn new(
+        vfs: Arc<Vfs>,
+        workspace: Arc<Workspace>,
+        cache: Arc<AnalysisCache>,
+        generated_producers: Arc<HashMap<FileId, FileId>>,
+        shared: Arc<SharedInputs>,
+    ) -> Self {
+        Self {
+            vfs,
+            workspace,
+            cache,
+            generated_producers,
+            shared,
+        }
+    }
 }
 
 impl SnapshotHandle {
@@ -242,18 +278,18 @@ impl SnapshotHandle {
     pub(crate) fn new(
         slot: Arc<ViewSlot>,
         stamp: AnalysisStamp,
-        vfs: Arc<Vfs>,
-        workspace: Arc<Workspace>,
-        cache: Arc<AnalysisCache>,
         body: Option<FileId>,
+        inputs: SnapshotInputs,
     ) -> Self {
         Self {
             slot,
             stamp,
-            vfs,
-            workspace,
-            cache,
+            vfs: inputs.vfs,
+            workspace: inputs.workspace,
+            cache: inputs.cache,
             body,
+            generated_producers: inputs.generated_producers,
+            shared: inputs.shared,
         }
     }
 
@@ -285,59 +321,74 @@ pub(crate) struct SlotBlocker<'a> {
 }
 
 fn apply_batch(db: &mut RootDatabase, changes: &[(FileId, Option<Arc<str>>)]) {
-    for (file, text) in changes {
-        match text {
-            Some(text) => {
-                db.set_file_text(*file, Arc::clone(text));
-            }
-            None => {
-                db.remove_file(*file);
-            }
-        }
-    }
-}
-
-fn refresh_expansions(db: &mut RootDatabase, file: Option<FileId>) {
-    match file {
-        Some(file) => {
-            db.refresh_expansions_for(file);
-        }
-        None => {
-            db.refresh_expansions();
-        }
-    }
+    let _ = db.apply_file_batch(changes);
 }
 
 /// Builds one view's database from its model and the effective texts.
-pub(crate) fn create_database(project: Option<&Project>, vfs: &Vfs) -> RootDatabase {
-    let mut db = RootDatabase::new();
-    let mut files = BTreeSet::new();
-    if let Some(project) = project {
-        files.extend(
-            project
-                .packages
-                .iter()
-                .flat_map(|package| package.files.iter().map(|file| file.file)),
-        );
+/// The immutable inputs and interner shared by every view of one host.
+///
+/// A view materialized from a VFS snapshot receives the same file table and
+/// symbol interner already used by the base view; materialization installs
+/// only the view's project model. The table cache is keyed by the VFS snapshot
+/// identity, so edits naturally invalidate it without copying on apply.
+type WorkspaceTable = Arc<BTreeMap<FileId, FileData>>;
+type TableCache = Option<(Weak<Vfs>, WorkspaceTable)>;
+
+pub(crate) struct SharedInputs {
+    symbols: Arc<Interner>,
+    tables: Mutex<TableCache>,
+}
+
+impl SharedInputs {
+    /// Creates an empty shared-input context with one symbol table.
+    pub(crate) fn new() -> Self {
+        Self {
+            symbols: Arc::new(Interner::new()),
+            tables: Mutex::new(None),
+        }
     }
-    files.extend(vfs.open_files());
-    for file in files {
-        let Some(text) = vfs.text(file) else {
-            continue;
-        };
-        db.set_file_text(file, Arc::clone(text));
+
+    /// Releases the cached table after a VFS or revision change.
+    pub(crate) fn invalidate(&self) {
+        lock(&self.tables).take();
     }
-    if let Some(project) = project {
-        // The model was validated when the host installed it, so a failure here
-        // means a programming error; the view still answers syntax-only requests
-        // with the database it has instead of taking the server down.
-        let installed = db.set_project(project.clone());
-        debug_assert!(
-            installed.is_ok(),
-            "a validated view must install: {installed:?}"
-        );
+
+    /// Returns the immutable file table for one VFS snapshot.
+    fn files(&self, vfs: &Arc<Vfs>) -> WorkspaceTable {
+        let mut tables = lock(&self.tables);
+        if let Some((cached, files)) = &*tables
+            && cached
+                .upgrade()
+                .is_some_and(|cached| Arc::ptr_eq(&cached, vfs))
+        {
+            return Arc::clone(files);
+        }
+        let files = workspace_files_from_vfs(vfs);
+        *tables = Some((Arc::downgrade(vfs), Arc::clone(&files)));
+        files
     }
-    db
+}
+
+/// Builds a view database over the shared workspace inputs.
+pub(crate) fn create_database(
+    project: Option<&Project>,
+    vfs: &Arc<Vfs>,
+    shared: &SharedInputs,
+) -> RootDatabase {
+    let files = shared.files(vfs);
+    let fallback = Arc::clone(&files);
+    let symbols = Arc::clone(&shared.symbols);
+    match RootDatabase::from_shared_workspace(project.cloned().map(Arc::new), files, symbols) {
+        Ok(db) => db,
+        Err(error) => {
+            // The model was validated when the host installed it, so a failure
+            // here is a programming error; the view still answers syntax-only
+            // requests instead of taking the server down.
+            debug_assert!(false, "a validated view must install: {error:?}");
+            RootDatabase::from_shared_workspace(None, fallback, Arc::clone(&shared.symbols))
+                .expect("a database without a model cannot fail validation")
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

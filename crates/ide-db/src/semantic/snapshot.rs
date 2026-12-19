@@ -901,42 +901,42 @@ impl SemanticSnapshot {
 #[salsa::tracked]
 pub(crate) fn file_semantics_query(
     db: &dyn crate::Db,
-    project: super::ProjectModel,
-    file: crate::FileText,
+    workspace: crate::workspace::WorkspaceInput,
+    requested: FileId,
 ) -> Arc<SemanticSnapshot> {
-    let model = project.model(db);
-    let requested = *file.file(db);
-    let named = model
-        .packages
-        .iter()
-        .flat_map(|package| package.files.iter())
-        .any(|entry| entry.file == requested);
+    let Some(model) = workspace.project(db).as_deref() else {
+        return Arc::new(SemanticSnapshot::empty());
+    };
+    let named = model.package_of_file(requested).is_some();
     if !named && !requested.is_synthetic() {
         return Arc::new(SemanticSnapshot::empty());
     }
-    let Some(prepared) = super::prepare(db, model) else {
+    let Some(prepared) = super::prepare(db, workspace, model) else {
         return Arc::new(SemanticSnapshot::empty());
     };
-    Arc::new(build(db, model, prepared, requested))
+    Arc::new(build(db, workspace, model, prepared, requested))
 }
 
 /// Returns the compact package facts for a cross-package target.
 #[salsa::tracked]
 pub(crate) fn package_semantics_query(
     db: &dyn crate::Db,
-    project: super::ProjectModel,
+    workspace: crate::workspace::WorkspaceInput,
     package: u32,
 ) -> Arc<PackageSemantics> {
-    let model = project.model(db);
+    let Some(model) = workspace.project(db).as_deref() else {
+        return Arc::new(PackageSemantics::default());
+    };
     let package = package as usize;
     if package >= model.packages.len() {
         return Arc::new(PackageSemantics::default());
     }
-    let Some(prepared) = super::prepare(db, model) else {
+    let Some(prepared) = super::prepare(db, workspace, model) else {
         return Arc::new(PackageSemantics::default());
     };
     let Some(lowered) = super::lower_headers(
         db,
+        workspace,
         model,
         &prepared,
         TyCtxt::with_c_abi(CAbiProperties::default()),
@@ -968,6 +968,7 @@ pub(crate) fn package_semantics_query(
 /// expression and is not checked on its own, matching the diagnostics query.
 pub(crate) fn build(
     db: &dyn crate::Db,
+    workspace: crate::workspace::WorkspaceInput,
     model: &crate::Project,
     prepared: super::Prepared,
     file: FileId,
@@ -980,6 +981,7 @@ pub(crate) fn build(
     };
     let Some(lowered) = super::lower_headers(
         db,
+        workspace,
         model,
         &prepared,
         TyCtxt::with_c_abi(CAbiProperties::default()),
@@ -1034,7 +1036,7 @@ pub(crate) fn build(
     // a project file. Its parse is the same input the editor reads through the
     // database, so the tree a feature walks and the tree the lowering saw are
     // one text with one span file.
-    let parsed = db.file(file).map(|input| crate::db::parse_file(db, input));
+    let parsed = crate::db::parse_workspace_file(db, workspace, file);
     let ast = asts
         .iter()
         .find(|(span, _)| files.get(*span) == file)

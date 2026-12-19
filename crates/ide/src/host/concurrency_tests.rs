@@ -4,6 +4,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
+use seal_ide_db::Db;
 use seal_vfs::{Change, ChangeBatch, FileId, Vfs, VfsPath};
 use seal_workspace::Workspace;
 
@@ -247,6 +248,29 @@ fn release_rejects_stale_results_and_rematerializes_safely() {
     );
     assert_eq!(symbol_names(&rebuilt, test), vec!["remade"]);
     assert_eq!(symbol_names(&rebuilt, base), vec!["base"]);
+}
+
+#[test]
+fn views_share_the_immutable_file_table_and_symbol_interner() {
+    let (host, _base, _test) = two_view_host();
+    let base = host.snapshot_view(0);
+    let other = host.snapshot_view(1);
+    let base_files = base
+        .database()
+        .workspace_files()
+        .expect("the base view has an input table");
+    let other_files = other
+        .database()
+        .workspace_files()
+        .expect("the test view has an input table");
+    assert!(
+        Arc::ptr_eq(&base_files, &other_files),
+        "views share the immutable workspace file table"
+    );
+    assert!(
+        Arc::ptr_eq(Db::symbols(base.database()), Db::symbols(other.database())),
+        "views share the symbol interner"
+    );
 }
 
 #[test]

@@ -27,7 +27,8 @@ use seal_vfs::FileId;
 
 use super::diagnostics::{self, HeaderDiagnostics, LocatedDiagnostic};
 use super::{ExpansionFiles, prepare};
-use crate::db::{Db, FileText, ProjectModel};
+use crate::db::Db;
+use crate::workspace::WorkspaceInput;
 
 /// The pointer width used by the IDE type checker.
 ///
@@ -123,20 +124,17 @@ fn normalize_entries(entries: &mut Vec<LocatedDiagnostic>, file: FileId) {
 #[salsa::tracked]
 pub(crate) fn file_body_lowering(
     db: &dyn Db,
-    project: ProjectModel,
-    file: FileText,
+    workspace: WorkspaceInput,
+    requested: FileId,
 ) -> BodyLowering {
-    let model = project.model(db);
-    let requested = *file.file(db);
-    let named = model
-        .packages
-        .iter()
-        .flat_map(|package| package.files.iter())
-        .any(|entry| entry.file == requested);
+    let Some(model) = workspace.project(db).as_deref() else {
+        return BodyLowering::empty(false);
+    };
+    let named = model.package_of_file(requested).is_some();
     if !named && !requested.is_synthetic() {
         return BodyLowering::empty(false);
     }
-    let Some(prepared) = prepare(db, model) else {
+    let Some(prepared) = prepare(db, workspace, model) else {
         return BodyLowering::empty(false);
     };
     let scope = if requested.is_synthetic() {
@@ -146,6 +144,7 @@ pub(crate) fn file_body_lowering(
     };
     let Some(mut lowered) = super::lower_headers(
         db,
+        workspace,
         model,
         &prepared,
         TyCtxt::with_c_abi(CAbiProperties::default()),

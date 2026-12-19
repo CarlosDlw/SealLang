@@ -32,7 +32,7 @@ use lsp_types::{
 };
 use seal_ide::{
     AnalysisHost, AnalysisStamp, Cancellable, CancellationToken, Cancelled, CompletionOptions,
-    CompletionTarget, Diagnostic, InlayHints, ProjectError, SnapshotHandle,
+    CompletionTarget, Diagnostic, InlayHints, SnapshotHandle,
 };
 use seal_lsp_rpc::outgoing::{OutgoingQueue, OutgoingSender, OutgoingStats};
 use seal_lsp_rpc::queue::RecvTimeoutError;
@@ -62,6 +62,7 @@ use crate::freshness::{
     DocumentStamp, FreshnessGate, FreshnessStamp, GateDecision, pull_result_id, token_result_id,
 };
 use crate::limits::SyncLimits;
+use crate::loader::Loader;
 use crate::logging::Logger;
 use crate::prepared::{
     PreparedMessage, PreparedOutcome, SerializationWorker, WorkerFreshness, enqueue_prepared,
@@ -234,6 +235,27 @@ pub(crate) enum Event {
     },
     /// The client closed the stream.
     ReaderClosed,
+    /// A workspace load finished on the loader actor.
+    ProjectLoaded {
+        /// The load generation that produced this result.
+        generation: u64,
+        /// The prepared load or the discovery failure.
+        result: Result<project::Prepared, String>,
+    },
+    /// A watched-file read batch finished on the loader actor.
+    WatchedFilesRead {
+        /// The watched notification identifier.
+        batch_id: u64,
+        /// The disk states that were read.
+        batch: ChangeBatch,
+    },
+    /// One saved document disk read finished on the loader actor.
+    SaveRead {
+        /// The saved file path.
+        path: VfsPath,
+        /// The disk state, or `None` when the file is absent or unreadable.
+        state: Option<FileState>,
+    },
 }
 
 impl Event {
@@ -260,6 +282,12 @@ impl Event {
                 64 + reason.len()
             }
             Self::ReaderClosed => 32,
+            Self::ProjectLoaded { result, .. } => match result {
+                Ok(_) => 256,
+                Err(error) => 64 + error.len(),
+            },
+            Self::WatchedFilesRead { batch, .. } => 64 + batch.len() * 64,
+            Self::SaveRead { path, .. } => 64 + path.as_str().len(),
         }
     }
 }
@@ -382,6 +410,8 @@ pub(crate) enum TaskOutcome {
         outcome: PreparedOutcome,
         /// Generated documents the lenses address, recorded on acceptance.
         generated: Vec<(String, GeneratedDocument)>,
+        /// The view that produced the generated documents.
+        view: usize,
         /// The revision the task started from.
         stamp: FreshnessStamp,
         /// How many attempts the request has had.
@@ -784,12 +814,31 @@ struct PublishedFile {
 /// Maximum number of cancellations remembered before their request arrives.
 const MAX_PRE_CANCELLED_REQUESTS: usize = 1024;
 
+struct DeferredRequest {
+    id: RequestId,
+    method: String,
+    params: Option<Box<RawValue>>,
+}
+
 struct Server {
     lifecycle: Lifecycle,
     encoding: PositionEncoding,
     host: AnalysisHost,
     pool: TaskPool,
     checker_supervisor: CheckerSupervisor,
+    loader: Loader,
+    load_generation: u64,
+    pending_load_generation: Option<u64>,
+    load_requests: u64,
+    stale_loads: u64,
+    loads_installed: u64,
+    load_failures: u64,
+    last_load_warnings: usize,
+    last_load_error: Option<String>,
+    reload_waiters: Vec<RequestId>,
+    deferred_requests: VecDeque<DeferredRequest>,
+    watched_batch_counter: u64,
+    pending_check: Option<VfsPath>,
     events: EventSender,
     outgoing: OutgoingSender,
     transport_limits: TransportLimits,
@@ -997,6 +1046,8 @@ struct Server {
 pub(crate) struct GeneratedDocument {
     /// The generated file the analysis knows.
     file: FileId,
+    /// The caller file whose call produced the document.
+    producer: FileId,
     /// The displayed name of the document.
     name: String,
     /// The text of the document.
@@ -1111,8 +1162,28 @@ impl Server {
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|millis| *millis > 0)
             .map(Duration::from_millis);
+        let test_loader_delay = std::env::var("SEAL_LSP_TEST_LOADER_DELAY_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|millis| *millis > 0)
+            .map(Duration::from_millis);
+        let test_loader_read_delay = std::env::var("SEAL_LSP_TEST_LOADER_READ_DELAY_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|millis| *millis > 0)
+            .map(Duration::from_millis);
+        let test_loader_failure = std::env::var("SEAL_LSP_TEST_LOADER_FAIL")
+            .ok()
+            .filter(|value| !value.is_empty());
         let pool = TaskPool::new(threads)?;
         let checker_supervisor = CheckerSupervisor::new(events.clone(), logger.clone())?;
+        let loader = Loader::new(
+            events.clone(),
+            logger.clone(),
+            test_loader_delay,
+            test_loader_read_delay,
+            test_loader_failure,
+        )?;
         let serializer =
             SerializationWorker::new(outgoing.clone(), events.clone(), logger.clone())?;
         Ok(Self {
@@ -1121,6 +1192,19 @@ impl Server {
             host: AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new()),
             pool,
             checker_supervisor,
+            loader,
+            load_generation: 0,
+            pending_load_generation: None,
+            load_requests: 0,
+            stale_loads: 0,
+            loads_installed: 0,
+            load_failures: 0,
+            last_load_warnings: 0,
+            last_load_error: None,
+            reload_waiters: Vec::new(),
+            deferred_requests: VecDeque::new(),
+            watched_batch_counter: 0,
+            pending_check: None,
             events,
             outgoing,
             transport_limits,
@@ -1259,6 +1343,19 @@ impl Server {
         self.clear_inlay_hints();
         self.completion_cache.clear();
         self.signature_docs.clear();
+        while let Some(request) = self.deferred_requests.pop_front() {
+            self.respond_error(
+                &request.id,
+                error_codes::REQUEST_CANCELLED,
+                "request cancelled",
+            );
+        }
+        let loader_stopped = self.loader.shutdown(self.transport_limits.join_timeout);
+        if !loader_stopped {
+            self.actor_failed = true;
+            self.logger
+                .error("the loader did not stop before the join deadline");
+        }
         let checker_stopped = self
             .checker_supervisor
             .stop_and_wait(self.transport_limits.join_timeout);
@@ -1288,7 +1385,7 @@ impl Server {
                 .error("analysis workers did not finish before the join deadline");
         }
         self.outgoing.close();
-        checker_stopped && supervisor_joined && pool_joined && !self.actor_failed
+        loader_stopped && checker_stopped && supervisor_joined && pool_joined && !self.actor_failed
     }
 
     fn handle_event(&mut self, event: Event) {
@@ -1313,6 +1410,13 @@ impl Server {
             Event::CheckerFailed {
                 generation, error, ..
             } => self.checker_failed(generation, error),
+            Event::ProjectLoaded { generation, result } => {
+                self.project_loaded(generation, result);
+            }
+            Event::WatchedFilesRead { batch_id, batch } => {
+                self.watched_files_read(batch_id, batch);
+            }
+            Event::SaveRead { path, state } => self.save_read(&path, state),
             Event::DroppedSync { uri } => self.handle_dropped_sync(uri),
             Event::TransportFailure { reason } => {
                 self.transport_failed = true;
@@ -1468,12 +1572,30 @@ impl Server {
             increment(Counter::CancelledRequests);
             return self.respond_error(id, error_codes::REQUEST_CANCELLED, "request cancelled");
         }
+        if self.host.project().is_none()
+            && self.pending_load_generation.is_some()
+            && !matches!(method, "shutdown" | "seal/status" | "seal/reloadProject")
+        {
+            self.deferred_requests.push_back(DeferredRequest {
+                id: id.clone(),
+                method: method.to_owned(),
+                params,
+            });
+            return;
+        }
         self.sync_generated();
         match method {
             "shutdown" => {
                 self.lifecycle = Lifecycle::ShuttingDown;
                 self.shutdown_received = true;
                 self.cancel_all();
+                while let Some(request) = self.deferred_requests.pop_front() {
+                    self.respond_error(
+                        &request.id,
+                        error_codes::REQUEST_CANCELLED,
+                        "request cancelled",
+                    );
+                }
                 self.clear_tokens();
                 self.clear_inlay_hints();
                 self.completion_cache.clear();
@@ -1613,9 +1735,9 @@ impl Server {
                 Err(error) => self.logger.warn(format!("ignoring root URI: {error}")),
             }
         }
-        let _ = self.load_project(&workspace);
-        self.host.set_workspace(workspace);
+        self.host.set_workspace(workspace.clone());
         self.lifecycle = Lifecycle::Running;
+        self.start_load(&workspace);
         let result = InitializeResult {
             capabilities: server_capabilities(self.encoding, self.inlay_hint_support),
             server_info: Some(ServerInfo {
@@ -1728,6 +1850,7 @@ impl Server {
         attempts: u32,
     ) {
         let handle = self.host.snapshot_handle(file);
+        let view = handle.stamp().view;
         let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
@@ -1777,6 +1900,7 @@ impl Server {
                             lens.uri.clone(),
                             GeneratedDocument {
                                 file: target.file,
+                                producer: file,
                                 name: target.name.clone(),
                                 text: Arc::clone(&target.text),
                                 index: Arc::new(index),
@@ -1792,6 +1916,7 @@ impl Server {
                     file,
                     outcome,
                     generated,
+                    view,
                     stamp,
                     attempts,
                 }
@@ -2090,6 +2215,7 @@ impl Server {
                 file,
                 outcome,
                 generated,
+                view,
                 stamp,
                 attempts,
             } => {
@@ -2110,7 +2236,14 @@ impl Server {
                     }
                     GateDecision::Accept => {
                         if outcome.is_ready() {
+                            let files: Vec<FileId> = generated
+                                .iter()
+                                .map(|(_, document)| document.file)
+                                .collect();
+                            self.host.register_generated(view, files);
                             for (uri, document) in generated {
+                                self.host
+                                    .register_generated_producer(document.file, document.producer);
                                 self.record_generated(&uri, document);
                             }
                         }
@@ -4606,6 +4739,21 @@ impl Server {
                     .filter(|view| self.host.view_loaded(*view))
                     .count(),
                 "released": self.views_released,
+                "generations": (0..self.host.view_count())
+                    .map(|view| self.host.analysis_stamp(view).view_generation)
+                    .collect::<Vec<_>>(),
+            },
+            "loader": {
+                "generation": self.load_generation,
+                "loading": self.pending_load_generation.is_some() || self.loader.loading(),
+                "pendingGeneration": self.pending_load_generation,
+                "queuedReads": self.loader.queued_reads(),
+                "requests": self.load_requests,
+                "stale": self.stale_loads,
+                "installed": self.loads_installed,
+                "failures": self.load_failures,
+                "warnings": self.last_load_warnings,
+                "lastError": self.last_load_error,
             },
             "diagnostics": {
                 "enable": self.config.diagnostics.enable,
@@ -4692,7 +4840,13 @@ impl Server {
             "semanticCache": {
                 "files": cache.files,
                 "packages": cache.packages,
+                "values": cache.values,
                 "bytes": cache.bytes,
+                "hits": cache.hits,
+                "misses": cache.misses,
+                "builds": cache.builds,
+                "joinedFlights": cache.joined_flights,
+                "evictions": cache.evictions,
             },
             "watchedFiles": {
                 "batches": self.watched_batches,
@@ -4756,6 +4910,9 @@ impl Server {
             NumberOrString::Number(number) => RequestId::Number(i64::from(number)),
             NumberOrString::String(text) => RequestId::String(text),
         };
+        if self.cancel_deferred(&id) {
+            return;
+        }
         match self.in_flight.get(&id) {
             Some(entry) => {
                 entry.token.cancel();
@@ -5199,6 +5356,7 @@ impl Server {
         }
         match crate::document::parse(params.text_document.uri.as_str()) {
             Some(crate::document::Address::Real(path)) => {
+                self.loader.read_saved(path.clone());
                 self.refresh_project(&path);
                 self.check_saved(&path);
             }
@@ -5214,13 +5372,23 @@ impl Server {
     }
 
     /// Starts the checker for the root that owns a saved source.
+    ///
+    /// When a saved file is not in the installed model yet and a load is in
+    /// flight, the check waits until the new model installs.
     fn check_saved(&mut self, path: &VfsPath) {
         if !self.config.diagnostics.enable || self.config.check.mode == CheckMode::Off {
+            self.pending_check = None;
             return;
         }
         let Some((root, package)) = self.checker_root(path) else {
+            if self.pending_load_generation.is_some() {
+                self.pending_check = Some(path.clone());
+            } else if self.pending_check.as_ref() == Some(path) {
+                self.pending_check = None;
+            }
             return;
         };
+        self.pending_check = None;
         if let Err(error) = self.start_checker(root, package) {
             self.last_check_error = Some(error.clone());
             self.logger.warn(error);
@@ -5627,7 +5795,7 @@ impl Server {
         };
         self.watched_batches += 1;
         let workspace = self.host.workspace().clone();
-        let mut batch = ChangeBatch::new();
+        let mut read_paths = Vec::new();
         let mut reload = false;
         for event in params.changes {
             let path = match VfsPath::from_uri(event.uri.as_str()) {
@@ -5652,30 +5820,41 @@ impl Server {
                 continue;
             }
             self.watched_changes += 1;
-            let state = if event.typ == FileChangeType::DELETED {
-                FileState::Absent
-            } else {
-                project::read_state(&path).unwrap_or(FileState::Absent)
-            };
             if event.typ == FileChangeType::CREATED || event.typ == FileChangeType::DELETED {
                 reload = true;
             }
-            batch.push(Change::SetFile { path, state });
+            read_paths.push(path);
         }
 
-        let change = self.host.vfs().apply(&batch);
-        self.host.apply_vfs_change(&change);
-        self.bump_freshness();
+        if !read_paths.is_empty() {
+            self.watched_batch_counter = self.watched_batch_counter.wrapping_add(1);
+            if !self
+                .loader
+                .read_files(self.watched_batch_counter, read_paths)
+            {
+                self.logger
+                    .warn("the loader is not running; dropped watched reads");
+            }
+        }
         if reload {
             self.watched_reloads += 1;
-            let _ = self.load_project(&workspace);
-            if self.initialized {
-                self.restart_diagnostics();
-                self.request_inlay_refresh();
-            }
+            self.start_load(&workspace);
             self.notify_check_status();
+        }
+    }
+
+    /// Applies one batch of disk reads and schedules diagnostics for it.
+    fn apply_file_batch(&mut self, batch: ChangeBatch) {
+        if batch.is_empty() {
             return;
         }
+        let change = self.host.vfs().apply(&batch);
+        let before = self.host.revision();
+        self.host.apply_vfs_change(&change);
+        if self.host.revision() == before {
+            return;
+        }
+        self.bump_freshness();
         let model_changed = change.changed.iter().any(|changed| {
             changed.text_changed
                 && self
@@ -5720,6 +5899,26 @@ impl Server {
         }
     }
 
+    fn watched_files_read(&mut self, batch_id: u64, batch: ChangeBatch) {
+        if self.logger.enabled(crate::logging::Level::Debug) {
+            self.logger
+                .debug(format!("watched read batch {batch_id} finished"));
+        }
+        self.apply_file_batch(batch);
+    }
+
+    fn save_read(&mut self, path: &VfsPath, state: Option<FileState>) {
+        let Some(state) = state else {
+            return;
+        };
+        let mut batch = ChangeBatch::new();
+        batch.push(Change::SetFile {
+            path: path.clone(),
+            state,
+        });
+        self.apply_file_batch(batch);
+    }
+
     fn change_workspace_folders(&mut self, params: Option<Box<RawValue>>) {
         let params: DidChangeWorkspaceFoldersParams = match parse_params(params) {
             Ok(params) => params,
@@ -5753,72 +5952,155 @@ impl Server {
                 )),
             }
         }
-        let _ = self.load_project(&workspace);
-        self.host.set_workspace(workspace);
-        if self.initialized {
-            self.restart_diagnostics();
-            self.request_inlay_refresh();
-        }
+        self.host.set_workspace(workspace.clone());
+        self.start_load(&workspace);
         self.notify_check_status();
     }
 
-    /// Forces discovery to run again and answers the new counts.
+    /// Forces discovery to run again and answers the new counts once installed.
     fn reload_project(&mut self, id: &RequestId) {
         let workspace = self.host.workspace().clone();
-        match self.load_project(&workspace) {
-            Ok(installed) => {
-                if self.initialized {
-                    self.restart_diagnostics();
-                }
-                self.notify_check_status();
-                self.request_inlay_refresh();
-                self.respond(
-                    id.clone(),
-                    serde_json::json!({
-                        "packages": installed.packages,
-                        "files": installed.files,
-                    }),
-                );
-            }
-            Err(error) => self.respond_error(
-                id,
-                error_codes::REQUEST_FAILED,
-                format!("project model rejected: {error}"),
-            ),
+        self.reload_waiters.push(id.clone());
+        self.start_load(&workspace);
+        self.notify_check_status();
+    }
+
+    /// Starts one loader generation, replacing any pending older load.
+    fn start_load(&mut self, workspace: &Workspace) {
+        let generation = self.load_generation.wrapping_add(1);
+        self.load_generation = generation;
+        if self.pending_load_generation.replace(generation).is_some() {
+            self.stale_loads += 1;
+        }
+        self.load_requests += 1;
+        if !self.loader.load(generation, workspace.clone()) {
+            self.pending_load_generation = None;
+            self.fail_load("the loader is not running".to_owned());
         }
     }
 
-    /// Loads the project model from the workspace roots.
-    ///
-    /// Discovery decides the packages, their files, dependencies, and prelude;
-    /// this reads every described file into the VFS and installs the model. An
-    /// open document's overlay still wins for analysis; the VFS resolves it
-    /// before the disk text. Files the new model dropped lose their cached
-    /// arrays and in-flight requests unless they are open.
-    fn load_project(&mut self, workspace: &Workspace) -> Result<project::Installed, ProjectError> {
-        let before = self.model_files();
-        self.clear_tokens();
-        self.inlay_cache.clear();
-        self.completion_cache.clear();
-        let result = project::install(&mut self.host, workspace);
-        match &result {
-            Ok(installed) => {
-                for warning in &installed.warnings {
-                    self.logger.warn(warning.clone());
-                }
-                self.logger.info(format!(
-                    "installed {} package(s) with {} source file(s) from {} root(s)",
-                    installed.packages,
-                    installed.files,
-                    workspace.len()
+    /// Installs a finished loader result when its generation is still current.
+    fn project_loaded(&mut self, generation: u64, result: Result<project::Prepared, String>) {
+        if generation != self.load_generation {
+            self.stale_loads += 1;
+            if self.logger.enabled(crate::logging::Level::Debug) {
+                self.logger.debug(format!(
+                    "discarding stale project load generation {generation}"
                 ));
-                let after = self.model_files();
-                let dropped: Vec<FileId> = before.difference(&after).copied().collect();
-                self.drop_closed_files(&dropped);
             }
-            Err(error) => self.logger.warn(format!("project model rejected: {error}")),
+            return;
         }
-        result
+        self.pending_load_generation = None;
+        match result {
+            Ok(prepared) => {
+                let before = self.model_files();
+                self.clear_tokens();
+                self.inlay_cache.clear();
+                self.completion_cache.clear();
+                let installed = project::install_prepared(&mut self.host, prepared);
+                match installed {
+                    Ok(installed) => {
+                        self.loads_installed += 1;
+                        self.last_load_error = None;
+                        self.last_load_warnings = installed.warnings.len();
+                        let root_state = if installed.warnings.is_empty() {
+                            RootState::Ready
+                        } else {
+                            RootState::Degraded {
+                                message: installed.warnings.join("; "),
+                            }
+                        };
+                        self.host.set_root_state(root_state);
+                        for warning in &installed.warnings {
+                            self.logger.warn(warning.clone());
+                        }
+                        self.logger.info(format!(
+                            "installed {} package(s) with {} source file(s) from {} root(s)",
+                            installed.packages,
+                            installed.files,
+                            self.host.workspace().len()
+                        ));
+                        let after = self.model_files();
+                        let dropped: Vec<FileId> = before.difference(&after).copied().collect();
+                        self.drop_closed_files(&dropped);
+                        self.bump_freshness();
+                        if self.initialized {
+                            self.restart_diagnostics();
+                            self.request_inlay_refresh();
+                        }
+                        self.notify_check_status();
+                        let payload = serde_json::json!({
+                            "packages": installed.packages,
+                            "files": installed.files,
+                        });
+                        for id in std::mem::take(&mut self.reload_waiters) {
+                            self.respond(id, payload.clone());
+                        }
+                        if let Some(path) = self.pending_check.take() {
+                            self.check_saved(&path);
+                        }
+                        self.replay_deferred();
+                    }
+                    Err(error) => self.fail_load(format!("project model rejected: {error}")),
+                }
+            }
+            Err(error) => self.fail_load(error),
+        }
+    }
+
+    /// Records a failed load and answers the requests waiting on it.
+    fn fail_load(&mut self, error: String) {
+        self.load_failures += 1;
+        self.last_load_error = Some(error.clone());
+        let root_state = if self.host.project().is_some() {
+            RootState::Degraded {
+                message: error.clone(),
+            }
+        } else {
+            RootState::Failed {
+                message: error.clone(),
+            }
+        };
+        self.host.set_root_state(root_state);
+        self.logger.warn(error.clone());
+        self.notify_check_status();
+        for id in std::mem::take(&mut self.reload_waiters) {
+            self.respond_error(&id, error_codes::REQUEST_FAILED, error.clone());
+        }
+        for request in std::mem::take(&mut self.deferred_requests) {
+            self.respond_error(&request.id, error_codes::REQUEST_FAILED, error.clone());
+        }
+    }
+
+    /// Replays requests that waited for the first project to install.
+    fn replay_deferred(&mut self) {
+        let deferred = std::mem::take(&mut self.deferred_requests);
+        for request in deferred {
+            if self.lifecycle != Lifecycle::Running {
+                self.respond_error(
+                    &request.id,
+                    error_codes::REQUEST_CANCELLED,
+                    "request cancelled",
+                );
+                continue;
+            }
+            self.handle_request(&request.id, &request.method, request.params);
+        }
+    }
+
+    /// Cancels one deferred request, answering it with the cancellation code.
+    fn cancel_deferred(&mut self, id: &RequestId) -> bool {
+        let Some(position) = self
+            .deferred_requests
+            .iter()
+            .position(|request| &request.id == id)
+        else {
+            return false;
+        };
+        self.deferred_requests.remove(position);
+        increment(Counter::CancelledRequests);
+        self.respond_error(id, error_codes::REQUEST_CANCELLED, "request cancelled");
+        true
     }
 
     /// Returns every file the installed views name.
@@ -5856,19 +6138,16 @@ impl Server {
     /// saved, so a save is what brings it in. Opening a file that already lives
     /// on disk but was created after initialization also refreshes the model.
     fn refresh_project(&mut self, path: &VfsPath) {
-        if !self.host.workspace().contains(path) {
-            return;
-        }
-        let Some(file) = self.host.vfs().file_id(path) else {
-            return;
-        };
-        if self.host.view_containing(file).is_some() {
-            return;
-        }
         let workspace = self.host.workspace().clone();
-        if self.load_project(&workspace).is_ok() && self.initialized {
-            self.request_inlay_refresh();
+        if !workspace.contains(path) {
+            return;
         }
+        if let Some(file) = self.host.vfs().file_id(path) {
+            if self.host.view_containing(file).is_some() {
+                return;
+            }
+        }
+        self.start_load(&workspace);
     }
 
     fn schedule_diagnostics(&mut self, change: &VfsChange) {

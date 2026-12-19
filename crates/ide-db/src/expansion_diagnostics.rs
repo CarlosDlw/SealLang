@@ -11,23 +11,29 @@
 
 use std::sync::Arc;
 
-use crate::db::{Db, FileText, ProjectModel};
+use seal_vfs::FileId;
+
+use crate::db::Db;
 use crate::semantic::{file_body_lowering, project_facts};
+use crate::workspace::WorkspaceInput;
 
 /// Returns the header and body diagnostics of one generated document.
 #[salsa::tracked]
 pub(crate) fn expansion_diagnostics_query(
     db: &dyn Db,
-    project: ProjectModel,
-    input: FileText,
+    workspace: WorkspaceInput,
+    file: FileId,
 ) -> Arc<Vec<crate::Diagnostic>> {
     salsa::Database::unwind_if_revision_cancelled(db);
-    let file = *input.file(db);
     if !file.is_synthetic() {
         return Arc::new(Vec::new());
     }
-    let results = project_facts(db, project);
-    let Some(package) = results.expansions().package_of(file) else {
+    let results = project_facts(db, workspace);
+    let package = results.expansions().package_of(file).or_else(|| {
+        crate::workspace::generated_expansion_query(db, workspace, file)
+            .and_then(|expansions| expansions.package_of(file))
+    });
+    let Some(package) = package else {
         return Arc::new(Vec::new());
     };
     let Some(facts) = results.get(package) else {
@@ -36,7 +42,7 @@ pub(crate) fn expansion_diagnostics_query(
     if !facts.diagnostics.is_complete() {
         return Arc::new(Vec::new());
     }
-    let lowered = file_body_lowering(db, project, input);
+    let lowered = file_body_lowering(db, workspace, file);
     if !lowered.diagnostics.is_complete() {
         return Arc::new(Vec::new());
     }

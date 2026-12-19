@@ -523,6 +523,7 @@ fn subject_hover(
 ) -> Option<Hover> {
     let parse = db.parse(file)?;
     let text = db.text(file)?;
+    let text = text.as_ref();
     let offset = offset.min(parse.text_len);
 
     if let Some(hover) =
@@ -627,7 +628,7 @@ pub(crate) fn module_ref_hover(
     };
     if let Some(parse) = db.parse(file) {
         if let Some(text) = db.text(file) {
-            hover.docs = module_docs(&parse, text, module.path.segments());
+            hover.docs = module_docs(&parse, text.as_ref(), module.path.segments());
         }
     }
     hover.facts.push(HoverFact::Kind(HoverKind::Module));
@@ -1181,6 +1182,7 @@ fn target_docs(
             let Some(text) = db.text(file) else {
                 return Some((file, None));
             };
+            let text = text.as_ref();
             Some((file, module_docs(&parse, text, module.path.segments())))
         }
         seal_ide_db::Imported::Variant { enum_key, variant } => {
@@ -1190,6 +1192,7 @@ fn target_docs(
             let Some(text) = db.text(enum_key.file) else {
                 return Some((enum_key.file, None));
             };
+            let text = text.as_ref();
             let item = declaration::item_at_key(&parse.ast, enum_key)?;
             let seal_ast::ItemKind::Enum(declaration) = &item.kind else {
                 return Some((enum_key.file, None));

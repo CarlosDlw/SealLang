@@ -36,6 +36,7 @@ pub(crate) struct MacroContext {
 pub(crate) fn context(db: &RootDatabase, file: FileId, offset: u32) -> Option<MacroContext> {
     let parse = db.parse(file)?;
     let text = db.text(file)?;
+    let text = text.as_ref();
     let ast = &parse.ast;
     if let Some(current) = ast_context(db, ast, text, offset) {
         return current;

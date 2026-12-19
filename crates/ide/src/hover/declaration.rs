@@ -55,6 +55,7 @@ pub(crate) fn target_hover(
     let target_file = resolved.target.file;
     let parse = db.parse(target_file)?;
     let text = db.text(target_file)?;
+    let text = text.as_ref();
     match &resolved.detail {
         ResolvedDetail::Module => {
             let package = db.package_of(target_file)?;
@@ -174,6 +175,7 @@ fn macro_call_fallback(expansion: &seal_ide_db::CallExpansionFacts) -> Hover {
 pub(crate) fn declaration_location(db: &RootDatabase, key: DeclKey) -> Option<(FileId, TextRange)> {
     let parse = db.parse(key.file)?;
     let text = db.text(key.file)?;
+    let text = text.as_ref();
     let found = find_decl_by_key(db, &parse.ast, key.file, text, &key)?;
     Some((key.file, span_range(found.selection_span())))
 }
@@ -190,6 +192,7 @@ pub(crate) fn declaration_target(
 ) -> Option<(FileId, TextRange, TextRange, DefKind)> {
     let parse = db.parse(key.file)?;
     let text = db.text(key.file)?;
+    let text = text.as_ref();
     let found = find_decl_by_key(db, &parse.ast, key.file, text, &key)?;
     let (kind, range, selection) = match &found {
         Found::Item { item, .. } => {
@@ -321,6 +324,7 @@ impl DeclarationIndex {
     ) -> Option<DeclarationSummary> {
         let parse = db.parse(file)?;
         let text = db.text(file)?;
+        let text = text.as_ref();
         let ast = &parse.ast;
         let found = match self.entries.get(key)? {
             FoundId::Item(id) => {
@@ -372,6 +376,7 @@ pub(crate) fn docs_at_name_range(
 ) -> Option<String> {
     let parse = db.parse(file)?;
     let text = db.text(file)?;
+    let text = text.as_ref();
     let found = find_decl_at(db, &parse.ast, file, text, range.start)?;
     if span_range(found.selection_span()) != range {
         return None;
@@ -385,6 +390,7 @@ pub(crate) fn docs_at_name_range(
 pub(crate) fn variant_key_in(db: &RootDatabase, enum_key: &DeclKey, name: &str) -> Option<DeclKey> {
     let parse = db.parse(enum_key.file)?;
     let text = db.text(enum_key.file)?;
+    let text = text.as_ref();
     let Found::Item { item, .. } = find_decl_by_key(db, &parse.ast, enum_key.file, text, enum_key)?
     else {
         return None;
@@ -405,6 +411,7 @@ pub(crate) fn variant_key_in(db: &RootDatabase, enum_key: &DeclKey, name: &str) 
 pub(crate) fn enum_variant_names(db: &RootDatabase, enum_key: &DeclKey) -> Option<Vec<String>> {
     let parse = db.parse(enum_key.file)?;
     let text = db.text(enum_key.file)?;
+    let text = text.as_ref();
     let Found::Item { item, .. } = find_decl_by_key(db, &parse.ast, enum_key.file, text, enum_key)?
     else {
         return None;
@@ -425,6 +432,7 @@ pub(crate) fn enum_variant_names(db: &RootDatabase, enum_key: &DeclKey) -> Optio
 pub(crate) fn item_docs(db: &RootDatabase, key: &DeclKey) -> Option<String> {
     let parse = db.parse(key.file)?;
     let text = db.text(key.file)?;
+    let text = text.as_ref();
     let found = find_decl_by_key(db, &parse.ast, key.file, text, key)?;
     found
         .docs_span()
@@ -1274,6 +1282,7 @@ fn call_excerpt(db: &RootDatabase, file: FileId, range: TextRange) -> String {
     let Some(text) = db.text(file) else {
         return String::new();
     };
+    let text = text.as_ref();
     let Some(call) = text.get(range.start as usize..range.end as usize) else {
         return String::new();
     };
@@ -1623,6 +1632,7 @@ fn hover_at_key(
 ) -> Option<Hover> {
     let parse = db.parse(key.file)?;
     let text = db.text(key.file)?;
+    let text = text.as_ref();
     let found = find_decl_by_key(db, &parse.ast, key.file, text, &key)?;
     build_found(db, workspace, vfs, key.file, text, found, selection)
 }

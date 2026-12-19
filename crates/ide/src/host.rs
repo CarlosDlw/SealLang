@@ -1,12 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use seal_ide_db::{Project, ProjectError, RootDatabase};
+use seal_ide_db::{Project, ProjectError};
 use seal_vfs::{FileId, Vfs, VfsChange};
-use seal_workspace::Workspace;
+use seal_workspace::{RootState, Workspace};
 
 use crate::cache::AnalysisCache;
-use crate::view::{SnapshotHandle, ViewSlot, create_database};
+use crate::view::{SharedInputs, SnapshotHandle, SnapshotInputs, ViewSlot, create_database};
 use crate::{Analysis, AnalysisStamp};
 
 /// The mutable world owned by the server's main loop.
@@ -45,18 +45,19 @@ pub struct AnalysisHost {
     /// The generation of the installed project model.
     project_generation: u64,
     revision: u64,
+    /// The caller file that produced each server-registered generated document.
+    generated_producers: Arc<HashMap<FileId, FileId>>,
+    /// Immutable workspace file tables and symbol interner shared by views.
+    shared: Arc<SharedInputs>,
 }
 
 impl AnalysisHost {
     /// Creates a host over an existing snapshot and workspace.
     pub fn new(vfs: Arc<Vfs>, workspace: Workspace) -> Self {
+        let shared = Arc::new(SharedInputs::new());
+        let database = create_database(None, &vfs, &shared);
         Self {
-            slots: vec![Arc::new(ViewSlot::new(
-                None,
-                Some(RootDatabase::new()),
-                0,
-                0,
-            ))],
+            slots: vec![Arc::new(ViewSlot::new(None, Some(database), 0, 0))],
             models: Vec::new(),
             file_views: HashMap::new(),
             vfs,
@@ -64,6 +65,8 @@ impl AnalysisHost {
             cache: Arc::new(AnalysisCache::default()),
             project_generation: 0,
             revision: 0,
+            generated_producers: Arc::new(HashMap::new()),
+            shared,
         }
     }
 
@@ -126,10 +129,14 @@ impl AnalysisHost {
         SnapshotHandle::new(
             slot,
             stamp,
-            Arc::clone(&self.vfs),
-            Arc::clone(&self.workspace),
-            Arc::clone(&self.cache),
             body,
+            SnapshotInputs::new(
+                Arc::clone(&self.vfs),
+                Arc::clone(&self.workspace),
+                Arc::clone(&self.cache),
+                Arc::clone(&self.generated_producers),
+                Arc::clone(&self.shared),
+            ),
         )
     }
 
@@ -221,6 +228,18 @@ impl AnalysisHost {
             })
     }
 
+    /// Records generated documents that requests may address from `view`.
+    pub fn register_generated(&mut self, view: usize, files: impl IntoIterator<Item = FileId>) {
+        if let Some(slot) = self.slots.get(view) {
+            slot.register_generated(files);
+        }
+    }
+
+    /// Records the caller file that produced one generated document.
+    pub fn register_generated_producer(&mut self, file: FileId, producer: FileId) {
+        Arc::make_mut(&mut self.generated_producers).insert(file, producer);
+    }
+
     /// Returns every file the installed views name.
     pub fn project_files(&self) -> BTreeSet<FileId> {
         let mut files = BTreeSet::new();
@@ -240,12 +259,8 @@ impl AnalysisHost {
         self.revision
     }
 
-    /// Applies a batch of file changes to the VFS and the analysis database.
-    ///
-    /// The revision advances only when analysis-relevant text changed. A save
-    /// with identical content, a disk event for an open document, and a file
-    /// state change without text do not create a revision.
-    pub fn apply_vfs_change(&mut self, change: &VfsChange) {
+    /// Returns the analysis-relevant text changes of one VFS batch.
+    fn text_changes(&self, change: &VfsChange) -> Vec<(FileId, Option<Arc<str>>)> {
         let mut changes: Vec<(FileId, Option<Arc<str>>)> = Vec::new();
         for file in &change.changed {
             if !file.text_changed {
@@ -253,10 +268,24 @@ impl AnalysisHost {
             }
             let relevant = file.text.is_some()
                 || self.file_views.contains_key(&file.id)
-                || self.vfs.is_open(file.id);
+                || self.vfs.is_open(file.id)
+                || change.vfs.is_open(file.id);
             if relevant {
                 changes.push((file.id, file.text.clone()));
             }
+        }
+        changes
+    }
+
+    /// Applies a batch of file changes to the VFS and the analysis database.
+    ///
+    /// The revision advances only when analysis-relevant text changed. A save
+    /// with identical content, a disk event for an open document, and a file
+    /// state change without text do not create a revision.
+    pub fn apply_vfs_change(&mut self, change: &VfsChange) {
+        let changes = self.text_changes(change);
+        if !Arc::ptr_eq(&self.vfs, &change.vfs) {
+            self.shared.invalidate();
         }
         self.vfs = Arc::clone(&change.vfs);
         if changes.is_empty() {
@@ -267,6 +296,49 @@ impl AnalysisHost {
         for slot in &self.slots {
             slot.enqueue(revision, &changes);
         }
+    }
+
+    /// Installs a VFS batch and a project model as one logical revision.
+    ///
+    /// The models are validated before any state changes, so a rejected model
+    /// leaves the previous VFS and model in place. When the batch is relevant
+    /// or the model differs, the host revision advances once; views never
+    /// observe the new files without the model or the model without the files.
+    pub fn install_projects(
+        &mut self,
+        change: &VfsChange,
+        projects: Vec<Project>,
+    ) -> Result<bool, ProjectError> {
+        if projects.is_empty() {
+            return Err(ProjectError::Empty);
+        }
+        for project in &projects {
+            project.validate()?;
+        }
+        let model_changed = self.models != projects;
+        let changes = if model_changed {
+            Vec::new()
+        } else {
+            self.text_changes(change)
+        };
+        if !model_changed && changes.is_empty() {
+            self.vfs = Arc::clone(&change.vfs);
+            return Ok(false);
+        }
+        let next_revision = self.revision.wrapping_add(1);
+        if !Arc::ptr_eq(&self.vfs, &change.vfs) {
+            self.shared.invalidate();
+        }
+        self.vfs = Arc::clone(&change.vfs);
+        if model_changed {
+            self.install_models(projects, next_revision);
+        } else {
+            for slot in &self.slots {
+                slot.enqueue(next_revision, &changes);
+            }
+        }
+        self.revision = next_revision;
+        Ok(true)
     }
 
     /// Replaces the semantic project model.
@@ -295,6 +367,16 @@ impl AnalysisHost {
             return Ok(false);
         }
         let next_revision = self.revision.wrapping_add(1);
+        self.install_models(projects, next_revision);
+        self.revision = next_revision;
+        Ok(true)
+    }
+
+    /// Replaces the model and view slots at one revision.
+    ///
+    /// The caller has already validated the projects and set `self.vfs` to the
+    /// snapshot the base database must use.
+    fn install_models(&mut self, projects: Vec<Project>, next_revision: u64) {
         let next_project_generation = self.project_generation.wrapping_add(1);
         let mut file_views = HashMap::new();
         for (view, project) in projects.iter().enumerate() {
@@ -314,7 +396,7 @@ impl AnalysisHost {
                 .get(view)
                 .map_or(0, |slot| slot.generation().wrapping_add(1));
             let db = if view == 0 {
-                Some(create_database(Some(project), &self.vfs))
+                Some(create_database(Some(project), &self.vfs, &self.shared))
             } else {
                 None
             };
@@ -328,15 +410,26 @@ impl AnalysisHost {
         self.models = projects;
         self.file_views = file_views;
         self.slots = slots;
+        self.generated_producers = Arc::new(HashMap::new());
         self.project_generation = next_project_generation;
-        self.revision = next_revision;
-        Ok(true)
     }
 
     /// Replaces the workspace model.
     pub fn set_workspace(&mut self, workspace: Workspace) {
         self.workspace = Arc::new(workspace);
         self.revision += 1;
+    }
+
+    /// Sets the discovery state of every workspace root.
+    ///
+    /// Root state is reporting metadata only: it does not change analysis
+    /// inputs and does not create a revision.
+    pub fn set_root_state(&mut self, state: RootState) {
+        let workspace = Arc::make_mut(&mut self.workspace);
+        let roots: Vec<_> = workspace.roots().iter().map(|root| root.id).collect();
+        for id in roots {
+            workspace.set_state(id, state.clone());
+        }
     }
 
     /// Captures an immutable snapshot of the base view for a worker.
@@ -356,15 +449,155 @@ mod concurrency_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use seal_vfs::{Change, ChangeBatch, FileId, TextRange, Vfs, VfsPath};
+    use seal_vfs::{Change, ChangeBatch, FileId, FileState, TextRange, Vfs, VfsPath};
     use seal_workspace::Workspace;
 
     use crate::{
         AnalysisHost, CancellationToken, Cancelled, Dependency, Edition, HoverKind, Namespace,
-        Package, PackageFile, Project, SymbolKind, Visibility,
+        Package, PackageFile, Prelude, Project, SymbolKind, Visibility,
     };
+
+    static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
+
+    struct ProjectScratch {
+        root: std::path::PathBuf,
+    }
+
+    impl ProjectScratch {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "seal-ide-{name}-{}-{}",
+                std::process::id(),
+                NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&root).expect("the scratch directory is created");
+            Self { root }
+        }
+
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("the parent directory is created");
+            }
+            std::fs::write(path, text).expect("the scratch file is written");
+        }
+
+        fn vfs_path(&self, relative: &str) -> VfsPath {
+            VfsPath::parse(self.root.join(relative).to_str().expect("UTF-8 path"))
+                .expect("the path parses")
+        }
+    }
+
+    impl Drop for ProjectScratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn convert_sources(
+        host: &AnalysisHost,
+        sources: seal_workspace::project::ProjectSources,
+    ) -> Project {
+        let mut packages = Vec::new();
+        for package in sources.packages {
+            let files: Vec<PackageFile> = package
+                .files
+                .iter()
+                .filter_map(|file| {
+                    host.vfs().file_id(&file.path).map(|file_id| PackageFile {
+                        file: file_id,
+                        primary: file.primary,
+                    })
+                })
+                .collect();
+            let test = package.test;
+            let bench = package.bench;
+            let target = package.target;
+            let env = package.env;
+            let mut converted = Package {
+                name: package.name,
+                edition: package.edition,
+                files,
+                exposed: package.exposed,
+                dependencies: package
+                    .dependencies
+                    .into_iter()
+                    .map(|dependency| Dependency {
+                        alias: dependency.alias,
+                        package: dependency.package,
+                    })
+                    .collect(),
+                cfg: Default::default(),
+                prelude: package.prelude.map(|prelude| Prelude {
+                    package: prelude.package,
+                    module: prelude.module,
+                }),
+                stdlib: package.stdlib,
+            };
+            converted.cfg.test = test;
+            converted.cfg.bench = bench;
+            converted.cfg.target_os = target.target_os;
+            converted.cfg.target_arch = target.target_arch;
+            converted.cfg.target_env = target.target_env;
+            converted.cfg.pointer_width = target.pointer_width;
+            converted.cfg.debug_assertions = target.debug_assertions;
+            converted.cfg.env = env;
+            packages.push(converted);
+        }
+        let primary = sources.primary.min(packages.len().saturating_sub(1));
+        Project { packages, primary }
+    }
+
+    /// Loads a real workspace through the standard library, like the server does.
+    fn stdlib_project_host(
+        name: &str,
+        source: &str,
+    ) -> (ProjectScratch, AnalysisHost, FileId, VfsPath) {
+        let scratch = ProjectScratch::new(name);
+        scratch.write(
+            "seal.toml",
+            "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        );
+        scratch.write("src/main.sl", source);
+        let views = seal_workspace::project::load_views(&seal_fs::RealFs, &[scratch.vfs_path("")]);
+        let sources = views.into_iter().next().expect("the base view loads");
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let mut batch = ChangeBatch::new();
+        let mut loaded = BTreeSet::new();
+        for package in &sources.packages {
+            for file in &package.files {
+                if !loaded.insert(file.path.clone()) {
+                    continue;
+                }
+                let bytes = std::fs::read(file.path.as_str()).expect("the source reads");
+                let state = FileState::from_bytes(&bytes, 64 * 1024 * 1024);
+                assert!(
+                    state.is_loaded(),
+                    "{} is a valid source",
+                    file.path.as_str()
+                );
+                batch.push(Change::SetFile {
+                    path: file.path.clone(),
+                    state,
+                });
+            }
+        }
+        let change = host.vfs().apply(&batch);
+        host.apply_vfs_change(&change);
+        let project = convert_sources(&host, sources);
+        host.set_projects(vec![project])
+            .expect("the project is valid");
+        let main_path = scratch.vfs_path("src/main.sl");
+        let main = host
+            .vfs()
+            .file_id(&main_path)
+            .expect("the main file is loaded");
+        (scratch, host, main, main_path)
+    }
 
     fn path(value: &str) -> VfsPath {
         VfsPath::parse(value).expect("path parses")
@@ -747,6 +980,206 @@ mod tests {
             .document_symbols(file, &CancellationToken::new())
             .expect("analysis succeeds");
         assert_eq!(new[0].name, "replacement");
+    }
+
+    #[test]
+    fn a_multi_file_batch_is_one_revision_and_reuses_unrelated_parses() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let first = open(&mut host, &path("/ws/first.sl"), "func first() {}\n", 1);
+        let second = open(&mut host, &path("/ws/second.sl"), "func second() {}\n", 1);
+        let unrelated = open(&mut host, &path("/ws/unrelated.sl"), "func other() {}\n", 1);
+        host.set_project(project(&[first, second, unrelated]))
+            .expect("the project is valid");
+        let before = host.snapshot();
+        let before_first = before
+            .database()
+            .parse(first)
+            .expect("the first file parses");
+        let before_second = before
+            .database()
+            .parse(second)
+            .expect("the second file parses");
+        let before_unrelated = before
+            .database()
+            .parse(unrelated)
+            .expect("the unrelated file parses");
+        drop(before);
+
+        let mut batch = ChangeBatch::new();
+        batch.push(Change::SetOverlay {
+            path: path("/ws/first.sl"),
+            text: Arc::from("func first_changed() {}\n"),
+            version: 2,
+        });
+        batch.push(Change::SetOverlay {
+            path: path("/ws/second.sl"),
+            text: Arc::from("func second_changed() {}\n"),
+            version: 2,
+        });
+        let change = host.vfs().apply(&batch);
+        let revision = host.revision();
+        host.apply_vfs_change(&change);
+        assert_eq!(
+            host.revision(),
+            revision + 1,
+            "one save batch advances the host revision once"
+        );
+        let after = host.snapshot();
+        assert_eq!(after.revision(), revision + 1);
+        let db = after.database();
+        assert!(!Arc::ptr_eq(
+            &before_first,
+            &db.parse(first).expect("the first file reparses")
+        ));
+        assert!(!Arc::ptr_eq(
+            &before_second,
+            &db.parse(second).expect("the second file reparses")
+        ));
+        assert!(
+            Arc::ptr_eq(
+                &before_unrelated,
+                &db.parse(unrelated).expect("the unrelated file parses")
+            ),
+            "an edit batch leaves unrelated parses valid"
+        );
+        assert_eq!(db.text(first).as_deref(), Some("func first_changed() {}\n"));
+        assert_eq!(
+            db.text(second).as_deref(),
+            Some("func second_changed() {}\n")
+        );
+    }
+
+    #[test]
+    fn installing_a_project_and_file_batch_is_one_revision() {
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        let first = open(&mut host, &path("/ws/first.sl"), "func first() {}\n", 1);
+        let mut batch = ChangeBatch::new();
+        batch.push(Change::SetFile {
+            path: path("/ws/later.sl"),
+            state: FileState::loaded("func later() {}\n"),
+        });
+        let change = host.vfs().apply(&batch);
+        let later = change
+            .vfs
+            .file_id(&path("/ws/later.sl"))
+            .expect("the new file has an id");
+        let projects = vec![project(&[first, later])];
+        let revision = host.revision();
+        assert!(
+            host.install_projects(&change, projects)
+                .expect("the project is valid")
+        );
+        assert_eq!(
+            host.revision(),
+            revision + 1,
+            "the file batch and model installation share one revision"
+        );
+        let snapshot = host.snapshot();
+        assert_eq!(snapshot.revision(), revision + 1);
+        let symbols = snapshot
+            .document_symbols(later, &CancellationToken::new())
+            .expect("analysis succeeds");
+        assert_eq!(symbols[0].name, "later");
+
+        let models: Vec<Project> = host.projects().cloned().collect();
+        let empty = host.vfs().apply(&ChangeBatch::new());
+        assert!(!host.install_projects(&empty, models).expect("valid"));
+        assert_eq!(
+            host.revision(),
+            revision + 1,
+            "an identical install is a no-op"
+        );
+    }
+
+    #[test]
+    fn generated_documents_are_query_outputs_without_input_writes() {
+        const SOURCE: &str = "use std::supermacro::DeriveInput;\n\
+use std::supermacro::Expansion;\n\
+use std::supermacro::ImplBuilder;\n\
+use std::supermacro::Items;\n\
+use std::supermacro::Outcome;\n\
+use std::supermacro::failed;\n\
+use std::supermacro::items;\n\
+use std::supermacro::ok;\n\
+\n\
+@supermacro(form = derive, capabilities(emit))\n\
+func mark_USER(input: DeriveInput) -> Outcome<Items> {\n\
+  let _ = input;\n\
+  let builder = ImplBuilder::new(quote_text(\"User\"));\n\
+  let _ = builder.self_type(quote_text(\"User\"));\n\
+  let _ = builder.item(quote_text(\"func probe_USER(self: *User) -> i32 { 7 }\"));\n\
+  let decl = match builder.build() {\n\
+    Result::Ok(decl) => decl,\n\
+    Result::Err(_) => { return failed(\"the impl builder refused the output\"); }\n\
+  };\n\
+  let list = items();\n\
+  let _ = list.push(decl);\n\
+  ok(Expansion::of(list.to_tokens()))\n\
+}\n\
+\n\
+@derive(mark_USER)\n\
+public struct User { id: i32 }\n\
+\n\
+public func use_it(user: *User) -> i32 { user.probe_USER() }\n";
+        let (_scratch, mut host, file, file_path) =
+            stdlib_project_host("generated-query-outputs", SOURCE);
+        let snapshot = host.snapshot();
+        let expansions = snapshot.expansions().expect("the package lowers");
+        let generated: Vec<FileId> = expansions
+            .files()
+            .iter()
+            .map(|entry| entry.file)
+            .filter(|file| file.is_synthetic())
+            .collect();
+        assert!(
+            !generated.is_empty(),
+            "the derive produces a document: {:?}",
+            expansions.files()
+        );
+        let db = snapshot.database();
+        let count = db.file_count();
+        for id in &generated {
+            assert!(db.parse(*id).is_some());
+            assert!(db.text(*id).is_some());
+            assert!(seal_ide_db::Db::file(db, *id).is_some());
+            assert!(snapshot.file_text(*id).is_some());
+        }
+        assert_eq!(
+            db.file_count(),
+            count,
+            "generated documents never enter the input table"
+        );
+        let second = host.snapshot();
+        assert!(
+            second.file_text(generated[0]).is_some(),
+            "a second snapshot resolves the document without mutating inputs"
+        );
+        drop(snapshot);
+        drop(second);
+
+        open(
+            &mut host,
+            &file_path,
+            "public struct User { id: i32 }\npublic func main() -> i32 { 0 }\n",
+            2,
+        );
+        let after = host.snapshot();
+        let db = after.database();
+        assert!(
+            db.parse(generated[0]).is_none(),
+            "removing the invocation removes the old document"
+        );
+        assert!(db.text(generated[0]).is_none());
+        assert!(db.package_of(generated[0]).is_none());
+        assert!(
+            after
+                .expansions()
+                .expect("the package still lowers")
+                .for_file(generated[0])
+                .is_none()
+        );
+        assert_eq!(db.file_count(), count);
+        assert!(db.parse(file).is_some());
     }
 
     #[test]
@@ -2852,7 +3285,7 @@ mod tests {
     }
 
     #[test]
-    fn the_semantic_cache_is_revision_bound_and_counts_hits() {
+    fn the_semantic_cache_stamps_entries_across_revisions() {
         let (mut host, file) = semantic_host();
         let snapshot = host.snapshot();
         assert_eq!(snapshot.semantic_cache_stats().hits, 0);
@@ -2871,8 +3304,22 @@ mod tests {
             2,
         );
         let fresh = host.snapshot().semantic_cache_stats();
-        assert_eq!(fresh.files, 0, "{fresh:?}");
-        assert_eq!(fresh.hits, 0, "{fresh:?}");
+        assert_eq!(fresh.files, second.files, "{fresh:?}");
+        assert_eq!(fresh.hits, second.hits, "{fresh:?}");
+        hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.x") + 6);
+        let rebuilt = host.snapshot().semantic_cache_stats();
+        assert!(rebuilt.builds > fresh.builds, "{rebuilt:?}");
+        assert!(
+            rebuilt.files > fresh.files,
+            "the changed stamp builds a new entry: {rebuilt:?}"
+        );
+        let hits_after_rebuild = rebuilt.hits;
+        hover_at_offset(&host, file, offset(SEMANTIC_APP, "point.x") + 6);
+        let cached = host.snapshot().semantic_cache_stats();
+        assert!(
+            cached.hits > hits_after_rebuild,
+            "the new stamp caches: {cached:?}"
+        );
     }
 
     #[test]
