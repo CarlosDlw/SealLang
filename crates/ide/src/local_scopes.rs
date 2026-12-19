@@ -399,7 +399,7 @@ impl Builder<'_> {
     fn params(&mut self, params: &[seal_ast::ParamId]) {
         for id in params {
             let parameter = self.ast.param(*id);
-            let synthetic_self = resolve::is_synthetic_self_param(self.ast, &parameter)
+            let synthetic_self = resolve::is_synthetic_self_param(self.ast, parameter)
                 .then_some(parameter.name_span);
             self.bind(
                 parameter.name,
