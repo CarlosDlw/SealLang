@@ -38,7 +38,11 @@ fn trait_impls_bind_each_method_to_a_concrete_function() {
     assert_eq!(hir.definitions().kind(trait_def), DefKind::Trait);
     assert_eq!(hir.definitions().get(function).parent, Some(circle));
     assert_eq!(hir.receiver(function), Some(ReceiverKind::Shared));
-    assert_eq!(hir.bodies().len(), 3);
+    assert_eq!(
+        hir.bodies().len(),
+        3 + 5,
+        "the three methods plus the five compiler-owned iterator defaults"
+    );
 }
 
 #[test]
@@ -612,7 +616,11 @@ fn an_empty_impl_uses_every_default_method() {
          impl Shape for Circle {}",
     );
     assert_eq!(hir.trait_impls().len(), 1);
-    assert_eq!(hir.bodies().len(), 2);
+    assert_eq!(
+        hir.bodies().len(),
+        2 + 5,
+        "the two defaults plus the five compiler-owned iterator defaults"
+    );
     assert_invariants(&fixture, &hir);
 }
 
@@ -635,7 +643,11 @@ fn an_impl_may_omit_a_default_method() {
          impl Shape for Circle {}",
     );
     assert_eq!(hir.trait_impls().len(), 1);
-    assert_eq!(hir.bodies().len(), 1);
+    assert_eq!(
+        hir.bodies().len(),
+        1 + 5,
+        "the one default plus the five compiler-owned iterator defaults"
+    );
     assert_invariants(&fixture, &hir);
 }
 
@@ -676,7 +688,11 @@ fn an_impl_may_override_a_default_method() {
         panic!("area is implemented");
     };
     assert_eq!(hir.definitions().get(function).parent, Some(circle));
-    assert_eq!(hir.bodies().len(), 2);
+    assert_eq!(
+        hir.bodies().len(),
+        2 + 5,
+        "the default and the override plus the five compiler-owned iterator defaults"
+    );
     assert_invariants(&fixture, &hir);
 }
 

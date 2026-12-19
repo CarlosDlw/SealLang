@@ -45,12 +45,19 @@ pub(crate) struct BuiltinTraits {
     pub(crate) fn_traits: fn_traits::FnTraits,
     /// The built-in opaque `c_void` type.
     pub(crate) c_void: DefId,
+    /// Compiler-owned iterator default bodies that the body phase installs.
+    ///
+    /// The header phase declares the methods and queues their bodies here.
+    /// Emptying this list in the body phase keeps the header free of bodies
+    /// while still giving the macro host and type checker the same defaults.
+    pub(crate) pending_iterator_bodies: Vec<iterator::PendingBody>,
 }
 
 /// Installs every compiler-provided trait into an empty HIR.
 pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> BuiltinTraits {
     let fn_traits = fn_traits::install(hir, interner);
-    let (protocols, control_flow) = protocols::install(hir, interner, &fn_traits);
+    let (protocols, control_flow, pending_iterator_bodies) =
+        protocols::install(hir, interner, &fn_traits);
     let drop = drop::install(hir, interner);
     let copy = copy::install(hir, interner);
     let coerce_unsized = coerce_unsized::install(hir, interner);
@@ -63,7 +70,23 @@ pub(crate) fn install(hir: &mut Hir, interner: &Interner) -> BuiltinTraits {
         coerce_unsized,
         fn_traits,
         c_void,
+        pending_iterator_bodies,
     }
+}
+
+/// Builds the compiler-owned iterator default bodies queued by the header phase.
+///
+/// No-op once the queue is empty, so the body phase can call it on every path.
+pub(crate) fn install_pending_bodies(hir: &mut Hir, interner: &Interner) {
+    let pending = std::mem::take(&mut hir.builtin_traits_mut().pending_iterator_bodies);
+    iterator::install_pending_bodies(hir, interner, pending);
+}
+
+/// Appends iterator default bodies queued after the core `Option` is known.
+pub(crate) fn extend_pending_iterator_bodies(hir: &mut Hir, pending: Vec<iterator::PendingBody>) {
+    hir.builtin_traits_mut()
+        .pending_iterator_bodies
+        .extend(pending);
 }
 
 /// Installs the built-in `c_void` opaque type.

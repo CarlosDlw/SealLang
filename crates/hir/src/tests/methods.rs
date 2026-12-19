@@ -62,7 +62,11 @@ fn impl_functions_are_registered_under_their_type() {
     assert_eq!(hir.receiver(get), Some(ReceiverKind::Shared));
     assert_eq!(hir.receiver(set), Some(ReceiverKind::Exclusive));
     assert_eq!(hir.receiver(take), Some(ReceiverKind::Value));
-    assert_eq!(hir.bodies().len(), 4);
+    assert_eq!(
+        hir.bodies().len(),
+        4 + 5,
+        "the four methods plus the five compiler-owned iterator defaults"
+    );
 }
 
 #[test]

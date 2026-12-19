@@ -114,6 +114,7 @@ impl<'a> PackageHeaders<'a> {
     pub fn finish(mut self) -> Hir {
         // Without a runtime no definition compiles, but each body is still
         // lowered once here, under the module a macro body sees.
+        self.lowering.install_builtin_bodies();
         self.lowering.lower_deferred_item_calls();
         self.lowering.prepare_macro_definitions();
         self.refresh_requests();
@@ -138,10 +139,41 @@ impl<'a> PackageHeaders<'a> {
         // lowered for a definition's unit may expand an invocation, and a
         // definition a unit invokes may be compiled on demand (design D40).
         self.lowering.install_host(host);
+        self.lowering.install_builtin_bodies();
         self.lowering.lower_deferred_item_calls();
         self.lowering.prepare_macro_definitions();
         self.refresh_requests();
         self.finish_impl()
+    }
+
+    /// Lowers only the bodies `include` accepts, then the passes that read them.
+    ///
+    /// The filter sees the tree after the header phase and the macro definitions,
+    /// so a consumer can select the owners of one file or one declaration kind.
+    /// A body the host lowers on demand for a macro definition's unit is still
+    /// lowered: the filter chooses the initial set, not a sandbox.
+    ///
+    /// `before_bodies` runs after every header diagnostic has been emitted and
+    /// before the first selected body is lowered. A consumer that reports
+    /// header and body diagnostics separately uses that point to collect the
+    /// header phase's diagnostic trail without lowering a second time.
+    pub fn finish_selected<B, F>(mut self, before_bodies: B, include: F) -> Hir
+    where
+        B: FnOnce(),
+        F: Fn(&Hir, DefId) -> bool,
+    {
+        self.lowering.install_builtin_bodies();
+        self.lowering.lower_deferred_item_calls();
+        self.lowering.prepare_macro_definitions();
+        self.refresh_requests();
+        before_bodies();
+        for request in self.requests.iter().copied() {
+            if include(&self.lowering.hir, request.owner) {
+                self.lowering.lower_owner(request);
+            }
+        }
+        self.lowering.finish_body_phase();
+        self.lowering.into_hir()
     }
 
     /// Finishes the declarations of a consumer that reads no body.

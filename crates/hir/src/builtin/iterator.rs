@@ -68,7 +68,16 @@ struct Declaration {
 }
 
 /// Installs `Iterator` with `Item`, `has_next`, `next`, and the default methods.
-pub(super) fn install(hir: &mut Hir, interner: &Interner, fn_traits: &FnTraits) -> IteratorDefs {
+///
+/// The declarations are complete when this returns. The bodies are built by
+/// [`install_pending_bodies`] in the body phase: the header phase owns
+/// declarations and no bodies.
+pub(super) fn install(
+    hir: &mut Hir,
+    interner: &Interner,
+    fn_traits: &FnTraits,
+) -> (IteratorDefs, Vec<PendingBody>) {
+    let mut pending = Vec::new();
     let (trait_def, generics) = create_trait(hir, interner, "Iterator", &[]);
     let self_ty = param_ty(hir, trait_def, 0);
     let item = create_assoc_type(hir, interner, trait_def, "Item", Vec::new());
@@ -234,51 +243,50 @@ pub(super) fn install(hir: &mut Hir, interner: &Interner, fn_traits: &FnTraits) 
         hir.ty_ctxt_mut().set_param_env(def, env);
     }
 
-    install_body(
-        hir,
-        interner,
+    queue_body(
+        &mut pending,
         &all,
         hir.ty_ctxt().bool_ty(),
         DefaultBody::All,
         None,
     );
-    install_body(
-        hir,
-        interner,
+    queue_body(
+        &mut pending,
         &any,
         hir.ty_ctxt().bool_ty(),
         DefaultBody::Any,
         None,
     );
-    install_body(
-        hir,
-        interner,
+    queue_body(
+        &mut pending,
         &count,
         hir.ty_ctxt().uint_ty(UintTy::Usize),
         DefaultBody::Count,
         None,
     );
-    install_body(hir, interner, &fold, fold_b, DefaultBody::Fold, None);
-    install_body(
-        hir,
-        interner,
+    queue_body(&mut pending, &fold, fold_b, DefaultBody::Fold, None);
+    queue_body(
+        &mut pending,
         &for_each,
         hir.ty_ctxt().unit_ty(),
         DefaultBody::ForEach,
         None,
     );
 
-    IteratorDefs {
-        trait_def,
-        item: item.def,
-        has_next,
-        next,
-        all: all.def,
-        any: any.def,
-        count: count.def,
-        fold: fold.def,
-        for_each: for_each.def,
-    }
+    (
+        IteratorDefs {
+            trait_def,
+            item: item.def,
+            has_next,
+            next,
+            all: all.def,
+            any: any.def,
+            count: count.def,
+            fold: fold.def,
+            for_each: for_each.def,
+        },
+        pending,
+    )
 }
 
 /// Adds the iterator methods that return the core `Option` to an installed
@@ -292,9 +300,10 @@ pub(crate) fn install_core_methods(
     fn_traits: &FnTraits,
     trait_def: DefId,
     option: OptionSupport,
-) {
+) -> Vec<PendingBody> {
+    let mut pending = Vec::new();
     let Some(mut definition) = hir.trait_definition(trait_def) else {
-        return;
+        return pending;
     };
     let find_name = interner.intern("find");
     if definition
@@ -302,7 +311,7 @@ pub(crate) fn install_core_methods(
         .iter()
         .any(|method| method.name == find_name)
     {
-        return;
+        return pending;
     }
 
     let self_ty = param_ty(hir, trait_def, 0);
@@ -433,49 +442,43 @@ pub(crate) fn install_core_methods(
     );
     gate_cursor_method(hir, trait_def, &reduce, true);
 
-    install_body(
-        hir,
-        interner,
+    queue_body(
+        &mut pending,
         &find,
         option_item,
         DefaultBody::Find,
         Some((option, item_ty)),
     );
-    install_body(
-        hir,
-        interner,
+    queue_body(
+        &mut pending,
         &find_map,
         option_b,
         DefaultBody::FindMap,
         Some((option, find_map_b)),
     );
-    install_body(
-        hir,
-        interner,
+    queue_body(
+        &mut pending,
         &position,
         option_usize,
         DefaultBody::Position,
         Some((option, usize_ty)),
     );
-    install_body(
-        hir,
-        interner,
+    queue_body(
+        &mut pending,
         &last,
         option_item,
         DefaultBody::Last,
         Some((option, item_ty)),
     );
-    install_body(
-        hir,
-        interner,
+    queue_body(
+        &mut pending,
         &nth,
         option_item,
         DefaultBody::Nth,
         Some((option, item_ty)),
     );
-    install_body(
-        hir,
-        interner,
+    queue_body(
+        &mut pending,
         &reduce,
         option_item,
         DefaultBody::Reduce,
@@ -491,6 +494,7 @@ pub(crate) fn install_core_methods(
         reduce.declaration,
     ]);
     hir.ty_ctxt_mut().insert_trait_def(definition);
+    pending
 }
 
 fn option_ty(hir: &Hir, option: OptionSupport, payload: TyId) -> TyId {
@@ -644,6 +648,7 @@ fn bind_fn_mut(
     method.declaration.generics = generics;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DefaultBody {
     All,
     Any,
@@ -658,15 +663,54 @@ enum DefaultBody {
     Reduce,
 }
 
-fn install_body(
-    hir: &mut Hir,
-    interner: &Interner,
+/// One compiler-owned default body waiting for the body phase.
+///
+/// The header phase installs the method declarations and records what their
+/// bodies need. The body phase builds and installs these bodies; a consumer
+/// that reads only declarations never creates one.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingBody {
+    owner: DefId,
+    receiver_def: DefId,
+    receiver_param: ParamData,
+    params: Vec<ParamData>,
+    ret: TyId,
+    kind: DefaultBody,
+    option: Option<(OptionSupport, TyId)>,
+}
+
+fn queue_body(
+    pending: &mut Vec<PendingBody>,
     method: &Declaration,
     ret: TyId,
     kind: DefaultBody,
     option: Option<(OptionSupport, TyId)>,
 ) {
-    let mut builder = BodyBuilder::new(hir, interner, method, ret, option);
+    pending.push(PendingBody {
+        owner: method.def,
+        receiver_def: method.receiver_def,
+        receiver_param: method.receiver_param,
+        params: method.param_data.clone(),
+        ret,
+        kind,
+        option,
+    });
+}
+
+/// Builds and installs every pending compiler-owned iterator body.
+pub(crate) fn install_pending_bodies(
+    hir: &mut Hir,
+    interner: &Interner,
+    pending: Vec<PendingBody>,
+) {
+    for body in pending {
+        install_body(hir, interner, body);
+    }
+}
+
+fn install_body(hir: &mut Hir, interner: &Interner, pending: PendingBody) {
+    let kind = pending.kind;
+    let mut builder = BodyBuilder::new(hir, interner, &pending);
     let tail = match kind {
         DefaultBody::All => builder.build_all(),
         DefaultBody::Any => builder.build_any(),
@@ -694,25 +738,19 @@ struct BodyBuilder<'a> {
 }
 
 impl<'a> BodyBuilder<'a> {
-    fn new(
-        hir: &'a mut Hir,
-        interner: &'a Interner,
-        method: &Declaration,
-        ret: TyId,
-        option: Option<(OptionSupport, TyId)>,
-    ) -> Self {
-        let mut body = Body::unfinished(method.def, BodyKind::Function);
-        body.ret = Some(ret);
-        body.params.push(method.receiver_param);
-        body.params.extend_from_slice(&method.param_data);
+    fn new(hir: &'a mut Hir, interner: &'a Interner, pending: &PendingBody) -> Self {
+        let mut body = Body::unfinished(pending.owner, BodyKind::Function);
+        body.ret = Some(pending.ret);
+        body.params.push(pending.receiver_param);
+        body.params.extend_from_slice(&pending.params);
         Self {
             hir,
             interner,
             body,
-            self_def: method.receiver_def,
-            params: method.param_data.iter().map(|param| param.def).collect(),
+            self_def: pending.receiver_def,
+            params: pending.params.iter().map(|param| param.def).collect(),
             root_statements: Vec::new(),
-            option,
+            option: pending.option,
         }
     }
 

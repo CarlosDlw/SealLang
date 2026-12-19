@@ -324,6 +324,11 @@ fn the_batch_path_keeps_the_body_order() {
     assert_eq!(
         owners,
         [
+            "all",
+            "any",
+            "count",
+            "fold",
+            "for_each",
             "LIMIT",
             "COUNTER",
             "closure",

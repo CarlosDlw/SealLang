@@ -109,7 +109,11 @@ fn duplicate_functions_are_reported_but_both_are_lowered() {
     let hir = fixture.lower();
 
     fixture.expect("E2001", "defined twice");
-    assert_eq!(hir.bodies().len(), 2);
+    assert_eq!(
+        hir.bodies().len(),
+        2 + 5,
+        "both functions plus the five compiler-owned iterator defaults"
+    );
     assert_eq!(
         hir.definitions()
             .iter()

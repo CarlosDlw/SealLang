@@ -1068,6 +1068,12 @@ impl Hir {
             .expect("every HIR installs its built-in traits")
     }
 
+    fn builtin_traits_mut(&mut self) -> &mut builtin::BuiltinTraits {
+        self.builtin
+            .as_mut()
+            .expect("every HIR installs its built-in traits")
+    }
+
     /// Returns the trait definition for `protocol`.
     pub fn protocol_trait(&self, protocol: Protocol) -> DefId {
         self.protocol_defs().trait_def(protocol)

@@ -314,10 +314,10 @@ pub(crate) fn install(
     hir: &mut Hir,
     interner: &Interner,
     fn_traits: &FnTraits,
-) -> (ProtocolDefs, ControlFlowDefs) {
+) -> (ProtocolDefs, ControlFlowDefs, Vec<iterator::PendingBody>) {
     let control_flow = control_flow::install(hir, interner);
     let try_protocol = try_protocol::install(hir, interner);
-    let iterator = iterator::install(hir, interner, fn_traits);
+    let (iterator, pending) = iterator::install(hir, interner, fn_traits);
     let into_iterator = install_into_iterator(hir, interner, iterator.trait_def, iterator.item);
     let index = install_index(hir, interner);
     let index_mut = install_index_mut(hir, interner, index.trait_def, index.output);
@@ -358,6 +358,7 @@ pub(crate) fn install(
             into_exit_code: entry_return.into_exit_code,
         },
         control_flow,
+        pending,
     )
 }
 

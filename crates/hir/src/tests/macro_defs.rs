@@ -6,7 +6,7 @@
 //! records what it was asked for. The recording host is a stub on purpose: what
 //! is under test is the front end's half of the seam, not the type checker.
 
-use seal_def::DefId;
+use seal_def::{DefId, DefKind};
 
 use crate::tests::support::Fixture;
 use crate::{
@@ -107,12 +107,15 @@ fn lower(source: &str) -> (Fixture, Hir) {
     (fixture, hir)
 }
 
-/// Returns the definition called `name`.
+/// Returns the user function called `name`.
+///
+/// The compiler-owned `Iterator` trait also declares methods named `count`
+/// and `last`, so the lookup names the declaration kind it wants.
 fn definition(fixture: &Fixture, hir: &Hir, name: &str) -> DefId {
     let symbol = fixture.interner().intern(name);
     hir.definitions()
         .iter_enumerated()
-        .find(|(_, data)| data.name == symbol)
+        .find(|(_, data)| data.kind == DefKind::Function && data.name == symbol)
         .map(|(definition, _)| definition)
         .expect("the fixture declares the definition")
 }
@@ -652,8 +655,8 @@ fn a_flinched_body_is_not_lowered_twice() {
     );
     assert_eq!(
         hir.bodies().len(),
-        2,
-        "one body per function, however many passes ask for it"
+        2 + 5,
+        "one body per function, plus the five compiler-owned iterator defaults"
     );
 }
 

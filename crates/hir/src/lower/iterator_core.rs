@@ -23,13 +23,20 @@ impl<'a> Lowering<'a> {
         let trait_def = self.hir.protocol_trait(Protocol::Iterator);
         let fn_traits = *self.hir.function_traits();
         let interner = self.interner;
-        crate::builtin::iterator::install_core_methods(
+        let pending = crate::builtin::iterator::install_core_methods(
             self.hir_mut(),
             interner,
             &fn_traits,
             trait_def,
             option,
         );
+        crate::builtin::extend_pending_iterator_bodies(self.hir_mut(), pending);
+    }
+
+    /// Builds the compiler-owned iterator bodies queued by the header phase.
+    pub(super) fn install_builtin_bodies(&mut self) {
+        let interner = self.interner;
+        crate::builtin::install_pending_bodies(self.hir_mut(), interner);
     }
 
     /// Finds the canonical core `Option` enum by package fact and variant
