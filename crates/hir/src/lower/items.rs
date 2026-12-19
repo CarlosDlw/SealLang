@@ -1367,13 +1367,8 @@ impl Lowering<'_> {
                         seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_)) => false,
                         seal_ty::GenericArg::Const(_) => true,
                     });
-            let implementations = self.hir.trait_impls();
-            if concrete
-                && let Some(first) = implementations
-                    .iter()
-                    .find(|implementation| implementation.trait_ref == trait_ref)
-            {
-                let first_span = self.hir.definitions().get(first.def).span;
+            if concrete && let Some(first) = self.hir.ty_ctxt().trait_impl_def(trait_ref) {
+                let first_span = self.hir.definitions().get(first).span;
                 self.error(
                     codes::E2021,
                     span,
@@ -2490,13 +2485,7 @@ impl Lowering<'_> {
         if declaration.assoc_types.is_empty() {
             return;
         }
-        let Some(stored) = self
-            .hir
-            .ty_ctxt()
-            .trait_impls()
-            .into_iter()
-            .find(|candidate| candidate.def == implementation.impl_def)
-        else {
+        let Some(stored) = self.hir.ty_ctxt().trait_impl_of(implementation.impl_def) else {
             return;
         };
         let trait_name = self

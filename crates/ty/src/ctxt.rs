@@ -1128,6 +1128,42 @@ impl TyCtxt {
         self.trait_impls.borrow().clone()
     }
 
+    /// Returns the declaration of the first implementation whose header equals
+    /// `trait_ref`.
+    ///
+    /// The lookup reads the type's implementation index instead of cloning every
+    /// implementation, so a duplicate check during lowering does not copy the
+    /// whole table once per impl block.
+    pub fn trait_impl_def(&self, trait_ref: TraitRef) -> Option<DefId> {
+        let implementations = self.trait_impls.borrow();
+        let head = self.impl_head(trait_ref.self_ty);
+        if head == ImplHead::Param {
+            let blanket = self.blanket_trait_impls.borrow();
+            return blanket.iter().find_map(|index| {
+                let implementation = &implementations[*index];
+                (implementation.trait_ref == trait_ref).then_some(implementation.def)
+            });
+        }
+        let index = self.trait_impl_index.borrow();
+        let positions = index.get(&(trait_ref.trait_def, head))?;
+        positions.iter().find_map(|position| {
+            let implementation = &implementations[*position];
+            (implementation.trait_ref == trait_ref).then_some(implementation.def)
+        })
+    }
+
+    /// Returns the registered implementation with the given declaration.
+    ///
+    /// The value is cloned one entry at a time, which is what a per-impl
+    /// validation needs; cloning the whole table for every block is quadratic.
+    pub fn trait_impl_of(&self, def: DefId) -> Option<TraitImplDef> {
+        self.trait_impls
+            .borrow()
+            .iter()
+            .find(|implementation| implementation.def == def)
+            .cloned()
+    }
+
     /// Replaces the trait reference of one registered implementation.
     ///
     /// Type checking normalizes an implementation header after declarations
