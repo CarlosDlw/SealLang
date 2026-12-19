@@ -112,13 +112,22 @@ impl Resolver<'_> {
             if let Some(key) =
                 resolve_named_item_at(self.db, self.file, raw, Namespace::Value, anchor)
                 && let Some(item) = item_facts(self.db, key)
-                && item.kind == DefKind::Variant
-                && let Some(owner) = self.variant_owner(key)
             {
-                return Some(TypeInfo {
-                    key: Some(owner.key),
-                    display: owner.name,
-                });
+                if item.kind == DefKind::Variant
+                    && let Some(owner) = self.variant_owner(key)
+                {
+                    return Some(TypeInfo {
+                        key: Some(owner.key),
+                        display: owner.name,
+                    });
+                }
+                if matches!(
+                    item.kind,
+                    DefKind::Const | DefKind::Static | DefKind::ExternStatic
+                ) && let Some(ty) = item.ty.as_deref()
+                {
+                    return TypeInfo::new_at(self.db, self.file, ty, Some(anchor));
+                }
             }
         }
         TypeInfo::new_at(self.db, self.file, raw, Some(anchor))

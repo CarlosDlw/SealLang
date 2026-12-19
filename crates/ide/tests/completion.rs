@@ -1603,6 +1603,290 @@ func main(wrapper: Wrapper) {
 }
 
 #[test]
+fn a_field_access_on_a_dereferenced_reference_offers_fields_and_methods() {
+    let result = at(r#"struct Point {
+  x: i32,
+  y: i32,
+}
+impl Point {
+  func shift(self: *Point, dx: i32) -> Point { Point { x: (*self).x + dx, y: (*self).y } }
+}
+func main(instance: *Point) {
+  (*instance).<|>
+}
+"#);
+    assert_eq!(find(&result, "x").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "y").kind, CompletionKind::Field);
+    assert_eq!(find(&result, "shift").kind, CompletionKind::Method);
+
+    let generic = at(r#"struct Point {
+  x: i32,
+}
+impl Point {
+  func get(self: *Point) -> i32 { (*self).x }
+}
+struct Wrapper<T> {
+  inner: T,
+}
+impl<T> Wrapper<T> {
+  func show(self: *Wrapper<T>) {
+    (*self).<|>
+  }
+}
+"#);
+    assert_eq!(find(&generic, "inner").kind, CompletionKind::Field);
+    assert_eq!(find(&generic, "show").kind, CompletionKind::Method);
+
+    let local = at(r#"struct Point {
+  x: i32,
+}
+func make() -> *Point { panic("none") }
+func main() {
+  let instance = make();
+  (*instance).<|>
+}
+"#);
+    assert_eq!(find(&local, "x").kind, CompletionKind::Field, "{local:?}");
+
+    let field = at(r#"struct Point {
+  x: i32,
+}
+struct Holder {
+  point: *Point,
+}
+func main(holder: *Holder) {
+  (*holder.point).<|>
+}
+"#);
+    assert_eq!(find(&field, "x").kind, CompletionKind::Field, "{field:?}");
+
+    let field_chain = at(r#"struct Point {
+  x: i32,
+}
+struct Holder {
+  point: *Point,
+}
+func main(holder: *Holder) {
+  (*holder).point.<|>
+}
+"#);
+    assert_eq!(
+        find(&field_chain, "x").kind,
+        CompletionKind::Field,
+        "{field_chain:?}"
+    );
+
+    let method_chain = at(r#"struct Point {
+  x: i32,
+}
+struct Holder {
+  marker: i32,
+}
+impl Holder {
+  func point(self: *Holder) -> *Point { panic("none") }
+}
+func main(holder: *Holder) {
+  (*holder).point().<|>
+}
+"#);
+    assert_eq!(
+        find(&method_chain, "x").kind,
+        CompletionKind::Field,
+        "{method_chain:?}"
+    );
+
+    let exclusive = at(r#"struct Point {
+  x: i32,
+}
+func main(instance: *mut Point) {
+  (*instance).<|>
+}
+"#);
+    assert_eq!(
+        find(&exclusive, "x").kind,
+        CompletionKind::Field,
+        "{exclusive:?}"
+    );
+
+    let generic_method = at(r#"struct Point {
+  x: i32,
+}
+struct Holder<T> {
+  marker: i32,
+  value: T,
+}
+impl<T> Holder<T> {
+  func point(self: *Holder<T>) -> *T { &(*self).value }
+}
+func main(holder: *Holder<Point>) {
+  (*holder).point().<|>
+}
+"#);
+    assert_eq!(
+        find(&generic_method, "x").kind,
+        CompletionKind::Field,
+        "{generic_method:?}"
+    );
+
+    let deref = at(r#"struct Content {
+  value: i32,
+}
+impl Content {
+  func read(self: *Content) -> i32 { (*self).value }
+}
+struct Wrapper {
+  content: Content,
+}
+impl Deref for Wrapper {
+  type Target = Content;
+  func deref(self: *Wrapper) -> *Content { &(*self).content }
+}
+func main(wrapper: *Wrapper) {
+  (*wrapper).<|>
+}
+"#);
+    assert_eq!(
+        find(&deref, "content").kind,
+        CompletionKind::Field,
+        "{deref:?}"
+    );
+    assert_eq!(
+        find(&deref, "read").kind,
+        CompletionKind::Method,
+        "{deref:?}"
+    );
+
+    let typed = at(r#"struct Point {
+  x: i32,
+  y: i32,
+}
+func main(instance: *Point) {
+  (*instance).y<|>
+}
+"#);
+    assert_eq!(find(&typed, "y").kind, CompletionKind::Field, "{typed:?}");
+
+    let self_alias = at(r#"struct Point {
+  x: i32,
+}
+trait Show {
+  func show(self: *Self) -> i32;
+}
+impl Show for Point {
+  func show(self: *Self) -> i32 {
+    (*self).<|>
+  }
+}
+"#);
+    assert_eq!(
+        find(&self_alias, "x").kind,
+        CompletionKind::Field,
+        "{self_alias:?}"
+    );
+
+    let borrowed = at(r#"struct Point {
+  x: i32,
+}
+func main() {
+  let point = Point { x: 1 };
+  let instance = &point;
+  (*instance).<|>
+}
+"#);
+    assert!(
+        labels(&borrowed).contains(&"x"),
+        "the borrowed local offers the pointee fields: {borrowed:?}"
+    );
+
+    let field_local = at(r#"struct Point {
+  x: i32,
+}
+struct Holder {
+  point: *Point,
+}
+func main(holder: *Holder) {
+  let instance = (*holder).point;
+  (*instance).<|>
+}
+"#);
+    assert!(
+        labels(&field_local).contains(&"x"),
+        "the field local offers the pointee fields: {field_local:?}"
+    );
+
+    let looped = at(r#"struct Point {
+  x: i32,
+}
+func main(values: *[*Point]) {
+  for instance in values {
+    (*instance).<|>
+  }
+}
+"#);
+    assert!(
+        labels(&looped).contains(&"x"),
+        "the loop binding offers the pointee fields: {looped:?}"
+    );
+
+    let call_receiver = at(r#"struct Point {
+  x: i32,
+}
+func make() -> *Point { panic("none") }
+func main() {
+  (*make()).<|>
+}
+"#);
+    assert!(
+        labels(&call_receiver).contains(&"x"),
+        "the call result offers the pointee fields: {call_receiver:?}"
+    );
+
+    let raw_pointer = at(r#"struct Point {
+  x: i32,
+}
+func main(instance: *raw Point) {
+  (*instance).<|>
+}
+"#);
+    assert!(
+        labels(&raw_pointer).contains(&"x"),
+        "the raw pointer offers the pointee fields: {raw_pointer:?}"
+    );
+
+    let matched = at(r#"struct Point {
+  x: i32,
+}
+enum Holder {
+  Point(*Point),
+  Empty,
+}
+func main(holder: Holder) {
+  match holder {
+    Holder::Point(instance) => (*instance).<|>,
+    Holder::Empty => 0,
+  }
+}
+"#);
+    assert!(
+        labels(&matched).contains(&"x"),
+        "the match binding offers the pointee fields: {matched:?}"
+    );
+
+    let static_ref = at(r#"struct Point {
+  x: i32,
+}
+static INSTANCE: *Point = null;
+func main() {
+  (*INSTANCE).<|>
+}
+"#);
+    assert!(
+        labels(&static_ref).contains(&"x"),
+        "the static reference offers the pointee fields: {static_ref:?}"
+    );
+}
+
+#[test]
 fn a_trait_object_and_a_bounded_type_parameter_offer_their_bound_methods() {
     let object = at(r#"trait Area {
   func area(self: *Self) -> i32;
