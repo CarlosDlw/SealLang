@@ -108,6 +108,7 @@ fn check_definition(
         .collect();
     let mut seen: Vec<String> = Vec::new();
     for body in bodies {
+        seal_cancel::checkpoint();
         for block in &body.blocks {
             for statement in &block.statements {
                 let seal_mir::StatementKind::Assign { rvalue, .. } = &statement.kind else {
@@ -587,6 +588,7 @@ impl<'a> DefinitionHost<'a> {
             }
         }
         while let Some(body) = queue.pop_front() {
+            seal_cancel::checkpoint();
             let node = &hir.bodies()[body];
             // A body this host already checked and lowered is reused: a unit is
             // analyzed again for every body the pass had not lowered yet, and

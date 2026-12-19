@@ -38,6 +38,7 @@ impl PreparedMessage {
     pub(crate) fn result(id: RequestId, value: impl Serialize) -> Result<Self, serde_json::Error> {
         let outgoing = {
             let _serialization = Timer::start(Stage::Serialization);
+            seal_cancel::checkpoint();
             Outgoing::result(id, value)?
         };
         Ok(Self::from_outgoing(outgoing))
@@ -46,6 +47,7 @@ impl PreparedMessage {
     /// Validates a hand-written result body and wraps it for the wire.
     pub(crate) fn raw_result_json(id: RequestId, json: String) -> Result<Self, serde_json::Error> {
         let _serialization = Timer::start(Stage::Serialization);
+        seal_cancel::checkpoint();
         let raw = RawValue::from_string(json)?;
         Ok(Self::raw_result(id, raw))
     }
@@ -66,6 +68,7 @@ impl PreparedMessage {
     ) -> Result<Self, serde_json::Error> {
         let outgoing = {
             let _serialization = Timer::start(Stage::Serialization);
+            seal_cancel::checkpoint();
             Outgoing::notification(method, params)?
         };
         Ok(Self::from_outgoing(outgoing))
@@ -188,10 +191,10 @@ impl WorkerFreshness {
         }
     }
 
-    /// Checks cancellation and whether the freshness epoch moved.
+    /// Checks cancellation, deadlines, and whether the freshness epoch moved.
     pub(crate) fn check(&self, token: &CancellationToken) -> Result<(), PreparedOutcome> {
-        if token.is_requested() {
-            return Err(PreparedOutcome::Cancelled(Cancelled::Requested));
+        if let Some(reason) = token.reason() {
+            return Err(PreparedOutcome::Cancelled(reason));
         }
         if self.epoch.load(Ordering::Acquire) != self.captured {
             return Err(PreparedOutcome::Stale);
@@ -482,6 +485,7 @@ fn estimated_bytes(message: &Outgoing) -> usize {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     use seal_ide::{CancellationToken, Cancelled};
     use seal_lsp_rpc::outgoing::{OutgoingLimits, OutgoingQueue};
@@ -566,6 +570,19 @@ mod tests {
         assert!(matches!(
             freshness.check(&token),
             Err(PreparedOutcome::Cancelled(Cancelled::Requested))
+        ));
+
+        let stale = CancellationToken::new();
+        stale.mark_stale();
+        assert!(matches!(
+            freshness.check(&stale),
+            Err(PreparedOutcome::Cancelled(Cancelled::Stale))
+        ));
+
+        let expired = CancellationToken::new().with_deadline(Duration::ZERO);
+        assert!(matches!(
+            freshness.check(&expired),
+            Err(PreparedOutcome::Cancelled(Cancelled::Deadline))
         ));
     }
 

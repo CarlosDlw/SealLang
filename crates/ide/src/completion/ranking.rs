@@ -198,12 +198,16 @@ pub(crate) fn rank(
     let mut ranked = Vec::with_capacity(candidates.len());
     let mut interrupted = false;
     for (index, candidate) in candidates.into_iter().enumerate() {
-        if index % CHECK_STRIDE == 0 && cancel.is_cancelled() {
-            if cancel.is_requested() {
-                return Err(Cancelled::Requested);
+        if index % CHECK_STRIDE == 0
+            && let Some(reason) = cancel.reason()
+        {
+            match reason {
+                Cancelled::Deadline if !cancel.hard_deadline_expired() => {
+                    interrupted = true;
+                    break;
+                }
+                reason => return Err(reason),
             }
-            interrupted = true;
-            break;
         }
         let Some(score) = match_score(&candidate.filter_text, prefix) else {
             continue;

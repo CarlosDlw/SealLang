@@ -384,7 +384,7 @@ impl Resolver<'_> {
                     ret = substitute_text(&ret, &method_map, &[]);
                 }
                 let mut info = TypeInfo::new_at(self.db, self.file, &ret, Some(anchor))?;
-                if info.key.is_none() {
+                if member.return_ty_key.is_some() {
                     info.key = member.return_ty_key;
                 }
                 return Some(info);
@@ -404,7 +404,7 @@ impl Resolver<'_> {
             })?;
             let ret = substitute_text(member.return_ty.as_deref()?, &map, &member.generics);
             let mut info = TypeInfo::new_at(self.db, self.file, &ret, Some(anchor))?;
-            if info.key.is_none() {
+            if member.return_ty_key.is_some() {
                 info.key = member.return_ty_key;
             }
             return Some(info);
@@ -444,7 +444,7 @@ impl Resolver<'_> {
                 ret = substitute_text(&ret, &method_map, &[]);
             }
             let mut info = TypeInfo::new_at(self.db, self.file, &ret, Some(anchor))?;
-            if info.key.is_none() {
+            if member.return_ty_key.is_some() {
                 info.key = member.return_ty_key;
             }
             return Some(info);
@@ -517,7 +517,7 @@ impl Resolver<'_> {
             .find(|local| local.range.start == binding.declaration_start)?;
         if let Some(ty) = local.ty.as_deref() {
             let mut info = TypeInfo::new_at(self.db, self.file, ty, Some(anchor))?;
-            if info.key.is_none() {
+            if local.ty_key.is_some() {
                 info.key = local.ty_key;
             }
             return Some(info);

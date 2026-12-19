@@ -11,6 +11,7 @@ use crate::id::HirStmtId;
 impl Lowering<'_> {
     /// Lowers one statement.
     pub(super) fn lower_stmt(&mut self, statement: AstStmtId) -> HirStmtId {
+        seal_cancel::checkpoint();
         let (span, kind) = {
             let statement = self.ast.stmt(statement);
             (statement.span, statement.kind.clone())

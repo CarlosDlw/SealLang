@@ -60,6 +60,7 @@ pub(crate) fn select_targets(targets: &[ExpansionTarget]) -> (Vec<ExpansionTarge
     let mut selected = Vec::new();
     let mut truncated = false;
     for target in targets {
+        seal_cancel::checkpoint();
         let bytes = target.name.len().saturating_mul(2).saturating_add(256);
         if !budget.take(bytes) {
             truncated = true;
@@ -90,6 +91,7 @@ pub(crate) fn lenses(
 ) -> Vec<RenderedLens> {
     let mut lenses = Vec::with_capacity(targets.len());
     for (position, target) in targets.iter().enumerate() {
+        seal_cancel::checkpoint();
         let order = targets[..position]
             .iter()
             .filter(|other| other.call_site == target.call_site)

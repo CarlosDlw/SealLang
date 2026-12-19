@@ -19,6 +19,7 @@ pub(super) fn check_block(
 ) -> BlockOutcome {
     let statement_count = checker.body().block(block).statements.len();
     for index in 0..statement_count {
+        seal_cancel::checkpoint();
         let statement = checker.body().block(block).statements[index];
         flow = check_stmt(checker, statement, flow);
     }
@@ -64,6 +65,7 @@ pub(super) fn check_block(
 }
 
 fn check_stmt(checker: &mut Checker<'_>, statement: HirStmtId, mut flow: Flow) -> Flow {
+    seal_cancel::checkpoint();
     let (span, kind) = {
         let statement = checker.body().stmt(statement);
         (statement.span, statement.kind.clone())

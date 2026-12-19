@@ -129,6 +129,7 @@ impl Lowering<'_> {
         let limit = Limits::LANGUAGE.rounds;
         let mut round = 1;
         loop {
+            seal_cancel::checkpoint();
             let calls = self.unexpanded_item_calls();
             if calls.is_empty() {
                 break;
@@ -141,6 +142,7 @@ impl Lowering<'_> {
             // source order across the two engines.
             let mut blocked = false;
             for call in calls {
+                seal_cancel::checkpoint();
                 if blocked {
                     self.deferred_header_calls.insert((call.unit, call.id));
                     continue;

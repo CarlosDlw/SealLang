@@ -147,6 +147,7 @@ impl Checker<'_> {
         flow: &mut Flow,
         mode: PlaceMode,
     ) -> TyId {
+        seal_cancel::checkpoint();
         let (span, kind) = {
             let expr = self.body().expr(expr);
             (expr.span, expr.kind.clone())

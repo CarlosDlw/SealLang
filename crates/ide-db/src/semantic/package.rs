@@ -349,6 +349,7 @@ fn item_token_fingerprints(
 ) -> HashMap<DefId, u128> {
     let mut fingerprints = HashMap::new();
     for (def, data) in hir.definitions().iter_enumerated() {
+        seal_cancel::checkpoint();
         if data.file.is_none() || data.package.index() as usize != package {
             continue;
         }
@@ -459,6 +460,7 @@ pub(crate) fn build_package_header(
     images: &BTreeMap<usize, Arc<PackageDependencyImage>>,
     dependency_fingerprints: &BTreeMap<usize, u128>,
 ) -> Option<Arc<PackageHeaderLowering>> {
+    seal_cancel::checkpoint();
     let closure = closure_packages(model, package);
     let own_files: Vec<FileId> = model
         .packages
@@ -482,6 +484,7 @@ pub(crate) fn build_package_header(
 
     let mut parsed: BTreeMap<FileId, ParsedHeaderFile> = BTreeMap::new();
     for file in &own_files {
+        seal_cancel::checkpoint();
         let parsed_file = header_parse_query(db, workspace, *file)?;
         parsed.insert(
             *file,
@@ -495,6 +498,7 @@ pub(crate) fn build_package_header(
         );
     }
     for index in &closure {
+        seal_cancel::checkpoint();
         let index = *index;
         if index == package {
             continue;
@@ -651,6 +655,7 @@ pub(crate) fn build_package_header(
     let mut owners_by_key: BTreeMap<(FileId, u32), usize> = BTreeMap::new();
     let mut body_keys = std::collections::HashSet::new();
     for owner in snapshot.body_owners() {
+        seal_cancel::checkpoint();
         let definition = snapshot.hir().definitions().get(owner);
         if definition.package != owner_package || definition.file.is_none() {
             continue;

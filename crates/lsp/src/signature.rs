@@ -231,6 +231,7 @@ fn response_budgeted(
     let mut signatures = Vec::new();
     let mut truncated = false;
     for (index, signature) in help.signatures.iter().enumerate() {
+        seal_cancel::checkpoint();
         if budget.remaining_items() == 0 {
             truncated = true;
             break;
@@ -280,6 +281,7 @@ fn information(
     let mut parameters = Vec::with_capacity(signature.parameters.len());
     let mut parameter_bytes = 0usize;
     for (position, parameter) in signature.parameters.iter().enumerate() {
+        seal_cancel::checkpoint();
         let label = if let Some(offsets) = &offsets {
             ParameterLabel::LabelOffsets(offsets[position])
         } else {
@@ -379,6 +381,7 @@ fn parameter_utf16_offsets(label: &str, parameters: &[seal_ide::Parameter]) -> V
     }
     let mut boundaries: Vec<(u32, usize, usize)> = Vec::with_capacity(parameters.len() * 2);
     for (index, parameter) in parameters.iter().enumerate() {
+        seal_cancel::checkpoint();
         boundaries.push((parameter.range.start, index, 0));
         boundaries.push((parameter.range.end, index, 1));
     }

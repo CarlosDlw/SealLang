@@ -58,6 +58,7 @@ impl Lowering<'_> {
             .map(|(index, (item, owner))| (MacroDefId::new(index as u32), *item, *owner))
             .collect();
         for (_, item, owner) in self.macro_definitions.clone() {
+            seal_cancel::checkpoint();
             self.lower_definition_body(item, owner);
         }
     }

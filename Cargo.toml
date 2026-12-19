@@ -75,6 +75,7 @@ seal-ide = { path = "crates/ide" }
 seal-lsp-rpc = { path = "crates/lsp-rpc" }
 seal-lsp = { path = "crates/lsp" }
 seal-metrics = { path = "crates/metrics" }
+seal-cancel = { path = "crates/cancel" }
 seal-lsp-bench = { path = "crates/lsp-bench" }
 blake3 = "1.8"
 ed25519-dalek = { version = "2.1", default-features = false, features = ["std"] }

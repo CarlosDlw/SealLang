@@ -256,6 +256,7 @@ impl Scanner<'_> {
         let mut digits = false;
         let mut last_separator = None;
         while let Some(byte) = self.cursor.first_byte() {
+            self.checkpoint_stride();
             if byte.is_ascii_digit() {
                 cleaned.push(byte as char);
                 digits = true;
@@ -313,6 +314,7 @@ impl Scanner<'_> {
         let mut last_separator = None;
         let radix = base.radix();
         while let Some(byte) = self.cursor.first_byte() {
+            self.checkpoint_stride();
             if byte == b'_' {
                 let position = self.cursor.position();
                 if !digits {
@@ -384,6 +386,7 @@ impl Scanner<'_> {
         let mut digits = false;
         let mut last_separator = None;
         while let Some(byte) = self.cursor.first_byte() {
+            self.checkpoint_stride();
             if byte.is_ascii_digit() {
                 cleaned.push(byte as char);
                 digits = true;
@@ -437,6 +440,7 @@ impl Scanner<'_> {
         }
         let start = self.cursor.position();
         while let Some(character) = self.cursor.first() {
+            self.checkpoint_stride();
             if seal_unicode::is_ident_continue(character) {
                 self.cursor.bump_char();
             } else {

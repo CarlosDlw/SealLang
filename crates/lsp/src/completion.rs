@@ -259,6 +259,7 @@ pub(crate) fn prepare_response(
     let mut truncated = false;
     let mut items = Vec::new();
     for item in &result.items {
+        seal_cancel::checkpoint();
         let (converted, item_truncated, bytes) =
             convert_item(index, encoding, client, item, &mut budget);
         truncated |= item_truncated;
@@ -279,6 +280,7 @@ pub(crate) fn prepare_response(
         items,
     };
     let raw = loop {
+        seal_cancel::checkpoint();
         let raw = serde_json::value::to_raw_value(&list)?;
         if raw.get().len() <= COMPLETION_TOTAL_MAX_BYTES || list.items.is_empty() {
             break raw;
@@ -511,6 +513,7 @@ fn documentation_bounded(client: CompletionClient, docs: &str) -> (Documentation
 pub(crate) fn plaintext(markdown: &str) -> String {
     let mut output = String::with_capacity(markdown.len());
     for (index, line) in markdown.lines().enumerate() {
+        seal_cancel::checkpoint();
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             continue;

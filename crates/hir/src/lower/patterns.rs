@@ -112,6 +112,7 @@ impl Lowering<'_> {
     /// Lowers one match arm pattern and installs its bindings in the current
     /// scope.
     pub(super) fn lower_arm_pattern(&mut self, pattern: AstPatternId) -> HirPatternId {
+        seal_cancel::checkpoint();
         let raw = self.build_raw_pattern(pattern);
 
         let mut bindings = Vec::new();

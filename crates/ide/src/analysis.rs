@@ -508,19 +508,22 @@ impl Analysis {
         // Completion turns its deadline into a partial answer, so only an
         // explicit client cancellation stops it before it starts.
         cancel.check_requested()?;
-        salsa::Cancelled::catch(AssertUnwindSafe(|| {
-            self.db.unwind_if_cancelled();
-            completion::completion(
-                &self.db,
-                &self.vfs,
-                &self.cache,
-                file,
-                offset,
-                options,
-                cancel,
-            )
-        }))
-        .map_err(|_| Cancelled::Stale)?
+        let result = cancel.guard_partial(|| {
+            salsa::Cancelled::catch(AssertUnwindSafe(|| {
+                self.db.unwind_if_cancelled();
+                completion::completion(
+                    &self.db,
+                    &self.vfs,
+                    &self.cache,
+                    file,
+                    offset,
+                    options,
+                    cancel,
+                )
+            }))
+            .unwrap_or(Err(Cancelled::Stale))
+        });
+        result.and_then(|value| value)
     }
 
     /// Resolves the documentation of a completion item's declaration.
@@ -562,17 +565,20 @@ impl Analysis {
         // A client cancellation stops the request before it starts; a soft
         // deadline only degrades refinement, so it is not checked here.
         cancel.check_requested()?;
-        salsa::Cancelled::catch(AssertUnwindSafe(|| {
-            self.db.unwind_if_cancelled();
-            let Some(text) = self.file_text(file) else {
-                return Ok(None);
-            };
-            if text.is_empty() {
-                return Ok(None);
-            }
-            signature::signature_help(&self.db, file, &text, offset, previous, cancel)
-        }))
-        .map_err(|_| Cancelled::Stale)?
+        let result = cancel.guard(|| {
+            salsa::Cancelled::catch(AssertUnwindSafe(|| {
+                self.db.unwind_if_cancelled();
+                let Some(text) = self.file_text(file) else {
+                    return Ok(None);
+                };
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                signature::signature_help(&self.db, file, &text, offset, previous, cancel)
+            }))
+            .unwrap_or(Err(Cancelled::Stale))
+        });
+        result.and_then(|value| value)
     }
 
     /// Returns the expansion document `file` is, with the call and template
@@ -681,20 +687,24 @@ impl Analysis {
         cancel.check()
     }
 
-    /// Runs a feature, mapping a salsa unwind to [`Cancelled::Stale`].
+    /// Runs a feature in an ambient cancellation scope.
     ///
-    /// The unwind is caught exactly once, at the feature boundary, so no
-    /// cancellation payload escapes into the dispatcher.
+    /// A compiler checkpoint or a Salsa revision cancellation unwinds through
+    /// the boundary and becomes the token's cancellation reason without leaving
+    /// a memoized query behind. Non-cancellation panics propagate unchanged.
     fn run<T>(
         &self,
         cancel: &CancellationToken,
         body: impl FnOnce() -> Cancellable<T>,
     ) -> Cancellable<T> {
-        salsa::Cancelled::catch(AssertUnwindSafe(|| {
-            self.check(cancel)?;
-            body()
-        }))
-        .map_err(|_| Cancelled::Stale)?
+        let result = cancel.guard(|| {
+            salsa::Cancelled::catch(AssertUnwindSafe(|| {
+                self.check(cancel)?;
+                body()
+            }))
+            .unwrap_or(Err(Cancelled::Stale))
+        });
+        result.and_then(|value| value)
     }
 }
 

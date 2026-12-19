@@ -493,6 +493,13 @@ pub struct FileSemantics {
 
 impl FileSemantics {
     /// Adds the facts of one owner into this file value.
+    ///
+    /// Two owners of the same file can report the same source construct: the
+    /// header snapshot keeps a supermacro body, and every body result rebuilds
+    /// the facts of the whole file around its own checked body. Merging appends
+    /// in linear time; [`Self::sort`] collapses the duplicates field by field,
+    /// so a later, less complete copy never hides the checked facts of the owner
+    /// that produced the body.
     pub(crate) fn merge(&mut self, other: FileSemantics) {
         self.methods.extend(other.methods);
         self.fields.extend(other.fields);
@@ -686,28 +693,122 @@ impl FileSemantics {
         self.supermacro_calls.push(fact);
     }
 
-    /// Sorts the fact lists into the source order the full-file build uses.
+    /// Sorts the fact lists into source order and collapses duplicate facts.
     pub(crate) fn sort(&mut self) {
-        self.methods
-            .sort_by_key(|fact| (fact.range.start, fact.range.end));
-        self.fields
-            .sort_by_key(|fact| (fact.range.start, fact.range.end));
-        self.variants
-            .sort_by_key(|fact| (fact.range.start, fact.range.end));
-        self.calls
-            .sort_by_key(|fact| (fact.range.start, fact.range.end));
-        self.constants
-            .sort_by_key(|fact| (fact.range.start, fact.range.end));
-        self.locals
-            .sort_by_key(|local| (local.range.start, local.range.end, local.name.clone()));
-        self.expressions
-            .sort_by_key(|expression| (expression.range.start, expression.range.end));
-        self.returns
-            .sort_by_key(|fact| (fact.position, fact.range.start, fact.range.end));
-        self.expansions
-            .sort_by_key(|fact| (fact.range.start, fact.range.end));
-        self.supermacro_calls
-            .sort_by_key(|fact| (fact.range.start, fact.range.end));
+        collapse_facts(
+            &mut self.methods,
+            |fact| (fact.range.start, fact.range.end, fact.name.clone()),
+            absorb_method,
+        );
+        collapse_facts(
+            &mut self.fields,
+            |fact| (fact.range.start, fact.range.end, fact.name.clone()),
+            absorb_field,
+        );
+        collapse_facts(
+            &mut self.variants,
+            |fact| (fact.range.start, fact.range.end, fact.name.clone()),
+            |existing, other| {
+                if existing.name.is_empty() {
+                    existing.name = other.name;
+                }
+            },
+        );
+        collapse_facts(
+            &mut self.calls,
+            |fact| (fact.range.start, fact.range.end, fact.name.clone()),
+            absorb_call,
+        );
+        collapse_facts(
+            &mut self.constants,
+            |fact| (fact.range.start, fact.range.end),
+            |existing, other| {
+                if existing.ty.is_none() {
+                    existing.ty = other.ty;
+                }
+            },
+        );
+        collapse_facts(
+            &mut self.locals,
+            |local| {
+                (
+                    local.range.start,
+                    local.range.end,
+                    local.name.clone(),
+                    local.kind as u8,
+                )
+            },
+            absorb_local,
+        );
+        collapse_facts(
+            &mut self.expressions,
+            |expression| {
+                (
+                    expression.range.start,
+                    expression.range.end,
+                    expression.category as u8,
+                )
+            },
+            absorb_expression,
+        );
+        collapse_facts(
+            &mut self.returns,
+            |returned| {
+                (
+                    returned.position,
+                    returned.range.start,
+                    returned.range.end,
+                    returned.kind as u8,
+                )
+            },
+            |existing, other| {
+                if existing.ty.is_none() {
+                    existing.ty = other.ty;
+                }
+                if existing.ty_key.is_none() {
+                    existing.ty_key = other.ty_key;
+                }
+                existing.declared |= other.declared;
+                existing.generated |= other.generated;
+            },
+        );
+        collapse_facts(
+            &mut self.expansions,
+            |expansion| {
+                (
+                    expansion.range.start,
+                    expansion.range.end,
+                    expansion.call_range.start,
+                    expansion.call_range.end,
+                    expansion.macro_name.clone(),
+                )
+            },
+            |existing, other| {
+                if existing.produced.is_none() {
+                    existing.produced = other.produced;
+                }
+                if existing.chain.len() < other.chain.len() {
+                    existing.chain = other.chain;
+                }
+            },
+        );
+        collapse_facts(
+            &mut self.supermacro_calls,
+            |call| {
+                (
+                    call.range.start,
+                    call.range.end,
+                    call.call_range.start,
+                    call.call_range.end,
+                    call.macro_name.clone(),
+                )
+            },
+            |existing, other| {
+                if existing.produced.is_none() && other.produced.is_some() {
+                    *existing = other;
+                }
+            },
+        );
     }
 
     /// Returns the method call whose name covers `offset`.
@@ -820,6 +921,170 @@ impl FileSemantics {
     pub fn supermacro_calls(&self) -> &[SupermacroCallFacts] {
         &self.supermacro_calls
     }
+}
+
+/// Sorts one fact list and combines entries that describe the same construct.
+fn collapse_facts<T, K: Ord>(
+    items: &mut Vec<T>,
+    key: impl Fn(&T) -> K,
+    mut absorb: impl FnMut(&mut T, T),
+) {
+    if items.len() < 2 {
+        return;
+    }
+    let mut combined = std::mem::take(items);
+    combined.sort_by_key(&key);
+    let mut merged: Vec<T> = Vec::with_capacity(combined.len());
+    for fact in combined {
+        if let Some(existing) = merged.last_mut()
+            && key(existing) == key(&fact)
+        {
+            absorb(existing, fact);
+            continue;
+        }
+        merged.push(fact);
+    }
+    *items = merged;
+}
+
+fn absorb_local(existing: &mut LocalFacts, other: LocalFacts) {
+    existing.uses.extend(other.uses);
+    existing.uses.sort_by_key(|range| (range.start, range.end));
+    existing.uses.dedup();
+    let richer_type = existing.ty_key.is_none() && other.ty_key.is_some();
+    if existing.ty_key.is_none() {
+        existing.ty_key = other.ty_key;
+    }
+    if existing.ty.is_none() || richer_type {
+        existing.ty = other.ty;
+    }
+    if existing.callable.is_none() || richer_type {
+        existing.callable = other.callable;
+    }
+    if existing.layout.is_none() || richer_type {
+        existing.layout = other.layout;
+    }
+    if existing.declared_ty.is_none() {
+        existing.declared_ty = other.declared_ty;
+    }
+    if existing.initializer.is_none() {
+        existing.initializer = other.initializer;
+    }
+    if existing.binding_mode.is_none() {
+        existing.binding_mode = other.binding_mode;
+    }
+    if existing.capture_storage.is_none() {
+        existing.capture_storage = other.capture_storage;
+    }
+    if existing.scope.is_empty() {
+        existing.scope = other.scope;
+    }
+    existing.mutable |= other.mutable;
+    existing.generated |= other.generated;
+}
+
+fn absorb_expression(existing: &mut ExpressionFacts, other: ExpressionFacts) {
+    let richer_type = existing.ty_key.is_none() && other.ty_key.is_some();
+    if existing.ty_key.is_none() {
+        existing.ty_key = other.ty_key;
+    }
+    if existing.ty.is_none() || richer_type {
+        existing.ty = other.ty;
+    }
+    if existing.callable.is_none() || richer_type {
+        existing.callable = other.callable;
+    }
+    if existing.layout.is_none() || richer_type {
+        existing.layout = other.layout;
+    }
+    if existing.cast_from.is_none() {
+        existing.cast_from = other.cast_from;
+    }
+    if existing.literal.is_none() {
+        existing.literal = other.literal;
+    }
+    if existing.operation.is_none() {
+        existing.operation = other.operation;
+    }
+}
+
+fn absorb_method(existing: &mut MethodFacts, other: MethodFacts) {
+    let richer_target = existing.target.is_none() && other.target.is_some();
+    if existing.target.is_none() {
+        existing.target = other.target;
+    }
+    if existing.receiver.is_none() || richer_target {
+        existing.receiver = other.receiver;
+    }
+    if existing.receiver_key.is_none() || richer_target {
+        existing.receiver_key = other.receiver_key;
+    }
+    if existing.return_ty.is_none() || richer_target {
+        existing.return_ty = other.return_ty;
+    }
+    if richer_target {
+        existing.origin = other.origin;
+        existing.dispatch = other.dispatch;
+        existing.intrinsic = other.intrinsic;
+    }
+    if existing.arguments.is_empty() || richer_target {
+        existing.arguments = other.arguments;
+    }
+    if existing.substitutions.is_empty() || richer_target {
+        existing.substitutions = other.substitutions;
+    }
+    if existing.parameter_names.is_empty() || richer_target {
+        existing.parameter_names = other.parameter_names;
+    }
+    if existing.argument_ranges.is_empty() || richer_target {
+        existing.argument_ranges = other.argument_ranges;
+    }
+    if existing.generic_arguments.is_empty() || richer_target {
+        existing.generic_arguments = other.generic_arguments;
+    }
+    existing.explicit_generics |= other.explicit_generics;
+    existing.generated |= other.generated;
+}
+
+fn absorb_field(existing: &mut FieldFacts, other: FieldFacts) {
+    if existing.owner.is_empty() {
+        existing.owner = other.owner;
+    }
+    if existing.ty.is_empty() {
+        existing.ty = other.ty;
+    }
+    if existing.owner_key.is_none() {
+        existing.owner_key = other.owner_key;
+    }
+    if existing.owner_layout.is_none() {
+        existing.owner_layout = other.owner_layout;
+    }
+}
+
+fn absorb_call(existing: &mut CallFacts, other: CallFacts) {
+    if existing.return_ty.is_none() {
+        existing.return_ty = other.return_ty;
+    }
+    if existing.return_key.is_none() {
+        existing.return_key = other.return_key;
+    }
+    if existing.arguments.is_empty() {
+        existing.arguments = other.arguments;
+    }
+    if existing.substitutions.is_empty() {
+        existing.substitutions = other.substitutions;
+    }
+    if existing.parameter_names.is_empty() {
+        existing.parameter_names = other.parameter_names;
+    }
+    if existing.argument_ranges.is_empty() {
+        existing.argument_ranges = other.argument_ranges;
+    }
+    if existing.generic_arguments.is_empty() {
+        existing.generic_arguments = other.generic_arguments;
+    }
+    existing.explicit_generics |= other.explicit_generics;
+    existing.generated |= other.generated;
 }
 
 /// One supermacro invocation that ran for the requested file.
@@ -2477,6 +2742,7 @@ pub(super) fn build_file(
     // produced node and the call were both in hand.
     let mut productions: HashMap<Span, ProducedFacts> = HashMap::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
+        seal_cancel::checkpoint();
         if data.file.is_none() {
             continue;
         }
@@ -3015,6 +3281,7 @@ fn collect_returns(
 ) -> Vec<ReturnFacts> {
     let mut returns = Vec::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
+        seal_cancel::checkpoint();
         if data.file.is_none() {
             continue;
         }
@@ -3282,7 +3549,11 @@ pub(super) fn span_range(span: seal_span::Span) -> TextRange {
 
 #[cfg(test)]
 mod tests {
-    use super::{ParameterBrackets, SignatureFacts, SignatureParameterFacts};
+    use super::{
+        FileSemantics, LocalFacts, ParameterBrackets, SignatureFacts, SignatureParameterFacts,
+    };
+    use crate::LocalKind;
+    use seal_vfs::TextRange;
 
     fn parameter(name: Option<&str>, ty: &str) -> SignatureParameterFacts {
         SignatureParameterFacts {
@@ -3456,5 +3727,45 @@ mod tests {
             .map(|range| &rendered.text[range.start as usize..range.end as usize])
             .collect();
         assert_eq!(labels, vec!["i32", "func(i32) -> i32"]);
+    }
+
+    #[test]
+    fn sorting_merged_facts_keeps_the_local_checked_type_and_all_uses() {
+        let local = |ty: Option<&str>, uses: &[TextRange]| LocalFacts {
+            range: TextRange::new(10, 15),
+            uses: uses.to_vec(),
+            name: "input".to_owned(),
+            kind: LocalKind::Parameter,
+            ty: ty.map(str::to_owned),
+            ty_key: None,
+            callable: None,
+            declared_ty: None,
+            mutable: false,
+            initializer: None,
+            scope: "answer".to_owned(),
+            binding_mode: None,
+            capture_storage: None,
+            layout: None,
+            generated: false,
+        };
+        let rich = FileSemantics {
+            locals: vec![local(Some("Invocation"), &[TextRange::new(40, 45)])],
+            ..FileSemantics::default()
+        };
+        let sparse = FileSemantics {
+            locals: vec![local(None, &[TextRange::new(70, 75)])],
+            ..FileSemantics::default()
+        };
+        let mut merged = FileSemantics::default();
+        merged.merge(rich);
+        merged.merge(sparse);
+        merged.sort();
+        assert_eq!(merged.locals().len(), 1);
+        let merged = &merged.locals()[0];
+        assert_eq!(merged.ty.as_deref(), Some("Invocation"));
+        assert_eq!(
+            merged.uses,
+            vec![TextRange::new(40, 45), TextRange::new(70, 75)]
+        );
     }
 }

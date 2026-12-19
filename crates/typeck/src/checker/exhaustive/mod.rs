@@ -38,6 +38,7 @@ impl Checker<'_> {
         let mut covered: Vec<Vec<Cover>> = Vec::new();
 
         for arm in arms {
+            seal_cancel::checkpoint();
             let cover = self.cover_pattern(arm.pattern, scrutinee_ty);
             if cover_has_error(&cover) {
                 // Type checking already reported the error. Skipping the arm

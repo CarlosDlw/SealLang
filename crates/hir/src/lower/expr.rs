@@ -140,6 +140,7 @@ impl Lowering<'_> {
     /// Lowers one expression. `Paren` is removed: the tree already makes
     /// grouping explicit.
     pub(super) fn lower_expr(&mut self, expr: AstExprId) -> HirExprId {
+        seal_cancel::checkpoint();
         let (span, kind) = {
             let expr = self.ast.expr(expr);
             (expr.span, expr.kind.clone())

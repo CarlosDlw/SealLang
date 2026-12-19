@@ -319,9 +319,12 @@ impl Session {
     }
 
     /// Returns `true` if cancellation was requested.
+    ///
+    /// The session observes both its own watchdog flag and the ambient
+    /// cancellation token of the editor request that runs on this thread.
     #[inline]
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::Relaxed) || seal_cancel::active_cancelled()
     }
 
     /// Returns [`Cancelled`] if cancellation was requested.

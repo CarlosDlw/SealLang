@@ -168,6 +168,7 @@ impl<'a> PackageHeaders<'a> {
         self.refresh_requests();
         before_bodies();
         for request in self.requests.iter().copied() {
+            seal_cancel::checkpoint();
             if include(&self.lowering.hir, request.owner) {
                 self.lowering.lower_owner(request);
             }
@@ -225,6 +226,7 @@ impl<'a> PackageHeaders<'a> {
     /// every declaration source that exists at the end of the header phase gets
     /// its body request, including generated items.
     fn refresh_requests(&mut self) {
+        self.lowering.lower_declared_value_types();
         self.requests = self.lowering.body_requests();
         self.request_index = self
             .requests
@@ -236,6 +238,7 @@ impl<'a> PackageHeaders<'a> {
 
     fn finish_impl(mut self) -> Hir {
         for request in self.requests.iter().copied() {
+            seal_cancel::checkpoint();
             self.lowering.lower_owner(request);
         }
         self.lowering.finish_body_phase();
@@ -305,6 +308,7 @@ impl Lowering<'_> {
     /// A body enters the tree only when it is complete, so asking for the same
     /// owner twice keeps the first body instead of lowering a second one.
     pub(super) fn lower_owner(&mut self, request: BodyRequest) {
+        seal_cancel::checkpoint();
         if self.hir.body_id_of(request.owner).is_some() {
             return;
         }

@@ -533,4 +533,29 @@ mod tests {
         );
         assert!(stats.evictions > 0, "{stats:?}");
     }
+
+    #[test]
+    fn a_cancelled_build_does_not_store_an_entry_and_the_next_build_succeeds() {
+        let cache = SyntaxCache::<Vec<u8>>::default();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cache.get_or_build(
+                key(9, 1),
+                || panic!("injected cancellation"),
+                |value| value.len(),
+            );
+        }));
+        assert!(result.is_err(), "the injected cancellation unwinds");
+        let stats = cache.stats();
+        assert_eq!(
+            stats.entries, 0,
+            "a cancelled build stores nothing: {stats:?}"
+        );
+        assert_eq!(stats.builds, 1, "{stats:?}");
+
+        let fresh = build(&cache, key(9, 1), 8).expect("the next build succeeds");
+        assert_eq!(fresh.len(), 8);
+        let stats = cache.stats();
+        assert_eq!(stats.entries, 1, "the fresh build is cached: {stats:?}");
+        assert_eq!(stats.builds, 2, "{stats:?}");
+    }
 }

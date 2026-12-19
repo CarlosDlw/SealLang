@@ -145,6 +145,7 @@ fn build_real(
     package: usize,
     state: &PackageHeaderLowering,
 ) -> Option<BodyLowering> {
+    seal_cancel::checkpoint();
     let header = package_header_diagnostics_query(db, workspace, package as u32)?;
     let declarations = declaration_check_query(db, workspace, package as u32)?;
     state.snapshot.as_ref()?;
@@ -153,6 +154,7 @@ fn build_real(
     let mut lengths = (*state.lengths).clone();
     let mut owners = Vec::new();
     for slot in state.owners.for_file(requested) {
+        seal_cancel::checkpoint();
         let result = owner_body_query(db, workspace, package as u32, slot.file, slot.item)?;
         for (document, _) in result.expansions.entries() {
             lengths.insert(
@@ -270,6 +272,7 @@ fn build_synthetic(
         matched.iter().map(|(package, _, _)| *package).collect();
 
     for package in &candidates {
+        seal_cancel::checkpoint();
         let Some(state) = package_header_lowering_query(db, workspace, *package as u32) else {
             continue;
         };

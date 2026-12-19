@@ -33,6 +33,7 @@ impl Client {
             .arg("--stdio")
             .arg("--log-level")
             .arg("off")
+            .env("SEAL_LSP_TEST_DEADLINE_SCALE", "20")
             .envs(envs.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -473,7 +474,7 @@ fn huge_hover_payloads_stay_under_the_cap_and_keep_tokens_valid() {
     scratch.file("main.sl", &text);
     let main_uri = format!("file://{}", scratch.path("main.sl").display());
 
-    let mut client = Client::start();
+    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_HOVER_DEADLINE_MS", "5000")]);
     client.initialize_with_capabilities(
         1,
         &scratch.uri(),
@@ -549,6 +550,7 @@ fn hover_negotiates_plaintext_and_reports_status() {
         json!(null),
     );
     client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
 
     let hover = client.request(
         2,
@@ -6224,7 +6226,10 @@ fn a_completion_after_the_first_deadline_retries_and_still_answers() {
     );
     scratch.file("src/main.sl", SOURCE);
     let main_uri = file_uri(&scratch, "src/main.sl");
-    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_COMPLETION_DELAY_MS", "250")]);
+    let mut client = Client::start_with_env(&[
+        ("SEAL_LSP_TEST_COMPLETION_DELAY_MS", "250"),
+        ("SEAL_LSP_TEST_COMPLETION_DEADLINE_MS", "100"),
+    ]);
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
     wait_for_sweep(&mut client);
@@ -6255,6 +6260,52 @@ fn an_explicit_cancel_of_a_slow_completion_wins_over_the_retry() {
     );
     scratch.file("src/main.sl", SOURCE);
     let main_uri = file_uri(&scratch, "src/main.sl");
+    let mut client = Client::start_with_env(&[
+        ("SEAL_LSP_TEST_COMPLETION_DELAY_MS", "250"),
+        ("SEAL_LSP_TEST_COMPLETION_DEADLINE_MS", "100"),
+    ]);
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let (line, character) = position_of(SOURCE, "input.tokens().", 0);
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/completion",
+        "params": {
+            "textDocument": {"uri": main_uri},
+            "position": {"line": line, "character": character + 15}
+        }
+    }));
+    let mut next = 3;
+    loop {
+        let status = client.request(next, "seal/status", json!({}));
+        if status["result"]["inFlight"].as_u64().unwrap_or(0) > 0 {
+            break;
+        }
+        next += 1;
+    }
+    client.notify("$/cancelRequest", json!({"id": 2}));
+    let response = client.wait_for(|message| message.get("id") == Some(&json!(2)));
+    assert_eq!(
+        response["error"]["code"],
+        json!(-32800),
+        "the explicit cancel answers request cancelled: {response}"
+    );
+    finish(&mut client, next + 1);
+}
+
+#[test]
+fn shutdown_cancels_an_in_flight_request_and_answers_it_once() {
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().;\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { 0 }\n";
+    let scratch = Scratch::new("supermacro-chain-shutdown");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
     let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_COMPLETION_DELAY_MS", "250")]);
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
@@ -6270,14 +6321,25 @@ fn an_explicit_cancel_of_a_slow_completion_wins_over_the_retry() {
             "position": {"line": line, "character": character + 15}
         }
     }));
-    client.notify("$/cancelRequest", json!({"id": 2}));
+    let mut next = 3;
+    loop {
+        let status = client.request(next, "seal/status", json!({}));
+        if status["result"]["inFlight"].as_u64().unwrap_or(0) > 0 {
+            break;
+        }
+        next += 1;
+    }
+    next += 1;
+    let shutdown = client.request(next, "shutdown", json!(null));
+    assert!(shutdown["result"].is_null());
     let response = client.wait_for(|message| message.get("id") == Some(&json!(2)));
     assert_eq!(
         response["error"]["code"],
         json!(-32800),
-        "the explicit cancel answers request cancelled: {response}"
+        "shutdown cancels the in-flight request: {response}"
     );
-    finish(&mut client, 3);
+    client.notify("exit", json!(null));
+    assert_eq!(client.wait_exit(), Some(0));
 }
 
 #[test]
@@ -6290,7 +6352,10 @@ fn identical_concurrent_completions_share_one_build() {
     );
     scratch.file("src/main.sl", SOURCE);
     let main_uri = file_uri(&scratch, "src/main.sl");
-    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_COMPLETION_DELAY_MS", "250")]);
+    let mut client = Client::start_with_env(&[
+        ("SEAL_LSP_TEST_COMPLETION_DELAY_MS", "250"),
+        ("SEAL_LSP_TEST_COMPLETION_DEADLINE_MS", "100"),
+    ]);
     client.initialize_at(1, &scratch.uri());
     client.notify("initialized", json!({}));
     wait_for_sweep(&mut client);
@@ -7449,6 +7514,34 @@ fn the_status_reports_signature_help() {
     assert_eq!(section["markdown"], true, "{status}");
     assert!(section["lastMs"].is_u64(), "{status}");
     assert_eq!(section["deadlineExpired"], false, "{status}");
+    let cancellation = &status["result"]["cancellation"];
+    for field in [
+        "cancelledRequests",
+        "staleResults",
+        "droppedResults",
+        "deadlineExpirations",
+        "serverCancelled",
+    ] {
+        assert!(
+            cancellation[field].is_u64(),
+            "cancellation.{field} is reported: {status}"
+        );
+    }
+    for histogram in ["queueWait", "lockWait", "cancelObservation"] {
+        let summary = &cancellation[histogram];
+        assert!(summary["count"].is_u64(), "{histogram}: {status}");
+        assert!(summary["p95Ns"].is_u64(), "{histogram}: {status}");
+        assert!(summary["maxNs"].is_u64(), "{histogram}: {status}");
+        let metrics_histogram = &status["result"]["metrics"]["histograms"][histogram];
+        assert!(metrics_histogram["count"].is_u64(), "{histogram}: {status}");
+        assert!(
+            metrics_histogram["buckets"]
+                .as_array()
+                .is_some_and(|buckets| buckets.len() == 12),
+            "{histogram}: {status}"
+        );
+        assert!(metrics_histogram["p95Ns"].is_u64(), "{histogram}: {status}");
+    }
 
     finish(&mut client, 4);
 }

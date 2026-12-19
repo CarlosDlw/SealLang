@@ -25,6 +25,8 @@ pub(crate) struct Scanner<'a> {
     pub(crate) tokens: Vec<Token>,
     pub(crate) trivia: Vec<Trivia>,
     pub(crate) newline_pending: bool,
+    /// Byte position of the last bounded cancellation check.
+    last_checkpoint: usize,
 }
 
 impl<'a> Scanner<'a> {
@@ -38,12 +40,26 @@ impl<'a> Scanner<'a> {
             tokens: Vec::new(),
             trivia: Vec::new(),
             newline_pending: false,
+            last_checkpoint: 0,
+        }
+    }
+
+    /// Checks cancellation when scanning advanced at least one 4 KiB block.
+    ///
+    /// A long comment, string, or number is one token, so the per-token check
+    /// alone would not bound its observation latency.
+    pub(crate) fn checkpoint_stride(&mut self) {
+        let position = self.cursor.position();
+        if position.saturating_sub(self.last_checkpoint) >= 4096 {
+            self.last_checkpoint = position;
+            seal_cancel::checkpoint();
         }
     }
 
     /// Runs the scanner to end of file and returns the result.
     pub(crate) fn run(mut self) -> Lexed {
         while !self.cursor.is_eof() {
+            seal_cancel::checkpoint();
             let start = self.cursor.position();
             if let Some(kind) = self.scan_token() {
                 self.push_token(kind, start);
@@ -54,6 +70,7 @@ impl<'a> Scanner<'a> {
             }
         }
 
+        seal_cancel::checkpoint();
         let end = self.cursor.position();
         self.tokens.push(Token {
             kind: TokenKind::Eof,
@@ -123,6 +140,7 @@ impl<'a> Scanner<'a> {
         self.cursor.bump_byte();
         let content_start = self.cursor.position();
         loop {
+            self.checkpoint_stride();
             match self.cursor.first() {
                 Some('`') => {
                     let content = self.cursor.slice(content_start..self.cursor.position());
@@ -157,6 +175,7 @@ impl<'a> Scanner<'a> {
 
     fn whitespace(&mut self) {
         loop {
+            self.checkpoint_stride();
             match self.cursor.first_byte() {
                 Some(b' ') | Some(b'\t') => {
                     self.cursor.bump_byte();
@@ -188,6 +207,7 @@ impl<'a> Scanner<'a> {
     fn identifier(&mut self) -> TokenKind {
         let start = self.cursor.position();
         while let Some(character) = self.cursor.first() {
+            self.checkpoint_stride();
             if is_ident_continue(character) {
                 self.cursor.bump_char();
             } else {

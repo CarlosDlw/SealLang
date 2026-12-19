@@ -6,6 +6,7 @@ mod borrows;
 mod builtins;
 mod c_types;
 mod calls;
+mod cancellation;
 mod casts;
 mod closures;
 mod coerce_unsized;

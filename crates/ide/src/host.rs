@@ -451,7 +451,7 @@ mod concurrency_tests;
 mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use seal_vfs::{Change, ChangeBatch, FileId, FileState, TextRange, Vfs, VfsPath};
     use seal_workspace::Workspace;
@@ -4504,5 +4504,150 @@ public func use_it(user: *User) -> i32 { user.probe_USER() }\n";
                 .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "Pair")),
             "the call reports what it evaluates to: {call:?}"
         );
+    }
+
+    #[test]
+    fn cancellation_at_every_macro_expansion_checkpoint_stops_and_next_hover_succeeds() {
+        const SOURCE: &str = "module macros;\n\
+            public struct Invocation { a: u64 }\n\
+            public struct Expr { a: u64 }\n\
+            public struct Outcome<T> { value: T }\n\
+            @supermacro(capabilities(emit))\n\
+            public func raw(input: Invocation) -> Outcome<Expr> { }\n\
+            public func main() { raw!(1); }\n";
+        let call_offset = u32::try_from(SOURCE.rfind("raw!").expect("the call"))
+            .expect("the source is small")
+            + 1;
+        let build = || {
+            let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+            let file = open(&mut host, &path("/ws/macro-cancel.sl"), SOURCE, 1);
+            host.set_project(project(&[file]))
+                .expect("the project is valid");
+            (host, file)
+        };
+
+        let (host, file) = build();
+        let seen = Arc::new(AtomicU64::new(0));
+        let recorder = Arc::clone(&seen);
+        let counter = CancellationToken::new().with_check_hook(move |count| {
+            recorder.store(count, Ordering::Relaxed);
+        });
+        let result = host.snapshot().hover(file, call_offset, &counter);
+        assert!(
+            result.is_ok(),
+            "the uncancelled baseline hovers: {result:?}"
+        );
+        let total = seen.load(Ordering::Relaxed);
+        assert!(
+            total > 2,
+            "the fixture reaches macro-host checkpoints: {total}"
+        );
+
+        for threshold in 1..=total {
+            let (host, file) = build();
+            let token = CancellationToken::new().cancel_after_checks(threshold);
+            let result = host.snapshot().hover(file, call_offset, &token);
+            assert_eq!(
+                result.err(),
+                Some(Cancelled::Requested),
+                "threshold {threshold} of {total}"
+            );
+            let fresh = host
+                .snapshot()
+                .hover(file, call_offset, &CancellationToken::new());
+            assert!(fresh.is_ok(), "the next hover succeeds: {fresh:?}");
+        }
+    }
+
+    #[test]
+    fn cancellation_at_every_inlay_checkpoint_stops_and_next_request_succeeds() {
+        const SOURCE: &str = "func helper() -> i32 {\n  let first = 1;\n  let second = first + 1;\n  second\n}\nfunc main() -> i32 { helper() }\n";
+        let build = || {
+            let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+            let file = open(&mut host, &path("/ws/inlay-cancel.sl"), SOURCE, 1);
+            host.set_project(project(&[file]))
+                .expect("the project is valid");
+            (host, file)
+        };
+
+        let (host, file) = build();
+        let seen = Arc::new(AtomicU64::new(0));
+        let recorder = Arc::clone(&seen);
+        let counter = CancellationToken::new().with_check_hook(move |count| {
+            recorder.store(count, Ordering::Relaxed);
+        });
+        let result = host.snapshot().inlay_hints(file, &counter);
+        assert!(result.is_ok(), "the uncancelled baseline hints: {result:?}");
+        let total = seen.load(Ordering::Relaxed);
+        assert!(total > 2, "the fixture reaches inlay checkpoints: {total}");
+
+        for threshold in 1..=total {
+            let (host, file) = build();
+            let token = CancellationToken::new().cancel_after_checks(threshold);
+            let result = host.snapshot().inlay_hints(file, &token);
+            assert_eq!(
+                result.err(),
+                Some(Cancelled::Requested),
+                "threshold {threshold} of {total}"
+            );
+            let fresh = host.snapshot().inlay_hints(file, &CancellationToken::new());
+            assert!(fresh.is_ok(), "the next request succeeds: {fresh:?}");
+        }
+    }
+
+    #[test]
+    fn cancellation_at_every_completion_checkpoint_stops_and_next_request_succeeds() {
+        const SOURCE: &str = "func helper() {}\nfunc main() {\n  let local = 1;\n  \n}\n";
+        let offset =
+            u32::try_from(SOURCE.find("  \n}").expect("the caret line")).expect("small") + 2;
+        let build = || {
+            let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+            let file = open(&mut host, &path("/ws/completion-cancel.sl"), SOURCE, 1);
+            host.set_project(project(&[file]))
+                .expect("the project is valid");
+            (host, file)
+        };
+
+        let (host, file) = build();
+        let seen = Arc::new(AtomicU64::new(0));
+        let recorder = Arc::clone(&seen);
+        let counter = CancellationToken::new().with_check_hook(move |count| {
+            recorder.store(count, Ordering::Relaxed);
+        });
+        let result =
+            host.snapshot()
+                .completion(file, offset, crate::CompletionOptions::default(), &counter);
+        assert!(
+            result.is_ok(),
+            "the uncancelled baseline completes: {result:?}"
+        );
+        let total = seen.load(Ordering::Relaxed);
+        assert!(
+            total > 2,
+            "the fixture reaches completion checkpoints: {total}"
+        );
+
+        for threshold in 1..=total {
+            let (host, file) = build();
+            let token = CancellationToken::new().cancel_after_checks(threshold);
+            let result = host.snapshot().completion(
+                file,
+                offset,
+                crate::CompletionOptions::default(),
+                &token,
+            );
+            assert_eq!(
+                result.err(),
+                Some(Cancelled::Requested),
+                "threshold {threshold} of {total}"
+            );
+            let fresh = host.snapshot().completion(
+                file,
+                offset,
+                crate::CompletionOptions::default(),
+                &CancellationToken::new(),
+            );
+            assert!(fresh.is_ok(), "the next completion succeeds: {fresh:?}");
+        }
     }
 }

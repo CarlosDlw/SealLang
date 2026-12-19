@@ -330,4 +330,94 @@ mod tests {
         let threads = default_threads();
         assert!((2..=8).contains(&threads));
     }
+
+    #[test]
+    fn a_full_lane_rejects_new_work_without_dropping_queued_tasks() {
+        let pool = TaskPool::new(1).expect("pool starts");
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        assert!(pool.spawn(
+            Lane::Background,
+            Task::new(move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            }),
+        ));
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the blocking task starts");
+
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let capacity = Lane::Background.capacity();
+        for _ in 0..capacity {
+            let ran = std::sync::Arc::clone(&ran);
+            assert!(pool.spawn(
+                Lane::Background,
+                Task::new(move || {
+                    ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }),
+            ));
+        }
+        assert!(!pool.spawn(
+            Lane::Background,
+            Task::new(|| panic!("a rejected task must not run")),
+        ));
+        drop(release_tx);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ran.load(std::sync::atomic::Ordering::SeqCst) < capacity {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "every accepted task runs"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), capacity);
+    }
+
+    #[test]
+    fn latency_tasks_run_before_background_tasks() {
+        let pool = TaskPool::new(1).expect("pool starts");
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        assert!(pool.spawn(
+            Lane::Background,
+            Task::new(move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            }),
+        ));
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the blocking task starts");
+
+        let (tx, rx) = mpsc::channel();
+        for id in [1, 2] {
+            let tx = tx.clone();
+            assert!(pool.spawn(
+                Lane::Background,
+                Task::new(move || {
+                    let _ = tx.send(id);
+                }),
+            ));
+        }
+        for id in [10, 20] {
+            let tx = tx.clone();
+            assert!(pool.spawn(
+                Lane::Latency,
+                Task::new(move || {
+                    let _ = tx.send(id);
+                }),
+            ));
+        }
+        drop(tx);
+        drop(release_tx);
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            order.push(
+                rx.recv_timeout(Duration::from_secs(5))
+                    .expect("task reports"),
+            );
+        }
+        assert_eq!(order, vec![20, 10, 1, 2]);
+    }
 }

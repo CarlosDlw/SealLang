@@ -17,6 +17,7 @@ impl Scanner<'_> {
         let mut had_error = false;
 
         loop {
+            self.checkpoint_stride();
             let Some(character) = self.cursor.first() else {
                 let span = self.span(start, self.cursor.position());
                 self.error(codes::E0006, span, "string literal is not terminated")
@@ -190,6 +191,7 @@ impl Scanner<'_> {
             .emit();
             had_error = true;
             while let Some(character) = self.cursor.first() {
+                self.checkpoint_stride();
                 if character == '\'' {
                     self.cursor.bump_byte();
                     break;
@@ -328,6 +330,7 @@ impl Scanner<'_> {
             .emit();
             had_error = true;
             while let Some(character) = self.cursor.first() {
+                self.checkpoint_stride();
                 if character == '\'' {
                     self.cursor.bump_byte();
                     break;

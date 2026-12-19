@@ -16,6 +16,7 @@ test-seams = []
 
 [dependencies]
 seal-attributes.workspace = true
+seal-cancel.workspace = true
 seal-def.workspace = true
 seal-diagnostics.workspace = true
 seal-error-codes.workspace = true

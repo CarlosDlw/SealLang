@@ -1,5 +1,6 @@
 //! Lexer tests, split by concern.
 
+mod cancellation;
 mod examples;
 mod literals;
 mod numbers;

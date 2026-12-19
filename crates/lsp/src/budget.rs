@@ -61,13 +61,16 @@ pub(crate) struct Budget {
 
 impl Budget {
     /// Creates a budget bounded by bytes and item count.
+    ///
+    /// The active cancellation deadline, when one exists, becomes the budget's
+    /// deadline so conversion and serialization observe the same limit.
     pub(crate) fn new(max_bytes: usize, max_items: usize) -> Self {
         Self {
             max_bytes,
             max_items,
             used_bytes: 0,
             used_items: 0,
-            deadline: None,
+            deadline: seal_cancel::active_deadline(),
             truncated: false,
             omitted: 0,
         }
@@ -114,6 +117,7 @@ impl Budget {
     pub(crate) fn deadline_expired(&self) -> bool {
         self.deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
+            || seal_cancel::active_deadline().is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// Returns whether no item can be admitted.
@@ -124,11 +128,13 @@ impl Budget {
 
     /// Reserves `bytes` and one item without modifying the budget.
     pub(crate) fn can_take(&self, bytes: usize) -> bool {
+        seal_cancel::checkpoint();
         self.remaining_items() > 0 && bytes <= self.remaining_bytes() && !self.deadline_expired()
     }
 
     /// Reserves `bytes` and one item when both fit.
     pub(crate) fn take(&mut self, bytes: usize) -> bool {
+        seal_cancel::checkpoint();
         if !self.can_take(bytes) {
             return false;
         }

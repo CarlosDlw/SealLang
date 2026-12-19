@@ -683,7 +683,7 @@ fn run_rapid_edit(index: usize, options: &Options) -> Result<super::Sample, Stri
 }
 
 fn run_cancellation_storm(index: usize, options: &Options) -> Result<super::Sample, String> {
-    let text = functions_source(800);
+    let text = macro_heavy_source(5_000);
     let fixture = Fixture::workspace("cancel-storm", "src/main.sl", &text);
     let uri = fixture.uri("src/main.sl");
     let mut client = start_client(options)?;
@@ -693,20 +693,35 @@ fn run_cancellation_storm(index: usize, options: &Options) -> Result<super::Samp
     )?;
     open_document(&mut client, &uri, &text)?;
     client.wait_for_sweep(Duration::from_secs(60))?;
-    warm_analysis(&mut client, &uri)?;
-    let tokens = json!({"textDocument": {"uri": uri}});
-    ensure_result(
-        &client.request("textDocument/semanticTokens/full", tokens.clone())?,
-        "warmup",
-    )?;
+    let marker = "answer!()";
+    let offset = text.find(marker).ok_or("no cancellation marker")?;
+    let (line, character) = line_char_at(&text, offset);
+    let hover = json!({
+        "textDocument": {"uri": uri},
+        "position": {"line": line, "character": character}
+    });
     let before = MetricsData::from_status(&client.status()?);
     let count = 50;
     let mut ids = Vec::with_capacity(count);
     let started = Instant::now();
     for _ in 0..count {
         let id = client.next_id();
-        client.send_request(id, "textDocument/semanticTokens/full", tokens.clone())?;
+        client.send_request(id, "textDocument/hover", hover.clone())?;
         ids.push(id);
+    }
+    let active_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = client.status()?;
+        let active = status["metrics"]["gauges"]["activeTasks"]
+            .as_u64()
+            .unwrap_or(0);
+        if active > 0 {
+            break;
+        }
+        if Instant::now() >= active_deadline {
+            return Err(format!("no hover task became active: {status}"));
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
     for id in &ids {
         client.notify("$/cancelRequest", json!({"id": id}))?;
@@ -718,6 +733,10 @@ fn run_cancellation_storm(index: usize, options: &Options) -> Result<super::Samp
     }
     let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let status = client.status()?;
+    let observation_p95_us = status["cancellation"]["cancelObservation"]["p95Ns"]
+        .as_u64()
+        .unwrap_or(0)
+        / 1_000;
     let metrics = delta_from_status(&before, &status, client.pid())?;
     client.finish()?;
     Ok(sample(
@@ -727,7 +746,11 @@ fn run_cancellation_storm(index: usize, options: &Options) -> Result<super::Samp
         elapsed_us,
         metrics,
         None,
-        Some(json!({"requests": count, "answered": answered})),
+        Some(json!({
+            "requests": count,
+            "answered": answered,
+            "observationP95Us": observation_p95_us,
+        })),
     ))
 }
 

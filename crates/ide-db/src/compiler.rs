@@ -35,6 +35,7 @@ pub(crate) fn parse_text(
     text: &Arc<str>,
     symbols: Arc<Interner>,
 ) -> Arc<Parse> {
+    seal_cancel::checkpoint();
     let text_len = text.len() as u32;
     let Ok(source) = seal_span::SourceFile::with_shared_id(
         FileName::virtual_name("input.sl"),

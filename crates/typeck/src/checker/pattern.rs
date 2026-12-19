@@ -159,6 +159,7 @@ impl Checker<'_> {
         target: Option<(DefId, Vec<PathElem>)>,
         moves: &mut Vec<PatternMove>,
     ) {
+        seal_cancel::checkpoint();
         let (span, kind) = {
             let pattern = self.body().pattern(pattern);
             (pattern.span, pattern.kind.clone())

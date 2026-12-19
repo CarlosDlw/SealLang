@@ -77,6 +77,7 @@ use flow::Flow;
 /// second implementation of the rules. The caller supplies the environment the
 /// goal is proved under; an expansion supplies the enclosing item's.
 pub(crate) fn prove_goal(hir: &Hir, env: &ParamEnv, goal: TraitRef) -> Proof {
+    seal_cancel::checkpoint();
     let mut cache = FxHashMap::default();
     trait_solver::Solver::new(hir, env, None, &mut cache).prove(goal, 0)
 }
@@ -250,6 +251,7 @@ impl<'a> Checker<'a> {
 
     /// Builds signatures, extern declarations, and bound diagnostics once.
     pub(crate) fn prepare(mut self) -> Self {
+        seal_cancel::checkpoint();
         self.normalize_impl_headers();
         self.validate_bound_arguments();
         self.validate_impl_const_args();
@@ -275,8 +277,10 @@ impl<'a> Checker<'a> {
     }
 
     pub(crate) fn run(mut self) -> TypeckResults {
+        seal_cancel::checkpoint();
         let hir = self.hir;
         for body in hir.bodies().iter() {
+            seal_cancel::checkpoint();
             // A closure body is checked from its creating expression, where the
             // expected signature is known. Checking it here would run it twice.
             // A deferred const body waits for its method parameter type; the
@@ -304,6 +308,7 @@ impl<'a> Checker<'a> {
 
     /// Runs exactly one non-closure body.
     pub(crate) fn run_body(mut self, body_id: BodyId) -> TypeckResults {
+        seal_cancel::checkpoint();
         let body = &self.hir.bodies()[body_id];
         if body.kind != BodyKind::Closure && self.hir.is_deferred_const_body(body.owner) {
             self.hir
@@ -548,6 +553,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_body(&mut self, body: &Body) {
+        seal_cancel::checkpoint();
         let signature = match self.signature(body.owner) {
             Some(signature) => signature.clone(),
             // A value body read on demand -- a constant initializer in a

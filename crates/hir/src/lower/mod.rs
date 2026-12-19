@@ -1135,6 +1135,7 @@ impl<'a> Lowering<'a> {
     /// this phase reads a body: a signature, a type, and a module table are all
     /// header values.
     fn lower_headers(mut self) -> headers::PackageHeaders<'a> {
+        seal_cancel::checkpoint();
         self.lower_attributes();
         self.collect_items();
         // Declarative item calls append their units in the header phase. A host
@@ -1170,6 +1171,7 @@ impl<'a> Lowering<'a> {
         self.lower_extern_declarations();
         self.mark_compiler_wrappers();
         self.build_trait_definitions();
+        self.lower_declared_value_types();
         self.install_iterator_core_methods();
         // Aggregate validation reads the sizedness, `Copy`, and drop answers of
         // every field, and an associated type answers from its declaration, so
@@ -1200,6 +1202,7 @@ impl<'a> Lowering<'a> {
     /// of a public const or static from its body, and `finish_imports` reports
     /// an import as unused from the names the bodies resolved.
     fn finish_body_phase(&mut self) {
+        seal_cancel::checkpoint();
         self.flush_deferred_bodies();
         self.validate_api();
         self.validate_dyn_types();
@@ -3549,11 +3552,13 @@ impl<'a> Lowering<'a> {
 impl Lowering<'_> {
     /// Lowers a block, entering its scope.
     pub(super) fn lower_block(&mut self, block: AstBlockId) -> HirBlockId {
+        seal_cancel::checkpoint();
         self.scopes.push();
 
         let statement_count = self.ast.block(block).statements.len();
         let mut statements = Vec::with_capacity(statement_count);
         for index in 0..statement_count {
+            seal_cancel::checkpoint();
             let statement = self.ast.block(block).statements[index];
             // A statement-position macro call expands to a statement list, so
             // the block splices whatever the call produces instead of lowering

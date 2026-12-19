@@ -155,6 +155,7 @@ impl Lowering<'_> {
         let mut has_values = false;
         let mut has_macros = false;
         for item in items {
+            seal_cancel::checkpoint();
             self.enter_unit(item.unit);
             match &self.ast.item(item.id).kind {
                 ItemKind::Struct(_) => has_structs = true,

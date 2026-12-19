@@ -69,6 +69,7 @@ pub(crate) fn compose_message_bounded(
         }
     }
     for entry in notes.chain(helps) {
+        seal_cancel::checkpoint();
         let entry = if trim_parts { entry.trim() } else { &entry };
         if trim_parts && entry.is_empty() {
             continue;
@@ -459,6 +460,7 @@ pub(crate) fn cap_diagnostics(
     let mut total_bytes = 0usize;
     let mut truncated = false;
     for mut diagnostic in diagnostics {
+        seal_cancel::checkpoint();
         if kept.len() >= max_per_file {
             truncated = true;
             break;
@@ -483,6 +485,7 @@ pub(crate) fn cap_diagnostics(
 pub(crate) fn diagnostics_digest(diagnostics: &[LspDiagnostic]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for diagnostic in diagnostics {
+        seal_cancel::checkpoint();
         diagnostic_key(diagnostic).hash(&mut hasher);
     }
     hasher.finish()

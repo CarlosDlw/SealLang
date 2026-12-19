@@ -176,6 +176,7 @@ pub(crate) fn extract_header(
     text: &Arc<str>,
     symbols: &Interner,
 ) -> (HeaderItemTree, HeaderLayout) {
+    seal_cancel::checkpoint();
     let excluded = excluded_body_spans(&parse.ast, symbols);
     let text_len = u32::try_from(text.len()).unwrap_or(u32::MAX);
 
@@ -188,6 +189,7 @@ pub(crate) fn extract_header(
 
     let mut entries: Vec<Entry> = Vec::with_capacity(parse.lexed.tokens.len());
     for token in &parse.lexed.tokens {
+        seal_cancel::checkpoint();
         if token.kind == seal_lexer::TokenKind::Eof {
             continue;
         }
@@ -259,6 +261,7 @@ pub(crate) fn lexemes_in_range(
 ) -> Vec<HeaderLexeme> {
     let mut entries: Vec<(u32, u32, HeaderLexemeKind, bool)> = Vec::new();
     for token in &parse.lexed.tokens {
+        seal_cancel::checkpoint();
         if token.kind == seal_lexer::TokenKind::Eof {
             continue;
         }

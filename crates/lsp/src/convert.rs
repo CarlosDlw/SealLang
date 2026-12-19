@@ -84,6 +84,7 @@ pub(crate) fn semantic_tokens(
     let mut previous_line = 0u32;
     let mut previous_start = 0u32;
     for token in tokens {
+        seal_cancel::checkpoint();
         for (line, start, length) in line_segments(index, encoding, token.range) {
             if length == 0 {
                 continue;
@@ -121,6 +122,7 @@ pub(crate) fn semantic_token_data(
     let tokens = semantic_tokens(index, encoding, tokens);
     let mut data = Vec::with_capacity(tokens.len() * 5);
     for token in tokens {
+        seal_cancel::checkpoint();
         data.push(token.delta_line);
         data.push(token.delta_start);
         data.push(token.length);
@@ -162,6 +164,7 @@ pub(crate) fn selection_range(
 ) -> Option<lsp_types::SelectionRange> {
     let mut parent = None;
     for span in chain.iter().rev() {
+        seal_cancel::checkpoint();
         parent = Some(Box::new(lsp_types::SelectionRange {
             range: range(index, *span, encoding),
             parent,
@@ -191,6 +194,7 @@ pub(crate) fn line_segments(
         segments.push((start_line, start_column, first_width - start_column));
     }
     for line in start_line.saturating_add(1)..end_line {
+        seal_cancel::checkpoint();
         let width = index.position(index.line_end(line), encoding).1;
         if width > 0 {
             segments.push((line, 0, width));
@@ -358,6 +362,7 @@ pub(crate) fn code_actions(
     let mut budget = Budget::new(CODE_ACTION_TOTAL_MAX_BYTES, CODE_ACTION_MAX_COUNT);
     let mut truncated = false;
     'entries: for entry in diagnostics {
+        seal_cancel::checkpoint();
         if entry.range.start > request.end || request.start > entry.range.end {
             continue;
         }
@@ -375,6 +380,7 @@ pub(crate) fn code_actions(
             continue;
         };
         for suggestion in &entry.suggestions {
+            seal_cancel::checkpoint();
             let Some(edit) = workspace_edit(vfs, encoding, suggestion) else {
                 continue;
             };
@@ -438,6 +444,7 @@ fn workspace_edit(
 ) -> Option<WorkspaceEdit> {
     let mut by_file: BTreeMap<FileId, Vec<TextEdit>> = BTreeMap::new();
     for edit in &suggestion.edits {
+        seal_cancel::checkpoint();
         let index = vfs.line_index(edit.file)?;
         by_file.entry(edit.file).or_default().push(TextEdit {
             range: range(&index, edit.range, encoding),
@@ -585,6 +592,7 @@ fn action_block_streamed(
     let mut truncated = false;
     let mut saw_available = false;
     for action in &model.actions {
+        seal_cancel::checkpoint();
         if !action_available(action) {
             continue;
         }
@@ -707,6 +715,7 @@ fn render_markdown_bounded(model: &Hover, limit: usize) -> (String, bool) {
             }
         }
         for fact in &model.facts {
+            seal_cancel::checkpoint();
             let Some(line) = markdown_fact(fact) else {
                 continue;
             };
@@ -725,6 +734,7 @@ fn render_markdown_bounded(model: &Hover, limit: usize) -> (String, bool) {
             }
         }
         for section in &model.sections {
+            seal_cancel::checkpoint();
             if section.entries.is_empty() {
                 continue;
             }
@@ -738,6 +748,7 @@ fn render_markdown_bounded(model: &Hover, limit: usize) -> (String, bool) {
                 break 'body;
             }
             for entry in &section.entries {
+                seal_cancel::checkpoint();
                 let remaining = limit.saturating_sub(output.len()).max(1);
                 let (label, label_truncated) = crate::budget::truncate_text(
                     &entry.label,
@@ -787,6 +798,7 @@ fn sanitize_markdown_bounded(text: &str, limit: usize) -> (String, bool) {
     let mut truncated = false;
     let mut first = true;
     for raw_line in text.split('\n') {
+        seal_cancel::checkpoint();
         if limit == 0 {
             truncated = true;
             break;
@@ -841,6 +853,7 @@ fn inline_code(text: &str) -> String {
     let mut longest = 0usize;
     let mut current = 0usize;
     for character in text.chars() {
+        seal_cancel::checkpoint();
         if character == '`' {
             current += 1;
             longest = longest.max(current);
@@ -902,6 +915,7 @@ fn render_plaintext_bounded(model: &Hover, limit: usize) -> (String, bool) {
             }
         }
         for fact in &model.facts {
+            seal_cancel::checkpoint();
             let Some((label, value)) = plain_fact(fact) else {
                 continue;
             };
@@ -920,6 +934,7 @@ fn render_plaintext_bounded(model: &Hover, limit: usize) -> (String, bool) {
             }
         }
         for section in &model.sections {
+            seal_cancel::checkpoint();
             if section.entries.is_empty() {
                 continue;
             }
@@ -931,6 +946,7 @@ fn render_plaintext_bounded(model: &Hover, limit: usize) -> (String, bool) {
                 break 'body;
             }
             for entry in &section.entries {
+                seal_cancel::checkpoint();
                 if !push_hover_piece(&mut output, "\n", limit, &mut truncated) {
                     break 'body;
                 }
@@ -1077,6 +1093,7 @@ pub(crate) fn sanitize_markdown(text: &str) -> String {
     let mut output = Vec::new();
     let mut fence = None;
     for line in text.lines() {
+        seal_cancel::checkpoint();
         let trimmed = line.trim_start();
         let ticks = trimmed.bytes().take_while(|byte| *byte == b'`').count();
         if ticks >= 3 {
@@ -1105,6 +1122,7 @@ pub(crate) fn sanitize_markdown(text: &str) -> String {
 fn open_fence(text: &str) -> Option<usize> {
     let mut open = None;
     for line in text.lines() {
+        seal_cancel::checkpoint();
         let ticks = line
             .trim_start()
             .bytes()

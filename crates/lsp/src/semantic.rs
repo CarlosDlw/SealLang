@@ -207,6 +207,7 @@ pub(crate) fn pack_tokens_bounded(
     let mut count = 0usize;
     let mut wire_bytes = 64usize;
     for token in tokens {
+        seal_cancel::checkpoint();
         for (line, start, length) in crate::convert::line_segments(index, encoding, token.range) {
             if length == 0 {
                 continue;
@@ -286,6 +287,7 @@ pub(crate) fn delta_result_json(result_id: Option<&str>, edits: &[TokenEdit]) ->
     }
     output.push_str("\"edits\":[");
     for (position, edit) in edits.iter().enumerate() {
+        seal_cancel::checkpoint();
         if position > 0 {
             output.push(',');
         }

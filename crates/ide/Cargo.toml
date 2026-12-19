@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 seal-metrics.workspace = true
+seal-cancel.workspace = true
 seal-attributes.workspace = true
 seal-ast.workspace = true
 seal-diagnostics.workspace = true

@@ -147,10 +147,14 @@ pub enum Counter {
     ExpansionLensTruncations,
     /// A conversion or serialization failed and produced a protocol error.
     PreparationFailures,
+    /// A soft or hard feature deadline expired and was observed.
+    DeadlineExpirations,
+    /// A request answered `SERVER_CANCELLED` because its deadline expired.
+    ServerCancelled,
 }
 
 /// The number of tracked counters.
-pub const COUNTER_COUNT: usize = 27;
+pub const COUNTER_COUNT: usize = 29;
 
 /// Every counter in fixed index order.
 pub const ALL_COUNTERS: [Counter; COUNTER_COUNT] = [
@@ -181,6 +185,8 @@ pub const ALL_COUNTERS: [Counter; COUNTER_COUNT] = [
     Counter::SelectionTruncations,
     Counter::ExpansionLensTruncations,
     Counter::PreparationFailures,
+    Counter::DeadlineExpirations,
+    Counter::ServerCancelled,
 ];
 
 /// Returns the stable name of one counter.
@@ -213,6 +219,8 @@ pub const fn counter_name(counter: Counter) -> &'static str {
         Counter::SelectionTruncations => "selectionTruncations",
         Counter::ExpansionLensTruncations => "expansionLensTruncations",
         Counter::PreparationFailures => "preparationFailures",
+        Counter::DeadlineExpirations => "deadlineExpirations",
+        Counter::ServerCancelled => "serverCancelled",
     }
 }
 
@@ -293,6 +301,107 @@ impl StageStat {
     }
 }
 
+/// A stage answered by a latency histogram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Histogram {
+    /// Time a task waits in the scheduler queue.
+    QueueWait,
+    /// Time spent waiting for a lock.
+    LockWait,
+    /// Time from a cancellation request to its observation.
+    CancelObservation,
+}
+
+/// The number of tracked histograms.
+pub const HISTOGRAM_COUNT: usize = 3;
+
+/// Number of latency buckets in each tracked histogram.
+pub const HISTOGRAM_BUCKETS: usize = 12;
+
+/// Upper bounds of the histogram buckets, in nanoseconds.
+///
+/// The final bucket has no upper bound and catches every larger sample.
+pub const HISTOGRAM_BOUNDS_NS: [u64; HISTOGRAM_BUCKETS - 1] = [
+    100_000,
+    500_000,
+    1_000_000,
+    5_000_000,
+    10_000_000,
+    50_000_000,
+    100_000_000,
+    500_000_000,
+    1_000_000_000,
+    5_000_000_000,
+    10_000_000_000,
+];
+
+/// Every histogram in fixed index order.
+pub const ALL_HISTOGRAMS: [Histogram; HISTOGRAM_COUNT] = [
+    Histogram::QueueWait,
+    Histogram::LockWait,
+    Histogram::CancelObservation,
+];
+
+/// Returns the stable name of one histogram.
+pub const fn histogram_name(histogram: Histogram) -> &'static str {
+    match histogram {
+        Histogram::QueueWait => "queueWait",
+        Histogram::LockWait => "lockWait",
+        Histogram::CancelObservation => "cancelObservation",
+    }
+}
+
+/// Returns the histogram that aggregates `stage`, when it has one.
+pub const fn histogram_for_stage(stage: Stage) -> Option<Histogram> {
+    match stage {
+        Stage::QueueWait => Some(Histogram::QueueWait),
+        Stage::LockWait => Some(Histogram::LockWait),
+        Stage::CancelObservation => Some(Histogram::CancelObservation),
+        _ => None,
+    }
+}
+
+/// The accumulated fixed-bucket sample of one histogram.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistogramStat {
+    /// Number of recorded samples.
+    pub count: u64,
+    /// Sample count per bucket; the last bucket has no upper bound.
+    pub buckets: [u64; HISTOGRAM_BUCKETS],
+    /// Longest recorded sample in nanoseconds.
+    pub max_ns: u64,
+}
+
+impl HistogramStat {
+    /// Returns the sample count in `bucket`.
+    pub fn bucket(&self, bucket: usize) -> u64 {
+        self.buckets.get(bucket).copied().unwrap_or(0)
+    }
+
+    /// Returns the upper-bound estimate of the 95th percentile in nanoseconds.
+    ///
+    /// The last bucket has no upper bound, so its estimate uses the longest
+    /// recorded sample instead of the bucket boundary.
+    pub fn p95_ns(&self) -> u64 {
+        if self.count == 0 {
+            return 0;
+        }
+        let target = self.count.saturating_mul(95).div_ceil(100);
+        let mut cumulative = 0u64;
+        for (index, bucket) in self.buckets.iter().enumerate() {
+            cumulative = cumulative.saturating_add(*bucket);
+            if cumulative >= target {
+                return HISTOGRAM_BOUNDS_NS
+                    .get(index)
+                    .copied()
+                    .unwrap_or(self.max_ns);
+            }
+        }
+        self.max_ns
+    }
+}
+
 /// A point-in-time copy of every metric.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MetricsSnapshot {
@@ -302,6 +411,8 @@ pub struct MetricsSnapshot {
     pub counters: [u64; COUNTER_COUNT],
     /// Gauge values.
     pub gauges: [u64; GAUGE_COUNT],
+    /// Fixed-bucket latency histograms.
+    pub histograms: [HistogramStat; HISTOGRAM_COUNT],
 }
 
 impl MetricsSnapshot {
@@ -318,6 +429,11 @@ impl MetricsSnapshot {
     /// Returns the stage statistic of `stage`.
     pub fn stage(&self, stage: Stage) -> StageStat {
         self.stages[stage as usize]
+    }
+
+    /// Returns the histogram of `histogram`.
+    pub fn histogram(&self, histogram: Histogram) -> HistogramStat {
+        self.histograms[histogram as usize]
     }
 
     /// Returns only what changed since `before`, keeping current gauges.
@@ -337,10 +453,29 @@ impl MetricsSnapshot {
         for (index, counter) in counters.iter_mut().enumerate() {
             *counter = self.counters[index].saturating_sub(before.counters[index]);
         }
+        let mut histograms = [HistogramStat::default(); HISTOGRAM_COUNT];
+        for (index, histogram) in histograms.iter_mut().enumerate() {
+            let now = self.histograms[index];
+            let old = before.histograms[index];
+            let mut stat = HistogramStat {
+                count: now.count.saturating_sub(old.count),
+                buckets: [0; HISTOGRAM_BUCKETS],
+                max_ns: if now.count == old.count {
+                    0
+                } else {
+                    now.max_ns
+                },
+            };
+            for (bucket, value) in stat.buckets.iter_mut().enumerate() {
+                *value = now.buckets[bucket].saturating_sub(old.buckets[bucket]);
+            }
+            *histogram = stat;
+        }
         Self {
             stages,
             counters,
             gauges: self.gauges,
+            histograms,
         }
     }
 }
@@ -361,10 +496,37 @@ impl StageSlot {
     }
 }
 
+struct HistogramSlot {
+    count: AtomicU64,
+    buckets: [AtomicU64; HISTOGRAM_BUCKETS],
+    max_ns: AtomicU64,
+}
+
+impl HistogramSlot {
+    const fn new() -> Self {
+        Self {
+            count: AtomicU64::new(0),
+            buckets: [const { AtomicU64::new(0) }; HISTOGRAM_BUCKETS],
+            max_ns: AtomicU64::new(0),
+        }
+    }
+
+    fn record(&self, ns: u64) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.max_ns.fetch_max(ns, Ordering::Relaxed);
+        let bucket = HISTOGRAM_BOUNDS_NS
+            .iter()
+            .position(|bound| ns <= *bound)
+            .unwrap_or(HISTOGRAM_BUCKETS - 1);
+        self.buckets[bucket].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 struct Metrics {
     stages: [StageSlot; STAGE_COUNT],
     counters: [AtomicU64; COUNTER_COUNT],
     gauges: [AtomicU64; GAUGE_COUNT],
+    histograms: [HistogramSlot; HISTOGRAM_COUNT],
 }
 
 impl Metrics {
@@ -373,6 +535,7 @@ impl Metrics {
             stages: [const { StageSlot::new() }; STAGE_COUNT],
             counters: [const { AtomicU64::new(0) }; COUNTER_COUNT],
             gauges: [const { AtomicU64::new(0) }; GAUGE_COUNT],
+            histograms: [const { HistogramSlot::new() }; HISTOGRAM_COUNT],
         }
     }
 }
@@ -391,6 +554,9 @@ pub fn record_stage(stage: Stage, duration: Duration) {
     slot.count.fetch_add(1, Ordering::Relaxed);
     slot.total_ns.fetch_add(ns, Ordering::Relaxed);
     slot.max_ns.fetch_max(ns, Ordering::Relaxed);
+    if let Some(histogram) = histogram_for_stage(stage) {
+        METRICS.histograms[histogram as usize].record(ns);
+    }
     trace::record(stage, ns);
 }
 
@@ -465,10 +631,20 @@ pub fn snapshot() -> MetricsSnapshot {
     for (index, gauge) in gauges.iter_mut().enumerate() {
         *gauge = METRICS.gauges[index].load(Ordering::Relaxed);
     }
+    let mut histograms = [HistogramStat::default(); HISTOGRAM_COUNT];
+    for (index, stat) in histograms.iter_mut().enumerate() {
+        let slot = &METRICS.histograms[index];
+        stat.count = slot.count.load(Ordering::Relaxed);
+        stat.max_ns = slot.max_ns.load(Ordering::Relaxed);
+        for (bucket, value) in stat.buckets.iter_mut().enumerate() {
+            *value = slot.buckets[bucket].load(Ordering::Relaxed);
+        }
+    }
     MetricsSnapshot {
         stages,
         counters,
         gauges,
+        histograms,
     }
 }
 
@@ -484,6 +660,13 @@ pub fn reset() {
     }
     for gauge in &METRICS.gauges {
         gauge.store(0, Ordering::Relaxed);
+    }
+    for histogram in &METRICS.histograms {
+        histogram.count.store(0, Ordering::Relaxed);
+        histogram.max_ns.store(0, Ordering::Relaxed);
+        for bucket in &histogram.buckets {
+            bucket.store(0, Ordering::Relaxed);
+        }
     }
     trace::clear();
 }
@@ -517,8 +700,9 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Counter, Gauge, MetricsSnapshot, Stage, StageStat, Timer, add, counter_name, gauge_name,
-        increment, record_cancel_observation, record_stage, reset, set_gauge, snapshot, stage_name,
+        Counter, Gauge, HISTOGRAM_BOUNDS_NS, Histogram, MetricsSnapshot, Stage, StageStat, Timer,
+        add, counter_name, gauge_name, increment, record_cancel_observation, record_stage, reset,
+        set_gauge, snapshot, stage_name,
     };
 
     static LOCK: Mutex<()> = Mutex::new(());
@@ -593,6 +777,39 @@ mod tests {
         let snapshot = snapshot();
         assert_eq!(snapshot.stage(Stage::CancelObservation).count, 1);
         assert_eq!(snapshot.stage(Stage::CancelObservation).max_ns, 4_000);
+    }
+
+    #[test]
+    fn histograms_record_buckets_p95_max_and_delta() {
+        let _guard = lock();
+        reset();
+        record_stage(Stage::QueueWait, Duration::from_micros(2));
+        record_stage(Stage::QueueWait, Duration::from_millis(2));
+        record_cancel_observation(Duration::from_millis(300));
+        let before = snapshot();
+        let queue = before.histogram(Histogram::QueueWait);
+        assert_eq!(queue.count, 2);
+        assert_eq!(queue.bucket(0), 1, "2 us falls in the first bucket");
+        assert_eq!(queue.bucket(3), 1, "2 ms falls in the 5 ms bucket");
+        assert_eq!(queue.max_ns, 2_000_000);
+        assert_eq!(queue.p95_ns(), HISTOGRAM_BOUNDS_NS[3]);
+        let cancel = before.histogram(Histogram::CancelObservation);
+        assert_eq!(cancel.count, 1);
+        assert_eq!(cancel.max_ns, 300_000_000);
+        assert_eq!(cancel.p95_ns(), HISTOGRAM_BOUNDS_NS[7]);
+
+        record_cancel_observation(Duration::from_millis(20));
+        let now = snapshot();
+        let delta = now.delta_since(&before);
+        let cancel_delta = delta.histogram(Histogram::CancelObservation);
+        assert_eq!(cancel_delta.count, 1);
+        assert_eq!(cancel_delta.buckets.iter().sum::<u64>(), 1);
+        assert!(cancel_delta.max_ns >= 20_000_000);
+        assert_eq!(cancel_delta.p95_ns(), HISTOGRAM_BOUNDS_NS[5]);
+        let empty = now.delta_since(&now);
+        assert_eq!(empty.histogram(Histogram::CancelObservation).count, 0);
+        assert_eq!(empty.histogram(Histogram::CancelObservation).p95_ns(), 0);
+        assert_eq!(empty.histogram(Histogram::QueueWait).count, 0);
     }
 
     #[test]

@@ -232,6 +232,7 @@ fn response_budgeted(
         enabled(InlayHintCategory::Return, config),
     ];
     for hint in hints.viewport(request, enabled_categories) {
+        seal_cancel::checkpoint();
         if budget.remaining_items() == 0 {
             truncated = true;
             break;

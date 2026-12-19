@@ -22,6 +22,7 @@ impl Scanner<'_> {
         self.cursor.bump_byte();
 
         while let Some(character) = self.cursor.first() {
+            self.checkpoint_stride();
             if character == '\n' || character == '\r' {
                 break;
             }
@@ -49,6 +50,7 @@ impl Scanner<'_> {
 
         let mut depth = 1usize;
         loop {
+            self.checkpoint_stride();
             let Some(character) = self.cursor.first() else {
                 let span = self.span(start, self.cursor.position());
                 self.error(

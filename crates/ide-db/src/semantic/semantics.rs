@@ -34,6 +34,7 @@ pub(crate) fn package_semantics_query(
     package: u32,
 ) -> Arc<PackageSemantics> {
     salsa::Database::unwind_if_revision_cancelled(db);
+    seal_cancel::checkpoint();
     let Some(model) = workspace.project(db).as_deref() else {
         return Arc::new(PackageSemantics::default());
     };
@@ -94,6 +95,7 @@ fn real_file_facts(
     };
     let outside_table = current_anchor_table(db, workspace, [file], &state.lengths);
     for slot in state.owners.for_file(file) {
+        seal_cancel::checkpoint();
         let Some(result) = owner_body_query(db, workspace, package as u32, slot.file, slot.item)
         else {
             continue;
@@ -280,6 +282,7 @@ pub(crate) fn file_semantics_query(
     requested: FileId,
 ) -> Arc<SemanticSnapshot> {
     salsa::Database::unwind_if_revision_cancelled(db);
+    seal_cancel::checkpoint();
     let Some(model) = workspace.project(db).as_deref() else {
         return Arc::new(SemanticSnapshot::empty());
     };

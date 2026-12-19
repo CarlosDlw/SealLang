@@ -4,6 +4,7 @@ mod arrays;
 mod attributes;
 mod attributes_calls;
 mod attributes_signature;
+mod cancellation;
 mod casts;
 mod cfg;
 mod closures;

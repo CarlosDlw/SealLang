@@ -301,6 +301,7 @@ impl<'a> Parser<'a> {
         self.pending_module_docs = self.take_inner_docs();
 
         while !self.is_eof() {
+            seal_cancel::checkpoint();
             let before = self.index;
             self.pending_docs = self.take_docs();
             let prefix = self.parse_declaration_prefix();
@@ -2034,6 +2035,7 @@ impl<'a> Parser<'a> {
 
     /// Consumes and returns the current token. `Eof` is never consumed.
     pub(crate) fn bump(&mut self) -> Token {
+        seal_cancel::checkpoint();
         if let Some(token) = self.pending.take() {
             self.previous = token.span;
             self.previous_ctx = token.ctx;

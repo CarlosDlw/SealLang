@@ -249,6 +249,55 @@ impl Lowering<'_> {
         (definition, finished, value, used)
     }
 
+    /// Lowers the declared type of every constant and static that has no body
+    /// yet.
+    ///
+    /// A constant's declared type is a header value: a cached header snapshot
+    /// keeps no initializer body, so a consumer that reads the type before any
+    /// body runs still needs it. The type is lowered in the owner's generic,
+    /// `Self`, and trait environment exactly as the body would lower it; the
+    /// body then reuses the recorded type instead of lowering it again. Trait
+    /// associated constants are already lowered by `build_trait_definitions`.
+    pub(super) fn lower_declared_value_types(&mut self) {
+        let owners: Vec<(ItemRef, DefId)> = self
+            .value_items
+            .iter()
+            .chain(self.assoc_const_items.iter())
+            .copied()
+            .filter(|(_, owner)| {
+                self.hir.ty_ctxt().declared_ret(*owner).is_none()
+                    && self.hir.body_id_of(*owner).is_none()
+                    && self.hir.ty_ctxt().assoc_const_def(*owner).is_none()
+            })
+            .collect();
+        for (item, owner) in owners {
+            seal_cancel::checkpoint();
+            let saved = self.saved_unit();
+            self.enter_unit(item.unit);
+            let ast_ty = match &self.ast.item(item.id).kind {
+                ItemKind::Const(declaration) => Some(declaration.ty),
+                ItemKind::Static(declaration) => Some(declaration.ty),
+                ItemKind::AssocConst(declaration) => Some(declaration.ty),
+                _ => None,
+            };
+            if let Some(ast_ty) = ast_ty {
+                let member_self_ty = self.impl_self_ty_of_member.get(&owner).copied();
+                let member_trait = self.impl_trait_of_member.get(&owner).copied();
+                let saved_function = self.function.replace(owner);
+                let saved_self = std::mem::replace(&mut self.self_ty, member_self_ty);
+                let saved_trait = std::mem::replace(&mut self.current_impl_trait, member_trait);
+                let levels = self.push_generic_scope(owner);
+                let ty = self.lower_type(ast_ty);
+                self.pop_generic_scope(levels);
+                self.current_impl_trait = saved_trait;
+                self.self_ty = saved_self;
+                self.function = saved_function;
+                self.hir.ty_ctxt().record_declared_ret(owner, ty);
+            }
+            self.restore_unit(saved);
+        }
+    }
+
     /// Lowers one constant or static initializer into its own body.
     ///
     /// `capture` is the barrier of the enclosing body for a local static. The
@@ -283,7 +332,10 @@ impl Lowering<'_> {
         let levels = self.push_generic_scope(owner);
         self.scopes.push();
         self.body_frames.push(Body::unfinished(owner, kind));
-        let ret = self.lower_type(ty);
+        let ret = match self.hir.ty_ctxt().declared_ret(owner) {
+            Some(ty) => ty,
+            None => self.lower_type(ty),
+        };
         let value = self.lower_expr(init);
         let span = self.ast.expr(init).span;
         let root = self.push_block(Block {

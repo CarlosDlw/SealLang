@@ -229,7 +229,7 @@ fn call_position(context: &CursorContext) -> bool {
 fn stopped(result: Cancellable<()>, cancel: &CancellationToken) -> Cancellable<bool> {
     match result {
         Ok(()) => Ok(false),
-        Err(Cancelled::Requested) if !cancel.is_requested() => Ok(true),
+        Err(Cancelled::Deadline) if !cancel.hard_deadline_expired() => Ok(true),
         Err(reason) => Err(reason),
     }
 }
@@ -369,7 +369,7 @@ pub(crate) fn completion(
             db, file, &parse, text, &cursor, options, &shadowed, cancel, &mut push,
         ) {
             Ok(capped) => scan_capped = capped,
-            Err(Cancelled::Requested) if !cancel.is_requested() => deadline = true,
+            Err(Cancelled::Deadline) if !cancel.hard_deadline_expired() => deadline = true,
             Err(reason) => return Err(reason),
         }
     }
