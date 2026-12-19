@@ -28,12 +28,12 @@ pub(crate) mod values;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use seal_ast::Ast;
 use seal_hir::PackagePlan;
 use seal_span::FileName;
 use seal_ty::{CAbiProperties, TyCtxt};
 use seal_vfs::FileId;
 
+use crate::Parse;
 use crate::compiler::Recording;
 use crate::db::{Db, ProjectModel, parse_file, span_file};
 use crate::project::Project;
@@ -133,7 +133,9 @@ impl PackageFacts {
 /// The plan, trees, and file tables shared by the header and body queries.
 pub(crate) struct Prepared {
     plan: PackagePlan,
-    asts: Vec<(seal_span::FileId, Ast)>,
+    /// Parsed files behind their query cache entries. Lowering borrows their
+    /// trees, so preparing a package never clones an AST.
+    asts: Vec<(seal_span::FileId, Arc<Parse>)>,
     lengths: BTreeMap<FileId, u32>,
     owners: BTreeMap<FileId, usize>,
     files: SpanFiles,
@@ -151,7 +153,7 @@ pub(crate) struct Prepared {
 /// empty entry: every real file then keeps exactly its own id.
 pub(crate) fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
     let plan = model.to_plan(db.symbols());
-    let mut asts: Vec<(seal_span::FileId, Ast)> = Vec::new();
+    let mut asts: Vec<(seal_span::FileId, Arc<Parse>)> = Vec::new();
     let mut span_files = Vec::new();
     let mut lengths: BTreeMap<FileId, u32> = BTreeMap::new();
     let mut owners: BTreeMap<FileId, usize> = BTreeMap::new();
@@ -163,7 +165,7 @@ pub(crate) fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
             let parse = parse_file(db, input);
             lengths.insert(file.file, parse.text_len);
             owners.insert(file.file, index);
-            asts.push((span, parse.ast.clone()));
+            asts.push((span, parse));
         }
     }
 
@@ -213,29 +215,31 @@ pub(crate) fn prepare(db: &dyn Db, model: &Project) -> Option<Prepared> {
 /// project does not name still owns an index; it is filled with an empty entry
 /// and every real file then keeps its own.
 fn register_files(db: &dyn Db, model: &Project, session: &seal_session::Session) {
-    let mut named: Vec<(FileId, Arc<str>)> = Vec::new();
+    // The ordered map deduplicates files named by more than one package and
+    // keeps registration sorted by file id. Text handles stay shared.
+    let mut named: BTreeMap<FileId, Arc<str>> = BTreeMap::new();
     for package in &model.packages {
         for file in &package.files {
-            if named.iter().any(|(id, _)| *id == file.file) {
+            if named.contains_key(&file.file) {
                 continue;
             }
             let Some(input) = db.file(file.file) else {
                 continue;
             };
-            named.push((file.file, Arc::clone(input.text(db))));
+            named.insert(file.file, Arc::clone(input.text(db)));
         }
     }
-    named.sort_by_key(|(id, _)| *id);
     let map = session.source_map();
     let mut next = 0;
     for (id, text) in named {
         while next < id.as_usize() {
-            let _ = map.add_file_distinct(FileName::virtual_name("<removed>"), String::new());
+            let _ =
+                map.add_file_distinct_shared(FileName::virtual_name("<removed>"), Arc::from(""));
             next += 1;
         }
-        let registered = map.add_file_distinct(
+        let registered = map.add_file_distinct_shared(
             FileName::virtual_name(format!("file{}", id.as_usize())),
-            text.to_string(),
+            text,
         );
         debug_assert_eq!(registered.ok().map(|id| id.as_usize()), Some(id.as_usize()));
         next += 1;
@@ -328,9 +332,14 @@ pub(crate) fn lower_headers(
     let timings = seal_macro_host::timings::MacroTimings::disabled();
     let mut host = seal_macro_host::DefinitionHost::new(&session, "ide", &timings);
     let hir = {
-        let headers = seal_hir::lower_package_headers_in_arena_with_host(
+        let views: Vec<(seal_span::FileId, &seal_ast::Ast)> = prepared
+            .asts
+            .iter()
+            .map(|(span, parse)| (*span, &parse.ast))
+            .collect();
+        let headers = seal_hir::lower_package_headers_in_arena_with_host_borrowed(
             &prepared.plan,
-            &prepared.asts,
+            &views,
             session.diag(),
             db.symbols().as_ref(),
             ty_ctxt,

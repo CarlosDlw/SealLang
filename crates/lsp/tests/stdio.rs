@@ -6065,6 +6065,55 @@ fn an_explicit_cancel_of_a_slow_completion_wins_over_the_retry() {
 }
 
 #[test]
+fn identical_concurrent_completions_share_one_build() {
+    const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().;\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { 0 }\n";
+    let scratch = Scratch::new("supermacro-chain-coalesce");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+    let mut client = Client::start_with_env(&[("SEAL_LSP_TEST_COMPLETION_DELAY_MS", "250")]);
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+
+    let (line, character) = position_of(SOURCE, "input.tokens().", 0);
+    let params = json!({
+        "textDocument": {"uri": main_uri},
+        "position": {"line": line, "character": character + 15}
+    });
+    for id in [2, 3] {
+        client.send(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/completion",
+            "params": params
+        }));
+    }
+    let first = client.wait_for(|message| message.get("id") == Some(&json!(2)));
+    let second = client.wait_for(|message| message.get("id") == Some(&json!(3)));
+    for response in [&first, &second] {
+        assert!(
+            response.get("error").is_none(),
+            "the completion succeeds: {response}"
+        );
+        let labels = completion_labels(response);
+        assert!(labels.contains(&"len"), "{response}");
+    }
+    let status = client.request(4, "seal/status", json!({}));
+    let coalesced = status["result"]["completion"]["coalesced"]
+        .as_u64()
+        .expect("the status reports coalesced completion requests");
+    assert!(
+        coalesced >= 1,
+        "the identical request joined the first build: {status}"
+    );
+    finish(&mut client, 5);
+}
+
+#[test]
 fn a_macro_body_member_chain_answers_before_the_next_token() {
     const SOURCE: &str = "@supermacro\nfunc answer(input: Invocation) -> Outcome<Expr> {\n  let _ = input.tokens().;\n  Outcome::Ok(Expansion::of(quote_text(\"42\")))\n}\nfunc main() -> i32 { 0 }\n";
     let scratch = Scratch::new("supermacro-chain");

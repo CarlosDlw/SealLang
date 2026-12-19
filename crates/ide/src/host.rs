@@ -349,8 +349,6 @@ impl AnalysisHost {
         }
         self.vfs = Arc::clone(&change.vfs);
         if wrote {
-            // Every cached syntax view describes the previous text.
-            self.cache.clear();
             self.revision += 1;
         }
     }
@@ -399,7 +397,6 @@ impl AnalysisHost {
         *lock(&self.dbs) = dbs;
         *lock(&self.view_generations) = vec![0; count];
         self.project_generation = self.project_generation.wrapping_add(1);
-        self.cache.clear();
         self.revision += 1;
         Ok(true)
     }
@@ -2857,6 +2854,69 @@ mod tests {
                 .any(|fact| matches!(fact, crate::HoverFact::Type(ty) if ty == "u64")),
             "{after:?}"
         );
+    }
+
+    #[test]
+    fn editing_one_file_keeps_another_files_syntax_views() {
+        let (mut host, first) = semantic_host();
+        let second = open(
+            &mut host,
+            &path("/ws/second.sl"),
+            "public func second() { let value = 2; value }\n",
+            1,
+        );
+        {
+            let dbs = host.dbs.lock().unwrap_or_else(|error| error.into_inner());
+            let db = dbs[0].as_ref().expect("the base database exists");
+            host.cache.locals(db, first).expect("locals for first");
+            host.cache
+                .declarations(db, first)
+                .expect("declarations for first");
+            host.cache.locals(db, second).expect("locals for second");
+            host.cache
+                .declarations(db, second)
+                .expect("declarations for second");
+        }
+        let (locals_before, declarations_before) = host.cache.stats();
+        assert_eq!(locals_before.builds, 2, "{locals_before:?}");
+        assert_eq!(declarations_before.builds, 2, "{declarations_before:?}");
+
+        open(
+            &mut host,
+            &path("/ws/semantic.sl"),
+            &SEMANTIC_APP.replace("7", "8"),
+            2,
+        );
+        {
+            let dbs = host.dbs.lock().unwrap_or_else(|error| error.into_inner());
+            let db = dbs[0].as_ref().expect("the base database exists");
+            let second_locals = host
+                .cache
+                .locals(db, second)
+                .expect("locals for the untouched file");
+            let second_declarations = host
+                .cache
+                .declarations(db, second)
+                .expect("declarations for the untouched file");
+            let _ = (second_locals, second_declarations);
+            let (locals_after, declarations_after) = host.cache.stats();
+            assert_eq!(
+                locals_after.builds, locals_before.builds,
+                "the untouched file reuses its local scopes: {locals_after:?}"
+            );
+            assert_eq!(
+                declarations_after.builds, declarations_before.builds,
+                "the untouched file reuses its declaration index: {declarations_after:?}"
+            );
+            let _ = host.cache.locals(db, first).expect("locals rebuild");
+            let _ = host
+                .cache
+                .declarations(db, first)
+                .expect("declarations rebuild");
+            let (locals_rebuilt, declarations_rebuilt) = host.cache.stats();
+            assert_eq!(locals_rebuilt.builds, locals_after.builds + 1);
+            assert_eq!(declarations_rebuilt.builds, declarations_after.builds + 1);
+        }
     }
 
     #[test]

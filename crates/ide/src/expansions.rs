@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use seal_ide_db::ExpansionFile;
+use seal_ide_db::{ExpansionFile, ExpansionFiles};
 use seal_vfs::{FileId, PositionEncoding, TextRange, Vfs};
 
 /// One expansion produced by a call in a file.
@@ -84,24 +84,17 @@ pub struct ExpansionPath {
 ///
 /// A real file has no path and answers `None`. The walk is bounded by the
 /// nesting depth, so a cyclic provenance table cannot loop forever.
-pub(crate) fn path_of(expansions: &[ExpansionFile], file: FileId) -> Option<ExpansionPath> {
+pub(crate) fn path_of(expansions: &ExpansionFiles, file: FileId) -> Option<ExpansionPath> {
     const MAX_DEPTH: usize = 64;
     let mut steps = Vec::new();
     let mut current = file;
     for _ in 0..MAX_DEPTH {
-        let expansion = expansions.iter().find(|entry| entry.file == current)?;
+        let expansion = expansions.for_file(current)?;
         let call = expansion.call_site?;
-        let index = expansions
-            .iter()
-            .filter(|entry| {
-                entry
-                    .call_site
-                    .is_some_and(|site| site.file == call.file && site.range == call.range)
-            })
-            .position(|entry| entry.file == current)?;
+        let index = expansions.ordinal(current)?;
         steps.push(ExpansionStep {
             offset: call.range.start,
-            index: u32::try_from(index).ok()?,
+            index,
         });
         if !call.file.is_synthetic() {
             steps.reverse();
@@ -122,26 +115,25 @@ pub(crate) fn path_of(expansions: &[ExpansionFile], file: FileId) -> Option<Expa
 /// site lies in that document, not in `file`, so only the outermost calls of
 /// the code the author wrote are offered.
 pub(crate) fn targets(
-    expansions: &[ExpansionFile],
+    expansions: &ExpansionFiles,
     vfs: &Vfs,
     file: FileId,
 ) -> Vec<ExpansionTarget> {
-    let mut targets = Vec::new();
-    for expansion in expansions {
-        let Some(call) = expansion.call_site else {
-            continue;
-        };
-        if call.file != file {
-            continue;
-        }
-        targets.push(ExpansionTarget {
-            file: expansion.file,
-            name: name(vfs, expansion),
-            text: Arc::clone(&expansion.text),
-            call_site: call.range,
-        });
-    }
-    targets
+    expansions
+        .for_caller(file)
+        .filter_map(|expansion| target(expansion, vfs))
+        .collect()
+}
+
+/// Projects one expansion into the target the editor offers.
+fn target(expansion: &ExpansionFile, vfs: &Vfs) -> Option<ExpansionTarget> {
+    let call = expansion.call_site?;
+    Some(ExpansionTarget {
+        file: expansion.file,
+        name: name(vfs, expansion),
+        text: Arc::clone(&expansion.text),
+        call_site: call.range,
+    })
 }
 
 /// Returns the expansion at `offset` in `file`, when it is the `index`th
@@ -152,23 +144,30 @@ pub(crate) fn targets(
 /// produced them, which is how a surface that offers every expansion of one
 /// call tells them apart.
 pub(crate) fn at(
-    expansions: &[ExpansionFile],
+    expansions: &ExpansionFiles,
     vfs: &Vfs,
     file: FileId,
     offset: u32,
     index: usize,
 ) -> Option<ExpansionTarget> {
-    targets(expansions, vfs, file)
-        .into_iter()
-        .filter(|target| target.call_site.start <= offset && offset <= target.call_site.end)
+    expansions
+        .for_caller(file)
+        .filter(|expansion| {
+            expansion
+                .call_site
+                .is_some_and(|call| call.range.start <= offset && offset <= call.range.end)
+        })
         .nth(index)
+        .and_then(|expansion| target(expansion, vfs))
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use seal_ide_db::{ExpansionFile, GeneratedFrom, ModulePath};
+    use seal_ide_db::{
+        ExpansionFile, ExpansionFiles, GeneratedFrom, GeneratedToken, ModulePath, TokenOrigin,
+    };
     use seal_span::{FileName, SourceMap};
     use seal_vfs::{Change, ChangeBatch, FileId, TextRange, VfsPath};
 
@@ -226,7 +225,7 @@ mod tests {
     #[test]
     fn only_the_calls_of_the_named_file_are_offered() {
         let (vfs, caller) = caller(SOURCE);
-        let expansions = [
+        let expansions = ExpansionFiles::from_documents(vec![
             expansion(
                 FileId::synthetic(0),
                 caller,
@@ -241,7 +240,7 @@ mod tests {
                 "other",
                 "two",
             ),
-        ];
+        ]);
         let found = targets(&expansions, &vfs, caller);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].text.as_ref(), "one");
@@ -255,13 +254,13 @@ mod tests {
     #[test]
     fn a_position_outside_every_call_answers_none() {
         let (vfs, caller) = caller(SOURCE);
-        let expansions = [expansion(
+        let expansions = ExpansionFiles::from_documents(vec![expansion(
             FileId::synthetic(0),
             caller,
             TextRange::new(8, 15),
             "only",
             "text",
-        )];
+        )]);
         assert!(at(&expansions, &vfs, caller, 0, 0).is_none());
         assert!(at(&expansions, &vfs, caller, 100, 0).is_none());
     }
@@ -269,13 +268,13 @@ mod tests {
     #[test]
     fn a_caret_on_either_end_names_the_call() {
         let (vfs, caller) = caller(SOURCE);
-        let expansions = [expansion(
+        let expansions = ExpansionFiles::from_documents(vec![expansion(
             FileId::synthetic(0),
             caller,
             TextRange::new(8, 15),
             "only",
             "text",
-        )];
+        )]);
         for offset in [8, 11, 15] {
             assert!(
                 at(&expansions, &vfs, caller, offset, 0).is_some(),
@@ -287,7 +286,7 @@ mod tests {
     #[test]
     fn the_index_selects_between_the_expansions_of_one_call() {
         let (vfs, caller) = caller(SOURCE);
-        let expansions = [
+        let expansions = ExpansionFiles::from_documents(vec![
             expansion(
                 FileId::synthetic(0),
                 caller,
@@ -302,7 +301,7 @@ mod tests {
                 "second",
                 "two",
             ),
-        ];
+        ]);
         assert_eq!(
             at(&expansions, &vfs, caller, 2, 0)
                 .expect("first")
@@ -323,13 +322,13 @@ mod tests {
     #[test]
     fn the_path_of_a_document_is_the_call_that_produced_it() {
         let (_vfs, caller) = caller(SOURCE);
-        let expansions = [expansion(
+        let expansions = ExpansionFiles::from_documents(vec![expansion(
             FileId::synthetic(0),
             caller,
             TextRange::new(8, 15),
             "only",
             "text",
-        )];
+        )]);
         let path = path_of(&expansions, FileId::synthetic(0)).expect("the document has a path");
         assert_eq!(path.caller, caller);
         assert_eq!(
@@ -369,7 +368,7 @@ mod tests {
             "inner",
             "nested",
         );
-        let expansions = [outer, inner];
+        let expansions = ExpansionFiles::from_documents(vec![outer, inner]);
         let path = path_of(&expansions, FileId::synthetic(1)).expect("the document has a path");
         assert_eq!(path.caller, caller);
         assert_eq!(
@@ -393,7 +392,7 @@ mod tests {
         let (_vfs, caller) = caller(SOURCE);
         // Two documents of one call share the call range, so the step names
         // which of them by position.
-        let expansions = [
+        let expansions = ExpansionFiles::from_documents(vec![
             expansion(
                 FileId::synthetic(0),
                 caller,
@@ -408,7 +407,7 @@ mod tests {
                 "second",
                 "two",
             ),
-        ];
+        ]);
         let first = path_of(&expansions, FileId::synthetic(0)).expect("the first document");
         assert_eq!(first.steps[0].index, 0);
         let second = path_of(&expansions, FileId::synthetic(1)).expect("the second document");
@@ -432,9 +431,212 @@ mod tests {
             "outer",
             "text",
         );
-        let expansions = [nested, outer];
+        let expansions = ExpansionFiles::from_documents(vec![nested, outer]);
         let found = targets(&expansions, &vfs, caller);
         assert_eq!(found.len(), 1, "a generated call names no real file");
         assert_eq!(found[0].name, "<expansion of /ws/lib.sl:1:1>");
+    }
+
+    #[test]
+    fn origin_lookup_uses_ordered_tokens_for_every_position() {
+        let (_vfs, caller) = caller(SOURCE);
+        let mut file = expansion(
+            FileId::synthetic(0),
+            caller,
+            TextRange::new(0, 6),
+            "origin",
+            "abcdefghij",
+        );
+        let caller_origin = GeneratedFrom {
+            file: caller,
+            range: TextRange::new(1, 2),
+        };
+        let template_origin = GeneratedFrom {
+            file: caller,
+            range: TextRange::new(4, 5),
+        };
+        file.tokens = vec![
+            GeneratedToken {
+                range: TextRange::new(0, 2),
+                origin: TokenOrigin::Caller(caller_origin),
+            },
+            GeneratedToken {
+                range: TextRange::new(3, 5),
+                origin: TokenOrigin::Template(template_origin),
+            },
+            GeneratedToken {
+                range: TextRange::new(6, 9),
+                origin: TokenOrigin::Caller(caller_origin),
+            },
+        ];
+        assert_eq!(file.origin_at(0), Some(TokenOrigin::Caller(caller_origin)));
+        assert_eq!(file.origin_at(1), Some(TokenOrigin::Caller(caller_origin)));
+        assert_eq!(file.origin_at(2), Some(TokenOrigin::Caller(caller_origin)));
+        assert_eq!(
+            file.origin_at(3),
+            Some(TokenOrigin::Template(template_origin))
+        );
+        assert_eq!(
+            file.origin_at(5),
+            Some(TokenOrigin::Template(template_origin))
+        );
+        assert_eq!(file.origin_at(8), Some(TokenOrigin::Caller(caller_origin)));
+        assert_eq!(file.origin_at(9), Some(TokenOrigin::Caller(caller_origin)));
+        assert_eq!(
+            file.origin_at(100),
+            Some(TokenOrigin::Caller(caller_origin))
+        );
+        let mut many = expansion(
+            FileId::synthetic(1),
+            caller,
+            TextRange::new(0, 6),
+            "many",
+            "abcdefghij",
+        );
+        for index in 0..200u32 {
+            let start = index * 2;
+            many.tokens.push(GeneratedToken {
+                range: TextRange::new(start, start + 1),
+                origin: TokenOrigin::Caller(GeneratedFrom {
+                    file: caller,
+                    range: TextRange::new(start, start + 1),
+                }),
+            });
+        }
+        for index in 0..200u32 {
+            let offset = index * 2;
+            assert_eq!(
+                many.origin_at(offset),
+                Some(TokenOrigin::Caller(GeneratedFrom {
+                    file: caller,
+                    range: TextRange::new(offset, offset + 1),
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn hundreds_of_calls_keep_ordinals_paths_and_target_order() {
+        const CALLS: usize = 300;
+        let mut source = String::new();
+        for _ in 0..CALLS {
+            source.push_str("@m\n");
+        }
+        let (vfs, caller) = caller(&source);
+        let mut documents = Vec::with_capacity(CALLS);
+        let mut calls = Vec::with_capacity(CALLS);
+        for index in 0..CALLS {
+            let start = (index * 3) as u32;
+            let range = TextRange::new(start, start + 2);
+            calls.push(range);
+            documents.push(expansion(
+                FileId::synthetic(index as u32),
+                caller,
+                range,
+                &format!("m{index}"),
+                &format!("value_{index}"),
+            ));
+        }
+        let expansions = ExpansionFiles::from_documents(documents);
+        assert_eq!(expansions.for_caller(caller).count(), CALLS);
+        let found = targets(&expansions, &vfs, caller);
+        assert_eq!(found.len(), CALLS);
+        for (index, target) in found.iter().enumerate() {
+            assert_eq!(target.call_site, calls[index]);
+            assert_eq!(target.text.as_ref(), format!("value_{index}"));
+            assert_eq!(expansions.ordinal(target.file), Some(0));
+            let path = path_of(&expansions, target.file).expect("every expansion has a path");
+            assert_eq!(path.caller, caller);
+            assert_eq!(
+                path.steps,
+                vec![ExpansionStep {
+                    offset: calls[index].start,
+                    index: 0,
+                }]
+            );
+            let at_offset = at(&expansions, &vfs, caller, calls[index].start + 1, 0)
+                .expect("the call is found at its offset");
+            assert_eq!(at_offset.file, target.file);
+            assert_eq!(
+                expansions.root_call_site(target.file),
+                Some(GeneratedFrom {
+                    file: caller,
+                    range: calls[index],
+                })
+            );
+        }
+        let mut many = Vec::new();
+        for index in 0..8u32 {
+            many.push(expansion(
+                FileId::synthetic(1_000 + index),
+                caller,
+                TextRange::new(0, 2),
+                &format!("many{index}"),
+                "body",
+            ));
+        }
+        let expansions = ExpansionFiles::from_documents(many);
+        for index in 0..8u32 {
+            let file = FileId::synthetic(1_000 + index);
+            assert_eq!(expansions.ordinal(file), Some(index));
+            let path = path_of(&expansions, file).expect("the path is present");
+            assert_eq!(path.steps[0].index, index);
+            assert_eq!(
+                at(&expansions, &vfs, caller, 1, index as usize)
+                    .expect("the indexed call is found")
+                    .file,
+                file
+            );
+        }
+    }
+
+    #[test]
+    fn a_nested_root_call_is_mapped_once_to_the_real_call() {
+        let (_vfs, caller) = caller(SOURCE);
+        let outer_call = TextRange::new(0, 6);
+        let inner_call = TextRange::new(4, 9);
+        let deep_call = TextRange::new(1, 3);
+        let outer = expansion(
+            FileId::synthetic(0),
+            caller,
+            outer_call,
+            "outer",
+            "outer text",
+        );
+        let inner = expansion(
+            FileId::synthetic(1),
+            outer.file,
+            inner_call,
+            "inner",
+            "inner text",
+        );
+        let deep = expansion(
+            FileId::synthetic(2),
+            inner.file,
+            deep_call,
+            "deep",
+            "deep text",
+        );
+        let expansions = ExpansionFiles::from_documents(vec![deep, inner, outer]);
+        for file in [
+            FileId::synthetic(0),
+            FileId::synthetic(1),
+            FileId::synthetic(2),
+        ] {
+            assert_eq!(
+                expansions.root_call_site(file),
+                Some(GeneratedFrom {
+                    file: caller,
+                    range: outer_call,
+                }),
+                "file {file} maps to its real root call"
+            );
+        }
+        let path = path_of(&expansions, FileId::synthetic(2)).expect("deep path");
+        assert_eq!(path.caller, caller);
+        assert_eq!(path.steps.len(), 3);
+        assert_eq!(path.steps[0].offset, outer_call.start);
+        assert_eq!(path.steps[1].offset, inner_call.start);
+        assert_eq!(path.steps[2].offset, deep_call.start);
     }
 }

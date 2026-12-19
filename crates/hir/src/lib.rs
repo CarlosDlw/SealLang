@@ -1929,6 +1929,21 @@ pub fn lower_package_headers<'a>(
     lower_package_headers_with_pointer_width(plan, asts, dcx, interner, c_abi, 64)
 }
 
+/// Lowers every file of a package plan, borrowing ASTs owned by the caller.
+///
+/// This is the shared-tree form of [`lower_package_headers`]: callers that
+/// keep parsed trees behind an [`Arc`](std::sync::Arc) pass references instead
+/// of cloning every tree.
+pub fn lower_package_headers_borrowed<'a>(
+    plan: &PackagePlan,
+    asts: &'a [(FileId, &'a Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    c_abi: CAbiProperties,
+) -> PackageHeaders<'a> {
+    lower::lower_package_headers_borrowed(plan, asts, dcx, interner, TyCtxt::with_c_abi(c_abi))
+}
+
 /// Lowers a package plan into the header phase with an explicit pointer width.
 ///
 /// The pointer width is installed on the type context before lowering, so a
@@ -1983,6 +1998,26 @@ pub fn lower_package_headers_in_arena_with_host<'a>(
     let _lower = seal_metrics::Timer::start(seal_metrics::Stage::Lowering);
     ty_ctxt.reset_hir_registries();
     lower::lower_package_headers_with_host(plan, asts, dcx, interner, ty_ctxt, host)
+}
+
+/// Lowers a package plan into an existing type arena with a host installed,
+/// borrowing ASTs owned by the caller.
+///
+/// This is the shared-tree form of
+/// [`lower_package_headers_in_arena_with_host`]: callers that keep parsed
+/// trees behind an [`Arc`](std::sync::Arc) pass references instead of cloning
+/// every tree. The result borrows the trees and host until it is finished.
+pub fn lower_package_headers_in_arena_with_host_borrowed<'a>(
+    plan: &PackagePlan,
+    asts: &'a [(FileId, &'a Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    ty_ctxt: TyCtxt,
+    host: &'a mut dyn MacroHost,
+) -> PackageHeaders<'a> {
+    let _lower = seal_metrics::Timer::start(seal_metrics::Stage::Lowering);
+    ty_ctxt.reset_hir_registries();
+    lower::lower_package_headers_with_host_borrowed(plan, asts, dcx, interner, ty_ctxt, host)
 }
 
 /// Lowers a package plan into an existing type arena.

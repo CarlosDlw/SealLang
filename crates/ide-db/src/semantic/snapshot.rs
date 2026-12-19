@@ -998,6 +998,9 @@ pub(crate) fn build(
 
     let mut results = declarations;
     for (owner, data) in hir.definitions().iter_enumerated() {
+        if data.file.is_none() {
+            continue;
+        }
         if files.get(data.span.file()) != file
             && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
         {
@@ -1030,7 +1033,7 @@ pub(crate) fn build(
     let ast = asts
         .iter()
         .find(|(span, _)| files.get(*span) == file)
-        .map(|(_, ast)| ast)
+        .map(|(_, parse)| &parse.ast)
         .or_else(|| parsed.as_ref().map(|parse| &parse.ast));
     let package = build_package(hir, &results, package_index, &keys, files, db.symbols());
     let file_facts = build_file(hir, ast, files, &results, file, &keys, model, db.symbols());
@@ -2351,6 +2354,9 @@ fn build_file(
     // produced node and the call were both in hand.
     let mut productions: HashMap<Span, ProducedFacts> = HashMap::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
+        if data.file.is_none() {
+            continue;
+        }
         if files.get(data.span.file()) != file
             && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
         {
@@ -2886,6 +2892,9 @@ fn collect_returns(
 ) -> Vec<ReturnFacts> {
     let mut returns = Vec::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
+        if data.file.is_none() {
+            continue;
+        }
         if files.get(data.span.file()) != file {
             continue;
         }

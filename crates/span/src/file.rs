@@ -1,7 +1,7 @@
 //! Registered source files.
 
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use seal_hash::{Fingerprint, stable_hash_of};
 
@@ -18,19 +18,25 @@ use crate::span::{BytePos, FileId, Span};
 pub struct SourceFile {
     id: FileId,
     name: FileName,
-    text: Box<str>,
+    text: Arc<str>,
     has_bom: bool,
     content_hash: Fingerprint,
     lines: OnceLock<LineIndex>,
 }
 
 impl SourceFile {
-    pub(crate) fn new(name: FileName, text: String, id: FileId, has_bom: bool) -> Self {
-        let content_hash = stable_hash_of(text.as_str());
+    pub(crate) fn new(
+        name: FileName,
+        text: impl Into<Arc<str>>,
+        id: FileId,
+        has_bom: bool,
+    ) -> Self {
+        let text: Arc<str> = text.into();
+        let content_hash = stable_hash_of(&text);
         Self {
             id,
             name,
-            text: text.into_boxed_str(),
+            text,
             has_bom,
             content_hash,
             lines: OnceLock::new(),
@@ -48,8 +54,25 @@ impl SourceFile {
     ///
     /// The BOM and size rules are the ones [`crate::SourceMap::add_file`]
     /// applies, so a file read through either path has identical offsets.
-    pub fn with_id(name: FileName, text: String, id: FileId) -> Result<Self, SourceMapError> {
-        let (text, has_bom) = split_bom(text);
+    pub fn with_id(
+        name: FileName,
+        text: impl Into<Arc<str>>,
+        id: FileId,
+    ) -> Result<Self, SourceMapError> {
+        Self::with_shared_id(name, text.into(), id)
+    }
+
+    /// Creates a source file over already shared text under an explicit id.
+    ///
+    /// Without a leading BOM the stored text shares the caller's allocation, so
+    /// a caller that holds the text as an [`Arc<str>`] pays no copy. The BOM and
+    /// size rules are identical to [`SourceFile::with_id`].
+    pub fn with_shared_id(
+        name: FileName,
+        text: Arc<str>,
+        id: FileId,
+    ) -> Result<Self, SourceMapError> {
+        let (text, has_bom) = split_bom_shared(text);
         let len = u32::try_from(text.len()).map_err(|_| SourceMapError::FileTooLarge {
             len: text.len() as u64,
             max: MAX_FILE_SIZE,
@@ -81,6 +104,15 @@ impl SourceFile {
     /// Returns the file text, without a leading BOM.
     #[inline]
     pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Returns the shared file text, without a leading BOM.
+    ///
+    /// The returned handle shares the stored allocation; consumers that keep
+    /// the text can clone it without copying the bytes.
+    #[inline]
+    pub fn shared_text(&self) -> &Arc<str> {
         &self.text
     }
 
@@ -217,14 +249,14 @@ impl SourceFile {
     }
 }
 
-/// Removes a leading BOM and reports whether one was present.
+/// Removes a leading BOM without copying text when none is present.
 ///
 /// Offsets are relative to the stored text, so every path that stores source
 /// text must strip the BOM exactly once. The source map and
 /// [`SourceFile::with_id`] share this function for that reason.
-pub(crate) fn split_bom(text: String) -> (String, bool) {
+pub(crate) fn split_bom_shared(text: Arc<str>) -> (Arc<str>, bool) {
     match text.strip_prefix('\u{feff}') {
-        Some(rest) => (rest.to_owned(), true),
+        Some(rest) => (Arc::from(rest), true),
         None => (text, false),
     }
 }
@@ -242,6 +274,8 @@ impl std::fmt::Debug for SourceFile {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::SourceFile;
     use crate::error::SpanError;
     use crate::file_name::FileName;
@@ -255,6 +289,29 @@ mod tests {
             FileId::from_usize(0),
             false,
         )
+    }
+
+    #[test]
+    fn shared_text_is_kept_without_copying() {
+        let text: Arc<str> = Arc::from("shared source text");
+        let file = SourceFile::with_shared_id(
+            FileName::virtual_name("shared"),
+            Arc::clone(&text),
+            FileId::from_usize(3),
+        )
+        .expect("the file is valid");
+        assert!(Arc::ptr_eq(file.shared_text(), &text));
+        assert_eq!(file.text(), "shared source text");
+        assert_eq!(file.len(), text.len() as u32);
+        assert_eq!(file.span(0..6).expect("valid range").file().index(), 3);
+
+        let bom: Arc<str> = Arc::from("\u{feff}hi");
+        let stripped =
+            SourceFile::with_shared_id(FileName::virtual_name("bom"), bom, FileId::from_usize(4))
+                .expect("the file is valid");
+        assert_eq!(stripped.text(), "hi");
+        assert!(stripped.has_bom());
+        assert_eq!(stripped.len(), 2);
     }
 
     #[test]

@@ -13,6 +13,7 @@ use seal_diagnostics::{
     Applicability as CompilerApplicability, DEPRECATED, DiagCtxt, Diagnostic as CompilerDiagnostic,
     Emitter, LabelStyle, Level, UNUSED_IMPORT,
 };
+use seal_lexer::Lexed;
 use seal_span::{FileName, SourceMap};
 use seal_symbol::Interner;
 use seal_vfs::{FileId, TextRange};
@@ -35,22 +36,25 @@ pub(crate) fn parse_text(
     symbols: Arc<Interner>,
 ) -> Arc<Parse> {
     let text_len = text.len() as u32;
-    let Ok(source) = seal_span::SourceFile::with_id(
+    let Ok(source) = seal_span::SourceFile::with_shared_id(
         FileName::virtual_name("input.sl"),
-        text.as_ref().to_owned(),
+        Arc::clone(text),
         span_file,
     ) else {
         return Arc::new(Parse {
             ast: seal_ast::Ast::default(),
+            lexed: Arc::new(Lexed::default()),
             diagnostics: Vec::new(),
             symbols,
             text_len,
+            fingerprint: seal_hash::stable_hash_of(text.as_ref()).as_u128(),
             span_file,
         });
     };
+    let fingerprint = source.content_hash().as_u128();
     let recorder = Recording::default();
     let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));
-    let lexed = seal_lexer::lex(&source, &dcx, &symbols);
+    let lexed = Arc::new(seal_lexer::lex(&source, &dcx, &symbols));
     let ast = seal_parser::parse(&lexed, &dcx, &symbols);
     let diagnostics = recorder
         .take()
@@ -63,9 +67,11 @@ pub(crate) fn parse_text(
         .collect();
     Arc::new(Parse {
         ast,
+        lexed,
         diagnostics,
         symbols,
         text_len,
+        fingerprint,
         span_file,
     })
 }
@@ -234,11 +240,80 @@ mod tests {
         Applicability as CompilerApplicability, DiagCode, Diagnostic as CompilerDiagnostic,
         ExpansionInfo, LabelStyle, Level, Suggestion as CompilerSuggestion, UNUSED_IMPORT,
     };
+    use seal_index::Idx;
     use seal_span::{FileName, SourceMap};
     use seal_vfs::{Change, ChangeBatch, FileId, VfsPath};
 
-    use super::convert;
+    use super::{Recording, convert, parse_text};
     use crate::{Applicability, DiagnosticTag};
+
+    fn assert_lex_parse_parity(text: &str) {
+        let symbols = Arc::new(seal_symbol::Interner::new());
+        let shared: Arc<str> = Arc::from(text);
+        let span_file = seal_span::FileId::from_usize(0);
+        let parse = parse_text(
+            FileId::synthetic(0),
+            span_file,
+            &shared,
+            Arc::clone(&symbols),
+        );
+        let source = seal_span::SourceFile::with_shared_id(
+            FileName::virtual_name("input.sl"),
+            Arc::clone(&shared),
+            span_file,
+        )
+        .expect("the source is valid");
+        let recorder = Recording::default();
+        let dcx = seal_diagnostics::DiagCtxt::new(Box::new(recorder), Arc::new(SourceMap::new()));
+        let fresh = seal_lexer::lex(&source, &dcx, &symbols);
+        assert_eq!(parse.lexed.tokens, fresh.tokens, "tokens match a fresh lex");
+        assert_eq!(
+            parse.lexed.trivia, fresh.trivia,
+            "trivia matches a fresh lex"
+        );
+        assert_eq!(parse.text_len, text.len() as u32);
+        assert!(
+            parse
+                .lexed
+                .tokens
+                .iter()
+                .all(|token| token.span.file() == span_file),
+            "every token keeps the file's span identity"
+        );
+    }
+
+    #[test]
+    fn reused_lexed_stream_matches_a_fresh_lex_for_fixtures() {
+        for text in [
+            include_str!("../../../examples/0001_main.sl"),
+            include_str!("../../../examples/017_enums.sl"),
+            include_str!("../../../examples/019_match.sl"),
+            include_str!("../../../examples/029_generic_enums.sl"),
+            include_str!("../../../examples/stdlib/tests/attributes.sl"),
+            "",
+            "func broken(\n",
+        ] {
+            assert_lex_parse_parity(text);
+        }
+    }
+
+    #[test]
+    fn synthetic_span_identities_parse_without_changing_lengths() {
+        let symbols = Arc::new(seal_symbol::Interner::new());
+        let text: Arc<str> = Arc::from("func f() -> i32 { 1 }\n");
+        let span_file = seal_span::FileId::from_usize(97);
+        let parse = parse_text(FileId::synthetic(4), span_file, &text, symbols);
+        assert_eq!(parse.text_len, text.len() as u32);
+        assert_eq!(parse.ast.program().items().len(), 1);
+        assert!(parse.diagnostics.is_empty(), "{:?}", parse.diagnostics);
+        assert!(
+            parse
+                .lexed
+                .tokens
+                .iter()
+                .all(|token| token.span.file() == span_file)
+        );
+    }
 
     #[test]
     fn conversion_keeps_labels_notes_helps_suggestions_and_tags() {

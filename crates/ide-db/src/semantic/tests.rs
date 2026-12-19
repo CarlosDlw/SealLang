@@ -5,6 +5,7 @@ use std::sync::{Arc, Barrier};
 
 use seal_def::{DefKind, Visibility};
 use seal_hir::ModulePath;
+use seal_index::Idx;
 use seal_vfs::{Change, ChangeBatch, FileId, FileState, Vfs, VfsPath};
 
 use crate::db::ProjectModel;
@@ -1278,4 +1279,72 @@ fn a_revision_cancelled_by_a_write_stores_nothing() {
     );
     let answer = writer.expansions().expect("the new revision lowers");
     assert!(answer.is_empty());
+}
+
+#[test]
+fn prepare_reuses_the_cached_parse_arcs_without_cloning_trees() {
+    let (db, files) = setup(&[
+        "module app;\npublic func one() -> i32 { 1 }\n",
+        "module helper;\npublic func two() -> i32 { 2 }\n",
+    ]);
+    let model = db.project().expect("the project is installed");
+    let prepared = super::prepare(&db, model).expect("the package prepares");
+    assert_eq!(prepared.asts.len(), files.len());
+    for (index, file) in files.iter().enumerate() {
+        let input = db.file(*file).expect("the file has an input");
+        let parsed = crate::db::parse_file(&db, input);
+        assert!(
+            Arc::ptr_eq(&prepared.asts[index].1, &parsed),
+            "file {file} borrows its cached parse instead of cloning the AST"
+        );
+    }
+}
+
+#[test]
+fn register_files_is_sorted_and_keeps_shared_text() {
+    let files = allocate(2);
+    let first_text: Arc<str> = Arc::from("module helper;\npublic func one() -> i32 { 1 }\n");
+    let second_text: Arc<str> = Arc::from("module app;\npublic func two() -> i32 { 2 }\n");
+    let mut db = RootDatabase::new();
+    db.set_file_text(files[1], Arc::clone(&first_text));
+    db.set_file_text(files[0], Arc::clone(&second_text));
+    let model = Project {
+        packages: vec![Package {
+            name: "main".to_owned(),
+            edition: seal_version::Edition::CURRENT,
+            files: vec![
+                PackageFile {
+                    file: files[1],
+                    primary: true,
+                },
+                PackageFile {
+                    file: files[0],
+                    primary: false,
+                },
+            ],
+            exposed: vec![Vec::new()],
+            dependencies: Vec::new(),
+            cfg: seal_hir::CfgEnvironment::default(),
+            prelude: None,
+            stdlib: false,
+        }],
+        primary: 0,
+    };
+    db.set_project(model.clone()).expect("the project is valid");
+    let session = seal_session::Session::with_emitter(seal_session::Options::default(), None)
+        .expect("the session builds")
+        .share_interner(Arc::clone(db.symbols()));
+    super::register_files(&db, &model, &session);
+    let map = session.source_map();
+    assert_eq!(map.len(), 2, "every named file registers once");
+    for (id, expected) in files.iter().enumerate() {
+        let span_id = seal_span::FileId::from_usize(id);
+        let registered = map.file(span_id).expect("the id is registered");
+        let shared = db.text(*expected).expect("the input has text");
+        assert!(
+            Arc::ptr_eq(registered.shared_text(), shared),
+            "file {id} keeps the database text allocation"
+        );
+        assert_eq!(registered.len(), shared.len() as u32);
+    }
 }

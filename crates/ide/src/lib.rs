@@ -91,7 +91,7 @@ pub use hover::{
     HoverDocs, HoverEntry, HoverFact, HoverKind, HoverSection, HoverSubject, LayoutFact,
     Mutability, Origin, Resolution, SectionTitle,
 };
-pub use inlay_hints::{InlayHint, InlayHintCategory, InlayHintKind, InlayHints};
+pub use inlay_hints::{InlayHint, InlayHintCategory, InlayHintKind, InlayHintViewport, InlayHints};
 pub use navigation::NavigationTarget;
 pub use scopes::{
     FileImport, FileImportKind, FileImportTarget, ModuleScope, Namespace, ScopeEntry,

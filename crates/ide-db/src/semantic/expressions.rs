@@ -206,6 +206,9 @@ pub(crate) fn collect(
 ) -> Vec<ExpressionFacts> {
     let mut expressions = Vec::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
+        if data.file.is_none() {
+            continue;
+        }
         if files.get(data.span.file()) != file
             && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
         {

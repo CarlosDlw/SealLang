@@ -15,6 +15,7 @@ seal-attributes.workspace = true
 seal-const-eval.workspace = true
 seal-def.workspace = true
 seal-diagnostics.workspace = true
+seal-hash.workspace = true
 seal-hir.workspace = true
 seal-index.workspace = true
 seal-layout.workspace = true

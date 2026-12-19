@@ -287,6 +287,16 @@ pub(crate) fn lower_package_headers<'a>(
     lower_plan(plan, &views, dcx, interner, ty_ctxt, None)
 }
 
+pub(crate) fn lower_package_headers_borrowed<'a>(
+    plan: &crate::module::PackagePlan,
+    asts: &'a [(FileId, &'a Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    ty_ctxt: TyCtxt,
+) -> headers::PackageHeaders<'a> {
+    lower_plan(plan, asts, dcx, interner, ty_ctxt, None)
+}
+
 pub(crate) fn lower_package_headers_with_host<'a>(
     plan: &crate::module::PackagePlan,
     asts: &'a [(FileId, Ast)],
@@ -297,6 +307,17 @@ pub(crate) fn lower_package_headers_with_host<'a>(
 ) -> headers::PackageHeaders<'a> {
     let views: Vec<(FileId, &'a Ast)> = asts.iter().map(|(file, ast)| (*file, ast)).collect();
     lower_plan(plan, &views, dcx, interner, ty_ctxt, Some(host))
+}
+
+pub(crate) fn lower_package_headers_with_host_borrowed<'a>(
+    plan: &crate::module::PackagePlan,
+    asts: &'a [(FileId, &'a Ast)],
+    dcx: &'a DiagCtxt,
+    interner: &'a Interner,
+    ty_ctxt: TyCtxt,
+    host: &'a mut dyn crate::MacroHost,
+) -> headers::PackageHeaders<'a> {
+    lower_plan(plan, asts, dcx, interner, ty_ctxt, Some(host))
 }
 
 fn lower_plan<'a>(

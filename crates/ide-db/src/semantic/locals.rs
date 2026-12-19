@@ -131,6 +131,9 @@ pub(crate) fn collect(
 ) -> Vec<LocalFacts> {
     let mut locals: HashMap<DefId, LocalFacts> = HashMap::new();
     for (def, data) in hir.definitions().iter_enumerated() {
+        if data.file.is_none() {
+            continue;
+        }
         if files.get(data.span.file()) != file {
             continue;
         }
@@ -172,6 +175,9 @@ pub(crate) fn collect(
 
     let mut captures: HashMap<(DefId, u32), LocalFacts> = HashMap::new();
     for (owner, data) in hir.definitions().iter_enumerated() {
+        if data.file.is_none() {
+            continue;
+        }
         if files.get(data.span.file()) != file
             && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
         {
@@ -235,6 +241,9 @@ pub(crate) fn collect(
     // Uses run after every declaration exists, so a binding declared later in
     // arena order still resolves to its use in an earlier body.
     for (owner, data) in hir.definitions().iter_enumerated() {
+        if data.file.is_none() {
+            continue;
+        }
         if files.get(data.span.file()) != file
             && !(file.is_synthetic() && super::body_touches_file(hir, files, owner, file))
         {

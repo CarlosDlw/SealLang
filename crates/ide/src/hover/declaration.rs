@@ -266,6 +266,12 @@ pub(crate) struct DeclarationIndex {
 }
 
 impl DeclarationIndex {
+    /// Accounts the heap storage retained by this index.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.entries.capacity() * (std::mem::size_of::<DeclKey>() + std::mem::size_of::<FoundId>())
+            + std::mem::size_of::<Self>()
+    }
+
     /// Indexes every declaration of `file`.
     pub(crate) fn build(db: &RootDatabase, file: FileId) -> Option<Self> {
         let parse = db.parse(file)?;

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use seal_const_eval::{ConstProgram, ConstValue, evaluate_def, evaluate_instances};
 use seal_def::{DefId, DefKind};
 use seal_diagnostics::{DiagCtxt, Level};
-use seal_hir::{ExprKind, Hir, lower_package_headers};
+use seal_hir::{ExprKind, Hir, lower_package_headers_borrowed};
 use seal_span::{SourceMap, Span};
 use seal_symbol::Interner;
 use seal_ty::{
@@ -36,9 +36,13 @@ pub(crate) fn evaluate(db: &dyn crate::Db, prepared: Prepared, key: &DeclKey) ->
     } = prepared;
     let recorder = crate::compiler::Recording::default();
     let dcx = DiagCtxt::new(Box::new(recorder.clone()), Arc::new(SourceMap::new()));
-    let headers = lower_package_headers(
+    let views: Vec<(seal_span::FileId, &seal_ast::Ast)> = asts
+        .iter()
+        .map(|(span, parse)| (*span, &parse.ast))
+        .collect();
+    let headers = lower_package_headers_borrowed(
         &plan,
-        &asts,
+        &views,
         &dcx,
         db.symbols().as_ref(),
         CAbiProperties::default(),

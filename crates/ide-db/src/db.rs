@@ -651,6 +651,21 @@ impl RootDatabase {
         Some(value)
     }
 
+    /// Returns the cached header and body diagnostics of a generated file.
+    ///
+    /// The result is shared across every diagnostic request of the revision.
+    /// Non-generated files and incomplete packages answer `None`.
+    pub fn expansion_diagnostics(&self, file: FileId) -> Option<Arc<Vec<crate::Diagnostic>>> {
+        if !file.is_synthetic() {
+            return None;
+        }
+        let project = self.project_input()?;
+        let input = self.files.get(&file).copied()?;
+        Some(Arc::clone(
+            crate::expansion_diagnostics::expansion_diagnostics_query(self, project, input),
+        ))
+    }
+
     /// Returns the body and type-checking diagnostics of `file`.
     ///
     /// Returns `None` when the file is outside the project, when the package

@@ -16,16 +16,16 @@
 //! came from.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use seal_hir::{ExpansionOrigin, Hir, InvocationPosition, ModulePath};
 use seal_span::{FileId as SpanFile, SourceMap, Span};
-use seal_vfs::{FileId, TextRange};
+use seal_vfs::{FileId, LineIndex, TextRange};
 
 use super::facts::SpanFiles;
 
 /// Where a piece of generated code came from, in the editor's file space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GeneratedFrom {
     /// The file the origin lies in: a real file, or another expansion.
     pub file: FileId,
@@ -93,21 +93,26 @@ impl ExpansionFile {
     /// first token when the position precedes it, so a caret at the end of a
     /// name still names that name.
     pub fn origin_at(&self, offset: u32) -> Option<TokenOrigin> {
-        let mut chosen: Option<&GeneratedToken> = None;
-        for token in &self.tokens {
-            if token.range.contains(offset) {
-                return Some(token.origin);
-            }
-            if token.range.end <= offset {
-                chosen = Some(token);
-            }
+        // Tokens arrive in stream order with non-overlapping, increasing ranges.
+        // The partition point is the first token that ends after `offset`; it
+        // contains the offset, or the token before it is the closest one.
+        let index = self
+            .tokens
+            .partition_point(|token| token.range.end <= offset);
+        if let Some(token) = self.tokens.get(index)
+            && token.range.start <= offset
+        {
+            return Some(token.origin);
         }
-        chosen.map(|token| token.origin)
+        index
+            .checked_sub(1)
+            .and_then(|index| self.tokens.get(index))
+            .map(|token| token.origin)
     }
 }
 
 /// Every expansion of one project, in the order the lowering produced them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct ExpansionFiles {
     files: Vec<ExpansionFile>,
     /// Whether each entry was produced by a body invocation.
@@ -119,9 +124,45 @@ pub struct ExpansionFiles {
     body: Vec<bool>,
     by_span: BTreeMap<usize, usize>,
     by_file: HashMap<FileId, usize>,
+    /// Expansion indices sharing one call site, in production order. The
+    /// position in this list is the lens ordinal of each expansion.
+    by_call_site: HashMap<GeneratedFrom, Vec<usize>>,
+    /// Expansion indices whose call is written directly in each file, in
+    /// production order. Surfaces that list a file's expansions walk this map
+    /// instead of scanning the whole project.
+    by_caller: HashMap<FileId, Vec<usize>>,
+    /// Lens ordinal of each expansion among the documents of its call site.
+    ordinals: Vec<u32>,
+    /// Root real call site of each expansion, mapped once when the table is
+    /// completed.
+    root_calls: HashMap<FileId, GeneratedFrom>,
+    /// Lazily built line indexes keyed by the expansion document identity.
+    line_indexes: HashMap<FileId, OnceLock<Option<Arc<LineIndex>>>>,
 }
 
+impl PartialEq for ExpansionFiles {
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files && self.body == other.body
+    }
+}
+
+impl Eq for ExpansionFiles {}
+
 impl ExpansionFiles {
+    /// Builds a table from existing documents, in the given order.
+    ///
+    /// Every document is treated as a header document. This is the constructor
+    /// for embedders and tests that already hold expansion values and need the
+    /// same lookup maps as a lowering.
+    pub fn from_documents(documents: Vec<ExpansionFile>) -> Self {
+        let mut expansions = Self::default();
+        for document in documents {
+            expansions.push(document, false);
+        }
+        expansions.rebuild_root_calls();
+        expansions
+    }
+
     /// Returns every expansion, in production order.
     pub fn files(&self) -> &[ExpansionFile] {
         &self.files
@@ -130,6 +171,45 @@ impl ExpansionFiles {
     /// Returns the expansion published as `file`, when one is.
     pub fn for_file(&self, file: FileId) -> Option<&ExpansionFile> {
         self.by_file.get(&file).map(|index| &self.files[*index])
+    }
+
+    /// Returns the lens ordinal of the expansion published as `file`.
+    ///
+    /// The ordinal is the zero-based position among the documents produced by
+    /// the same call site, which is the step index of an expansion path.
+    pub fn ordinal(&self, file: FileId) -> Option<u32> {
+        let index = *self.by_file.get(&file)?;
+        self.ordinals.get(index).copied()
+    }
+
+    /// Returns the expansions whose call is written directly in `file`, in
+    /// production order.
+    pub fn for_caller(&self, file: FileId) -> impl Iterator<Item = &ExpansionFile> {
+        self.by_caller
+            .get(&file)
+            .into_iter()
+            .flatten()
+            .map(|index| &self.files[*index])
+    }
+
+    /// Returns the real call that produced the expansion published as `file`.
+    ///
+    /// The mapping is built once for the table, following nested generated
+    /// call sites to the outermost call written in a real file.
+    pub fn root_call_site(&self, file: FileId) -> Option<GeneratedFrom> {
+        self.root_calls.get(&file).copied()
+    }
+
+    /// Returns the lazy line index of the expansion published as `file`.
+    pub fn line_index(&self, file: FileId) -> Option<Arc<LineIndex>> {
+        let index = *self.by_file.get(&file)?;
+        let slot = self.line_indexes.get(&file)?;
+        slot.get_or_init(|| {
+            LineIndex::new(Arc::clone(&self.files[index].text))
+                .ok()
+                .map(Arc::new)
+        })
+        .clone()
     }
 
     /// Returns the expansion whose tokens used `span_file`.
@@ -171,6 +251,7 @@ impl ExpansionFiles {
             let body = other.body.get(index).copied().unwrap_or(false);
             self.push(expansion.clone(), body);
         }
+        self.rebuild_root_calls();
     }
 
     /// Returns the documents the body lowering produced from calls in `file`.
@@ -182,25 +263,59 @@ impl ExpansionFiles {
     /// every surface keyed by the file the call is written in.
     pub(crate) fn body_for(&self, file: FileId) -> ExpansionFiles {
         let mut documents = ExpansionFiles::default();
-        for (index, expansion) in self.files.iter().enumerate() {
-            if !self.body.get(index).copied().unwrap_or(false) {
-                continue;
-            }
-            if expansion.call_site.is_some_and(|site| site.file == file) {
-                documents.push(expansion.clone(), true);
+        let Some(indices) = self.by_caller.get(&file) else {
+            return documents;
+        };
+        for &index in indices {
+            if self.body.get(index).copied().unwrap_or(false) {
+                documents.push(self.files[index].clone(), true);
             }
         }
+        documents.rebuild_root_calls();
         documents
+    }
+
+    /// Rebuilds the root real call site of every expansion in one pass.
+    fn rebuild_root_calls(&mut self) {
+        const MAX_DEPTH: usize = 64;
+        self.root_calls.clear();
+        for expansion in &self.files {
+            let mut current = expansion;
+            for _ in 0..MAX_DEPTH {
+                let Some(call) = current.call_site else {
+                    break;
+                };
+                if !call.file.is_synthetic() {
+                    self.root_calls.insert(expansion.file, call);
+                    break;
+                }
+                let Some(parent) = self.for_file(call.file) else {
+                    break;
+                };
+                current = parent;
+            }
+        }
     }
 
     /// Adds one document and its indexes.
     fn push(&mut self, expansion: ExpansionFile, body: bool) {
         let position = self.files.len();
+        let ordinal = if let Some(call) = expansion.call_site {
+            let site = self.by_call_site.entry(call).or_default();
+            let ordinal = u32::try_from(site.len()).unwrap_or(u32::MAX);
+            site.push(position);
+            self.by_caller.entry(call.file).or_default().push(position);
+            ordinal
+        } else {
+            0
+        };
         self.by_span
             .insert(expansion.span_file.as_usize(), position);
         self.by_file.insert(expansion.file, position);
+        self.line_indexes.insert(expansion.file, OnceLock::new());
         self.files.push(expansion);
         self.body.push(body);
+        self.ordinals.push(ordinal);
     }
 }
 
@@ -282,6 +397,7 @@ pub(crate) fn collect(
             body,
         );
     }
+    expansions.rebuild_root_calls();
     expansions
 }
 

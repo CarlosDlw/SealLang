@@ -686,6 +686,29 @@ struct InlayReplyTask {
     attempts: u32,
 }
 
+/// One additional request waiting for an identical completion computation.
+#[derive(Clone)]
+struct CompletionWaiter {
+    /// The request to answer.
+    id: RequestId,
+    /// The request file, retained so a cancelled leader can be replaced.
+    file: FileId,
+    /// The byte offset the request names.
+    offset: u32,
+    /// The options the key was built with.
+    options: CompletionOptions,
+    /// The client cancellation flag.
+    token: CancellationToken,
+}
+
+/// The in-flight completion task and the requests sharing its result.
+struct CompletionGroup {
+    /// The request whose worker is running.
+    leader: RequestId,
+    /// The requests waiting for the leader's complete result.
+    followers: Vec<CompletionWaiter>,
+}
+
 /// The single analysis task serving every request for one file revision.
 struct InlayHintGroup {
     /// The stamped state the task reads.
@@ -877,6 +900,8 @@ struct Server {
     last_completion_ms: u64,
     /// How many completion responses were incomplete.
     completion_incomplete: u64,
+    /// How many completion requests joined an identical running build.
+    completion_coalesced: u64,
     /// How many completion items were resolved with documentation.
     completion_resolved: u64,
     /// How many offered items carried an auto-import edit.
@@ -885,8 +910,14 @@ struct Server {
     last_completion_deadline: bool,
     /// The revision- and option-bound completion result cache.
     completion_cache: completion_protocol::CompletionCache,
+    /// Identical completion requests that share one running build.
+    completion_groups: HashMap<completion_protocol::CompletionKey, CompletionGroup>,
+    /// Maps a running leader request to the group it owns.
+    completion_leaders: HashMap<RequestId, completion_protocol::CompletionKey>,
     /// The signature-help capabilities the client advertised.
     signature_client: crate::signature::SignatureClient,
+    /// Bounded sanitized documentation shared by signature workers.
+    signature_docs: Arc<crate::signature::SignatureDocCache>,
     /// How many signature-help requests arrived.
     signature_help_requests: u64,
     /// How many signatures the last successful request returned.
@@ -1155,11 +1186,15 @@ impl Server {
             completion_items: 0,
             last_completion_ms: 0,
             completion_incomplete: 0,
+            completion_coalesced: 0,
             completion_resolved: 0,
             completion_auto_imports: 0,
             last_completion_deadline: false,
             completion_cache: completion_protocol::CompletionCache::default(),
+            completion_groups: HashMap::new(),
+            completion_leaders: HashMap::new(),
             signature_client: crate::signature::SignatureClient::default(),
+            signature_docs: Arc::new(crate::signature::SignatureDocCache::default()),
             signature_help_requests: 0,
             signature_help_signatures: 0,
             last_signature_help_ms: 0,
@@ -1223,6 +1258,7 @@ impl Server {
         self.clear_tokens();
         self.clear_inlay_hints();
         self.completion_cache.clear();
+        self.signature_docs.clear();
         let checker_stopped = self
             .checker_supervisor
             .stop_and_wait(self.transport_limits.join_timeout);
@@ -2261,6 +2297,9 @@ impl Server {
                 match decision {
                     GateDecision::Cancelled => {
                         self.respond_cancelled(&id, Cancelled::Requested);
+                        if let Some(group) = self.take_completion_group(key) {
+                            self.resume_completion_group(key, group.followers);
+                        }
                     }
                     GateDecision::Retry => {
                         let token =
@@ -2281,6 +2320,7 @@ impl Server {
                     }
                     GateDecision::ContentModified => {
                         self.respond_cancelled(&id, Cancelled::Stale);
+                        self.cancel_completion_followers(key, Cancelled::Stale);
                     }
                     GateDecision::Accept => match outcome {
                         PreparedOutcome::Cancelled(reason) => {
@@ -2302,6 +2342,13 @@ impl Server {
                                 );
                             } else {
                                 self.respond_cancelled(&id, reason);
+                                if requested {
+                                    if let Some(group) = self.take_completion_group(key) {
+                                        self.resume_completion_group(key, group.followers);
+                                    }
+                                } else {
+                                    self.cancel_completion_followers(key, reason);
+                                }
                             }
                         }
                         outcome => {
@@ -2332,8 +2379,10 @@ impl Server {
                                     && items == 0;
                                 if empty_partial {
                                     self.respond_cancelled(&id, Cancelled::Requested);
+                                    self.finish_completion_followers(key, None, false);
                                     return;
                                 }
+                                let mut cached = None;
                                 if present {
                                     // A partial list depends on where the deadline
                                     // stopped the collectors; serving it again at
@@ -2342,6 +2391,7 @@ impl Server {
                                     if let Some(cache) = cache
                                         && !is_incomplete
                                     {
+                                        cached = Some(Arc::clone(&cache));
                                         self.completion_cache.insert(key, cache);
                                     }
                                     self.completion_items = items as u64;
@@ -2352,6 +2402,9 @@ impl Server {
                                 } else {
                                     self.completion_items = 0;
                                 }
+                                self.finish_completion_followers(key, cached.as_ref(), !present);
+                            } else {
+                                self.finish_completion_followers(key, None, true);
                             }
                             self.finish_prepared(&id, outcome);
                         }
@@ -2858,6 +2911,18 @@ impl Server {
                 if let Some(id) = id {
                     self.in_flight.remove(&id);
                     self.respond_error(&id, error_codes::INTERNAL_ERROR, "internal error");
+                    if let Some(key) = self.completion_leaders.remove(&id)
+                        && let Some(group) = self.completion_groups.remove(&key)
+                    {
+                        for follower in group.followers {
+                            self.in_flight.remove(&follower.id);
+                            self.respond_error(
+                                &follower.id,
+                                error_codes::INTERNAL_ERROR,
+                                "internal error",
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -3215,9 +3280,31 @@ impl Server {
             self.respond_cached_completion(id.clone(), &result);
             return;
         }
+        if let Some(group) = self.completion_groups.get_mut(&key) {
+            self.completion_coalesced += 1;
+            let token = CancellationToken::new();
+            self.in_flight
+                .insert(id.clone(), InFlight::new(file, token.clone()));
+            group.followers.push(CompletionWaiter {
+                id: id.clone(),
+                file,
+                offset,
+                options,
+                token,
+            });
+            return;
+        }
         let token = CancellationToken::new().with_deadline(COMPLETION_DEADLINE);
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
+        self.completion_leaders.insert(id.clone(), key);
+        self.completion_groups.insert(
+            key,
+            CompletionGroup {
+                leader: id.clone(),
+                followers: Vec::new(),
+            },
+        );
         self.spawn_completion(
             id.clone(),
             CompletionAttempt {
@@ -3253,13 +3340,13 @@ impl Server {
         let task_id = id.clone();
         let message_id = id.clone();
         let response_id = id.clone();
+        let key = completion_protocol::CompletionKey::new(stamp, offset, options, presentation);
         let task = Task::new(move || {
             if attempts == 0 {
                 if let Some(delay) = test_delay {
                     thread::sleep(delay);
                 }
             }
-            let key = completion_protocol::CompletionKey::new(stamp, offset, options, presentation);
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
                 let result = snapshot.completion(file, offset, options, &token);
                 let mut present = false;
@@ -3317,6 +3404,14 @@ impl Server {
         if !self.pool.spawn(Lane::Latency, task) {
             self.in_flight.remove(&response_id);
             self.respond_busy(&response_id);
+            if self.completion_leaders.remove(&response_id).is_some()
+                && let Some(group) = self.completion_groups.remove(&key)
+            {
+                for follower in group.followers {
+                    self.in_flight.remove(&follower.id);
+                    self.respond_busy(&follower.id);
+                }
+            }
         }
     }
 
@@ -3573,7 +3668,7 @@ impl Server {
                                                 &index,
                                                 encoding,
                                                 request,
-                                                &hints.hints,
+                                                hints,
                                                 &config,
                                             )
                                             .map(|prepared| (prepared.message, prepared.count))
@@ -3661,7 +3756,7 @@ impl Server {
                                         &index,
                                         encoding,
                                         request,
-                                        &hints.hints,
+                                        &hints,
                                         &config,
                                     )
                                     .map(|prepared| (prepared.message, prepared.count))
@@ -4119,6 +4214,7 @@ impl Server {
     ) {
         let snapshot = self.host.snapshot_for(file);
         let client = self.signature_client;
+        let docs_cache = Arc::clone(&self.signature_docs);
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.snapshot_stamp(&snapshot, file);
         let events = self.events.clone();
@@ -4134,8 +4230,13 @@ impl Server {
                 let outcome = prepare_outcome(result, &freshness, &token, |help| match help {
                     Some(help) => {
                         present = true;
-                        let prepared =
-                            crate::signature::prepare_response(message_id.clone(), &help, client)?;
+                        let prepared = crate::signature::prepare_response_with_cache(
+                            message_id.clone(),
+                            &help,
+                            client,
+                            stamp,
+                            &docs_cache,
+                        )?;
                         signatures = prepared.signatures;
                         Ok(prepared.message)
                     }
@@ -4539,6 +4640,7 @@ impl Server {
                 "cacheEntries": completions.entries,
                 "cacheBytes": completions.bytes,
                 "incomplete": self.completion_incomplete,
+                "coalesced": self.completion_coalesced,
                 "autoImports": self.completion_auto_imports,
                 "deadlineExpired": self.last_completion_deadline,
             },
@@ -6463,6 +6565,110 @@ impl Server {
         self.send_prepared(PreparedMessage::null_result(id.clone()));
     }
 
+    /// Removes the group of a finished leader without answering its followers.
+    fn take_completion_group(
+        &mut self,
+        key: completion_protocol::CompletionKey,
+    ) -> Option<CompletionGroup> {
+        let group = self.completion_groups.remove(&key)?;
+        self.completion_leaders.remove(&group.leader);
+        Some(group)
+    }
+
+    /// Answers every follower with the leader's complete cached result.
+    fn finish_completion_followers(
+        &mut self,
+        key: completion_protocol::CompletionKey,
+        result: Option<&Arc<PreparedCompletion>>,
+        empty: bool,
+    ) {
+        let Some(group) = self.take_completion_group(key) else {
+            return;
+        };
+        let mut retry = Vec::new();
+        for follower in group.followers {
+            if follower.token.is_requested() {
+                self.in_flight.remove(&follower.id);
+                self.respond_cancelled(&follower.id, Cancelled::Requested);
+                continue;
+            }
+            if let Some(result) = result {
+                self.in_flight.remove(&follower.id);
+                self.respond_cached_completion(follower.id, result);
+            } else if empty {
+                self.in_flight.remove(&follower.id);
+                self.respond_empty_completion(&follower.id);
+            } else {
+                retry.push(follower);
+            }
+        }
+        if !retry.is_empty() {
+            self.resume_completion_group(key, retry);
+        }
+    }
+
+    /// Answers every follower with the leader's final cancellation reason.
+    fn cancel_completion_followers(
+        &mut self,
+        key: completion_protocol::CompletionKey,
+        reason: Cancelled,
+    ) {
+        let Some(group) = self.take_completion_group(key) else {
+            return;
+        };
+        for follower in group.followers {
+            self.in_flight.remove(&follower.id);
+            if follower.token.is_requested() {
+                self.respond_cancelled(&follower.id, Cancelled::Requested);
+            } else {
+                self.respond_cancelled(&follower.id, reason);
+            }
+        }
+    }
+
+    /// Retries a list of waiting requests as a new completion group.
+    fn resume_completion_group(
+        &mut self,
+        key: completion_protocol::CompletionKey,
+        candidates: Vec<CompletionWaiter>,
+    ) {
+        let mut active = Vec::new();
+        for follower in candidates {
+            if follower.token.is_requested() {
+                self.in_flight.remove(&follower.id);
+                self.respond_cancelled(&follower.id, Cancelled::Requested);
+            } else {
+                active.push(follower);
+            }
+        }
+        let Some(leader) = active.first().cloned() else {
+            return;
+        };
+        active.remove(0);
+        let token = CancellationToken::new().with_deadline(COMPLETION_DEADLINE);
+        self.in_flight
+            .insert(leader.id.clone(), InFlight::new(leader.file, token.clone()));
+        self.completion_leaders.insert(leader.id.clone(), key);
+        self.completion_groups.insert(
+            key,
+            CompletionGroup {
+                leader: leader.id.clone(),
+                followers: active,
+            },
+        );
+        self.spawn_completion(
+            leader.id,
+            CompletionAttempt {
+                file: leader.file,
+                offset: leader.offset,
+                options: leader.options,
+                token,
+                attempts: 0,
+                started: Instant::now(),
+            },
+        );
+    }
+
     fn respond_cached_completion(&mut self, id: RequestId, result: &PreparedCompletion) {
         self.last_completion_deadline = false;
         self.completion_items = result.items as u64;
@@ -6723,8 +6929,8 @@ mod document_sync_tests {
         let file = server.host.vfs().file_id(&path).expect("the file exists");
         server.documents.mark_synced(path, 1, text.len(), true);
         let stamp = server.file_stamp(file);
-        let hints = Arc::new(seal_ide::InlayHints {
-            hints: vec![seal_ide::InlayHint {
+        let hints = Arc::new(seal_ide::InlayHints::new(
+            vec![seal_ide::InlayHint {
                 offset: 0,
                 label: ": i32".to_owned(),
                 category: seal_ide::InlayHintCategory::Type,
@@ -6733,8 +6939,8 @@ mod document_sync_tests {
                 padding_right: true,
                 tooltip: None,
             }],
-            complete: true,
-        });
+            true,
+        ));
         server.inlay_cache.insert(file, stamp, hints, |_| true);
 
         let id = RequestId::Number(60);

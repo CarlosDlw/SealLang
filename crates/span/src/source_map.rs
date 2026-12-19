@@ -108,8 +108,12 @@ impl SourceMap {
     /// Registering the same [`FileName`] twice returns the existing id; the text
     /// of the second registration is ignored. This keeps diagnostics pointing at
     /// one file id even when a module is reached by two paths.
-    pub fn add_file(&self, name: FileName, source: String) -> Result<FileId, SourceMapError> {
-        self.add_file_impl(name, source, true)
+    pub fn add_file(
+        &self,
+        name: FileName,
+        source: impl Into<Arc<str>>,
+    ) -> Result<FileId, SourceMapError> {
+        self.add_file_impl(name, source.into(), true)
     }
 
     /// Registers a file and always returns a fresh id.
@@ -121,7 +125,20 @@ impl SourceMap {
     pub fn add_file_distinct(
         &self,
         name: FileName,
-        source: String,
+        source: impl Into<Arc<str>>,
+    ) -> Result<FileId, SourceMapError> {
+        self.add_file_impl(name, source.into(), false)
+    }
+
+    /// Registers a file from already shared text and always returns a fresh id.
+    ///
+    /// The stored text shares `source` when it has no leading BOM, so repeated
+    /// registrations of the same file copy no bytes. The size limit is the one
+    /// the map was created with.
+    pub fn add_file_distinct_shared(
+        &self,
+        name: FileName,
+        source: Arc<str>,
     ) -> Result<FileId, SourceMapError> {
         self.add_file_impl(name, source, false)
     }
@@ -129,7 +146,7 @@ impl SourceMap {
     fn add_file_impl(
         &self,
         name: FileName,
-        source: String,
+        source: Arc<str>,
         deduplicate: bool,
     ) -> Result<FileId, SourceMapError> {
         let mut files = self.write_files();
@@ -142,7 +159,7 @@ impl SourceMap {
             return Err(SourceMapError::TooManyFiles);
         }
 
-        let (text, has_bom) = crate::file::split_bom(source);
+        let (text, has_bom) = crate::file::split_bom_shared(source);
         let len = u32::try_from(text.len()).map_err(|_| SourceMapError::FileTooLarge {
             len: text.len() as u64,
             max: MAX_FILE_SIZE,
@@ -330,6 +347,8 @@ impl std::fmt::Debug for SourceMap {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{SourceMap, SourceMapError};
     use crate::error::SpanError;
     use crate::file_name::FileName;
@@ -344,6 +363,23 @@ mod tests {
     fn add(map: &SourceMap, name: &str, text: &str) -> FileId {
         map.add_file(FileName::virtual_name(name), text.to_owned())
             .expect("file registers")
+    }
+
+    #[test]
+    fn shared_files_keep_the_callers_text_and_get_fresh_ids() {
+        let map = map();
+        let text: Arc<str> = Arc::from("func main() {}");
+        let first = map
+            .add_file_distinct_shared(FileName::virtual_name("first"), Arc::clone(&text))
+            .expect("the first file registers");
+        let second = map
+            .add_file_distinct_shared(FileName::virtual_name("second"), Arc::clone(&text))
+            .expect("the second file registers");
+        assert_ne!(first, second, "distinct files get distinct ids");
+        let first = map.file(first).expect("the first file exists");
+        let second = map.file(second).expect("the second file exists");
+        assert!(Arc::ptr_eq(first.shared_text(), &text));
+        assert!(Arc::ptr_eq(second.shared_text(), &text));
     }
 
     #[test]

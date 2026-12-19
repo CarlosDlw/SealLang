@@ -297,21 +297,24 @@ impl Analysis {
         let expansions = Arc::clone(&expansions);
         let mut output = Vec::new();
         for expansion in expansions.files() {
-            let Some((call_file, call_range)) = real_call_site(&expansions, expansion) else {
+            cancel.check()?;
+            let Some(call) = expansions.root_call_site(expansion.file) else {
                 continue;
             };
-            if call_file != file {
+            if call.file != file {
                 continue;
             }
-            let mut inside = self.header_diagnostics(expansion.file, cancel)?;
-            inside.extend(self.body_diagnostics(expansion.file, cancel)?);
-            let index = seal_vfs::LineIndex::new(Arc::clone(&expansion.text)).ok();
+            let Some(inside) = self.db.expansion_diagnostics(expansion.file) else {
+                continue;
+            };
+            let index = self.cache.line_index(&expansion.text);
             // The note names the call the reader can open, not the compiler's
             // name for the document: the call is what produced the code and
             // what the author edits.
-            let document = expansions::site_text(&self.vfs, call_file, call_range)
+            let document = expansions::site_text(&self.vfs, call.file, call.range)
                 .unwrap_or_else(|| expansions::name(&self.vfs, expansion));
-            for mut diagnostic in inside {
+            for diagnostic in inside.as_ref() {
+                let mut diagnostic = diagnostic.clone();
                 let note = match &index {
                     Some(index) => {
                         let (line, column) = index
@@ -325,7 +328,7 @@ impl Analysis {
                     None => format!("in the expansion of `{document}`"),
                 };
                 diagnostic.notes.push(note);
-                diagnostic.range = call_range;
+                diagnostic.range = call.range;
                 output.push(diagnostic);
             }
         }
@@ -438,16 +441,10 @@ impl Analysis {
             }
             let in_project = self.db.project().is_some() && self.db.package_of(file).is_some();
             if !in_project {
-                return Ok(Some(InlayHints {
-                    hints: Vec::new(),
-                    complete: true,
-                }));
+                return Ok(Some(InlayHints::new(Vec::new(), true)));
             }
             let Some(snapshot) = self.db.semantic_snapshot(file) else {
-                return Ok(Some(InlayHints {
-                    hints: Vec::new(),
-                    complete: false,
-                }));
+                return Ok(Some(InlayHints::new(Vec::new(), false)));
             };
             self.check(cancel)?;
             inlay_hints::build(&snapshot, &text, cancel).map(Some)
@@ -569,7 +566,7 @@ impl Analysis {
         let Some(expansions) = self.run(cancel, || Ok(self.db.expansions()))? else {
             return Ok(Vec::new());
         };
-        Ok(expansions::targets(expansions.files(), &self.vfs, file))
+        Ok(expansions::targets(&expansions, &self.vfs, file))
     }
 
     /// Returns the expansion at `offset` in `file`, when it is the `index`th
@@ -588,13 +585,7 @@ impl Analysis {
         let Some(expansions) = self.run(cancel, || Ok(self.db.expansions()))? else {
             return Ok(None);
         };
-        Ok(expansions::at(
-            expansions.files(),
-            &self.vfs,
-            file,
-            offset,
-            index,
-        ))
+        Ok(expansions::at(&expansions, &self.vfs, file, offset, index))
     }
 
     /// Returns the calls that produced the generated document `file`,
@@ -612,7 +603,7 @@ impl Analysis {
         let Some(expansions) = self.run(cancel, || Ok(self.db.expansions()))? else {
             return Ok(None);
         };
-        Ok(expansions::path_of(expansions.files(), file))
+        Ok(expansions::path_of(&expansions, file))
     }
 
     /// Returns the hover information of the name at `offset`.
@@ -663,27 +654,6 @@ impl Analysis {
         }))
         .map_err(|_| Cancelled::Stale)?
     }
-}
-
-/// Returns the real call that produced `expansion`, following generated call
-/// sites outwards.
-///
-/// The chain depth is bounded by the expansion nesting depth, so a cyclic
-/// provenance table cannot loop forever.
-fn real_call_site(
-    expansions: &seal_ide_db::ExpansionFiles,
-    expansion: &seal_ide_db::ExpansionFile,
-) -> Option<(FileId, TextRange)> {
-    const MAX_DEPTH: usize = 64;
-    let mut current = expansion;
-    for _ in 0..MAX_DEPTH {
-        let call = current.call_site?;
-        if !call.file.is_synthetic() {
-            return Some((call.file, call.range));
-        }
-        current = expansions.for_file(call.file)?;
-    }
-    None
 }
 
 /// Sorts and deduplicates a merged diagnostic list.

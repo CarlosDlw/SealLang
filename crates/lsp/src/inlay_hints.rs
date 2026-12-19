@@ -178,7 +178,7 @@ pub(crate) fn response(
     index: &LineIndex,
     encoding: PositionEncoding,
     request: TextRange,
-    hints: &[InlayHint],
+    hints: &InlayHints,
     config: &InlayHintsConfig,
 ) -> Vec<LspInlayHint> {
     let (hints, truncated) = response_budgeted(index, encoding, request, hints, config);
@@ -202,7 +202,7 @@ pub(crate) fn prepare_response(
     index: &LineIndex,
     encoding: PositionEncoding,
     request: TextRange,
-    hints: &[InlayHint],
+    hints: &InlayHints,
     config: &InlayHintsConfig,
 ) -> Result<PreparedInlayHints, serde_json::Error> {
     let (converted, truncated) = response_budgeted(index, encoding, request, hints, config);
@@ -219,17 +219,19 @@ fn response_budgeted(
     index: &LineIndex,
     encoding: PositionEncoding,
     request: TextRange,
-    hints: &[InlayHint],
+    hints: &InlayHints,
     config: &InlayHintsConfig,
 ) -> (Vec<LspInlayHint>, bool) {
     let mut budget = Budget::new(INLAY_HINT_TOTAL_MAX_BYTES, INLAY_HINT_MAX_COUNT);
     let mut converted = Vec::new();
     let mut truncated = false;
-    for hint in hints
-        .iter()
-        .filter(|hint| hint.offset >= request.start && hint.offset < request.end)
-        .filter(|hint| enabled(hint.category, config))
-    {
+    let enabled_categories = [
+        enabled(InlayHintCategory::Type, config),
+        enabled(InlayHintCategory::Parameter, config),
+        enabled(InlayHintCategory::Generic, config),
+        enabled(InlayHintCategory::Return, config),
+    ];
+    for hint in hints.viewport(request, enabled_categories) {
         if budget.remaining_items() == 0 {
             truncated = true;
             break;
@@ -335,8 +337,8 @@ mod tests {
     }
 
     fn hints_with_label(label: String) -> Arc<InlayHints> {
-        Arc::new(InlayHints {
-            hints: vec![InlayHint {
+        Arc::new(InlayHints::new(
+            vec![InlayHint {
                 offset: 0,
                 label,
                 category: InlayHintCategory::Type,
@@ -345,8 +347,8 @@ mod tests {
                 padding_right: false,
                 tooltip: None,
             }],
-            complete: true,
-        })
+            true,
+        ))
     }
 
     fn hint(offset: u32, category: InlayHintCategory) -> InlayHint {
@@ -378,11 +380,14 @@ mod tests {
 
     #[test]
     fn the_requested_range_is_half_open() {
-        let hints = vec![
-            hint(1, InlayHintCategory::Type),
-            hint(2, InlayHintCategory::Type),
-            hint(3, InlayHintCategory::Parameter),
-        ];
+        let hints = InlayHints::new(
+            vec![
+                hint(1, InlayHintCategory::Type),
+                hint(2, InlayHintCategory::Type),
+                hint(3, InlayHintCategory::Parameter),
+            ],
+            true,
+        );
         let index = LineIndex::new(std::sync::Arc::from("abc")).expect("the index builds");
         let converted = response(
             &index,
@@ -531,9 +536,12 @@ mod tests {
     #[test]
     fn oversized_hint_lists_and_strings_are_bounded() {
         let index = LineIndex::new(std::sync::Arc::from("abc")).expect("the index builds");
-        let hints = (0..super::INLAY_HINT_MAX_COUNT + 50)
-            .map(|_| hint(0, InlayHintCategory::Type))
-            .collect::<Vec<_>>();
+        let hints = InlayHints::new(
+            (0..super::INLAY_HINT_MAX_COUNT + 50)
+                .map(|_| hint(0, InlayHintCategory::Type))
+                .collect::<Vec<_>>(),
+            true,
+        );
         let converted = response(
             &index,
             PositionEncoding::Utf8,
@@ -546,11 +554,12 @@ mod tests {
         let mut huge = hint(0, InlayHintCategory::Type);
         huge.label = "l".repeat(20_000);
         huge.tooltip = Some("t".repeat(20_000));
+        let huge = InlayHints::new(vec![huge], true);
         let converted = response(
             &index,
             PositionEncoding::Utf8,
             TextRange::new(0, 1),
-            &[huge],
+            &huge,
             &InlayHintsConfig::default(),
         );
         assert_eq!(converted.len(), 1);
@@ -563,13 +572,16 @@ mod tests {
         };
         assert!(tooltip.len() <= 8 * 1024);
 
-        let bulky = (0..50)
-            .map(|_| {
-                let mut hint = hint(0, InlayHintCategory::Type);
-                hint.label = "l".repeat(60_000);
-                hint
-            })
-            .collect::<Vec<_>>();
+        let bulky = InlayHints::new(
+            (0..50)
+                .map(|_| {
+                    let mut hint = hint(0, InlayHintCategory::Type);
+                    hint.label = "l".repeat(60_000);
+                    hint
+                })
+                .collect::<Vec<_>>(),
+            true,
+        );
         let converted = response(
             &index,
             PositionEncoding::Utf8,
@@ -577,7 +589,7 @@ mod tests {
             &bulky,
             &InlayHintsConfig::default(),
         );
-        assert!(converted.len() < bulky.len());
+        assert!(converted.len() < bulky.hints.len());
         assert!(!converted.is_empty());
     }
 

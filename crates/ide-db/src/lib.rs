@@ -79,6 +79,7 @@
 mod compiler;
 mod db;
 mod diagnostic;
+mod expansion_diagnostics;
 mod parse;
 mod project;
 mod semantic;

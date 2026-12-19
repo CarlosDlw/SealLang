@@ -88,6 +88,15 @@ pub(crate) struct LocalScopes {
 }
 
 impl LocalScopes {
+    /// Accounts the heap storage retained by this view.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.definitions.capacity()
+            * (std::mem::size_of::<u32>() + std::mem::size_of::<LocalRole>())
+            + self.uses.capacity() * (std::mem::size_of::<u32>() + std::mem::size_of::<LocalRole>())
+            + self.visible.capacity() * std::mem::size_of::<CollectedBinding>()
+            + std::mem::size_of::<Self>()
+    }
+
     /// Collects the bindings and uses of every body in `ast`.
     pub(crate) fn collect(db: &RootDatabase, file: FileId, ast: &Ast) -> Self {
         let mut builder = Builder {

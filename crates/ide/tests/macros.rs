@@ -760,3 +760,40 @@ fn a_diagnostic_in_generated_code_moves_to_the_call_with_a_note() {
         "the note names the position inside the document: {note}"
     );
 }
+
+#[test]
+fn repeated_generated_diagnostic_requests_are_identical_and_ordered() {
+    let (host, main) = fixture("generated-differential", BROKEN);
+    let (expansion, text) = generated(&host, "func broken_USER");
+    let analysis = host.snapshot();
+    let first = analysis
+        .file_diagnostics(main, &CancellationToken::new())
+        .expect("analysis succeeds");
+    let second = analysis
+        .file_diagnostics(main, &CancellationToken::new())
+        .expect("analysis succeeds");
+    assert_eq!(
+        first, second,
+        "repeated requests answer the same diagnostics"
+    );
+    let generated_first = analysis
+        .file_diagnostics(expansion.file, &CancellationToken::new())
+        .expect("analysis succeeds");
+    let generated_second = analysis
+        .file_diagnostics(expansion.file, &CancellationToken::new())
+        .expect("analysis succeeds");
+    assert_eq!(
+        generated_first, generated_second,
+        "the expansion document diagnostics are stable too"
+    );
+    assert!(
+        first
+            .windows(2)
+            .all(|pair| pair[0].range.start <= pair[1].range.start),
+        "merged diagnostics are ordered by range: {first:?}"
+    );
+    assert!(
+        text.contains("broken_USER"),
+        "the expansion contains the generated declaration: {text}"
+    );
+}
