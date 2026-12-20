@@ -409,6 +409,36 @@ fn self_in_a_supertrait_argument_is_rejected() {
 }
 
 #[test]
+fn self_in_a_supertrait_argument_is_read_from_the_traits_own_tree() {
+    // The dyn use, the trait with the offending supertrait, and a trait with
+    // no types live in separate files. Validation walks the trait from another
+    // unit than the pass's current tree, so it must read the trait's own tree
+    // instead of indexing the current unit with the trait's type ids.
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use traits::Child;\nfunc f(value: *dyn Child) {}",
+        ),
+        (
+            "traits.sl",
+            "module traits;\n\
+             public trait Base<T> {}\n\
+             public trait Child: Base<Self> {}",
+        ),
+        ("marker.sl", "module marker;\npublic trait Marker {}"),
+    ]);
+    let _ = fixture.lower_package_exposing(&["traits", "marker"]);
+    fixture.expect("E2065", "Child");
+    let notes = note_messages(&fixture, "E2065");
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("Base") && note.contains("arguments")),
+        "unexpected notes: {notes:?}"
+    );
+}
+
+#[test]
 fn generic_trait_with_concrete_arguments_is_object_safe() {
     lower_clean(
         "trait Convert<T> { func convert(self: *Self) -> T; } func f(value: *dyn Convert<i32>) {}",

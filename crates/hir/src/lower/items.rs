@@ -2722,10 +2722,12 @@ impl Lowering<'_> {
     /// impl's `Self` substituted.
     fn lowered_impl_signature(&mut self, function: DefId, self_ty: TyId) -> Option<ImplSignature> {
         let item = *self.function_item_of.get(&function)?;
+        let saved_unit = self.saved_unit();
         self.enter_unit(item.unit);
         let item_id = item.id;
         let (name, params, ret, name_span, is_unsafe) = {
             let ItemKind::Func(declaration) = &self.ast.item(item_id).kind else {
+                self.restore_unit(saved_unit);
                 return None;
             };
             (
@@ -2758,6 +2760,7 @@ impl Lowering<'_> {
         self.self_ty = saved;
         self.current_impl_trait = saved_trait;
         self.pop_generic_scope(levels);
+        self.restore_unit(saved_unit);
 
         Some(ImplSignature {
             name,

@@ -533,7 +533,9 @@ impl Lowering<'_> {
         }
 
         self.default_stack.push(key);
-        let previous_unit = self.current_unit;
+        // A default can be lowered from a fragment tree while a macro query
+        // runs, so restoring only the unit index would replace that tree.
+        let saved = self.saved_unit();
         self.enter_unit(declaration.unit);
         let levels = self.push_generic_scope(owner);
         let lowered = match value {
@@ -547,7 +549,7 @@ impl Lowering<'_> {
             }
         };
         self.pop_generic_scope(levels);
-        self.enter_unit(previous_unit);
+        self.restore_unit(saved);
         self.default_stack.pop();
 
         if let Some(offender) = self.default_forward_reference(owner, index, lowered) {
@@ -906,14 +908,14 @@ impl Lowering<'_> {
 
     fn lower_owner_bounds(&mut self, pending: &super::PendingBounds) {
         let owner = pending.owner;
-        let previous_unit = self.current_unit;
+        let saved_unit = self.saved_unit();
         self.enter_unit(pending.unit);
         let levels = self.push_generic_scope(owner);
         let saved = self.self_ty;
 
         let Some(mut generics) = self.hir.generics(owner) else {
             self.pop_generic_scope(levels);
-            self.enter_unit(previous_unit);
+            self.restore_unit(saved_unit);
             return;
         };
         if let Some(self_ty) = pending.self_ty {
@@ -1081,7 +1083,7 @@ impl Lowering<'_> {
 
         self.self_ty = saved;
         self.pop_generic_scope(levels);
-        self.enter_unit(previous_unit);
+        self.restore_unit(saved_unit);
     }
 
     /// Records one inline outlives bound, reporting a malformed one.

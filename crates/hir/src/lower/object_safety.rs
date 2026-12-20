@@ -5,7 +5,7 @@
 //! trait-object uses. Results are cached per trait definition; a diamond in the
 //! supertrait graph therefore contributes each violation exactly once.
 
-use seal_ast::{ItemKind, TypeId as AstTypeId, TypeKind as AstTypeKind};
+use seal_ast::{Ast, ItemKind, TypeId as AstTypeId, TypeKind as AstTypeKind};
 use seal_def::DefId;
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
@@ -397,7 +397,7 @@ impl Lowering<'_> {
         for (slot, path) in declaration.supertraits.iter().enumerate() {
             let mentions_self = path.args.as_ref().is_some_and(|arguments| {
                 arguments.args.iter().any(|argument| match argument {
-                    seal_ast::GenericArg::Type(ty) => self.ast_type_mentions_self(*ty),
+                    seal_ast::GenericArg::Type(ty) => self.ast_type_mentions_self(&ast, *ty),
                     seal_ast::GenericArg::Const(_) => false,
                 })
             });
@@ -422,30 +422,33 @@ impl Lowering<'_> {
     }
 
     /// Returns `true` when an AST type mentions `Self` at any depth.
-    fn ast_type_mentions_self(&self, ty: AstTypeId) -> bool {
-        match self.ast.ty(ty).kind.clone() {
+    ///
+    /// The tree is passed explicitly: validation visits traits from every unit
+    /// while the pass's current tree can belong to another unit.
+    fn ast_type_mentions_self(&self, ast: &Ast, ty: AstTypeId) -> bool {
+        match ast.ty(ty).kind.clone() {
             AstTypeKind::Path(path) if path.name == self.self_symbol => true,
             AstTypeKind::Path(path) => path.args.as_ref().is_some_and(|arguments| {
                 arguments.args.iter().any(|argument| match argument {
-                    seal_ast::GenericArg::Type(ty) => self.ast_type_mentions_self(*ty),
+                    seal_ast::GenericArg::Type(ty) => self.ast_type_mentions_self(ast, *ty),
                     seal_ast::GenericArg::Const(_) => false,
                 })
             }),
             AstTypeKind::Dyn(path) => path.args.as_ref().is_some_and(|arguments| {
                 arguments.args.iter().any(|argument| match argument {
-                    seal_ast::GenericArg::Type(ty) => self.ast_type_mentions_self(*ty),
+                    seal_ast::GenericArg::Type(ty) => self.ast_type_mentions_self(ast, *ty),
                     seal_ast::GenericArg::Const(_) => false,
                 })
             }),
             AstTypeKind::Pointer { pointee, .. } | AstTypeKind::RawPointer { pointee, .. } => {
-                self.ast_type_mentions_self(pointee)
+                self.ast_type_mentions_self(ast, pointee)
             }
             AstTypeKind::Array { element, .. } | AstTypeKind::Slice { element } => {
-                self.ast_type_mentions_self(element)
+                self.ast_type_mentions_self(ast, element)
             }
             AstTypeKind::Tuple(elements) => elements
                 .iter()
-                .any(|element| self.ast_type_mentions_self(*element)),
+                .any(|element| self.ast_type_mentions_self(ast, *element)),
             _ => false,
         }
     }

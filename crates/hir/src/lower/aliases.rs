@@ -98,12 +98,15 @@ impl Lowering<'_> {
         definition: DefId,
         use_span: Span,
     ) -> TyId {
-        let previous_unit = self.current_unit;
+        // The alias may be lowered on demand from a fragment tree, such as a
+        // macro type query, so the whole lowering position is restored rather
+        // than only the unit index.
+        let saved = self.saved_unit();
         self.enter_unit(item.unit);
         let declaration = match &self.ast.item(item.id).kind {
             ItemKind::TypeAlias(declaration) => declaration.clone(),
             _ => {
-                self.enter_unit(previous_unit);
+                self.restore_unit(saved);
                 return self.hir.ty_ctxt_mut().error_ty();
             }
         };
@@ -113,7 +116,7 @@ impl Lowering<'_> {
         self.check_region_parameters_used(definition, &[target]);
         self.pop_generic_scope(levels);
         self.type_alias_stack.pop();
-        self.enter_unit(previous_unit);
+        self.restore_unit(saved);
         self.hir.insert_type_alias(definition, target);
         let _ = use_span;
         target
