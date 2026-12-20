@@ -129,7 +129,7 @@ pub fn check(
     interner: &Interner,
 ) -> AliasingFacts {
     let effects = effects::analyze(hir, mir);
-    let sources = sources::analyze(mir);
+    let sources = sources::analyze(hir, mir);
     let inputs = check::Inputs {
         hir,
         program,

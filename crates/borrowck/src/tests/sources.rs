@@ -114,6 +114,29 @@ fn a_callee_without_a_body_keeps_the_union() {
 }
 
 #[test]
+fn a_loop_does_not_grow_a_source_path_through_a_pointer_load() {
+    // A value loaded through a pointer names every parameter. Reading its
+    // fields inside a loop feeds those fields back into the same value, so
+    // without a type-driven path bound the source path grows on every
+    // iteration and the summary never reaches a fixed point.
+    check_clean(
+        "struct Node { children: [usize; 7] } \
+         impl Copy for Node {} \
+         func read(node: *Node, index: usize) -> Node { \
+             let _ = index; *node \
+         } \
+         func find(self: *Node, start: usize) -> usize { \
+             let mut current = start; \
+             while current != 0 { \
+                 let node = read(self, current); \
+                 current = node.children[0]; \
+             } \
+             current \
+         }",
+    );
+}
+
+#[test]
 fn a_signature_that_spells_a_reference_still_follows_the_body() {
     // A result that spells an unannotated reference no longer needs the union
     // of every argument when the body is in this unit: the body says which
