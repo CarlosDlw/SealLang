@@ -72,7 +72,7 @@ impl Checker<'_> {
             return self.error_ty();
         }
         if self.in_const_context() {
-            self.report_non_const_call(span);
+            self.report_non_const_call(span, Some("drop_in_place"));
         }
         self.hir.ty_ctxt().unit_ty()
     }

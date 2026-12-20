@@ -19,7 +19,7 @@ impl Checker<'_> {
     pub(super) fn check_forget(&mut self, operand: HirExprId, span: Span, flow: &mut Flow) -> TyId {
         let ty = self.check_consumed_operand(operand, span, flow);
         if !self.is_error(ty) && self.in_const_context() {
-            self.report_non_const_call(span);
+            self.report_non_const_call(span, Some("forget"));
         }
         self.hir.ty_ctxt().unit_ty()
     }

@@ -202,7 +202,7 @@ fn a_const_value_cannot_contain_a_mutable_reference() {
 fn a_constant_initializer_cannot_call_a_non_const_function() {
     let source = "func build() -> i32 { 1 } const VALUE: i32 = build();";
     let (fixture, _, _) = check_errors(source);
-    fixture.expect("E4011", "cannot call a non-`const` function");
+    fixture.expect("E4011", "cannot call a non-`const` function: `build`");
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn a_const_fn_cannot_call_a_non_const_inherent_method() {
                   impl Point { func get(self: *Point) -> i32 { (*self).x } } \
                   const func read(point: *Point) -> i32 { point.get() }";
     let (fixture, _, _) = check_errors(source);
-    fixture.expect("E4018", "cannot call a non-`const` function");
+    fixture.expect("E4018", "cannot call a non-`const` function: `get`");
 }
 
 #[test]

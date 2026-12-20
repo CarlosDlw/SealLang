@@ -145,7 +145,7 @@ impl Checker<'_> {
         if is_const {
             return;
         }
-        self.report_non_const_call(span);
+        self.report_non_const_call(span, Some(self.def_name(callee)));
     }
 
     /// Reports a call through a trait bound or a vtable.
@@ -276,7 +276,7 @@ impl Checker<'_> {
                     .body_of(*function)
                     .is_some_and(|body| body.is_const);
                 if !is_const {
-                    self.report_non_const_call(span);
+                    self.report_non_const_call(span, Some(self.def_name(*function)));
                 }
             }
             crate::results::MethodKind::TraitBound { .. }
@@ -309,12 +309,13 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn report_non_const_call(&self, span: Span) {
+    pub(super) fn report_non_const_call(&self, span: Span, callee: Option<&str>) {
+        let suffix = callee.map_or_else(String::new, |name| format!(": `{name}`"));
         if self.const_fn {
             self.error(
                 codes::E4018,
                 span,
-                "a `const func` cannot call a non-`const` function",
+                format!("a `const func` cannot call a non-`const` function{suffix}"),
             )
             .help("declare the callee as `const func`, or call it at run time")
             .emit();
@@ -322,7 +323,7 @@ impl Checker<'_> {
             self.error(
                 codes::E4011,
                 span,
-                "a constant context cannot call a non-`const` function",
+                format!("a constant context cannot call a non-`const` function{suffix}"),
             )
             .help("declare the callee as `const func`, or move the call to run time")
             .emit();
