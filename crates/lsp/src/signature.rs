@@ -719,6 +719,7 @@ mod tests {
                 view_generation: 0,
                 view: 0,
             },
+            checker_epoch: 0,
         };
         let docs = "Adds `x` to `y`.\n<script>alert(1)</script>\n".repeat(2);
         let (first, first_truncated) = cache.documentation(markdown, stamp, "func f()", &docs);

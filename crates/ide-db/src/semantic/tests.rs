@@ -1374,6 +1374,41 @@ fn per_file_body_diagnostics_check_the_requested_file_of_a_multi_file_package() 
 }
 
 #[test]
+fn a_whitespace_edit_inside_a_body_rebases_its_diagnostic() {
+    let (mut db, files) = setup(&["func main() -> i32 {\n  let mut map = 0;\n  let x = 1;\n}\n"]);
+    let find = |db: &RootDatabase, file: FileId| -> (u32, u32) {
+        let body = db.file_body_diagnostics(file).expect("the file lowers");
+        let diagnostic = body
+            .for_file(file)
+            .find(|diagnostic| diagnostic.code.as_deref() == Some("E3001"))
+            .unwrap_or_else(|| panic!("the mismatch is reported: {:?}", body.entries()));
+        (diagnostic.range.start, diagnostic.range.end)
+    };
+    assert_eq!(find(&db, files[0]), (19, 54));
+    db.set_file_text(
+        files[0],
+        Arc::from("func main() -> i32 {\n  let mut map = 0;\n\n    let x = 1;\n}\n"),
+    );
+    assert_eq!(
+        find(&db, files[0]),
+        (19, 57),
+        "a newline and indentation move the block end"
+    );
+}
+
+#[test]
+fn a_local_constant_or_static_initializer_is_checked_like_seal_check() {
+    let (db, files) =
+        setup(&["func main() {\n  const LIMIT: i32 = true;\n  static VALUE: bool = 1;\n}\n"]);
+    let body = db.file_body_diagnostics(files[0]).expect("the file lowers");
+    let mismatches: Vec<_> = body
+        .for_file(files[0])
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("E3001"))
+        .collect();
+    assert_eq!(mismatches.len(), 2, "{:?}", body.entries());
+}
+
+#[test]
 fn prepare_reuses_the_cached_parse_arcs_without_cloning_trees() {
     let (db, files) = setup(&[
         "module app;\npublic func one() -> i32 { 1 }\n",

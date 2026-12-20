@@ -118,34 +118,30 @@ impl AnchorTable {
     }
 
     /// Resolves one anchor against the current layouts.
-    pub(crate) fn resolve(&self, anchor: &SpanAnchor) -> (FileId, TextRange) {
+    ///
+    /// Returns `None` when a base (the item or the header token) no longer
+    /// exists in the current layout. A caller discards the anchored value
+    /// instead of showing it at offset zero.
+    pub(crate) fn resolve(&self, anchor: &SpanAnchor) -> Option<(FileId, TextRange)> {
         let len = self.length(anchor.file);
-        let start = self.resolve_point(anchor.file, anchor.start, len);
-        let end = self.resolve_point(anchor.file, anchor.end, len);
+        let start = self.resolve_point(anchor.file, anchor.start, len)?;
+        let end = self.resolve_point(anchor.file, anchor.end, len)?;
         let (start, end) = if start <= end {
             (start, end)
         } else {
             (end, start)
         };
-        (anchor.file, TextRange::new(start, end).clamp(len))
+        Some((anchor.file, TextRange::new(start, end).clamp(len)))
     }
 
-    fn resolve_point(&self, file: FileId, point: AnchorPoint, len: u32) -> u32 {
+    fn resolve_point(&self, file: FileId, point: AnchorPoint, len: u32) -> Option<u32> {
         let origin = match point.base {
             AnchorBase::Document => 0,
-            AnchorBase::Item(item) => self
-                .layouts
-                .get(&file)
-                .and_then(|layout| layout.item(item))
-                .map_or(0, |range| range.start),
-            AnchorBase::HeaderToken(ordinal) => self
-                .layouts
-                .get(&file)
-                .and_then(|layout| layout.lexeme(ordinal))
-                .map_or(0, |range| range.start),
+            AnchorBase::Item(item) => self.layouts.get(&file)?.item(item)?.start,
+            AnchorBase::HeaderToken(ordinal) => self.layouts.get(&file)?.lexeme(ordinal)?.start,
         };
         let resolved = i64::from(origin).saturating_add(point.offset);
-        resolved.clamp(0, i64::from(len)) as u32
+        Some(resolved.clamp(0, i64::from(len)) as u32)
     }
 }
 
@@ -231,46 +227,53 @@ pub(crate) struct AnchoredDiagnostic {
 
 impl AnchoredDiagnostic {
     /// Resolves the diagnostic into an editor value at current positions.
+    ///
+    /// Returns `None` when the primary anchor no longer resolves; a related
+    /// label, suggestion edit, or expansion call site whose anchor no longer
+    /// resolves is dropped instead of being placed at offset zero.
     pub(crate) fn resolve(
         &self,
         table: &AnchorTable,
-    ) -> crate::semantic::diagnostics::LocatedDiagnostic {
-        let (file, range) = table.resolve(&self.anchor);
+    ) -> Option<crate::semantic::diagnostics::LocatedDiagnostic> {
+        let (file, range) = table.resolve(&self.anchor)?;
         let related = self
             .related
             .iter()
-            .map(|related| {
-                let (file, range) = table.resolve(&related.anchor);
-                RelatedDiagnostic {
+            .filter_map(|related| {
+                let (file, range) = table.resolve(&related.anchor)?;
+                Some(RelatedDiagnostic {
                     file,
                     range,
                     message: related.message.clone(),
-                }
+                })
             })
             .collect();
         let suggestions = self
             .suggestions
             .iter()
-            .map(|suggestion| Suggestion {
-                message: suggestion.message.clone(),
-                applicability: suggestion.applicability,
-                edits: suggestion
+            .filter_map(|suggestion| {
+                let edits: Vec<SuggestionEdit> = suggestion
                     .edits
                     .iter()
-                    .map(|edit| {
-                        let (file, range) = table.resolve(&edit.anchor);
-                        SuggestionEdit {
+                    .filter_map(|edit| {
+                        let (file, range) = table.resolve(&edit.anchor)?;
+                        Some(SuggestionEdit {
                             file,
                             range,
                             text: edit.text.clone(),
-                        }
+                        })
                     })
-                    .collect(),
+                    .collect();
+                (!edits.is_empty()).then(|| Suggestion {
+                    message: suggestion.message.clone(),
+                    applicability: suggestion.applicability,
+                    edits,
+                })
             })
             .collect();
-        let expansion = self.template.expansion.as_ref().map(|trace| {
-            let (file, range) = table.resolve(&trace.call_site);
-            Expansion {
+        let expansion = self.template.expansion.as_ref().and_then(|trace| {
+            let (file, range) = table.resolve(&trace.call_site)?;
+            Some(Expansion {
                 rule: trace.rule,
                 mark: trace.mark,
                 parent: trace.parent,
@@ -279,9 +282,9 @@ impl AnchoredDiagnostic {
                     range,
                     message: "the expansion starts here".to_owned(),
                 },
-            }
+            })
         });
-        crate::semantic::diagnostics::LocatedDiagnostic {
+        Some(crate::semantic::diagnostics::LocatedDiagnostic {
             file,
             diagnostic: Diagnostic {
                 severity: self.template.severity,
@@ -297,7 +300,7 @@ impl AnchoredDiagnostic {
                 tags: self.template.tags.clone(),
                 expansion,
             },
-        }
+        })
     }
 
     /// Collects the real files whose layouts are needed to resolve this
@@ -356,26 +359,51 @@ pub(crate) fn anchor_range(
     SpanAnchor { file, start, end }
 }
 
-/// Anchors one endpoint to the header token containing or following `offset`.
+/// Anchors one endpoint to a header token of `layout`.
+///
+/// The token that starts at `offset` owns a boundary there; otherwise the
+/// token that strictly contains `offset`, then the token that ends at it, is
+/// used. An offset in whitespace between tokens anchors to the following token
+/// with a negative offset, and an offset past the last token anchors to the
+/// last token. Anchoring an end at the token end keeps a range that stops at a
+/// token stable when the following whitespace or token changes.
 fn anchor_header_point(layout: &HeaderLayout, offset: u32) -> AnchorPoint {
-    let mut ordinal = layout.len().saturating_sub(1);
+    if layout.len() == 0 {
+        return AnchorPoint::new(AnchorBase::Document, i64::from(offset));
+    }
+    let mut starting = None;
+    let mut inside = None;
+    let mut ending = None;
+    let mut following = None;
+    let mut last = None;
     for index in 0..layout.len() {
         let Some(candidate) = layout.lexeme(index as u32) else {
             continue;
         };
-        if candidate.end > offset || candidate.start >= offset {
-            ordinal = index;
+        last = Some((index as u32, candidate.start));
+        if candidate.start == offset {
+            starting = Some((index as u32, candidate.start));
             break;
         }
+        if candidate.start < offset && offset < candidate.end {
+            inside = Some((index as u32, candidate.start));
+            break;
+        }
+        if candidate.end == offset {
+            ending = Some((index as u32, candidate.start));
+        }
+        if candidate.start > offset && following.is_none() {
+            following = Some((index as u32, candidate.start));
+        }
     }
-    if layout.len() == 0 {
-        return AnchorPoint::new(AnchorBase::Document, i64::from(offset));
-    }
-    let origin = layout
-        .lexeme(ordinal as u32)
-        .map_or(0, |candidate| candidate.start);
+    let (ordinal, origin) = starting
+        .or(inside)
+        .or(ending)
+        .or(following)
+        .or(last)
+        .expect("a non-empty layout has at least one lexeme");
     AnchorPoint::new(
-        AnchorBase::HeaderToken(ordinal as u32),
+        AnchorBase::HeaderToken(ordinal),
         i64::from(offset) - i64::from(origin),
     )
 }

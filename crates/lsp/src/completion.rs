@@ -689,6 +689,7 @@ mod tests {
                 view_generation: 0,
                 view: 0,
             },
+            checker_epoch: 0,
         };
         CompletionKey::new(stamp, offset, CompletionOptions::default(), 0)
     }

@@ -876,6 +876,9 @@ struct Server {
     check_lists: BTreeMap<FileId, Arc<Vec<LspDiagnostic>>>,
     checker: Option<CheckerRun>,
     check_generation: u64,
+    /// The epoch of the installed checker diagnostics; bumped whenever the
+    /// checker lists change so stamped results cannot mix old and new lists.
+    checker_epoch: u64,
     last_check_duration_ms: u64,
     last_check_error: Option<String>,
     sweep: Option<VecDeque<(FileId, bool)>>,
@@ -1259,6 +1262,7 @@ impl Server {
             check_lists: BTreeMap::new(),
             checker: None,
             check_generation: 0,
+            checker_epoch: 0,
             last_check_duration_ms: 0,
             last_check_error: None,
             sweep: None,
@@ -3064,6 +3068,7 @@ impl Server {
                     .into_iter()
                     .chain(self.check_lists.keys().copied())
                     .collect();
+                self.bump_checker_epoch();
                 for file in affected {
                     self.publish_union(file);
                 }
@@ -3107,6 +3112,9 @@ impl Server {
                 result,
             } => {
                 if self.publish_generations.get(&file) != Some(&generation) {
+                    return;
+                }
+                if !self.published.contains_key(&file) {
                     return;
                 }
                 match result {
@@ -5190,6 +5198,7 @@ impl Server {
         FreshnessStamp {
             document: self.document_stamp(file),
             analysis: self.host.analysis_stamp(self.host.view_of(file)),
+            checker_epoch: self.checker_epoch,
         }
     }
 
@@ -5198,6 +5207,7 @@ impl Server {
         FreshnessStamp {
             document: self.document_stamp(file),
             analysis: handle.stamp(),
+            checker_epoch: self.checker_epoch,
         }
     }
 
@@ -5206,7 +5216,13 @@ impl Server {
         FreshnessStamp {
             document: self.document_stamp(expected.document.file),
             analysis: self.host.analysis_stamp(expected.analysis.view),
+            checker_epoch: self.checker_epoch,
         }
+    }
+
+    /// Marks that the installed checker diagnostics changed.
+    fn bump_checker_epoch(&mut self) {
+        self.checker_epoch = self.checker_epoch.wrapping_add(1);
     }
 
     /// Decides whether a result stamped `expected` still describes the current state.
@@ -5505,6 +5521,9 @@ impl Server {
                     dropped = true;
                     self.publish_union(changed.id);
                 }
+            }
+            if dropped {
+                self.bump_checker_epoch();
             }
             if was_running || dropped {
                 self.request_diagnostic_refresh();
@@ -5991,6 +6010,9 @@ impl Server {
     fn clear_check_lists(&mut self) {
         let files: Vec<FileId> = self.check_lists.keys().copied().collect();
         self.check_lists.clear();
+        if !files.is_empty() {
+            self.bump_checker_epoch();
+        }
         for file in files {
             self.publish_union(file);
         }
@@ -7038,18 +7060,35 @@ impl Server {
 
     /// Drops both sources of one file and publishes the resulting clear.
     fn clear_diagnostics(&mut self, file: FileId, _version: Option<i32>) {
-        self.check_lists.remove(&file);
+        if self.check_lists.remove(&file).is_some() {
+            self.bump_checker_epoch();
+        }
+        self.publish_generations.remove(&file);
         let Some(entry) = self.published.get_mut(&file) else {
             return;
         };
         entry.frontend = None;
-        self.publish_union(file);
+        let Some(list) = entry.union.take() else {
+            return;
+        };
+        let uri = entry.uri.clone();
+        let version = self.host.vfs().overlay_version(file).or(list.version);
+        self.notify(
+            "textDocument/publishDiagnostics",
+            PublishDiagnosticsParams {
+                uri,
+                diagnostics: Vec::new(),
+                version,
+            },
+        );
     }
 
     /// Sends an empty list for every file with a published union.
     fn clear_published(&mut self) {
         self.stop_checker();
         self.check_lists.clear();
+        self.bump_checker_epoch();
+        self.publish_generations.clear();
         let clears: Vec<(Uri, Option<i32>)> = self
             .published
             .values()
@@ -8111,6 +8150,7 @@ mod diagnostics_tests {
                 view_generation: 0,
                 view: 0,
             },
+            checker_epoch: 0,
         }
     }
 

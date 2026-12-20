@@ -73,11 +73,45 @@ pub(crate) struct BodyParse {
     pub(crate) body_span: TextRange,
     /// Position-free body tokens.
     pub(crate) key: BodyTreeKey,
+    /// Current range of each body lexeme, aligned with `key.lexemes`.
+    pub(crate) lexeme_ranges: Vec<TextRange>,
+    /// Current length of the file in bytes.
+    pub(crate) text_len: u32,
+}
+
+impl BodyParse {
+    /// Returns a stable fingerprint of the body's structure and layout.
+    ///
+    /// A body result stores facts and diagnostics relative to the item start,
+    /// so a whitespace edit inside the body changes its anchored result even
+    /// when the tokens are equal. The fingerprint includes the lexeme ranges
+    /// so such a result is never backdated.
+    fn fingerprint(&self) -> u128 {
+        let mut hasher = seal_hash::StableHasher::new();
+        hasher.write_u128(self.key.fingerprint());
+        hasher.write_u32(self.item);
+        hasher.write_u32(self.item_span.start);
+        hasher.write_u32(self.item_span.end);
+        hasher.write_u32(self.body_span.start);
+        hasher.write_u32(self.body_span.end);
+        hasher.write_u32(self.text_len);
+        hasher.write_usize(self.lexeme_ranges.len());
+        for range in &self.lexeme_ranges {
+            hasher.write_u32(range.start);
+            hasher.write_u32(range.end);
+        }
+        hasher.finish().as_u128()
+    }
 }
 
 impl PartialEq for BodyParse {
     fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
+        self.item == other.item
+            && self.item_span == other.item_span
+            && self.body_span == other.body_span
+            && self.key == other.key
+            && self.lexeme_ranges == other.lexeme_ranges
+            && self.text_len == other.text_len
     }
 }
 
@@ -125,13 +159,15 @@ pub(crate) fn body_parse_query(
     let data = file_data_query(db, workspace, file)?;
     let item_id = seal_ast::ItemId::from_usize(item as usize);
     let (item_span, body_span) = item_body_span(&parse.ast, item_id)?;
-    let lexemes = lexemes_in_range(&parse, &data.text, body_span);
+    let (lexemes, lexeme_ranges) = lexemes_in_range(&parse, &data.text, body_span);
     Some(Arc::new(BodyParse {
         ast: Arc::clone(&parse.ast),
         item,
         item_span,
         body_span,
         key: BodyTreeKey { lexemes },
+        lexeme_ranges,
+        text_len: u32::try_from(data.text.len()).unwrap_or(u32::MAX),
     }))
 }
 
@@ -278,26 +314,50 @@ pub(crate) fn owner_body_query(
         let guard = snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let header_bodies = guard.hir().bodies().len();
         let lowered = guard.lower_body_from_header_with_ast(
             slot.owner,
             Some(Arc::clone(&body_parse.ast)),
             session.diag(),
             &mut host,
         )?;
-        let checked = seal_typeck::check_body_against(
-            &guard,
-            &lowered.hir,
-            session.diag(),
-            db.symbols().as_ref(),
-            POINTER_WIDTH,
-            declaration.results.as_ref(),
-            lowered.body,
-        );
-        (lowered, checked)
+        // The owner's body may already exist in the header snapshot (for
+        // example, a `@supermacro` definition compiled during header lowering),
+        // so it is always checked explicitly. Lowering the owner also creates
+        // nested bodies: local constant and static initializers, and anonymous
+        // const expressions. The whole-package checker visits every
+        // non-closure body, so the editor checks each new body here too. A
+        // closure is checked from the expression that creates it.
+        let mut body_ids = vec![lowered.body];
+        for index in header_bodies..lowered.hir.bodies().len() {
+            let body_id = seal_hir::BodyId::from_usize(index);
+            if body_id == lowered.body
+                || lowered.hir.body(body_id).kind == seal_hir::BodyKind::Closure
+            {
+                continue;
+            }
+            body_ids.push(body_id);
+        }
+        let mut results = (*declaration.results).clone();
+        for body_id in body_ids {
+            let body_results = seal_typeck::check_body_against(
+                &guard,
+                &lowered.hir,
+                session.diag(),
+                db.symbols().as_ref(),
+                POINTER_WIDTH,
+                declaration.results.as_ref(),
+                body_id,
+            );
+            results.merge(body_results);
+        }
+        (lowered, results)
     };
     drop(host);
 
     let mut span_files = state.span_files.clone();
+    let mut lengths = (*state.lengths).clone();
+    lengths.insert(slot.file, body_parse.text_len);
     let owner_context = Some((slot.file, slot.item, body_parse.item_span));
     let call_context = ExpansionAnchorContext {
         layouts: &state.layouts,
@@ -319,7 +379,6 @@ pub(crate) fn owner_body_query(
             template: &template_context,
         },
     );
-    let mut lengths = (*state.lengths).clone();
     for (document, _) in anchored_expansions.entries() {
         lengths.insert(
             document.file,
@@ -439,7 +498,7 @@ pub(crate) fn owner_body_query(
 
     let mut hasher = seal_hash::StableHasher::new();
     hasher.write_u128(state.key());
-    hasher.write_u128(body_parse.key.fingerprint());
+    hasher.write_u128(body_parse.fingerprint());
     hasher.write_usize(package_index);
     hasher.write_u128(file.as_u128());
     hasher.write_u32(item);
@@ -568,7 +627,9 @@ pub(crate) fn file_validation_query(
     }
     drop(host);
     let compiler_diagnostics = recorder.take();
-    let entries = diagnostics::locate(compiler_diagnostics, &state.span_files, &state.lengths);
+    let mut lengths = (*state.lengths).clone();
+    lengths.insert(file, parse.text_len);
+    let entries = diagnostics::locate(compiler_diagnostics, &state.span_files, &lengths);
     let diagnostics = entries
         .into_iter()
         .map(|entry| {
@@ -593,7 +654,7 @@ pub(crate) fn resolve_diagnostics(
         super::package::anchor_table_for_diagnostics(db, workspace, diagnostics, fallback_lengths);
     let mut entries: Vec<LocatedDiagnostic> = diagnostics
         .iter()
-        .map(|diagnostic| diagnostic.resolve(&table))
+        .filter_map(|diagnostic| diagnostic.resolve(&table))
         .collect();
     entries.sort_by(|left, right| {
         left.file

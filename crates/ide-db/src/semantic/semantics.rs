@@ -122,15 +122,27 @@ fn real_file_facts(
             }
             let mut resolved = FileSemantics::default();
             for anchored in &outside.expansions {
+                let Some((_, range)) = outside_table.resolve(&anchored.range) else {
+                    continue;
+                };
+                let Some((_, call_range)) = outside_table.resolve(&anchored.call_range) else {
+                    continue;
+                };
                 let mut fact = anchored.fact.clone();
-                fact.range = outside_table.resolve(&anchored.range).1;
-                fact.call_range = outside_table.resolve(&anchored.call_range).1;
+                fact.range = range;
+                fact.call_range = call_range;
                 resolved.push_expansion(fact);
             }
             for anchored in &outside.supermacro_calls {
+                let Some((_, range)) = outside_table.resolve(&anchored.range) else {
+                    continue;
+                };
+                let Some((_, call_range)) = outside_table.resolve(&anchored.call_range) else {
+                    continue;
+                };
                 let mut fact = anchored.fact.clone();
-                fact.range = outside_table.resolve(&anchored.range).1;
-                fact.call_range = outside_table.resolve(&anchored.call_range).1;
+                fact.range = range;
+                fact.call_range = call_range;
                 resolved.push_supermacro_call(fact);
             }
             facts.merge(resolved);

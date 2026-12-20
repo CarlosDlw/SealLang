@@ -314,6 +314,7 @@ mod tests {
                 view_generation: 0,
                 view: 0,
             },
+            checker_epoch: 0,
         }
     }
 

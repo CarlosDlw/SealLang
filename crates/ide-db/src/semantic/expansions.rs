@@ -419,31 +419,35 @@ impl AnchoredExpansions {
     }
 
     /// Resolves every document against the current layouts.
+    ///
+    /// An origin whose anchor no longer resolves is dropped: the call site or
+    /// template becomes absent and the token keeps no origin instead of
+    /// pointing at offset zero.
     pub(crate) fn resolve(&self, table: &AnchorTable) -> ExpansionFiles {
         let mut documents = Vec::with_capacity(self.files.len());
         for (document, body) in &self.files {
             let call_site = document
                 .call_site
-                .map(|site| resolve_generated(site, table));
+                .and_then(|site| resolve_generated(site, table));
             let template = document
                 .template
-                .map(|template| resolve_generated(template, table));
+                .and_then(|template| resolve_generated(template, table));
             let tokens = document
                 .tokens
                 .iter()
-                .map(|token| {
+                .filter_map(|token| {
                     let origin = match token.origin {
                         AnchoredTokenOrigin::Caller(origin) => {
-                            TokenOrigin::Caller(resolve_generated(origin, table))
+                            TokenOrigin::Caller(resolve_generated(origin, table)?)
                         }
                         AnchoredTokenOrigin::Template(origin) => {
-                            TokenOrigin::Template(resolve_generated(origin, table))
+                            TokenOrigin::Template(resolve_generated(origin, table)?)
                         }
                     };
-                    GeneratedToken {
+                    Some(GeneratedToken {
                         range: token.range,
                         origin,
-                    }
+                    })
                 })
                 .collect();
             documents.push((
@@ -476,9 +480,9 @@ impl AnchoredExpansions {
     }
 }
 
-fn resolve_generated(origin: AnchoredGeneratedFrom, table: &AnchorTable) -> GeneratedFrom {
-    let (file, range) = table.resolve(&origin.anchor);
-    GeneratedFrom { file, range }
+fn resolve_generated(origin: AnchoredGeneratedFrom, table: &AnchorTable) -> Option<GeneratedFrom> {
+    let (file, range) = table.resolve(&origin.anchor)?;
+    Some(GeneratedFrom { file, range })
 }
 
 /// The caller and template anchor contexts of one expansion collection.

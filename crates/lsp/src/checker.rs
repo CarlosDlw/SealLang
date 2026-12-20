@@ -225,8 +225,21 @@ pub(crate) fn parse(lines: &[String]) -> ParseResult {
             diagnostic.file.clone(),
             diagnostic.start,
             diagnostic.end,
+            severity_rank(diagnostic.severity),
             diagnostic.code.clone(),
             diagnostic.message.clone(),
+            diagnostic
+                .related
+                .iter()
+                .map(|related| {
+                    (
+                        related.file.clone(),
+                        related.start,
+                        related.end,
+                        related.message.clone(),
+                    )
+                })
+                .collect::<Vec<_>>(),
         );
         if seen.insert(key) {
             result.diagnostics.push(diagnostic);
@@ -334,6 +347,16 @@ fn severity(level: &str) -> DiagnosticSeverity {
         "warning" => DiagnosticSeverity::WARNING,
         "note" | "help" => DiagnosticSeverity::INFORMATION,
         _ => DiagnosticSeverity::ERROR,
+    }
+}
+
+fn severity_rank(severity: DiagnosticSeverity) -> u8 {
+    match severity {
+        DiagnosticSeverity::ERROR => 0,
+        DiagnosticSeverity::WARNING => 1,
+        DiagnosticSeverity::INFORMATION => 2,
+        DiagnosticSeverity::HINT => 3,
+        _ => 4,
     }
 }
 
@@ -504,6 +527,19 @@ mod tests {
     fn duplicates_are_removed_and_the_first_record_wins() {
         let parsed = parse(&[valid(), valid()]);
         assert_eq!(parsed.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn records_with_different_related_labels_are_distinct() {
+        let first = line(
+            r#"{"schema_version":1,"level":"error","code":"E5001","message":"same","labels":[{"file":"/ws/src/main.sl","byte_start":4,"byte_end":8,"is_primary":true,"label":""},{"file":"/ws/src/other.sl","byte_start":1,"byte_end":2,"is_primary":false,"label":"first"}]}"#,
+        );
+        let second = first.replace("\"first\"", "\"second\"");
+        let parsed = parse(&[first.clone(), second, first]);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.diagnostics.len(), 2);
+        assert_eq!(parsed.diagnostics[0].related[0].message, "first");
+        assert_eq!(parsed.diagnostics[1].related[0].message, "second");
     }
 
     #[test]

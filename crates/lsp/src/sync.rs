@@ -217,6 +217,15 @@ pub(crate) fn prepare_change(
                     .map_err(|_: LineIndexError| SyncError::DocumentTooLarge)?;
             }
             Some(range) => {
+                if encoding == PositionEncoding::Utf8
+                    && (!buffer.is_utf8_column_boundary(range.start.line, range.start.character)
+                        || !buffer.is_utf8_column_boundary(range.end.line, range.end.character))
+                {
+                    // A UTF-8 column inside a multi-byte character cannot address
+                    // a splice point; applying a clamped edit would corrupt the
+                    // client and server text. Reject the batch and desynchronize.
+                    return Err(SyncError::BadEdit);
+                }
                 let start = buffer.offset(range.start.line, range.start.character, encoding);
                 let end = buffer.offset(range.end.line, range.end.character, encoding);
                 let range = TextRange::new(start, end);

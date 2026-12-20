@@ -253,12 +253,12 @@ pub(crate) fn extract_header(
     )
 }
 
-/// Extracts the normalized lexemes inside `range`.
+/// Extracts the normalized lexemes inside `range` and their current ranges.
 pub(crate) fn lexemes_in_range(
     parse: &Parse,
     text: &Arc<str>,
     range: TextRange,
-) -> Vec<HeaderLexeme> {
+) -> (Vec<HeaderLexeme>, Vec<TextRange>) {
     let mut entries: Vec<(u32, u32, HeaderLexemeKind, bool)> = Vec::new();
     for token in &parse.lexed.tokens {
         seal_cancel::checkpoint();
@@ -289,17 +289,18 @@ pub(crate) fn lexemes_in_range(
         }
     }
     entries.sort_by_key(|entry| (entry.0, entry.1));
-    entries
-        .into_iter()
-        .map(|(start, end, kind, preceded_by_newline)| {
-            let slice = text.get(start as usize..end as usize).unwrap_or_default();
-            HeaderLexeme {
-                kind,
-                text: Arc::from(slice),
-                preceded_by_newline,
-            }
-        })
-        .collect()
+    let mut lexemes = Vec::with_capacity(entries.len());
+    let mut ranges = Vec::with_capacity(entries.len());
+    for (start, end, kind, preceded_by_newline) in entries {
+        let slice = text.get(start as usize..end as usize).unwrap_or_default();
+        lexemes.push(HeaderLexeme {
+            kind,
+            text: Arc::from(slice),
+            preceded_by_newline,
+        });
+        ranges.push(TextRange::new(start, end));
+    }
+    (lexemes, ranges)
 }
 
 /// Returns whether `range` lies inside one of the excluded body spans.

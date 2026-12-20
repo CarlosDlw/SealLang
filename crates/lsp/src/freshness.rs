@@ -45,6 +45,13 @@ pub(crate) struct FreshnessStamp {
     pub(crate) document: DocumentStamp,
     /// The analysis state the task read.
     pub(crate) analysis: AnalysisStamp,
+    /// The checker-result epoch the task read.
+    ///
+    /// Checker diagnostics live outside the host view database, so a checker
+    /// result changing does not move [`AnalysisStamp`]. Without this field a
+    /// task that combined an older checker list could pass the gate after the
+    /// checker updated.
+    pub(crate) checker_epoch: u64,
 }
 
 /// What the freshness gate says about one result.
@@ -132,10 +139,11 @@ pub(crate) fn token_result_id(stamp: &FreshnessStamp) -> String {
         .version
         .map_or_else(|| "n".to_owned(), |version| version.to_string());
     format!(
-        "t1:{}:{}:{}:{}:{}:{:016x}:{}",
+        "t1:{}:{}:{}:{}:{}:{}:{:016x}:{}",
         stamp.analysis.revision,
         stamp.analysis.project_generation,
         stamp.analysis.view_generation,
+        stamp.checker_epoch,
         stamp.document.file.as_u128(),
         stamp.document.open_generation,
         stamp.document.text,
@@ -174,6 +182,7 @@ mod tests {
                 view_generation: 0,
                 view: 0,
             },
+            checker_epoch: 0,
         }
     }
 
@@ -254,6 +263,9 @@ mod tests {
             token_result_id(&first),
             token_result_id(&stamp(1, 1, "abc", 2))
         );
+        let mut checked = first;
+        checked.checker_epoch = 1;
+        assert_ne!(token_result_id(&first), token_result_id(&checked));
         assert!(pull_result_id(&first, 7).starts_with(&token_result_id(&first)));
     }
 }

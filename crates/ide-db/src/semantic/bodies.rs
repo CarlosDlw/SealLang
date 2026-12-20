@@ -182,7 +182,7 @@ fn build_real(
         let mut owner_entries: Vec<LocatedDiagnostic> = result
             .diagnostics
             .iter()
-            .map(|diagnostic| diagnostic.resolve(&table))
+            .filter_map(|diagnostic| diagnostic.resolve(&table))
             .collect();
         normalize_entries(&mut owner_entries, requested);
         entries.extend(owner_entries);
@@ -190,7 +190,7 @@ fn build_real(
     let mut validation_entries: Vec<LocatedDiagnostic> = validation
         .diagnostics
         .iter()
-        .map(|diagnostic| diagnostic.resolve(&table))
+        .filter_map(|diagnostic| diagnostic.resolve(&table))
         .collect();
     normalize_entries(&mut validation_entries, requested);
     entries.extend(validation_entries);
@@ -331,7 +331,7 @@ fn build_synthetic(
         let mut owner_entries: Vec<LocatedDiagnostic> = result
             .diagnostics
             .iter()
-            .map(|diagnostic| diagnostic.resolve(&table))
+            .filter_map(|diagnostic| diagnostic.resolve(&table))
             .collect();
         normalize_entries(&mut owner_entries, requested);
         entries.extend(owner_entries);

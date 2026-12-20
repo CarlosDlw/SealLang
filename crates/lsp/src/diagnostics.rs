@@ -5,7 +5,7 @@
 //! per-file limits before returning, so neither the dispatcher nor the outgoing
 //! queue ever holds an unbounded diagnostic list.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
@@ -339,14 +339,14 @@ fn related_information_of(
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum CodeKey {
     Number(i32),
     String(String),
     Missing,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct RelatedKey {
     uri: String,
     start_line: u32,
@@ -356,7 +356,7 @@ struct RelatedKey {
     message: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct DiagnosticKey {
     range: (u32, u32, u32, u32),
     severity: Option<u8>,
@@ -369,47 +369,80 @@ struct DiagnosticKey {
     data: Option<Vec<u8>>,
 }
 
-fn diagnostic_key(diagnostic: &LspDiagnostic) -> DiagnosticKey {
-    let code = match &diagnostic.code {
+/// The editor-visible identity used to collapse the same error reported twice.
+///
+/// Frontend and checker diagnostics for one mistake can differ in message,
+/// related entries, tags, or payload details; their location, code, and
+/// severity are what identify the same error.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SemanticKey {
+    range: (u32, u32, u32, u32),
+    severity: Option<u8>,
+    code: CodeKey,
+}
+
+fn normalize_range(range: Range) -> (u32, u32, u32, u32) {
+    let start = (range.start.line, range.start.character);
+    let end = (range.end.line, range.end.character);
+    let (start, end) = if start <= end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    (start.0, start.1, end.0, end.1)
+}
+
+fn code_key(diagnostic: &LspDiagnostic) -> CodeKey {
+    match &diagnostic.code {
         Some(NumberOrString::Number(code)) => CodeKey::Number(*code),
         Some(NumberOrString::String(code)) => CodeKey::String(code.clone()),
         None => CodeKey::Missing,
-    };
+    }
+}
+
+fn semantic_key(diagnostic: &LspDiagnostic) -> SemanticKey {
+    SemanticKey {
+        range: normalize_range(diagnostic.range),
+        severity: diagnostic.severity.map(severity_code),
+        code: code_key(diagnostic),
+    }
+}
+
+fn related_key(entry: &DiagnosticRelatedInformation) -> RelatedKey {
+    RelatedKey {
+        uri: entry.location.uri.as_str().to_owned(),
+        start_line: entry.location.range.start.line,
+        start_character: entry.location.range.start.character,
+        end_line: entry.location.range.end.line,
+        end_character: entry.location.range.end.character,
+        message: entry.message.clone(),
+    }
+}
+
+fn tag_code(tag: &lsp_types::DiagnosticTag) -> u8 {
+    if *tag == lsp_types::DiagnosticTag::UNNECESSARY {
+        1
+    } else if *tag == lsp_types::DiagnosticTag::DEPRECATED {
+        2
+    } else {
+        3
+    }
+}
+
+fn diagnostic_key(diagnostic: &LspDiagnostic) -> DiagnosticKey {
     let severity = diagnostic.severity.map(severity_code);
-    let related = diagnostic
+    let mut related: Vec<RelatedKey> = diagnostic
         .related_information
         .as_ref()
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|entry| RelatedKey {
-                    uri: entry.location.uri.as_str().to_owned(),
-                    start_line: entry.location.range.start.line,
-                    start_character: entry.location.range.start.character,
-                    end_line: entry.location.range.end.line,
-                    end_character: entry.location.range.end.character,
-                    message: entry.message.clone(),
-                })
-                .collect()
-        })
+        .map(|entries| entries.iter().map(related_key).collect())
         .unwrap_or_default();
-    let tags = diagnostic
+    related.sort();
+    let mut tags: Vec<u8> = diagnostic
         .tags
         .as_ref()
-        .map(|tags| {
-            tags.iter()
-                .map(|tag| {
-                    if *tag == lsp_types::DiagnosticTag::UNNECESSARY {
-                        1
-                    } else if *tag == lsp_types::DiagnosticTag::DEPRECATED {
-                        2
-                    } else {
-                        3
-                    }
-                })
-                .collect()
-        })
+        .map(|tags| tags.iter().map(tag_code).collect())
         .unwrap_or_default();
+    tags.sort_unstable();
     let data = diagnostic
         .data
         .as_ref()
@@ -419,14 +452,9 @@ fn diagnostic_key(diagnostic: &LspDiagnostic) -> DiagnosticKey {
         .as_ref()
         .map(|description| description.href.as_str().to_owned());
     DiagnosticKey {
-        range: (
-            diagnostic.range.start.line,
-            diagnostic.range.start.character,
-            diagnostic.range.end.line,
-            diagnostic.range.end.character,
-        ),
+        range: normalize_range(diagnostic.range),
         severity,
-        code,
+        code: code_key(diagnostic),
         source: diagnostic.source.clone(),
         code_description,
         message: diagnostic.message.clone(),
@@ -446,22 +474,126 @@ fn severity_code(severity: lsp_types::DiagnosticSeverity) -> u8 {
     }
 }
 
-/// Removes duplicate diagnostics using their full structured identity.
+/// Combines the messages of two reports of the same error without losing text.
+fn merge_messages(left: &str, right: &str) -> String {
+    if left == right {
+        return left.to_owned();
+    }
+    if left.contains(right) {
+        return left.to_owned();
+    }
+    if right.contains(left) {
+        return right.to_owned();
+    }
+    let mut parts = [left, right];
+    parts.sort_unstable();
+    format!("{}\n{}", parts[0], parts[1])
+}
+
+fn merge_related(
+    left: Option<Vec<DiagnosticRelatedInformation>>,
+    right: Option<Vec<DiagnosticRelatedInformation>>,
+) -> Option<Vec<DiagnosticRelatedInformation>> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in left
+        .into_iter()
+        .flatten()
+        .chain(right.into_iter().flatten())
+    {
+        if seen.insert(related_key(&entry)) {
+            entries.push(entry);
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort_by(|left, right| related_key(left).cmp(&related_key(right)));
+    Some(entries)
+}
+
+fn merge_tags(
+    left: Option<Vec<lsp_types::DiagnosticTag>>,
+    right: Option<Vec<lsp_types::DiagnosticTag>>,
+) -> Option<Vec<lsp_types::DiagnosticTag>> {
+    let mut tags = left.unwrap_or_default();
+    for tag in right.into_iter().flatten() {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    if tags.is_empty() {
+        return None;
+    }
+    tags.sort_by_key(|tag| tag_code(tag));
+    Some(tags)
+}
+
+fn merge_diagnostic(into: &mut LspDiagnostic, from: LspDiagnostic) {
+    if into.code.is_none() {
+        into.code = from.code;
+    }
+    if into.code_description.is_none() {
+        into.code_description = from.code_description;
+    }
+    if into.source.is_none() {
+        into.source = from.source;
+    }
+    if into.data.is_none() {
+        into.data = from.data;
+    }
+    into.message = merge_messages(&into.message, &from.message);
+    into.related_information =
+        merge_related(into.related_information.take(), from.related_information);
+    into.tags = merge_tags(into.tags.take(), from.tags);
+}
+
+/// Sorts one diagnostic's related entries into their canonical order.
+fn sort_diagnostic(diagnostic: &mut LspDiagnostic) {
+    if let Some(related) = diagnostic.related_information.as_mut() {
+        related.sort_by(|left, right| related_key(left).cmp(&related_key(right)));
+    }
+}
+
+/// Sorts diagnostics and their related entries into a stable canonical order.
+pub(crate) fn sort_diagnostics(diagnostics: &mut [LspDiagnostic]) {
+    for diagnostic in diagnostics.iter_mut() {
+        sort_diagnostic(diagnostic);
+    }
+    diagnostics.sort_by(|left, right| diagnostic_key(left).cmp(&diagnostic_key(right)));
+}
+
+/// Removes duplicate diagnostics and merges reports of the same error.
+///
+/// Reports with the same normalized range, code, and severity are collapsed;
+/// their messages, related entries, tags, and optional metadata are combined.
 pub(crate) fn deduplicate_diagnostics(diagnostics: &mut Vec<LspDiagnostic>) -> usize {
     let before = diagnostics.len();
-    let mut seen = HashSet::new();
-    diagnostics.retain(|diagnostic| seen.insert(diagnostic_key(diagnostic)));
+    let mut kept: Vec<LspDiagnostic> = Vec::with_capacity(before);
+    let mut index_by_key: HashMap<SemanticKey, usize> = HashMap::with_capacity(before);
+    for diagnostic in diagnostics.drain(..) {
+        let key = semantic_key(&diagnostic);
+        if let Some(index) = index_by_key.get(&key).copied() {
+            merge_diagnostic(&mut kept[index], diagnostic);
+        } else {
+            index_by_key.insert(key, kept.len());
+            kept.push(diagnostic);
+        }
+    }
+    *diagnostics = kept;
     before - diagnostics.len()
 }
 
-/// Deduplicates, trims, and caps one file's diagnostics deterministically.
+/// Deduplicates, sorts, trims, and caps one file's diagnostics deterministically.
 ///
 /// Returns the kept list and whether anything was removed by a limit.
 pub(crate) fn cap_diagnostics(
     mut diagnostics: Vec<LspDiagnostic>,
     max_per_file: usize,
 ) -> (Vec<LspDiagnostic>, bool) {
+    sort_diagnostics(&mut diagnostics);
     deduplicate_diagnostics(&mut diagnostics);
+    sort_diagnostics(&mut diagnostics);
     let mut kept = Vec::new();
     let mut total_bytes = 0usize;
     let mut truncated = false;
@@ -489,10 +621,12 @@ pub(crate) fn cap_diagnostics(
 
 /// Hashes the editor-visible fields of a converted list deterministically.
 pub(crate) fn diagnostics_digest(diagnostics: &[LspDiagnostic]) -> u64 {
+    let mut keys: Vec<DiagnosticKey> = diagnostics.iter().map(diagnostic_key).collect();
+    keys.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for diagnostic in diagnostics {
+    for key in &keys {
         seal_cancel::checkpoint();
-        diagnostic_key(diagnostic).hash(&mut hasher);
+        key.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -560,7 +694,7 @@ mod tests {
         DIAGNOSTIC_FILE_MAX_BYTES, DIAGNOSTIC_ITEM_MAX_BYTES, DIAGNOSTIC_MESSAGE_MAX_BYTES,
         DIAGNOSTIC_RELATED_MAX_COUNT, DIAGNOSTIC_RELATED_MESSAGE_MAX_BYTES, MESSAGE_MARKER,
         cap_diagnostics, check_diagnostic, compose_message_bounded, deduplicate_diagnostics,
-        diagnostic_serialized_len, ide_diagnostic,
+        diagnostic_serialized_len, diagnostics_digest, ide_diagnostic,
     };
     use crate::checker::{CheckDiagnostic, CheckRelated};
 
@@ -579,36 +713,101 @@ mod tests {
     }
 
     #[test]
-    fn dedup_uses_the_full_structured_identity() {
+    fn dedup_uses_range_code_and_severity_and_merges_details() {
         let base = diagnostic(1, "same");
         let mut diagnostics = vec![base.clone(), base.clone()];
         assert_eq!(deduplicate_diagnostics(&mut diagnostics), 1);
-        let mut variants = vec![base.clone()];
-        let mut tagged = base.clone();
-        tagged.tags = Some(vec![lsp_types::DiagnosticTag::UNNECESSARY]);
-        variants.push(tagged);
-        let mut with_data = base.clone();
-        with_data.data = Some(serde_json::json!({"code": "E1"}));
-        variants.push(with_data);
-        let mut with_related = base.clone();
-        with_related.related_information = Some(vec![DiagnosticRelatedInformation {
+        let mut with_details = base.clone();
+        with_details.message = "same\nmore detail".to_owned();
+        with_details.tags = Some(vec![lsp_types::DiagnosticTag::UNNECESSARY]);
+        with_details.data = Some(serde_json::json!({"code": "E1"}));
+        with_details.code_description = Some(lsp_types::CodeDescription {
+            href: "https://seal.example/E1".parse().expect("URI"),
+        });
+        with_details.related_information = Some(vec![DiagnosticRelatedInformation {
             location: Location::new(
                 "file:///ws/other.sl".parse().expect("URI"),
                 Range::new(Position::new(2, 0), Position::new(2, 1)),
             ),
             message: "other".to_owned(),
         }]);
-        variants.push(with_related);
-        let mut with_description = base.clone();
-        with_description.code_description = Some(lsp_types::CodeDescription {
-            href: "https://seal.example/E1".parse().expect("URI"),
-        });
-        variants.push(with_description);
-        let mut with_source = base.clone();
-        with_source.source = Some("other".to_owned());
-        variants.push(with_source);
-        assert_eq!(deduplicate_diagnostics(&mut variants), 0);
-        assert_eq!(variants.len(), 6);
+        let mut different_message = base.clone();
+        different_message.message = "the same error in another wording".to_owned();
+        let mut reversed_range = base.clone();
+        reversed_range.range = Range::new(Position::new(1, 1), Position::new(1, 0));
+        reversed_range.related_information = Some(vec![DiagnosticRelatedInformation {
+            location: Location::new(
+                "file:///ws/second.sl".parse().expect("URI"),
+                Range::new(Position::new(3, 0), Position::new(3, 1)),
+            ),
+            message: "second".to_owned(),
+        }]);
+        let mut different_severity = base.clone();
+        different_severity.severity = Some(DiagnosticSeverity::WARNING);
+        let mut different_code = base.clone();
+        different_code.code = Some(NumberOrString::String("E2".to_owned()));
+        let mut different_range = base.clone();
+        different_range.range = Range::new(Position::new(2, 0), Position::new(2, 1));
+        let mut variants = vec![
+            base.clone(),
+            with_details,
+            different_message,
+            reversed_range,
+            different_severity,
+            different_code,
+            different_range,
+        ];
+        assert_eq!(deduplicate_diagnostics(&mut variants), 3);
+        assert_eq!(variants.len(), 4);
+        let merged = &variants[0];
+        assert!(merged.message.contains("more detail"));
+        assert!(merged.message.contains("another wording"));
+        assert_eq!(merged.data, Some(serde_json::json!({"code": "E1"})));
+        assert!(merged.code_description.is_some());
+        assert_eq!(
+            merged.tags,
+            Some(vec![lsp_types::DiagnosticTag::UNNECESSARY])
+        );
+        let related = merged.related_information.as_ref().expect("related merged");
+        assert_eq!(related.len(), 2);
+        assert_eq!(related[0].location.uri.as_str(), "file:///ws/other.sl");
+        assert_eq!(related[1].location.uri.as_str(), "file:///ws/second.sl");
+    }
+
+    #[test]
+    fn output_and_digest_are_sorted_before_the_cap() {
+        let mut late = diagnostic(5, "late");
+        late.related_information = Some(vec![
+            DiagnosticRelatedInformation {
+                location: Location::new(
+                    "file:///ws/b.sl".parse().expect("URI"),
+                    Range::new(Position::new(0, 0), Position::new(0, 1)),
+                ),
+                message: "b".to_owned(),
+            },
+            DiagnosticRelatedInformation {
+                location: Location::new(
+                    "file:///ws/a.sl".parse().expect("URI"),
+                    Range::new(Position::new(0, 0), Position::new(0, 1)),
+                ),
+                message: "a".to_owned(),
+            },
+        ]);
+        let early = diagnostic(1, "early");
+        let (kept, _) = cap_diagnostics(vec![late.clone(), early.clone()], 10);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].range.start.line, 1);
+        assert_eq!(kept[1].range.start.line, 5);
+        let related = kept[1].related_information.as_ref().expect("related");
+        assert_eq!(related[0].location.uri.as_str(), "file:///ws/a.sl");
+        assert_eq!(related[1].location.uri.as_str(), "file:///ws/b.sl");
+        assert_eq!(
+            diagnostics_digest(&[late.clone(), early.clone()]),
+            diagnostics_digest(&[early.clone(), late.clone()])
+        );
+        let (capped, truncated) = cap_diagnostics(vec![diagnostic(5, "late"), early], 1);
+        assert!(truncated);
+        assert_eq!(capped[0].range.start.line, 1);
     }
 
     #[test]

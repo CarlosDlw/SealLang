@@ -835,7 +835,7 @@ pub(crate) fn package_header_diagnostics_query(
     let mut entries: Vec<LocatedDiagnostic> = state
         .anchored_diagnostics
         .iter()
-        .map(|diagnostic| diagnostic.resolve(&table))
+        .filter_map(|diagnostic| diagnostic.resolve(&table))
         .collect();
     entries.sort_by(|left, right| {
         left.file
