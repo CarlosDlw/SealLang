@@ -291,6 +291,17 @@ fn an_associated_type_for_a_primitive_provides_a_callable_method() {
 }
 
 #[test]
+fn primitive_associated_call_selects_the_matching_trait_argument() {
+    let source = "\
+        trait Make<T> { func make(value: T) -> Self; } \
+        impl Make<u8> for i32 { func make(value: u8) -> i32 { value as i32 } } \
+        impl Make<u16> for i32 { func make(value: u16) -> i32 { value as i32 } } \
+        func from_u8() -> i32 { i32::make(7u8) } \
+        func from_u16() -> i32 { i32::make(300u16) }";
+    check_clean(source);
+}
+
+#[test]
 fn primitive_associated_functions_cover_every_scalar_name() {
     let canonical = [
         ("i8", "0i8"),

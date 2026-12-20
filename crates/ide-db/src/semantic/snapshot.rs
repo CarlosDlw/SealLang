@@ -2956,7 +2956,8 @@ pub(super) fn build_file(
                         res:
                             Res::Function(def)
                             | Res::AssociatedFunction { function: def, .. }
-                            | Res::TraitFunction { function: def, .. },
+                            | Res::TraitFunction { function: def, .. }
+                            | Res::InferredTraitFunction { function: def, .. },
                         args: path_args,
                         function_args,
                     } = &callee_expr.kind

@@ -505,6 +505,11 @@ impl<'a> Rendering<'a> {
                 self.def(*function),
                 self.ty(trait_ref.self_ty)
             ),
+            Res::InferredTraitFunction { function, self_ty } => format!(
+                "InferredTraitFunction({} via {})",
+                self.def(*function),
+                self.ty(*self_ty)
+            ),
             Res::Const(def) => format!("Const({})", self.def(*def)),
             Res::ConstParam { param, def, ty } => {
                 format!(

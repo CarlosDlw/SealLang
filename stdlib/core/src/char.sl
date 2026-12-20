@@ -1,6 +1,8 @@
 module char;
 
 use option::Option;
+use result::Result;
+use str::from_utf8_checked;
 
 /// The lowercase digit characters for the bases up to 36.
 const DIGIT_CHARS: [char; 36] = [
@@ -43,6 +45,49 @@ const DIGIT_CHARS: [char; 36] = [
 ];
 
 impl char {
+  /// Reports whether `value` is a Unicode scalar value.
+  internal func is_scalar_value(value: u32) -> bool {
+    value <= 0x10ffffu32 && !(value >= 0xd800u32 && value <= 0xdfffu32)
+  }
+
+  /// Builds the scalar value for `value`, or returns `Option::None` when the
+  /// code point is a surrogate or above `U+10FFFF`.
+  internal func from_u32_checked(value: u32) -> Option<char> {
+    if !Self::is_scalar_value(value) {
+      return Option::None;
+    }
+    Option::Some(Self::encode_scalar(value))
+  }
+
+  /// Encodes a known Unicode scalar value into a `char`.
+  ///
+  /// Precondition: `value` must be a Unicode scalar value. The UTF-8 encoding
+  /// of such a value is always valid, so the checked view constructor cannot
+  /// reject the four-byte buffer.
+  internal func encode_scalar(value: u32) -> char {
+    let mut bytes: [u8; 4] = [0u8; 4];
+    if value <= 0x7fu32 {
+      bytes[0] = value as u8;
+    } else if value <= 0x7ffu32 {
+      bytes[0] = (0xc0u32 | (value >> 6u32)) as u8;
+      bytes[1] = (0x80u32 | (value & 0x3fu32)) as u8;
+    } else if value <= 0xffffu32 {
+      bytes[0] = (0xe0u32 | (value >> 12u32)) as u8;
+      bytes[1] = (0x80u32 | ((value >> 6u32) & 0x3fu32)) as u8;
+      bytes[2] = (0x80u32 | (value & 0x3fu32)) as u8;
+    } else {
+      bytes[0] = (0xf0u32 | (value >> 18u32)) as u8;
+      bytes[1] = (0x80u32 | ((value >> 12u32) & 0x3fu32)) as u8;
+      bytes[2] = (0x80u32 | ((value >> 6u32) & 0x3fu32)) as u8;
+      bytes[3] = (0x80u32 | (value & 0x3fu32)) as u8;
+    }
+    let view = match from_utf8_checked(&bytes[..]) {
+      Result::Ok(view) => view,
+      Result::Err(_) => panic("a Unicode scalar value must encode as UTF-8"),
+    };
+    view.char_at(0)
+  }
+
   /// Reports whether the scalar has the Unicode `White_Space` property.
   public func is_whitespace(self: char) -> bool {
     let code = self.to_u32();

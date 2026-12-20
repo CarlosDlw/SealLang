@@ -530,7 +530,9 @@ pub(crate) fn assert_invariants(fixture: &Fixture, hir: &Hir, results: &TypeckRe
                 && matches!(
                     &body.expr(*operand).kind,
                     ExprKind::Path {
-                        res: Res::Function(_) | Res::TraitFunction { .. },
+                        res: Res::Function(_)
+                            | Res::TraitFunction { .. }
+                            | Res::InferredTraitFunction { .. },
                         ..
                     }
                 )
@@ -547,7 +549,9 @@ pub(crate) fn assert_invariants(fixture: &Fixture, hir: &Hir, results: &TypeckRe
                 && matches!(
                     &body.expr(*callee).kind,
                     ExprKind::Path {
-                        res: Res::Function(_) | Res::TraitFunction { .. },
+                        res: Res::Function(_)
+                            | Res::TraitFunction { .. }
+                            | Res::InferredTraitFunction { .. },
                         ..
                     }
                 )

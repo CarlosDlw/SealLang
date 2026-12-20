@@ -4,7 +4,7 @@ use seal_def::{DefId, DefKind};
 use seal_error_codes as codes;
 use seal_hir::{ExprKind, HirExprId, Res};
 use seal_span::Span;
-use seal_ty::{Instance, TraitMethodDef, TraitRef, TyId};
+use seal_ty::{GenericArg, GenericParamKind, Instance, TraitMethodDef, TraitRef, TyId};
 
 use super::Checker;
 use super::flow::Flow;
@@ -14,6 +14,7 @@ struct TraitFunctionCall<'a> {
     expr: HirExprId,
     function: DefId,
     trait_ref: Option<TraitRef>,
+    inferred_self: Option<TyId>,
     args: &'a [HirExprId],
     explicit: Option<&'a [seal_ty::GenericArg]>,
     expected: Option<TyId>,
@@ -30,7 +31,12 @@ impl Checker<'_> {
         flow: &mut Flow,
         span: Span,
     ) -> TyId {
-        let (function, supplied_trait_ref) = match self.body().expr(callee).kind.clone() {
+        let (function, supplied_trait_ref, inferred_self) = match self
+            .body()
+            .expr(callee)
+            .kind
+            .clone()
+        {
             ExprKind::Path {
                 res:
                     Res::Function(definition)
@@ -39,7 +45,7 @@ impl Checker<'_> {
                         ..
                     },
                 ..
-            } => (Some(definition), None),
+            } => (Some(definition), None, None),
             ExprKind::Path {
                 res:
                     Res::TraitFunction {
@@ -47,7 +53,11 @@ impl Checker<'_> {
                         trait_ref,
                     },
                 ..
-            } => (Some(function), Some(trait_ref)),
+            } => (Some(function), Some(trait_ref), None),
+            ExprKind::Path {
+                res: Res::InferredTraitFunction { function, self_ty },
+                ..
+            } => (Some(function), None, Some(self_ty)),
             _ => {
                 let ty = self.infer_expr(callee, None, flow);
                 let ty = self.resolve_deep(ty);
@@ -73,7 +83,7 @@ impl Checker<'_> {
                     )
                     .emit();
                 }
-                (None, None)
+                (None, None, None)
             }
         };
 
@@ -117,6 +127,7 @@ impl Checker<'_> {
                     expr,
                     function,
                     trait_ref: supplied_trait_ref,
+                    inferred_self,
                     args,
                     explicit: explicit_function.as_deref(),
                     expected,
@@ -393,6 +404,7 @@ impl Checker<'_> {
             expr,
             function,
             trait_ref: supplied_trait_ref,
+            inferred_self,
             args,
             explicit,
             expected,
@@ -419,7 +431,26 @@ impl Checker<'_> {
             return self.error_ty();
         };
         self.require_unsafe_call(span, method.is_unsafe, method.name);
-        let Some(trait_ref) = supplied_trait_ref.or_else(|| self.visible_trait_ref(trait_def))
+        let inferred_ref = inferred_self.map(|self_ty| {
+            let args: Vec<GenericArg> = declaration
+                .generics
+                .params
+                .iter()
+                .skip(1)
+                .map(|parameter| match parameter.kind {
+                    GenericParamKind::Type(_) => {
+                        GenericArg::Type(self.infer.fresh_ty_var(self.hir.ty_ctxt()))
+                    }
+                    GenericParamKind::Const { .. } => {
+                        GenericArg::Const(self.infer.fresh_const_var())
+                    }
+                })
+                .collect();
+            TraitRef::new(trait_def, self_ty, self.hir.ty_ctxt().generic_substs(&args))
+        });
+        let Some(trait_ref) = inferred_ref
+            .or(supplied_trait_ref)
+            .or_else(|| self.visible_trait_ref(trait_def))
         else {
             for arg in args {
                 self.infer_expr(*arg, None, flow);

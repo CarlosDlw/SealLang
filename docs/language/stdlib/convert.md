@@ -162,6 +162,32 @@ with `NotFinite` and `Overflow` variants. `Infallible`, `TryFromIntError`,
 | `From<OsString>` | `PathBuf` | creates an owned path without copying |
 | `From<PathBuf>` | `OsString` | returns the owned OS string |
 
+## Primitive conversions
+
+Integer widening that is exact for every source value is a `From`
+implementation. This includes every unsigned-to-signed widening, every
+same-signedness widening, and the pointer-width pairs selected by
+`@cfg(target.pointer_width == 32)` or `@cfg(target.pointer_width == 64)`.
+Every other ordered integer pair implements `TryFrom` with `TryFromIntError`.
+Narrowing, loss of sign, and unsigned-to-signed conversions that can exceed the
+signed maximum report an error instead of truncating.
+
+```seal
+let wide: i64 = i64::from(255u8);
+let narrow: Result<u8, TryFromIntError> = u8::try_from(300u16);
+assert(wide == 255);
+assert(narrow.is_err());
+```
+
+`From<bool>` is implemented for `u8` and `i32`. `From<char>` is implemented
+for `u32`, `From<u8>` is implemented for `char`, and `TryFrom<char>` is
+implemented for `u8` and `u16`. `TryFrom<u32>` for `char` accepts only Unicode
+scalar values and rejects surrogate code points with `CharTryFromError`.
+`From<f32>` for `f64` is exact and preserves infinities, NaN, and the sign of
+zero. `TryFrom<f32>` and `TryFrom<f64>` for every integer type truncate toward
+zero, reject NaN and infinities with `TryFromFloatError::NotFinite`, and reject
+out-of-range finite values with `TryFromFloatError::Overflow`.
+
 ## User implementations
 
 State `From` on the destination type. `Into` comes from the blanket
@@ -226,8 +252,9 @@ key, implement [`core::borrow::Borrow`](borrow.md) instead of `AsRef`.
 ## Edge cases
 
 - The reflexive `From<T> for T` and the blanket `Into`, `TryFrom`, and
-  `TryInto` are the only conversions every type has. No numeric widening is
-  implicit through these traits.
+  `TryInto` are the only conversions every type has. Numeric conversions are
+  explicit through the primitive `From` and `TryFrom` implementations; there
+  is no implicit coercion between numeric types.
 - A `From` implementation supplies `TryFrom` with `Infallible` as the error
   type. A manual `TryFrom` implementation supplies `TryInto` with the same
   error type; it does not need to repeat `try_into`.

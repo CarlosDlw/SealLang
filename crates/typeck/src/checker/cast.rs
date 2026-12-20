@@ -65,7 +65,7 @@ impl Checker<'_> {
                             (as_span, target_span),
                         );
                     }
-                    Res::TraitFunction { .. } => {
+                    Res::TraitFunction { .. } | Res::InferredTraitFunction { .. } => {
                         self.error(
                             codes::E3089,
                             as_span.cover(target_span),

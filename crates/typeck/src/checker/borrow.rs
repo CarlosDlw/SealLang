@@ -64,7 +64,8 @@ impl Checker<'_> {
                     ExprKind::Path {
                         res: seal_hir::Res::Function(_)
                             | seal_hir::Res::AssociatedFunction { .. }
-                            | seal_hir::Res::TraitFunction { .. },
+                            | seal_hir::Res::TraitFunction { .. }
+                            | seal_hir::Res::InferredTraitFunction { .. },
                         ..
                     }
                 );

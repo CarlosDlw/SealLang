@@ -364,7 +364,7 @@ fn self_keeps_regions_aliases_and_associated_values() {
     };
     assert!(matches!(
         path_res_at(bounded_body, callee),
-        Res::Function(_) | Res::TraitFunction { .. }
+        Res::Function(_) | Res::TraitFunction { .. } | Res::InferredTraitFunction { .. }
     ));
     assert_invariants(&fixture, &hir);
 }

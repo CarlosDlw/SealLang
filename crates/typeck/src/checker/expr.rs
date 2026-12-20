@@ -444,7 +444,9 @@ impl Checker<'_> {
                             Res::Function(function) | Res::AssociatedFunction { function, .. } => {
                                 self.check_const_call(function, span)
                             }
-                            Res::TraitFunction { .. } => self.report_const_dispatch(span),
+                            Res::TraitFunction { .. } | Res::InferredTraitFunction { .. } => {
+                                self.report_const_dispatch(span)
+                            }
                             _ => {}
                         }
                     }
@@ -664,7 +666,7 @@ impl Checker<'_> {
             // A variant path is lowered to `ExprKind::Variant`; a path that
             // still resolves to one is recovery from another error.
             Res::Variant { .. } => self.error_ty(),
-            Res::TraitFunction { .. } => {
+            Res::TraitFunction { .. } | Res::InferredTraitFunction { .. } => {
                 self.error(
                     codes::E3099,
                     span,

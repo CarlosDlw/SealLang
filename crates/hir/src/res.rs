@@ -36,6 +36,20 @@ pub enum Res {
         /// The trait reference it is called through.
         trait_ref: TraitRef,
     },
+    /// An associated trait function whose trait implementation is inferred from
+    /// the call arguments and result type.
+    ///
+    /// Several implementations of the same trait can apply to one primitive
+    /// self type with different trait arguments, as `From<u8>` and `From<i16>`
+    /// do for `i32`. The qualifier fixes `Self` but not the trait arguments, so
+    /// type checking instantiates the trait parameters as inference variables and
+    /// lets the arguments and the expected type choose the implementation.
+    InferredTraitFunction {
+        /// The trait function declaration.
+        function: DefId,
+        /// The concrete type written before `::`.
+        self_ty: TyId,
+    },
     /// A constant item or block-scope constant declaration.
     Const(DefId),
     /// A const generic parameter read as a value.
@@ -105,7 +119,9 @@ impl Res {
             | Self::Static(def)
             | Self::Variant { def, .. }
             | Self::Local(def) => def,
-            Self::TraitFunction { function, .. } => function,
+            Self::TraitFunction { function, .. } | Self::InferredTraitFunction { function, .. } => {
+                function
+            }
             Self::Capture { closure, .. } => closure,
         }
     }

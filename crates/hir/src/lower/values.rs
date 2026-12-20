@@ -417,7 +417,8 @@ fn render_const_expr(
             crate::Res::AssocConst { constant, .. } => {
                 out.push_str(interner.resolve(definitions.name(*constant)));
             }
-            crate::Res::TraitFunction { function, .. } => {
+            crate::Res::TraitFunction { function, .. }
+            | crate::Res::InferredTraitFunction { function, .. } => {
                 out.push_str(interner.resolve(definitions.name(*function)));
             }
             crate::Res::Variant { def, .. } => {

@@ -1258,7 +1258,11 @@ impl<'a> BodyLowering<'a> {
                 }
             }
             ExprKind::Path {
-                res: Res::Function(_) | Res::AssociatedFunction { .. } | Res::TraitFunction { .. },
+                res:
+                    Res::Function(_)
+                    | Res::AssociatedFunction { .. }
+                    | Res::TraitFunction { .. }
+                    | Res::InferredTraitFunction { .. },
                 ..
             } => {
                 if let Some(dest) = dest {
@@ -2167,7 +2171,8 @@ impl<'a> BodyLowering<'a> {
                 ..
             } => Some(definition),
             ExprKind::Path {
-                res: Res::TraitFunction { function, .. },
+                res:
+                    Res::TraitFunction { function, .. } | Res::InferredTraitFunction { function, .. },
                 ..
             } => Some(function),
             _ => None,
@@ -3455,7 +3460,11 @@ impl<'a> BodyLowering<'a> {
                 ..
             } => self.lower_local_operand(local, ty, span),
             ExprKind::Path {
-                res: Res::Function(_) | Res::AssociatedFunction { .. } | Res::TraitFunction { .. },
+                res:
+                    Res::Function(_)
+                    | Res::AssociatedFunction { .. }
+                    | Res::TraitFunction { .. }
+                    | Res::InferredTraitFunction { .. },
                 ..
             } => match self.typeck.function_address(expr) {
                 Some(instance) => {

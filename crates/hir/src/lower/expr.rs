@@ -164,7 +164,8 @@ impl Lowering<'_> {
                             let (expected, owner) = match res {
                                 crate::Res::Function(function)
                                 | crate::Res::AssociatedFunction { function, .. }
-                                | crate::Res::TraitFunction { function, .. } => {
+                                | crate::Res::TraitFunction { function, .. }
+                                | crate::Res::InferredTraitFunction { function, .. } => {
                                     (self.own_generic_count(function), function)
                                 }
                                 crate::Res::Const(_)
@@ -1386,30 +1387,70 @@ impl Lowering<'_> {
                 }
             }
             _ => {
-                let traits = candidates
-                    .iter()
-                    .map(|(trait_ref, _)| {
+                let mut trait_defs: Vec<seal_def::DefId> = Vec::new();
+                for (trait_ref, _) in &candidates {
+                    if !trait_defs.contains(&trait_ref.trait_def) {
+                        trait_defs.push(trait_ref.trait_def);
+                    }
+                }
+                if trait_defs.len() > 1 {
+                    let traits = trait_defs
+                        .iter()
+                        .map(|trait_def| {
+                            format!(
+                                "`{}`",
+                                self.interner
+                                    .resolve(self.hir.definitions().name(*trait_def))
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.error(
+                        codes::E2028,
+                        name_span,
                         format!(
-                            "`{}`",
-                            self.interner
-                                .resolve(self.hir.definitions().name(trait_ref.trait_def))
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                self.error(
-                    codes::E2028,
-                    name_span,
-                    format!(
-                        "`{}` is declared by more than one trait implemented for `{type_text}`",
+                            "`{}` is declared by more than one trait implemented for `{type_text}`",
+                            self.interner.resolve(name)
+                        ),
+                    )
+                    .help(format!(
+                        "the traits are {traits}; rename the method in one of them"
+                    ))
+                    .emit();
+                    return ExprKind::Error;
+                }
+                let (trait_ref, method) = &candidates[0];
+                if method.receiver.is_some() {
+                    self.error(
+                        codes::E2019,
+                        name_span,
+                        format!(
+                            "`{}` is a method, not an associated function",
+                            self.interner.resolve(name)
+                        ),
+                    )
+                    .help(format!(
+                        "call it on a value, as in `value.{}()`",
                         self.interner.resolve(name)
-                    ),
-                )
-                .help(format!(
-                    "the traits are {traits}; rename the method in one of them"
-                ))
-                .emit();
-                ExprKind::Error
+                    ))
+                    .emit();
+                    return ExprKind::Error;
+                }
+                if !self.require_visible(trait_ref.trait_def, name_span) {
+                    return ExprKind::Error;
+                }
+                self.warn_deprecated(trait_ref.trait_def, name_span);
+                self.warn_deprecated(method.def, name_span);
+                let expected = method.generics.params.len();
+                let function_args = self.lower_expr_arguments(method.def, function_args, expected);
+                ExprKind::Path {
+                    res: crate::Res::InferredTraitFunction {
+                        function: method.def,
+                        self_ty,
+                    },
+                    args: None,
+                    function_args,
+                }
             }
         }
     }

@@ -64,6 +64,8 @@ stdlib/
 │       ├── mem.sl
 │       ├── char.sl
 │       ├── convert.sl
+│       ├── convert/
+│       │   └── numeric.sl
 │       └── prelude.sl
 └── std/
     ├── seal.toml
@@ -138,7 +140,8 @@ implementations in `from_str`, the `PartialEq`, `Eq`, `PartialOrd`, and `Ord`
 contracts with `Ordering` in `cmp`, the `Hash` and `Hasher` contracts with the
 SipHash-1-3 `DefaultHasher` in `hash`, the `From`, `Into`, `TryFrom`, and
 `TryInto` contracts with `Infallible` and the conversion error types in
-`convert`, and an internal `char` helper, then
+`convert`, the primitive numeric, character, and float conversion matrix in
+`convert/numeric`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Clone`, `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and
 `Err` from its prelude, and exposes its own `alloc`, `boxed`, `btreemap`,

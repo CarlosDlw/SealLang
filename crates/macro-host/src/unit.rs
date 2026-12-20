@@ -46,7 +46,8 @@ pub(crate) fn callees(hir: &Hir, body: &Body) -> Vec<DefId> {
                         function: definition,
                         ..
                     } => found.push(*definition),
-                    Res::TraitFunction { function, .. } => found.push(*function),
+                    Res::TraitFunction { function, .. }
+                    | Res::InferredTraitFunction { function, .. } => found.push(*function),
                     Res::Const(definition) => found.push(*definition),
                     Res::AssocConst {
                         constant,
