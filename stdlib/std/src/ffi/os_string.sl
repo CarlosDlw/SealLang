@@ -13,6 +13,8 @@ use alloc::Global;
 use core::clone::Clone;
 use core::cmp::Eq;
 use core::cmp::PartialEq;
+use core::convert::AsRef;
+use core::convert::From;
 use core::default::Default;
 use core::fmt::Developer;
 use core::fmt::Error as FmtError;
@@ -428,5 +430,26 @@ impl<A: Allocator> Format<Developer> for OsString<A> {
 
   func kind(self: *OsString<A>) -> ValueKind {
     ValueKind::Text
+  }
+}
+
+impl<A: Allocator> AsRef<[u8]> for OsString<A> {
+  /// Returns the native bytes as a shared slice view.
+  func as_ref(self: *OsString<A>) -> *[u8] {
+    self.as_bytes()
+  }
+}
+
+impl<A: Allocator> From<OsString<A>> for Vec<u8, A> {
+  /// Transfers the OS string's byte allocation without copying.
+  func from(value: OsString<A>) -> Vec<u8, A> {
+    value.into_bytes()
+  }
+}
+
+impl<A> From<OsIntoStringError<A>> for OsString<A> {
+  /// Recovers the original OS string from a failed UTF-8 conversion.
+  func from(value: OsIntoStringError<A>) -> OsString<A> {
+    value.into_os_string()
   }
 }

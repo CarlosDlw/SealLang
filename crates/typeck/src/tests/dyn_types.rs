@@ -437,6 +437,19 @@ fn dyn_as_a_trait_argument_is_e3010() {
 }
 
 #[test]
+fn a_relaxed_trait_parameter_accepts_unsized_arguments() {
+    let source = format!(
+        "{SHAPE} trait View<T: ?Sized> {{ }} \
+         struct Holder {{ value: i32 }} \
+         impl View<str> for Holder {{ }} \
+         impl View<[u8]> for Holder {{ }} \
+         func f<T: View<str>>(value: *T) {{ }} \
+         func g<T: View<dyn Shape>>(value: *T) {{ }}"
+    );
+    check_clean(&source);
+}
+
+#[test]
 fn dyn_as_an_explicit_type_argument_is_e3010() {
     let source = format!(
         "{SHAPE} func take<T>(value: *T) {{ }} \

@@ -62,7 +62,10 @@ vector or owned string because it has no allocator, and a panic report needs
 `String`. The
 `matches!` macro lives in `core::matches` and both preludes export it, so a
 `--core-only` or `--no-stdlib` program keeps the pattern test without the
-hosted library. See [`stdlib/`](stdlib/README.md) for the full library surface.
+hosted library. The conversion, borrowing, and error traits (`From`, `Into`,
+`AsRef`, `AsMut`, `Borrow`, and `Error`) are not prelude names; import the
+module path where the trait is used. See [`stdlib/`](stdlib/README.md) for the
+full library surface.
 
 A package without a `prelude` field compiles exactly as before. The field is
 optional in the versioned plan, so plans written before preludes existed remain

@@ -40,7 +40,10 @@ use alloc::AllocError;
 use alloc::Allocator;
 use alloc::Global;
 use alloc::Layout;
+use core::borrow::Borrow;
 use core::clone::Clone;
+use core::convert::AsMut;
+use core::convert::AsRef;
 use core::mem::forget;
 use core::mem::ManuallyDrop;
 use core::result::Result;
@@ -352,4 +355,25 @@ func layout_of<T: ?Sized>(pointer: *raw mut T) -> Layout {
 /// itself is still the live block owned by the box.
 func data_address<T: ?Sized>(pointer: *raw mut T) -> *raw mut u8 {
   pointer.expose_addr() as *raw mut u8
+}
+
+impl<T: ?Sized, A: Allocator> AsRef<T> for Box<T, A> {
+  /// Returns the safe shared view backed by the box's loan.
+  func as_ref(self: *Box<T, A>) -> *T {
+    self.as_ref()
+  }
+}
+
+impl<T: ?Sized, A: Allocator> AsMut<T> for Box<T, A> {
+  /// Returns the safe exclusive view backed by the box's loan.
+  func as_mut(self: *mut Box<T, A>) -> *mut T {
+    self.as_mut()
+  }
+}
+
+impl<'a, T: ?Sized, A: Allocator> Borrow<'a, T> for Box<T, A> {
+  /// Borrows the boxed value with the box's key behavior.
+  func borrow(self: *'a Box<T, A>) -> *'a T {
+    self.as_ref()
+  }
 }

@@ -7,4 +7,4 @@ stdlib = "none"
 implicit-prelude = false
 
 [package.api]
-expose = ["root", "option", "result", "try_residual", "str", "char", "ptr", "mem", "source", "default", "matches", "from_str", "numeric", "clone", "cmp", "hash", "io", "fmt", "time", "prelude"]
+expose = ["root", "option", "result", "try_residual", "str", "char", "ptr", "mem", "source", "default", "matches", "from_str", "numeric", "clone", "cmp", "hash", "io", "fmt", "time", "convert", "borrow", "error", "prelude"]

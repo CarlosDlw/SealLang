@@ -3,6 +3,7 @@
 module ffi;
 
 use alloc::Allocator;
+use core::convert::AsRef;
 use core::option::Option;
 use core::result::Result;
 use core::str::Utf8Error;
@@ -232,4 +233,11 @@ func append_lossy<A: Allocator>(
     }
   }
   Result::Ok(output)
+}
+
+impl AsRef<[u8]> for CStr {
+  /// Returns the content bytes without the terminator as a shared slice view.
+  func as_ref(self: *CStr) -> *[u8] {
+    self.to_bytes()
+  }
 }

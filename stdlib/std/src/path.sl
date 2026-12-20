@@ -11,6 +11,8 @@ module path;
 use alloc::Allocator;
 use core::cmp::Eq;
 use core::cmp::PartialEq;
+use core::convert::AsRef;
+use core::convert::From;
 use core::fmt::Developer;
 use core::fmt::Error as FmtError;
 use core::fmt::Format;
@@ -426,5 +428,26 @@ impl Format<Developer> for Path {
 
   func kind(self: *Path) -> ValueKind {
     ValueKind::Text
+  }
+}
+
+impl AsRef<OsStr> for Path {
+  /// Returns the underlying OS string view of the path.
+  func as_ref(self: *Path) -> *OsStr {
+    &(*self).os
+  }
+}
+
+impl From<OsStr> for Path {
+  /// Wraps an OS string view without copying its bytes.
+  func from(value: OsStr) -> Path {
+    Path { os: value }
+  }
+}
+
+impl From<*str> for Path {
+  /// Creates a path view of a Seal string without copying.
+  func from(value: *str) -> Path {
+    Path::new(value)
   }
 }

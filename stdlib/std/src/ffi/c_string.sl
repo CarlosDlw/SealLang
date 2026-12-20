@@ -4,6 +4,8 @@ module ffi;
 
 use alloc::Allocator;
 use alloc::Global;
+use core::convert::AsRef;
+use core::convert::From;
 use core::option::Option;
 use core::result::Result;
 use core::str::Utf8Error;
@@ -360,5 +362,19 @@ impl<A: Allocator> CString<A> {
     bytes.extend_from_slice(source);
     bytes.push(0u8);
     Result::Ok(bytes)
+  }
+}
+
+impl<A: Allocator> AsRef<[u8]> for CString<A> {
+  /// Returns the content bytes without the terminator as a shared slice view.
+  func as_ref(self: *CString<A>) -> *[u8] {
+    self.as_bytes()
+  }
+}
+
+impl<A: Allocator> From<CString<A>> for Vec<u8, A> {
+  /// Transfers the byte allocation without the terminator.
+  func from(value: CString<A>) -> Vec<u8, A> {
+    value.into_bytes()
   }
 }

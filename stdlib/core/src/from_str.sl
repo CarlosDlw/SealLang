@@ -22,6 +22,7 @@
 
 module from_str;
 
+use fmt::Developer;
 use fmt::Error;
 use fmt::Format;
 use fmt::Formatter;
@@ -97,3 +98,18 @@ impl Format<Human> for ParseError {
     f.integer((*self).index as i128, 64)
   }
 }
+
+impl Format<Developer> for ParseError {
+  func fmt(self: *ParseError, f: *mut Formatter) -> Result<(), Error> {
+    f.text("ParseError::")?;
+    f.text(match (*self).kind {
+      ParseErrorKind::Empty => "Empty",
+      ParseErrorKind::InvalidDigit => "InvalidDigit",
+      ParseErrorKind::Overflow => "Overflow",
+    })?;
+    f.text(" at byte ")?;
+    f.integer((*self).index as i128, 64)
+  }
+}
+
+impl<'a> error::Error<'a> for ParseError {}

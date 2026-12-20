@@ -1,7 +1,10 @@
 module string;
 
 use alloc::Allocator;
+use core::borrow::Borrow;
 use core::clone::Clone;
+use core::convert::AsRef;
+use core::convert::From;
 use alloc::Global;
 use core::cmp::Eq;
 use core::cmp::PartialEq;
@@ -620,5 +623,40 @@ func reserve_message(error: TryReserveError) -> *str {
   match error {
     TryReserveError::CapacityOverflow => "String capacity overflow",
     TryReserveError::AllocationFailed => "String allocation failed",
+  }
+}
+
+impl<A: Allocator> AsRef<str> for String<A> {
+  /// Returns the string content as a shared `str` view.
+  func as_ref(self: *String<A>) -> *str {
+    self.as_str()
+  }
+}
+
+impl<A: Allocator> AsRef<[u8]> for String<A> {
+  /// Returns the UTF-8 bytes as a shared slice view.
+  func as_ref(self: *String<A>) -> *[u8] {
+    self.as_bytes()
+  }
+}
+
+impl<'a, A: Allocator> Borrow<'a, str> for String<A> {
+  /// Borrows the text with the same key behavior as an owned string.
+  func borrow(self: *'a String<A>) -> *'a str {
+    self.as_str()
+  }
+}
+
+impl<A: Allocator> From<String<A>> for Vec<u8, A> {
+  /// Transfers the string's byte allocation without copying.
+  func from(value: String<A>) -> Vec<u8, A> {
+    value.into_bytes()
+  }
+}
+
+impl<A: Allocator> From<FromUtf8Error<A>> for Vec<u8, A> {
+  /// Recovers the bytes that failed UTF-8 validation without copying.
+  func from(value: FromUtf8Error<A>) -> Vec<u8, A> {
+    value.into_bytes()
   }
 }

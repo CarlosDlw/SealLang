@@ -2,7 +2,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "807bd6dbf2eac6d5343577ce665f77ec8167910d5758e0102cfdeed2fcfedf4a"
+digest = "224d81ef72ab424c1dd874371db34895153e47138b80c6a5862105e67849db3d"
 
 [prelude]
 std = "std::prelude"

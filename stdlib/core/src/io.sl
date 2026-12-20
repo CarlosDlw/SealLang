@@ -259,6 +259,15 @@ impl Format<Developer> for Error {
   }
 }
 
+impl convert::From<ErrorKind> for Error {
+  /// Builds an error with the default message for `kind`.
+  func from(value: ErrorKind) -> Error {
+    Error::from_kind(value)
+  }
+}
+
+impl<'a> error::Error<'a> for Error {}
+
 /// A byte sink.
 ///
 /// Writers are synchronous and single-threaded. `write` may accept fewer bytes

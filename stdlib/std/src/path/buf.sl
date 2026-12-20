@@ -2,6 +2,7 @@
 
 module path;
 
+use core::convert::From;
 use core::fmt::Developer;
 use core::fmt::Error as FmtError;
 use core::fmt::Format;
@@ -248,5 +249,19 @@ impl Format<Developer> for PathBuf {
 
   func kind(self: *PathBuf) -> ValueKind {
     ValueKind::Text
+  }
+}
+
+impl From<OsString> for PathBuf {
+  /// Creates a path from an owned `OsString` without copying.
+  func from(value: OsString) -> PathBuf {
+    PathBuf::from_os_string(value)
+  }
+}
+
+impl From<PathBuf> for OsString {
+  /// Consumes the path and returns its owned OS string.
+  func from(value: PathBuf) -> OsString {
+    value.into_os_string()
   }
 }

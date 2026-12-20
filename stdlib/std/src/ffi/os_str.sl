@@ -12,6 +12,8 @@ use alloc::Allocator;
 use alloc::Global;
 use core::cmp::Eq;
 use core::cmp::PartialEq;
+use core::convert::AsRef;
+use core::convert::From;
 use core::fmt::Developer;
 use core::fmt::Error as FmtError;
 use core::fmt::Format;
@@ -242,5 +244,19 @@ impl Format<Developer> for OsStr {
 
   func kind(self: *OsStr) -> ValueKind {
     ValueKind::Text
+  }
+}
+
+impl AsRef<[u8]> for OsStr {
+  /// Returns the native bytes as a shared slice view.
+  func as_ref(self: *OsStr) -> *[u8] {
+    self.as_bytes()
+  }
+}
+
+impl From<*str> for OsStr {
+  /// Creates a view of a Seal string without copying.
+  func from(value: *str) -> OsStr {
+    OsStr::from_str(value)
   }
 }

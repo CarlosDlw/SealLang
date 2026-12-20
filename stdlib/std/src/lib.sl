@@ -15,3 +15,6 @@ public use core::default as default;
 public use core::from_str as from_str;
 public use core::cmp as cmp;
 public use core::hash as hash;
+public use core::convert as convert;
+public use core::borrow as borrow;
+public use core::error as error;

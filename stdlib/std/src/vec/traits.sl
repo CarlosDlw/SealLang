@@ -1,7 +1,10 @@
 module vec;
 
 use alloc::Allocator;
+use core::borrow::Borrow;
 use core::cmp::Eq;
+use core::convert::AsMut;
+use core::convert::AsRef;
 use core::cmp::PartialEq;
 use core::hash::Hash;
 use core::hash::Hasher;
@@ -101,6 +104,27 @@ impl<T, A: Allocator> IndexMut<usize> for Vec<T, A> {
       Option::Some(value) => value,
       Option::None => panic("Vec index is out of bounds"),
     }
+  }
+}
+
+impl<T, A: Allocator> AsRef<[T]> for Vec<T, A> {
+  /// Returns the initialized elements as a shared slice view.
+  func as_ref(self: *Vec<T, A>) -> *[T] {
+    self.as_slice()
+  }
+}
+
+impl<T, A: Allocator> AsMut<[T]> for Vec<T, A> {
+  /// Returns the initialized elements as an exclusive slice view.
+  func as_mut(self: *mut Vec<T, A>) -> *mut [T] {
+    self.as_mut_slice()
+  }
+}
+
+impl<'a, T, A: Allocator> Borrow<'a, [T]> for Vec<T, A> {
+  /// Borrows the elements with the same key behavior as an owned vector.
+  func borrow(self: *'a Vec<T, A>) -> *'a [T] {
+    self.as_slice()
   }
 }
 

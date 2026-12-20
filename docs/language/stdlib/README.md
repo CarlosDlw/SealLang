@@ -4,7 +4,7 @@ The standard library is ordinary Seal source split into two packages:
 
 | Package | Contents | Availability |
 |---------|----------|--------------|
-| `core` | `default`, `option`, `result`, `str`, `char`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, `numeric`, and the core prelude | dependency-free; no operating system or runtime |
+| `core` | `default`, `option`, `result`, `str`, `char`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, `numeric`, `convert`, `borrow`, `error`, and the core prelude | dependency-free; no operating system or runtime |
 | `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::derive`, `std::env`, `std::ffi`, `std::fs`, `std::hashmap`, `std::hashset`, `std::io`, `std::log`, `std::os`, `std::path`, `std::string`, `std::vec`, and `std::time` | hosted targets |
 
 `core::numeric` gives every numeric primitive the inherent associated constants
@@ -36,6 +36,9 @@ the compiler.
 | Chapter | Contents |
 |---------|----------|
 | [`clone.md`](clone.md) | `core::clone`: the `Clone` contract, the scalar, text, option, result, tuple, and container implementations, what each copy owns, and the difference from `Copy` |
+| [`convert.md`](convert.md) | `core::convert`: `From`/`Into` and `AsRef`/`AsMut`, the reflexive and blanket implementations, the standard library conversions and views, and unsized view arguments |
+| [`borrow.md`](borrow.md) | `core::borrow`: the key-preserving `Borrow` contract, its standard library implementations, and the difference from `AsRef` |
+| [`error.md`](error.md) | `core::error`: the `Error` trait, its formatting obligations, source chains, and its standard library implementations |
 | [`default.md`](default.md) | `Default`, its scalar, container, pointer, and tuple implementations, and the prelude paths |
 | [`option.md`](option.md) | `Option<T>`, its queries, transformations, composition, insertion, and extraction |
 | [`result.md`](result.md) | `Result<T, E>`, its queries, transformations, composition, extraction, and its `EntryReturn` termination mapping |
@@ -123,14 +126,21 @@ implementations.
 ## Paths and identity
 
 `core` exposes its `root`, `default`, `option`, `result`, `try_residual`, `str`,
-`char`, `ptr`, `mem`, `fmt`, `io`, `time`, `source`, and `prelude` modules. `std`
-re-exports `core::default`, `core::option`, `core::result`, `core::try_residual`,
-`core::str`, `core::ptr`, and `core::mem` from its root, and exposes `alloc`,
-`boxed`, `derive`, `fmt`, `io`, `log`, `string`, `time`, and `vec` as its own modules, so these
-paths all name the same canonical declarations:
+`char`, `ptr`, `mem`, `fmt`, `io`, `time`, `source`, `convert`, `borrow`, `error`,
+and `prelude` modules. `std` re-exports `core::default`, `core::option`,
+`core::result`, `core::try_residual`, `core::str`, `core::ptr`, `core::mem`,
+`core::convert`, `core::borrow`, and `core::error` from its root, and exposes
+`alloc`, `boxed`, `derive`, `fmt`, `io`, `log`, `string`, `time`, and `vec` as
+its own modules, so these paths all name the same canonical declarations:
 
 ```seal
 core::default::Default
+core::convert::From<T>
+core::convert::Into<T>
+core::convert::AsRef<T>
+core::convert::AsMut<T>
+core::borrow::Borrow<'a, T>
+core::error::Error<'a>
 core::option::Option<T>
 core::result::Result<T, E>
 core::try_residual::OptionResidual
@@ -152,6 +162,12 @@ core::io::FixedBuffer
 core::io::Error
 core::io::ErrorKind
 std::default::Default
+std::convert::From<T>
+std::convert::Into<T>
+std::convert::AsRef<T>
+std::convert::AsMut<T>
+std::borrow::Borrow<'a, T>
+std::error::Error<'a>
 std::derive::Clone
 std::derive::Copy
 std::derive::Default
@@ -355,6 +371,9 @@ imports them.
 ```seal
 // std/src/lib.sl
 public use core::default as default;
+public use core::convert as convert;
+public use core::borrow as borrow;
+public use core::error as error;
 public use core::option as option;
 public use core::result as result;
 public use core::try_residual as try_residual;

@@ -17,6 +17,7 @@ use core::fmt::Error as FmtError;
 use core::fmt::Format;
 use core::fmt::Formatter;
 use core::fmt::Human;
+use core::error::Error;
 use core::fmt::Sign;
 use core::fmt::Spec;
 use core::option::Option;
@@ -93,6 +94,8 @@ impl Format<Developer> for ClockError {
     clock_error_supports(spec)
   }
 }
+
+impl<'a> Error<'a> for ClockError {}
 
 /// Reads one runtime clock and validates its pair before exposing it.
 func read_clock(clock: i32) -> Result<(u64, u32), ClockError> {

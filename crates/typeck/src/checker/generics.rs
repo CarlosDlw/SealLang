@@ -45,9 +45,10 @@ impl Checker<'_> {
     /// Checks the own type arguments of every declared trait reference.
     ///
     /// Bounds and impl headers are declarations, not values, so `storage_ty`
-    /// never sees their arguments. A trait argument still has to be `Sized`: an
-    /// unsized argument could not be instantiated by any implementor and would
-    /// produce an unusable trait reference.
+    /// never sees their arguments. A trait parameter is sized by default: an
+    /// unsized argument is rejected unless the trait declares that parameter
+    /// with `?Sized`. Relaxed parameters admit views such as `str`, `[T]`, and
+    /// `dyn Trait`, which the trait can lend through references.
     pub(super) fn validate_bound_arguments(&mut self) {
         for (definition, data) in self.hir.definitions().iter_enumerated() {
             let Some(generics) = self.hir.generics(definition) else {
@@ -452,11 +453,42 @@ impl Checker<'_> {
         if self.hir.is_fn_trait(trait_ref.trait_def) {
             return;
         }
-        for argument in self.hir.ty_ctxt().substs_args(trait_ref.args) {
+        // A trait argument is positional in the trait's own parameters after
+        // `Self`. A parameter declared with `?Sized` accepts an unsized type;
+        // a sized parameter keeps the default `Sized` requirement.
+        let parameters: Vec<GenericParamDef> = self
+            .hir
+            .trait_definition(trait_ref.trait_def)
+            .map(|definition| {
+                definition
+                    .generics
+                    .params
+                    .iter()
+                    .filter(|parameter| !parameter.is_self)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (index, argument) in self
+            .hir
+            .ty_ctxt()
+            .substs_args(trait_ref.args)
+            .into_iter()
+            .enumerate()
+        {
             let GenericArg::Type(argument) = argument else {
                 continue;
             };
-            if !self.is_error(argument) && !self.is_sized(argument) {
+            if self.is_error(argument) {
+                continue;
+            }
+            let relaxed = parameters
+                .get(index)
+                .and_then(GenericParamDef::ty_param)
+                .is_some_and(|param| {
+                    self.hir.ty_ctxt().param_sizedness(param) == Sizedness::MaybeUnsized
+                });
+            if !relaxed && !self.is_sized(argument) {
                 self.report_unsized(span, argument, "trait argument");
             }
         }
