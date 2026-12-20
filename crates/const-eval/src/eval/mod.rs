@@ -39,6 +39,7 @@ mod execution;
 mod intrinsic;
 mod memory;
 mod rvalue;
+mod str_view;
 
 use arena::ConstArena;
 
@@ -341,6 +342,13 @@ impl<'a> Interpreter<'a> {
                 .map(Layout::size)
                 .unwrap_or(0);
             this.arena.restore(size);
+            if let AllocSource::Promoted { owner, index } = allocation.source {
+                let next = index.saturating_add(1);
+                let entry = this.promoted.entry(owner).or_insert(0);
+                if next > *entry {
+                    *entry = next;
+                }
+            }
             this.memory.push(Alloc {
                 ty: allocation.ty,
                 value: Some(allocation.value),

@@ -290,6 +290,42 @@ impl ReferenceRoundings for u8 {
 }
 
 #[test]
+fn signed_next_multiple_of_rounds_toward_the_divisor_sign() {
+    let cases: [(i8, i8, i8); 12] = [
+        (-17, 8, -16),
+        (7, -4, 4),
+        (127, -2, 126),
+        (-128, 1, -128),
+        (-128, -1, -128),
+        (-128, 2, -128),
+        (-128, 3, -126),
+        (-128, -128, -128),
+        (-127, -128, -128),
+        (1, -128, 0),
+        (-1, -128, -128),
+        (0, -128, 0),
+    ];
+    for (lhs, rhs, expected) in cases {
+        let value = truncate_u8(lhs as u128);
+        let argument = truncate_u8(rhs as u128);
+        let result = eval(Op::NextMultipleOf, value, 8, true, &[argument]);
+        assert_eq!(
+            sign_extend_i8(int_value(result)),
+            expected,
+            "{lhs}.next_multiple_of({rhs})"
+        );
+    }
+}
+
+fn truncate_u8(value: u128) -> u128 {
+    value & 0xff
+}
+
+fn sign_extend_i8(value: u128) -> i8 {
+    value as u8 as i8
+}
+
+#[test]
 fn u8_shift_pow_and_signed_rhs_ranges_match_the_reference() {
     for value in 0u8..=255 {
         for amount in 0u32..=12 {

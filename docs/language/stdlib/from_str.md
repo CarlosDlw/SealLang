@@ -74,6 +74,38 @@ Overflow`. The text is not trimmed and no separator is accepted, so `" 42"`,
 `"1_000"`, and `"42 "` are errors. Write `text.trim().parse::<T>()` to accept
 surrounding whitespace.
 
+## Radix and byte-slice parsing
+
+Every integer type also exposes three associated `const func` parsers from
+`core::numeric`. They return the same `Result<_, ParseError>` and are available
+at run time and in constant expressions; `str::parse` stays the decimal trait
+call and is not `const`.
+
+| Function | Input | Behavior |
+|----------|-------|----------|
+| `Type::from_str_radix(src: *str, radix: u32)` | text | Parses an optional `+`, a leading `-` only for signed types, and one or more digits in `radix` |
+| `Type::from_ascii(src: *[u8])` | bytes | Decimal byte-slice form, equivalent to `from_ascii_radix(src, 10)` |
+| `Type::from_ascii_radix(src: *[u8], radix: u32)` | bytes | Parses the byte slice in `radix` |
+
+```seal
+let hex = u8::from_str_radix("ff", 16)?;
+let negative = i16::from_str_radix("-32768", 10)?;
+let from_bytes = u32::from_ascii(&[52u8, 50u8, 53u8][..])?;
+const CONST_HEX: u8 = match u8::from_str_radix("2a", 16) {
+  Result::Ok(value) => value,
+  Result::Err(_) => 0u8,
+};
+```
+
+Digits use `0-9`, `a-z`, and `A-Z` up to the requested radix, so radix `2`
+accepts `0` and `1` and radix `36` accepts `0-9`, `a-z`, and `A-Z` with either
+case. Whitespace, underscores, trailing bytes, a `-` for unsigned types, and
+bytes at or above `0x80` are invalid. A radix outside `2..=36` is a programmer
+error: the call panics with `radix must be in 2..=36` at run time, and a
+constant call reports `E4027`. Empty input is `Empty` at index `0`; the first
+invalid byte is `InvalidDigit` at its byte index, and the first digit that would
+pass the type range is `Overflow` at that digit's byte index.
+
 ## The error
 
 ```seal

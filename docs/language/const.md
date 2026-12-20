@@ -242,13 +242,17 @@ evaluates its exact IEEE bit pattern. `bool` and `char` have no numeric
 constants; the surface is absent when the compiler runs with `--no-stdlib`.
 
 Pure integer methods (wrapping, saturating, overflowing, strict, unchecked,
-bit, byte-order, carry/borrow, division, logarithm, square-root, and pure ASCII
-methods) are available in constant contexts, including inside an `unsafe` block
-for `unchecked_*` and `as_ascii_unchecked`. Violating an `unchecked_*` or
-`as_ascii_unchecked` precondition during constant evaluation is a compile-time
-`E4027` diagnostic with the method's documented precondition message. The
-in-place mutators `make_ascii_uppercase` and `make_ascii_lowercase` are not
-constant and are rejected with `E4022` in a constant context.
+checked, bit, byte-order, carry/borrow, division, logarithm, square-root, and
+pure ASCII methods) are available in constant contexts, including inside an
+`unsafe` block for `unchecked_*` and `as_ascii_unchecked`. Violating an
+`unchecked_*` or `as_ascii_unchecked` precondition during constant evaluation
+is a compile-time `E4027` diagnostic with the method's documented precondition
+message. The checked parsers `from_str_radix`, `from_ascii`, and
+`from_ascii_radix` are `const func` and accept string literals and byte slices
+in constants; an invalid radix panic is `E4027`. String views built by
+`str::slice` and `str::as_bytes` are constant as well, while `str::parse` and
+the in-place mutators `make_ascii_uppercase` and `make_ascii_lowercase` are
+not and are rejected with `E4011` or `E4022` in a constant context.
 
 ## Associated constants
 

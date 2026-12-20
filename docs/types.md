@@ -2058,7 +2058,7 @@ receiver is exclusive. All pure methods are available in constant contexts.
 | `div_euclid` | `(rhs: Self) -> Self` | Euclidean quotient; panics on zero divisor or signed overflow |
 | `rem_euclid` | `(rhs: Self) -> Self` | Euclidean remainder; panics on zero divisor or signed overflow |
 | `div_ceil` | `(rhs: Self) -> Self` | Ceiling quotient; panics on zero divisor, wraps on overflow |
-| `next_multiple_of` | `(rhs: Self) -> Self` | Smallest multiple `>= self`; panics on zero divisor, wraps on overflow |
+| `next_multiple_of` | `(rhs: Self) -> Self` | Smallest multiple `>= self` when `rhs > 0`, or largest multiple `<= self` when `rhs < 0`; panics on zero divisor, wraps on overflow |
 | `is_multiple_of` | `(rhs: Self) -> bool` | `self % rhs == 0`; `0.is_multiple_of(0)` is true and any non-zero value modulo zero is false |
 | `is_power_of_two` | `() -> bool` | True for an unsigned value with one set bit, or a positive signed power of two |
 | `next_power_of_two` | `() -> Self` (unsigned only) | Smallest power of two `>= self`; `0` and `1` map to `1`, and overflow wraps to `0` |
@@ -2113,6 +2113,52 @@ are `attempt to divide by zero`, `attempt to compute an overflow`,
 `argument of integer logarithm must be positive` and
 `base of integer logarithm must be at least 2`, and the square-root message is
 `argument of integer square root cannot be negative`.
+
+#### Checked Option-returning forms
+
+The following `const func` methods are provided by `core::numeric` on every
+integer width, including the C scalar aliases. They return `Option::Some` with
+the result or `Option::None` for the failure named in the table; they never
+panic on overflow or a zero divisor and work in constant contexts.
+
+| Method | Signature | `Option::None` when |
+|--------|-----------|---------------------|
+| `checked_add`, `checked_sub`, `checked_mul` | `(rhs: Self) -> Option<Self>` | the mathematical result is outside `Self` |
+| `checked_add_signed`, `checked_sub_signed` | `(rhs: SignedSame) -> Option<Self>` (unsigned only) | the signed right-hand side moves the result outside the unsigned range |
+| `checked_div`, `checked_div_euclid`, `checked_rem`, `checked_rem_euclid` | `(rhs: Self) -> Option<Self>` | `rhs == 0`, or signed `MIN / -1` for the division and remainder overflow case |
+| `checked_neg` | `() -> Option<Self>` | the negation overflows (`MIN` for signed, non-zero for unsigned) |
+| `checked_shl`, `checked_shr` | `(rhs: u32) -> Option<Self>` | `rhs >= N` |
+| `checked_pow` | `(exp: u32) -> Option<Self>` | the power overflows |
+| `checked_next_multiple_of` | `(rhs: Self) -> Option<Self>` | `rhs == 0` or the next multiple overflows; positive `rhs` rounds toward positive infinity, negative `rhs` toward negative infinity, and `rhs` equal to `1` or `-1` returns `self` even for `MIN` |
+| `checked_next_power_of_two` | `() -> Option<Self>` (unsigned only) | the result does not fit in `Self` |
+| `checked_signed_diff` | `(rhs: Self) -> Option<SignedSame>` (unsigned only) | `self - rhs` does not fit in the signed same-width type |
+| `checked_cast_signed` | `() -> Option<SignedSame>` (unsigned only) | `self` is greater than the signed same-width maximum |
+| `checked_ilog` | `(base: Self) -> Option<u32>` | `self <= 0` or `base < 2` |
+| `checked_ilog2`, `checked_ilog10` | `() -> Option<u32>` | `self <= 0` |
+| `highest_one`, `lowest_one` | `() -> Option<u32>` | `self == 0`; otherwise the index of the highest or lowest set bit |
+| `checked_div_exact` | `(rhs: Self) -> Option<Self>` | `rhs == 0`, signed `MIN / -1`, or the quotient overflows; also returns `Option::None` when the remainder is non-zero |
+
+#### Parsing
+
+Every integer type exposes three associated `const func` parsers from
+`core::numeric`; they work in constant and run-time contexts and reuse
+`ParseError`/`ParseErrorKind` from `core::from_str`.
+
+| Function | Signature | Behavior |
+|----------|-----------|----------|
+| `from_str_radix` | `Type::from_str_radix(src: *str, radix: u32) -> Result<Self, ParseError>` | Parses an optional `+`, a leading `-` only for signed types, and one or more digits valid in `radix`; accepts uppercase and lowercase ASCII digits |
+| `from_ascii` | `Type::from_ascii(src: *[u8]) -> Result<Self, ParseError>` | Decimal byte-slice form; equivalent to `from_ascii_radix(src, 10)` |
+| `from_ascii_radix` | `Type::from_ascii_radix(src: *[u8], radix: u32) -> Result<Self, ParseError>` | Radix byte-slice form |
+
+Both radix functions panic with `radix must be in 2..=36` when `radix < 2` or
+`radix > 36`; a constant call with an invalid radix is reported as `E4027`.
+Empty input is `ParseErrorKind::Empty` at index `0`; the first invalid byte is
+`InvalidDigit` at its byte index, and the first digit that would exceed the type
+range is `Overflow` at that digit's byte index. Whitespace, underscores,
+trailing bytes, a `-` for unsigned types, and bytes at or above `0x80` are
+invalid. The decimal `FromStr` implementations remain the contract for
+`str::parse`; the radix parsers accept the same sign, empty-input, and error
+index rules.
 
 #### Bits, carries, and bytes
 
@@ -2196,9 +2242,9 @@ predicate.
   `make_ascii_lowercase` take an exclusive receiver and mutate it in place.
 - `pow`, `next_multiple_of`, `next_power_of_two`, and `div_ceil` wrap on
   overflow in both debug and release builds, following Seal's ordinary integer
-  semantics. The `strict_*` methods always detect overflow; `checked_*` wrappers
-  return `Option` and are provided by `core` where listed in the standard
-  library documentation.
+  semantics. The `strict_*` methods always detect overflow; the `checked_*`
+  wrappers documented above return `Option` and are available on every integer
+  width through `core::numeric`.
 - Mutating ASCII case conversion is unavailable in constant contexts.
 - Violating an `unchecked_*` precondition is deterministic in constant
   evaluation and the VM (a diagnostic with the exact message above) and

@@ -192,8 +192,20 @@ pub fn eval_int_numeric(
                 let remainder = lhs % rhs;
                 let next = if remainder == 0 {
                     lhs
+                } else if rhs > 0 {
+                    let delta = if remainder > 0 {
+                        rhs - remainder
+                    } else {
+                        -remainder
+                    };
+                    lhs.wrapping_add(delta)
                 } else {
-                    lhs.wrapping_add(rhs.wrapping_sub(remainder))
+                    let euclid = if remainder > 0 {
+                        remainder
+                    } else {
+                        remainder - rhs
+                    };
+                    lhs.wrapping_sub(euclid)
                 };
                 truncate(next as u128, width)
             } else {

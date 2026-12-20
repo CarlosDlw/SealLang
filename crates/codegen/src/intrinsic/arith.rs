@@ -617,7 +617,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         let nonzero = self.int_compare(IntPredicate::NE, rhs, zero)?;
         self.check_or_panic(nonzero, span, INT_DIVISION_BY_ZERO)?;
         let mut divisor = rhs;
-        let mut overflow = zero;
+        let mut overflow = self.context.bool_type().const_zero();
         if signed {
             let minimum = self.int_const(int_ty, 1u128 << (int_ty.get_bit_width() - 1));
             let minus_one = self.int_const(int_ty, u128::MAX);
@@ -848,32 +848,106 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         let zero = int_ty.const_zero();
         let nonzero = self.int_compare(IntPredicate::NE, rhs, zero)?;
         self.check_or_panic(nonzero, span, INT_DIVISION_BY_ZERO)?;
-        let remainder = if signed {
-            self.build(
-                self.builder.build_int_signed_rem(lhs, rhs, "multiple rem"),
-                "multiple rem",
-            )?
-        } else {
-            self.build(
+        if !signed {
+            let remainder = self.build(
                 self.builder
                     .build_int_unsigned_rem(lhs, rhs, "multiple rem"),
                 "multiple rem",
-            )?
-        };
-        let has_remainder = self.int_compare(IntPredicate::NE, remainder.into_int_value(), zero)?;
-        let delta = self.build(
+            )?;
+            let has_remainder =
+                self.int_compare(IntPredicate::NE, remainder.into_int_value(), zero)?;
+            let delta = self.build(
+                self.builder
+                    .build_int_sub(rhs, remainder.into_int_value(), "multiple delta"),
+                "multiple delta",
+            )?;
+            let next = self.build(
+                self.builder
+                    .build_int_add(lhs, delta.into_int_value(), "multiple next"),
+                "multiple next",
+            )?;
+            return self.build(
+                self.builder
+                    .build_select(has_remainder, next, lhs, "multiple select"),
+                "multiple select",
+            );
+        }
+        // `srem` of MIN by -1 is undefined in LLVM. The divisor is replaced by
+        // one only for the remainder, which is zero, so the exact result selects
+        // `lhs` before the rounding adjustment runs.
+        let minus_one = self.int_const(int_ty, u128::MAX);
+        let is_minus_one = self.int_compare(IntPredicate::EQ, rhs, minus_one)?;
+        let one = int_ty.const_int(1, false);
+        let safe_rhs = self.build(
             self.builder
-                .build_int_sub(rhs, remainder.into_int_value(), "multiple delta"),
+                .build_select(is_minus_one, one, rhs, "multiple divisor"),
+            "multiple divisor",
+        )?;
+        let remainder = self.build(
+            self.builder
+                .build_int_signed_rem(lhs, safe_rhs.into_int_value(), "multiple rem"),
+            "multiple rem",
+        )?;
+        let remainder = remainder.into_int_value();
+        let exact = self.int_compare(IntPredicate::EQ, remainder, zero)?;
+        let remainder_positive = self.int_compare(IntPredicate::SGT, remainder, zero)?;
+        let rhs_negative = self.int_compare(IntPredicate::SLT, rhs, zero)?;
+
+        let negative_remainder = self.build(
+            self.builder
+                .build_int_sub(zero, remainder, "multiple negative remainder"),
+            "multiple negative remainder",
+        )?;
+        let positive_rhs_delta = self.build(
+            self.builder.build_select(
+                remainder_positive,
+                self.build(
+                    self.builder
+                        .build_int_sub(rhs, remainder, "multiple positive delta"),
+                    "multiple positive delta",
+                )?,
+                negative_remainder,
+                "multiple delta",
+            ),
             "multiple delta",
         )?;
-        let next = self.build(
+        let positive_rhs_next = self.build(
             self.builder
-                .build_int_add(lhs, delta.into_int_value(), "multiple next"),
+                .build_int_add(lhs, positive_rhs_delta.into_int_value(), "multiple next"),
             "multiple next",
+        )?;
+
+        let negative_shift = self.build(
+            self.builder
+                .build_int_sub(remainder, rhs, "multiple negative shift"),
+            "multiple negative shift",
+        )?;
+        let negative_rhs_shift = self.build(
+            self.builder.build_select(
+                remainder_positive,
+                remainder,
+                negative_shift,
+                "multiple shift",
+            ),
+            "multiple shift",
+        )?;
+        let negative_rhs_next = self.build(
+            self.builder
+                .build_int_sub(lhs, negative_rhs_shift.into_int_value(), "multiple next"),
+            "multiple next",
+        )?;
+        let rounded = self.build(
+            self.builder.build_select(
+                rhs_negative,
+                negative_rhs_next,
+                positive_rhs_next,
+                "multiple rounded",
+            ),
+            "multiple rounded",
         )?;
         self.build(
             self.builder
-                .build_select(has_remainder, next, lhs, "multiple select"),
+                .build_select(exact, lhs, rounded.into_int_value(), "multiple select"),
             "multiple select",
         )
     }

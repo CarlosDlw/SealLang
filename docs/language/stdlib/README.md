@@ -9,8 +9,11 @@ The standard library is ordinary Seal source split into two packages:
 
 `core::numeric` gives every numeric primitive the inherent associated constants
 `MIN`, `MAX`, and `BITS`, plus the legacy `min_value()` and `max_value()`
-associated functions on integers. See [`../associated-consts.md`](../associated-consts.md)
-for the target-width and float semantics.
+associated functions on integers. It also provides the integer Option-returning
+`checked_*` methods and the `from_str_radix`, `from_ascii`, and
+`from_ascii_radix` parsers. See [`../associated-consts.md`](../associated-consts.md)
+for the target-width and float semantics and
+[`from_str.md`](from_str.md) for parsing.
 
 A package chooses one mode in its manifest:
 

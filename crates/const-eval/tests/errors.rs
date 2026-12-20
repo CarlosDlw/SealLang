@@ -33,9 +33,35 @@ fn char_at_rejects_an_out_of_bounds_index_in_a_constant() {
 }
 
 #[test]
-fn a_string_view_is_not_constant() {
-    let fixture = Fixture::compile("const VIEW: *str = \"hello\".slice(0, 2);");
-    fixture.expect_code("E4022");
+fn string_views_are_constant_with_their_runtime_checks() {
+    let fixture = Fixture::compile(
+        "const VIEW: *str = \"hello\".slice(1, 4);\n\
+         const BYTES: *[u8] = \"hello\".as_bytes();",
+    );
+    assert!(fixture.codes().is_empty(), "{:?}", fixture.codes());
+    match fixture.value("VIEW") {
+        seal_const_eval::ConstValue::Str { value, .. } => {
+            assert_eq!(fixture.symbol(*value), "ell");
+        }
+        other => panic!("expected substring string, found {other:?}"),
+    }
+    match fixture.value("BYTES") {
+        seal_const_eval::ConstValue::Slice {
+            length, element, ..
+        } => {
+            assert_eq!(*length, 5);
+            assert!(matches!(
+                fixture.hir.ty_ctxt().kind(*element),
+                seal_ty::TyKind::Uint(seal_ty::UintTy::U8)
+            ));
+        }
+        other => panic!("expected byte slice, found {other:?}"),
+    }
+
+    let bounds = Fixture::compile("const VIEW: *str = \"hello\".slice(0, 9);");
+    bounds.expect_code("E4027");
+    let boundary = Fixture::compile("const VIEW: *str = \"é\".slice(1, 2);");
+    boundary.expect_code("E4027");
 }
 
 #[test]

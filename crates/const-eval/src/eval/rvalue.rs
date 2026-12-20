@@ -203,12 +203,13 @@ impl<'a> Interpreter<'a> {
                 // contract, which a constant cannot establish.
                 Err(self.error(EvalErrorKind::RawView, span))
             }
-            Rvalue::StrView { .. } => {
-                // A view carries an offset into a string that a `ConstValue::Str`
-                // cannot represent. Reject it through the whitelist instead of
-                // fabricating a value that code generation cannot reproduce.
-                Err(self.error(EvalErrorKind::IntrinsicNotWhitelisted, span))
-            }
+            Rvalue::StrView {
+                kind,
+                base,
+                start,
+                end,
+                ty,
+            } => self.eval_str_view(*kind, base, start.as_ref(), end.as_ref(), *ty, span),
             Rvalue::Discriminant(place) => {
                 let resolved = self.resolve_place(place, span, PlaceAccess::Read)?;
                 let value = self.read_place(&resolved, span)?;

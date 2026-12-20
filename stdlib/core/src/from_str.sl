@@ -70,7 +70,7 @@ public struct ParseError {
 
 impl ParseError {
   /// Builds a failure at `index`.
-  internal func new(kind: ParseErrorKind, index: usize) -> ParseError {
+  internal const func new(kind: ParseErrorKind, index: usize) -> ParseError {
     ParseError { kind: kind, index: index }
   }
 
