@@ -1,7 +1,9 @@
 //! Centralized limits for untrusted document input and open overlays.
 //!
 //! Every size or count checked at the document boundary comes from here so
-//! validation, accounting, status, and tests agree on the same numbers.
+//! validation, accounting, status, and tests agree on the same numbers. The
+//! effective values are exposed in `seal/session/status` under `documents`; the
+//! recovery contract and benchmark lanes are documented in `docs/lsp.md`.
 
 /// The largest document the server accepts, after byte-order-mark stripping.
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;

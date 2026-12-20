@@ -5,6 +5,15 @@
 //! to and from `seal-ide` values and is the only place that reads stdin or
 //! writes stdout.
 //!
+//! # Request lifecycle and safety
+//!
+//! The dispatcher owns freshness stamps, cancellation tokens with soft/hard
+//! deadlines, priority lanes, and exactly-once responses. Workers run analysis,
+//! conversion, and serialization against a revision snapshot; a stale, cancelled,
+//! or expired result never populates a cache. Untrusted input is bounded by
+//! [`limits`]. The protocol contract, status schema, and benchmark lanes are
+//! documented in `docs/lsp.md`.
+//!
 //! # Project model
 //!
 //! Initialization scans each workspace root for `.sl` files, registers their

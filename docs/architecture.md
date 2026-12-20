@@ -1582,6 +1582,31 @@ watch latency is reported by its existing status line. The disk cache remains a
 net loss for cheap synthetic payloads, so the build uses it only after an action
 cache miss and never as a replacement for the action cache.
 
+## Language server architecture and guards
+
+`seal-lsp` is a separate layer above the compiler and `seal-ide`. The
+`seal-lsp-rpc` crate owns JSON-RPC framing, bounded ingress/outgoing queues,
+priority lanes, and the worker scheduler. The `seal-lsp` dispatcher owns
+freshness stamps, request cancellation/deadline tokens, document sync, project
+loading, checker supervision, conversion budgets, and exactly-once responses.
+It never performs analysis or serializes response bodies on the main loop.
+
+Workers read one revision snapshot from `seal-ide::AnalysisHost`. The query graph
+below the LSP layer is incremental through `seal-ide-db`: the VFS and project
+model feed a single workspace revision, header facts compare by meaning and
+backdate across body edits, and body queries keep absolute spans. Every feature
+runs under a `seal-cancel` guard with client-cancel, stale, and deadline
+precedence; compiler stages and semantic fact collection observe the same guard
+at bounded checkpoints. Cancelled or expired work unwinds before memoization, so
+no cache stores partial values.
+
+Growth keeps this boundary fixed: new editor features register through the
+shared request context (freshness stamp, cancellation token, deadline, budget,
+prepared serialization) and must not add dispatcher-side analysis, unbounded
+channels, late caps, or new cancellation plumbing. The protocol contract, error
+codes, status schema, process-tree behavior, and benchmark lanes are documented
+in [`docs/lsp.md`](lsp.md).
+
 ## Verification
 
 Every change must pass:

@@ -1,0 +1,45 @@
+{
+  "default": {
+    "rssKiB": 524288,
+    "stdio": {
+      "cold-initialize": {"p95Us": 2000000},
+      "warm-hover": {"p95Us": 50000},
+      "warm-completion": {"p95Us": 100000},
+      "warm-signature": {"p95Us": 50000},
+      "warm-inlay": {"p95Us": 50000},
+      "warm-semantic-tokens": {"p95Us": 100000},
+      "warm-pull-diagnostics": {"p95Us": 100000},
+      "single-keystroke-edit": {"p95Us": 1000000},
+      "save-batch-100": {"p95Us": 100000},
+      "macro-heavy-5k": {"p95Us": 500000},
+      "macro-heavy-20k": {"p95Us": 1000000},
+      "huge-hover": {"p95Us": 500000},
+      "huge-diagnostics": {"p95Us": 500000},
+      "huge-completion": {"p95Us": 500000},
+      "huge-code-actions": {"p95Us": 500000},
+      "invalid-sync": {"p95Us": 50000},
+      "rapid-edit-during-request": {"p95Us": 100000},
+      "stalled-client": {"p95Us": 500000},
+      "cancellation-storm": {"p95Us": 500000, "observationP95Us": 10000},
+      "checker-timeout-grandchild": {"p95Us": 3000000},
+      "thread-process-rss": {"p95Us": 100000}
+    },
+    "inproc": {
+      "cold-initialize": {"p95Us": 50000},
+      "warm-hover": {"p95Us": 5000},
+      "warm-completion": {"p95Us": 10000},
+      "warm-signature": {"p95Us": 5000},
+      "warm-inlay": {"p95Us": 5000},
+      "warm-semantic-tokens": {"p95Us": 10000},
+      "warm-pull-diagnostics": {"p95Us": 5000},
+      "single-keystroke-edit": {"p95Us": 50000},
+      "macro-heavy-5k": {"p95Us": 50000},
+      "macro-heavy-20k": {"p95Us": 100000},
+      "huge-hover": {"p95Us": 50000},
+      "huge-diagnostics": {"p95Us": 50000},
+      "huge-completion": {"p95Us": 100000},
+      "thread-process-rss": {"p95Us": 10000}
+    }
+  },
+  "machines": {}
+}

@@ -18,7 +18,10 @@
 //! Every feature takes a [`CancellationToken`] and returns [`Cancellable`].
 //! A worker checks the token between expensive steps; a stale revision unwinds
 //! through salsa and is reported as [`Cancelled::Stale`]. A cancelled request is
-//! an answer, not a crash.
+//! an answer, not a crash. The same token carries soft and hard deadline budgets:
+//! an expired feature stops at the next checkpoint and never stores a partial
+//! result. The server maps [`Cancelled::Requested`], [`Cancelled::Stale`], and
+//! [`Cancelled::Deadline`] to distinct protocol errors; see `docs/lsp.md`.
 //!
 //! # Locality
 //!

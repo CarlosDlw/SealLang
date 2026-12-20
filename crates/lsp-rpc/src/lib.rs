@@ -23,6 +23,17 @@
 //! [`Incoming::Invalid`], so the server can answer with a protocol error and
 //! keep reading. A broken header cannot be resynchronized and becomes a
 //! [`FrameError`]; the connection is then over.
+//!
+//! # Queues, priorities, and cancellation
+//!
+//! Incoming messages are accounted in bounded normal, latency, and background
+//! lanes. Lifecycle, `$/cancelRequest`, and shutdown use the latency lane;
+//! requests use normal; background work uses background. A full lane rejects new
+//! work with [`error_codes::SERVER_BUSY`] without dropping queued tasks. Outgoing
+//! work is queued with byte and message accounting and replaceable notifications
+//! can be coalesced. Per-request cancellation tokens and deadlines travel with
+//! the task, not with the protocol envelope. See `docs/lsp.md` for the server
+//! lifecycle and error contract.
 
 #![warn(missing_docs)]
 

@@ -65,7 +65,10 @@
 //! immutable snapshot; the main loop keeps writing through the original.
 //! Starting a write cancels outstanding queries, which unwind with
 //! [`salsa::Cancelled`]; the feature boundary catches that and reports the
-//! request as stale.
+//! request as stale. Request guards from `seal-cancel` also stop long lowering,
+//! type-checking, and semantic fact collection at bounded checkpoints before a
+//! value is memoized, so cancelled and deadline-expired results never populate
+//! the semantic cache. See `docs/lsp.md` for precedence and cache rules.
 //!
 //! # Durability
 //!
