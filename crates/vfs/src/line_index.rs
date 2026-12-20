@@ -123,7 +123,7 @@ impl LineTable {
             return start;
         }
         match encoding {
-            PositionEncoding::Utf8 => start + column.min(end - start),
+            PositionEncoding::Utf8 => floor_char_boundary(text, start + column.min(end - start)),
             PositionEncoding::Utf16 | PositionEncoding::Utf32 => {
                 if self.wide[line as usize].is_none() {
                     return start + column.min(end - start);
@@ -148,6 +148,14 @@ impl LineTable {
                 start + byte
             }
         }
+    }
+
+    fn is_utf8_column_boundary(&self, text: &str, line: u32, column: u32) -> bool {
+        let line = line.min(self.line_count() - 1);
+        let start = self.starts[line as usize];
+        let end = self.content_end(text, line);
+        let offset = start.saturating_add(column);
+        offset >= end || text.is_char_boundary(offset as usize)
     }
 
     fn position(&self, text: &str, offset: u32, encoding: PositionEncoding) -> (u32, u32) {
@@ -254,6 +262,18 @@ impl LineTable {
     }
 }
 
+/// Moves `offset` back to the start of the character that contains it.
+///
+/// A column in bytes can point inside a multi-byte character; every offset the
+/// line index returns must be a character boundary.
+fn floor_char_boundary(text: &str, offset: u32) -> u32 {
+    let mut offset = offset.min(text.len() as u32);
+    while !text.is_char_boundary(offset as usize) {
+        offset -= 1;
+    }
+    offset
+}
+
 fn wide_for_line(text: &str, starts: &[u32], line: usize) -> Option<Box<[Wide]>> {
     let start = starts[line] as usize;
     let end = match starts.get(line + 1) {
@@ -312,9 +332,16 @@ impl LineIndex {
     /// Returns the byte offset of a zero-based line and encoded column.
     ///
     /// The line is clamped into range and the column into the line's content
-    /// (excluding `\n` and a trailing `\r`).
+    /// (excluding `\n` and a trailing `\r`). In UTF-8, a column inside a
+    /// multi-byte character maps to the character's start.
     pub fn offset(&self, line: u32, column: u32, encoding: PositionEncoding) -> u32 {
         self.table.offset(&self.text, line, column, encoding)
+    }
+
+    /// Returns `true` when a zero-based UTF-8 column names a character
+    /// boundary. A column past the end of the line is clamped and accepted.
+    pub fn is_utf8_column_boundary(&self, line: u32, column: u32) -> bool {
+        self.table.is_utf8_column_boundary(&self.text, line, column)
     }
 
     /// Converts a byte offset into a zero-based line and encoded column.
@@ -382,6 +409,12 @@ impl TextBuffer {
     /// Returns the byte offset of a zero-based line and encoded column.
     pub fn offset(&self, line: u32, column: u32, encoding: PositionEncoding) -> u32 {
         self.table.offset(&self.text, line, column, encoding)
+    }
+
+    /// Returns `true` when a zero-based UTF-8 column names a character
+    /// boundary. A column past the end of the line is clamped and accepted.
+    pub fn is_utf8_column_boundary(&self, line: u32, column: u32) -> bool {
+        self.table.is_utf8_column_boundary(&self.text, line, column)
     }
 
     /// Converts a byte offset into a zero-based line and encoded column.
@@ -549,6 +582,24 @@ mod tests {
             .splice(TextRange::new(1, 1), "\n")
             .expect("valid edit");
         assert_matches_fresh(&buffer);
+    }
+
+    #[test]
+    fn a_utf8_column_inside_a_character_maps_to_its_start() {
+        let index = LineIndex::new(Arc::from("a\u{1f600}b\n")).expect("the text fits");
+        assert_eq!(index.offset(0, 1, PositionEncoding::Utf8), 1);
+        assert_eq!(index.offset(0, 2, PositionEncoding::Utf8), 1);
+        assert_eq!(index.offset(0, 4, PositionEncoding::Utf8), 1);
+        assert_eq!(index.offset(0, 5, PositionEncoding::Utf8), 5);
+        assert_eq!(index.offset(0, 99, PositionEncoding::Utf8), 6);
+        assert_eq!(
+            index.offset(0, 2, PositionEncoding::Utf8),
+            index.offset(0, 1, PositionEncoding::Utf8)
+        );
+        assert!(!index.is_utf8_column_boundary(0, 2));
+        assert!(index.is_utf8_column_boundary(0, 1));
+        assert!(index.is_utf8_column_boundary(0, 5));
+        assert!(index.is_utf8_column_boundary(0, 99));
     }
 
     #[test]
