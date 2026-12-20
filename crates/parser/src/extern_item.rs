@@ -288,7 +288,7 @@ impl Parser<'_> {
         );
         let mut fields = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             let field = self.parse_named_field(FieldContext::Named, construct);
             fields.push(field);
 
@@ -373,7 +373,7 @@ impl Parser<'_> {
         let mut items = Vec::new();
         let mut links = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             let prefix = self.parse_extern_member_prefix();
             self.item_modifiers = prefix.modifiers;
             if self.at(TokenKind::Func) {
@@ -546,7 +546,7 @@ impl Parser<'_> {
         let mut variadic = false;
         let mut variadic_span = None;
         while !self.at(TokenKind::RParen) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             if self.at(TokenKind::DotDotDot) {
                 let span = self.current_span();
                 self.bump();

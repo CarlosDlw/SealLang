@@ -59,11 +59,18 @@ pub(crate) struct Parser<'a> {
     pub(crate) trivia: &'a [Trivia],
     pub(crate) trivia_index: usize,
     pub(crate) index: usize,
+    /// The number of tokens consumed so far, counting a virtual token from
+    /// [`Parser::pending`] like a physical one. Progress checks compare this
+    /// counter so splitting `>>` cannot look like a stalled parser.
+    pub(crate) consumed: usize,
     /// A virtual token produced by splitting a multi-character token. The lexer
     /// emits `>>`, but a nested generic list needs two `>` tokens in source
     /// order. Nothing else uses virtual tokens.
     pub(crate) pending: Option<Token>,
     pub(crate) previous: Span,
+    /// The zero-width span where the stream ends, used when a synthetic `Eof`
+    /// token is needed for a stream that does not carry one.
+    pub(crate) eof: Span,
     /// The syntax context of the most recently consumed token.
     pub(crate) previous_ctx: SyntaxContextId,
     pub(crate) dcx: &'a DiagCtxt,
@@ -127,13 +134,20 @@ impl<'a> Parser<'a> {
             "parser requires a lexed token stream ending with Eof"
         );
         let previous = tokens.first().map_or(Span::default(), |token| token.span);
+        let eof = match tokens.last() {
+            Some(token) if matches!(token.kind, TokenKind::Eof) => token.span,
+            Some(token) => token.span.split(token.span.len()).1,
+            None => Span::default(),
+        };
         Self {
             tokens,
             trivia: lexed.trivia.as_slice(),
             trivia_index: 0,
             index: 0,
+            consumed: 0,
             pending: None,
             previous,
+            eof,
             previous_ctx: SyntaxContextId::ROOT,
             dcx,
             interner,
@@ -302,7 +316,7 @@ impl<'a> Parser<'a> {
 
         while !self.is_eof() {
             seal_cancel::checkpoint();
-            let before = self.index;
+            let before = self.consumed;
             self.pending_docs = self.take_docs();
             let prefix = self.parse_declaration_prefix();
             self.item_modifiers = prefix.modifiers;
@@ -933,7 +947,7 @@ impl<'a> Parser<'a> {
             && !self.at(TokenKind::Semicolon)
             && !self.is_eof()
         {
-            let before = self.index;
+            let before = self.consumed;
             if self.at(TokenKind::DotDotDot) {
                 self.error(
                     codes::E3088,
@@ -1028,7 +1042,7 @@ impl<'a> Parser<'a> {
         let mut assoc_types = Vec::new();
         let mut assoc_consts = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             let docs = self.take_docs();
             let prefix = self.parse_declaration_prefix();
             let mut method_modifiers = prefix.modifiers;
@@ -1190,7 +1204,7 @@ impl<'a> Parser<'a> {
         let mut assoc_types = Vec::new();
         let mut assoc_consts = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             let docs = self.take_docs();
             let prefix = self.parse_declaration_prefix();
             let method_modifiers = prefix.modifiers;
@@ -1615,7 +1629,7 @@ impl<'a> Parser<'a> {
 
         let mut variants = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             variants.push(self.parse_enum_variant());
 
             if self.eat(TokenKind::Comma) {
@@ -1735,7 +1749,7 @@ impl<'a> Parser<'a> {
         self.bump();
         let mut fields = Vec::new();
         while !self.at(TokenKind::RParen) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             if self.at_name("deprecated") && matches!(self.peek_kind(), Some(TokenKind::LParen)) {
                 let span = self.current_span();
                 let _ = self.parse_deprecated();
@@ -1801,7 +1815,7 @@ impl<'a> Parser<'a> {
         let _ = self.expect(TokenKind::LBrace, "`{` to start the variant fields");
         let mut fields = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             fields.push(self.parse_named_field(FieldContext::Variant, "variant"));
             if self.eat(TokenKind::Comma) {
                 continue;
@@ -1916,14 +1930,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Returns the current token; at or past the end, a synthetic `Eof` tied to
-    /// the previous token's position.
+    /// Returns the current token; at or past the end, a synthetic `Eof` at the
+    /// zero-width position where the stream ends.
     pub(crate) fn current(&self) -> Token {
         self.pending
             .or_else(|| self.tokens.get(self.index).copied())
             .unwrap_or(Token {
                 kind: TokenKind::Eof,
-                span: self.previous,
+                span: self.eof,
                 preceded_by_newline: false,
                 ctx: seal_symbol::SyntaxContextId::ROOT,
             })
@@ -2037,6 +2051,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn bump(&mut self) -> Token {
         seal_cancel::checkpoint();
         if let Some(token) = self.pending.take() {
+            self.consumed += 1;
             self.previous = token.span;
             self.previous_ctx = token.ctx;
             return token;
@@ -2044,6 +2059,7 @@ impl<'a> Parser<'a> {
         let token = self.current();
         if !matches!(token.kind, TokenKind::Eof) && self.index < self.tokens.len() {
             self.index += 1;
+            self.consumed += 1;
         }
         self.previous = token.span;
         self.previous_ctx = token.ctx;
@@ -2375,8 +2391,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Advances one token if the caller consumed nothing, preventing hangs.
+    ///
+    /// Progress counts logical tokens, including a virtual token split from
+    /// `>>`, so consuming only the pending token is not mistaken for a stall.
     pub(crate) fn ensure_progress(&mut self, before: usize) {
-        if self.index == before && !self.is_eof() {
+        if self.consumed == before && !self.is_eof() {
             self.bump();
         }
     }

@@ -1,8 +1,9 @@
 //! Diagnostic codes and targeted recovery.
 
-use seal_ast::ItemKind;
+use seal_ast::{ExprKind, ItemKind, StmtKind};
+use seal_diagnostics::LabelStyle;
 
-use crate::tests::support::Fixture;
+use crate::tests::support::{Fixture, body, sole_function};
 
 #[test]
 fn recovery_keeps_the_function_after_a_broken_one() {
@@ -139,4 +140,97 @@ fn question_in_a_type_is_diagnosed() {
     let fixture = Fixture::new("func f(value: ?Sized) {}");
     let _ = fixture.parse();
     fixture.expect("E1004", "`?` is not a type");
+}
+
+#[test]
+fn a_call_missing_its_closing_parenthesis_ends_where_it_was_omitted() {
+    let source = "func f() { g(1\n let y = 2; }";
+    let fixture = Fixture::new(source);
+    let ast = fixture.parse();
+    fixture.expect("E1002", "expected `)` to close the call");
+    let declaration = sole_function(&ast);
+    let block = body(&ast, declaration);
+    assert_eq!(block.statements.len(), 2, "the following `let` survives");
+    let StmtKind::Expr(expr) = ast.stmt(block.statements[0]).kind else {
+        panic!("expected an expression statement");
+    };
+    let span = ast.expr(expr).span;
+    let call_start = source.find("g(").expect("source has the call") as u32;
+    let let_start = source.find("let").expect("source has the next statement") as u32;
+    assert_eq!(span.lo().to_u32(), call_start);
+    assert_eq!(span.hi().to_u32(), let_start);
+    assert!(matches!(
+        ast.stmt(block.statements[1]).kind,
+        StmtKind::Let(_)
+    ));
+}
+
+#[test]
+fn a_call_cut_off_at_end_of_input_has_a_zero_width_span_at_the_end() {
+    let source = "func f() { g(";
+    let fixture = Fixture::new(source);
+    let ast = fixture.parse();
+    fixture.expect("E1002", "expected `)` to close the call");
+    let declaration = sole_function(&ast);
+    let block = body(&ast, declaration);
+    let expr = block.tail.expect("the truncated call is the block tail");
+    let span = ast.expr(expr).span;
+    assert_eq!(span.hi().to_u32(), source.len() as u32);
+    let diagnostic = fixture
+        .diagnostics()
+        .into_iter()
+        .find(|diagnostic| diagnostic.message().contains("close the call"))
+        .expect("the missing `)` is reported");
+    let primary = diagnostic
+        .labels()
+        .iter()
+        .find(|label| label.style == LabelStyle::Primary)
+        .expect("the missing `)` label is attached");
+    assert!(primary.span.is_empty());
+    assert_eq!(primary.span.lo().to_u32(), source.len() as u32);
+}
+
+#[test]
+fn a_malformed_argument_keeps_the_next_argument_and_statement() {
+    let source = "func f() { g(1 +, 2); let y = 3; }";
+    let fixture = Fixture::new(source);
+    let ast = fixture.parse();
+    fixture.expect("E1003", "expected an expression");
+    let declaration = sole_function(&ast);
+    let block = body(&ast, declaration);
+    assert_eq!(block.statements.len(), 2);
+    let StmtKind::Expr(expr) = ast.stmt(block.statements[0]).kind else {
+        panic!("expected an expression statement");
+    };
+    let ExprKind::Call { args, .. } = &ast.expr(expr).kind else {
+        panic!("expected a call expression");
+    };
+    assert_eq!(args.len(), 2, "the comma and the second argument survive");
+    assert!(matches!(
+        ast.stmt(block.statements[1]).kind,
+        StmtKind::Let(_)
+    ));
+}
+
+#[test]
+fn statement_recovery_keeps_nested_delimiters_together() {
+    let source = "func f() { ) (let x = 1); let y = 2; }";
+    let fixture = Fixture::new(source);
+    let ast = fixture.parse();
+    fixture.expect("E1002", "expected `;` after this expression");
+    let declaration = sole_function(&ast);
+    let block = body(&ast, declaration);
+    assert_eq!(
+        block.statements.len(),
+        2,
+        "recovery skips the parenthesized fragment instead of parsing inside it"
+    );
+    let StmtKind::Expr(first) = ast.stmt(block.statements[0]).kind else {
+        panic!("expected the error expression statement");
+    };
+    assert!(matches!(ast.expr(first).kind, ExprKind::Error));
+    let StmtKind::Let(binding) = &ast.stmt(block.statements[1]).kind else {
+        panic!("expected the `let y` statement after recovery");
+    };
+    assert_eq!(fixture.symbol(binding.name), "y");
 }

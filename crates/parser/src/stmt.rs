@@ -69,7 +69,7 @@ impl Parser<'_> {
         let mut statements: Vec<StmtId> = Vec::new();
         let mut tail = None;
         while !self.at(TokenKind::RBrace) && !self.is_eof() && !self.stopped() {
-            let before = self.index;
+            let before = self.consumed;
             match self.parse_statement() {
                 ParseStatement::Stmt(statement) => statements.push(statement),
                 ParseStatement::Tail(expr) => {
@@ -143,6 +143,18 @@ impl Parser<'_> {
             ParseStatement::Stmt(self.builder.push_error_stmt(span))
         } else if self.at_statement_hole() {
             ParseStatement::Stmt(self.parse_statement_hole())
+        } else if self.macro_definition_ahead() {
+            let start = self.current_span();
+            self.error(
+                codes::E1001,
+                start,
+                "expected a statement, found a macro definition",
+            )
+            .help("define the macro at file scope")
+            .emit();
+            self.skip_declaration();
+            let span = start.cover(self.previous_span());
+            ParseStatement::Stmt(self.builder.push_error_stmt(span))
         } else {
             self.parse_expression_statement()
         }
@@ -150,7 +162,7 @@ impl Parser<'_> {
 
     /// Parses an expression statement, or a block tail when nothing follows it.
     fn parse_expression_statement(&mut self) -> ParseStatement {
-        let before = self.index;
+        let before = self.consumed;
         // A block-like expression in statement position stands alone: a token on
         // the next line starts a new statement, so `if c { }` followed by `*r` is
         // not a multiplication.
@@ -190,7 +202,7 @@ impl Parser<'_> {
         )
         .help("end the statement with `;`, or make it the last expression in the block")
         .emit();
-        if self.index == before {
+        if self.consumed == before {
             self.recover_statement();
         }
         ParseStatement::Stmt(self.builder.push_expr_stmt(expr_span, expr))
@@ -427,20 +439,63 @@ impl Parser<'_> {
     }
 
     /// Skips to the next statement boundary after an unrecoverable prefix.
+    ///
+    /// A keyword or `;` ends the statement only at the outermost delimiter
+    /// depth: one inside `(...)`, `[...]`, or `{...}` belongs to the nested
+    /// expression and must be consumed with it. An unmatched closer at depth
+    /// zero is consumed so recovery always advances, while a `}` at depth zero
+    /// closes the enclosing block and is left for the block parser.
     fn recover_statement(&mut self) {
-        while !self.is_eof()
-            && !self.at(TokenKind::RBrace)
-            && !self.at(TokenKind::Semicolon)
-            && !self.at(TokenKind::Let)
-            && !self.at(TokenKind::Return)
-            && !self.at(TokenKind::While)
-            && !self.at(TokenKind::For)
-            && !self.at(TokenKind::Break)
-            && !self.at(TokenKind::Continue)
-            && !self.at(TokenKind::If)
-        {
-            self.bump();
+        let mut parens = 0usize;
+        let mut brackets = 0usize;
+        let mut braces = 0usize;
+        while !self.is_eof() {
+            let outermost = parens == 0 && brackets == 0 && braces == 0;
+            match self.current_kind() {
+                TokenKind::LParen => {
+                    parens += 1;
+                    self.bump();
+                }
+                TokenKind::LBracket => {
+                    brackets += 1;
+                    self.bump();
+                }
+                TokenKind::LBrace => {
+                    braces += 1;
+                    self.bump();
+                }
+                TokenKind::RParen => {
+                    parens = parens.saturating_sub(1);
+                    self.bump();
+                }
+                TokenKind::RBracket => {
+                    brackets = brackets.saturating_sub(1);
+                    self.bump();
+                }
+                TokenKind::RBrace if braces == 0 => break,
+                TokenKind::RBrace => {
+                    braces -= 1;
+                    self.bump();
+                }
+                TokenKind::Semicolon if outermost => break,
+                TokenKind::Let
+                | TokenKind::Return
+                | TokenKind::While
+                | TokenKind::For
+                | TokenKind::Break
+                | TokenKind::Continue
+                | TokenKind::If
+                    if outermost =>
+                {
+                    break;
+                }
+                _ => {
+                    self.bump();
+                }
+            }
         }
-        self.eat(TokenKind::Semicolon);
+        if parens == 0 && brackets == 0 && braces == 0 {
+            self.eat(TokenKind::Semicolon);
+        }
     }
 }

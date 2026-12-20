@@ -134,7 +134,7 @@ impl Parser<'_> {
         let mut valid = true;
 
         while !self.at(TokenKind::RParen) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             let (key, key_span) = self.expect_ident("a deprecation entry");
             let key_name = self.interner.resolve(key).to_owned();
             if !self.expect(TokenKind::Colon, "`:` after the deprecation entry") {

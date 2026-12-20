@@ -54,7 +54,7 @@ impl Parser<'_> {
             if self.at_generic_close() || self.is_eof() {
                 break;
             }
-            let before = self.index;
+            let before = self.consumed;
             if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
                 if !params.is_empty() {
                     self.error(
@@ -289,7 +289,7 @@ impl Parser<'_> {
             if self.at_generic_close() || self.is_eof() {
                 break;
             }
-            let before = self.index;
+            let before = self.consumed;
             if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
                 if !args.is_empty() || seen_binding {
                     self.error(
@@ -603,7 +603,7 @@ impl Parser<'_> {
             self.previous_span()
         } else {
             loop {
-                let before = self.index;
+                let before = self.consumed;
                 params.push(self.parse_type());
                 if self.eat(TokenKind::Comma) {
                     if self.at(TokenKind::RParen) || self.is_eof() {
@@ -676,7 +676,7 @@ impl Parser<'_> {
         let mut predicates = Vec::new();
         let mut outlives = Vec::new();
         while !self.at_where_end() && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
                 let longer = self.parse_region();
                 if !self.eat(TokenKind::Colon) {
@@ -968,6 +968,7 @@ impl Parser<'_> {
             let token = self.current();
             let (first, second) = token.span.split(1);
             self.index += 1;
+            self.consumed += 1;
             self.previous = first;
             self.pending = Some(Token {
                 kind: TokenKind::Gt,

@@ -54,10 +54,10 @@ impl Parser<'_> {
                 prefix.modifiers.has_visibility = true;
                 continue;
             }
-            let before = self.index;
+            let before = self.consumed;
             let start = self.current_span();
             let next = self.parse_modifiers();
-            if self.index == before {
+            if self.consumed == before {
                 break;
             }
             self.merge_modifiers(&mut prefix.modifiers, next, start);
@@ -282,7 +282,7 @@ impl Parser<'_> {
                 self.bump();
                 continue;
             }
-            let before = self.index;
+            let before = self.consumed;
             // `name: value` is the declaration form; `name = value` is the
             // spelling the macro attributes use (`api = 1`, `form = derive`).
             // Both produce the same node, so the registry sees one shape.
@@ -316,7 +316,7 @@ impl Parser<'_> {
             .help("separate attribute arguments with `,`")
             .emit();
             self.recover_attribute_args();
-            if self.index == before {
+            if self.consumed == before {
                 self.bump();
             }
         }
@@ -559,7 +559,7 @@ impl Parser<'_> {
                 self.bump();
                 continue;
             }
-            let before = self.index;
+            let before = self.consumed;
             if let Some(entry) = self.parse_signature_entry() {
                 entries.push(entry);
             }
@@ -577,7 +577,7 @@ impl Parser<'_> {
             )
             .help("separate signature parameters with `,`")
             .emit();
-            if self.index == before {
+            if self.consumed == before {
                 self.bump();
             }
         }

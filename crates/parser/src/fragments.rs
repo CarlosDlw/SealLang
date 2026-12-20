@@ -880,7 +880,7 @@ impl Parser<'_> {
     fn parse_item_fragment(&mut self) -> Vec<ItemId> {
         let mut items = Vec::new();
         while !self.is_eof() && !self.stopped() {
-            let before = self.index;
+            let before = self.consumed;
             items.push(self.parse_one_item());
             self.ensure_progress(before);
         }

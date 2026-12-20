@@ -38,7 +38,7 @@ impl Parser<'_> {
         self.struct_literal_allowed = true;
         let mut arms = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             let pattern = self.parse_match_pattern();
             let pattern_span = self.builder.ast().pattern(pattern).span;
             let guard = if self.eat(TokenKind::If) {
@@ -403,7 +403,7 @@ impl Parser<'_> {
                     if self.eat(TokenKind::Comma) {
                         let mut elements = vec![first];
                         while !self.at(TokenKind::RParen) && !self.is_eof() {
-                            let before = self.index;
+                            let before = self.consumed;
                             elements.push(self.parse_match_pattern());
                             if self.eat(TokenKind::Comma) {
                                 continue;
@@ -670,7 +670,7 @@ impl Parser<'_> {
                 }
                 break;
             }
-            let before = self.index;
+            let before = self.consumed;
             let modifiers = self.parse_binding_modifiers();
             let (field_name, field_name_span) = self.expect_ident("a field name");
             let pattern = if self.eat(TokenKind::Colon) {
@@ -757,7 +757,7 @@ impl Parser<'_> {
         let mut suffix = Vec::new();
         let mut has_rest = false;
         while !self.at(TokenKind::RBracket) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             if self.at(TokenKind::DotDot) {
                 self.bump();
                 if has_rest {
@@ -852,7 +852,7 @@ impl Parser<'_> {
             self.bump();
             let mut patterns = Vec::new();
             while !self.at(TokenKind::RParen) && !self.is_eof() {
-                let before = self.index;
+                let before = self.consumed;
                 patterns.push(self.parse_match_pattern());
                 if self.eat(TokenKind::Comma) {
                     continue;

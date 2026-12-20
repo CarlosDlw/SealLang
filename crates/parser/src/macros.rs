@@ -197,7 +197,7 @@ impl Parser<'_> {
             return rules;
         }
         while !self.is_eof() && !self.at(TokenKind::RBrace) {
-            let before = self.index;
+            let before = self.consumed;
             let rule_start = self.current_span();
             if self.at(TokenKind::Semicolon) {
                 self.bump();
@@ -344,7 +344,7 @@ impl Parser<'_> {
 
     /// Guarantees progress inside the rule loop.
     fn ensure_rule_progress(&mut self, before: usize) {
-        if self.index == before && !self.is_eof() {
+        if self.consumed == before && !self.is_eof() {
             self.bump();
         }
     }

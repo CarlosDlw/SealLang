@@ -140,7 +140,7 @@ impl Parser<'_> {
                 if self.eat(TokenKind::Comma) {
                     let mut elements = vec![first];
                     while !self.at(TokenKind::RParen) && !self.is_eof() {
-                        let before = self.index;
+                        let before = self.consumed;
                         elements.push(self.parse_type());
                         if self.eat(TokenKind::Comma) {
                             continue;
@@ -508,7 +508,7 @@ impl Parser<'_> {
         let mut params = Vec::new();
         if self.eat(TokenKind::LParen) {
             while !self.at(TokenKind::RParen) && !self.is_eof() {
-                let before = self.index;
+                let before = self.consumed;
                 if self.at(TokenKind::DotDotDot) {
                     let span = self.current_span();
                     self.error(
@@ -602,7 +602,7 @@ impl Parser<'_> {
         let mut variadic_span = None;
         if self.eat(TokenKind::LParen) {
             while !self.at(TokenKind::RParen) && !self.is_eof() {
-                let before = self.index;
+                let before = self.consumed;
                 if self.at(TokenKind::DotDotDot) {
                     variadic_span = Some(self.current_span());
                     self.bump();

@@ -436,7 +436,7 @@ impl Parser<'_> {
                     if self.eat(TokenKind::Comma) {
                         let mut elements = vec![first];
                         while !self.at(TokenKind::RParen) && !self.is_eof() {
-                            let before = self.index;
+                            let before = self.consumed;
                             elements.push(self.parse_expr(0));
                             if self.eat(TokenKind::Comma) {
                                 continue;
@@ -566,7 +566,7 @@ impl Parser<'_> {
         } else {
             self.bump();
             while !self.at(TokenKind::Pipe) && !self.is_eof() {
-                let before = self.index;
+                let before = self.consumed;
                 let (name, name_span, name_ctx) = self.expect_name("a closure parameter name");
                 let ty = if self.eat(TokenKind::Colon) {
                     Some(self.parse_type())
@@ -1125,7 +1125,7 @@ impl Parser<'_> {
         self.bump();
         let mut fields = Vec::new();
         while !self.at(TokenKind::RBrace) && !self.is_eof() {
-            let before = self.index;
+            let before = self.consumed;
             let (field_name, field_name_span) = self.expect_ident("a field name");
             let (value, span) = if self.eat(TokenKind::Colon) {
                 let allowed = self.struct_literal_allowed;
@@ -1218,7 +1218,7 @@ impl Parser<'_> {
             );
         }
 
-        let before = self.index;
+        let before = self.consumed;
         let first = self.parse_expr(0);
         if self.eat(TokenKind::Semicolon) {
             let (length, length_span) = self.parse_const_expr("repeat count", codes::E1009);
@@ -1242,7 +1242,7 @@ impl Parser<'_> {
             }
             elements.push(self.parse_expr(0));
         }
-        if !self.at(TokenKind::RBracket) && !self.is_eof() && self.index == before {
+        if !self.at(TokenKind::RBracket) && !self.is_eof() && self.consumed == before {
             self.ensure_progress(before);
         }
         let _ = self.expect(TokenKind::RBracket, "`]` to close the array literal");
@@ -1331,7 +1331,7 @@ impl Parser<'_> {
         let mut args: Vec<ExprId> = Vec::new();
         if !self.at(TokenKind::RParen) && !self.is_eof() {
             loop {
-                let before = self.index;
+                let before = self.consumed;
                 args.push(self.parse_expr(0));
                 if self.eat(TokenKind::Comma) {
                     if self.at(TokenKind::RParen) {
@@ -1357,8 +1357,23 @@ impl Parser<'_> {
             }
         }
         self.struct_literal_allowed = allowed;
-        let _ = self.expect(TokenKind::RParen, "`)` to close the call");
-        (args, self.previous_span())
+        let end = if self.eat(TokenKind::RParen) {
+            self.previous_span()
+        } else {
+            let found = self.describe(self.current_kind());
+            self.error(
+                codes::E1002,
+                self.current_span(),
+                format!("expected `)` to close the call, found {found}"),
+            )
+            .help("expected `)` here")
+            .emit();
+            // The call ends where the missing `)` would be inserted; it must
+            // not stretch back over the last consumed argument or forward over
+            // the next statement.
+            self.current_span().split(0).0
+        };
+        (args, end)
     }
 
     fn unary(&mut self, op: UnaryOp, operator: seal_span::Span, operand: ExprId) -> ExprId {
