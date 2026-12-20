@@ -440,6 +440,16 @@ impl CancellationToken {
 /// The private payload thrown by [`checkpoint`].
 struct CancelSignal;
 
+/// Returns whether a panic payload is the internal cancellation signal.
+///
+/// Cancellation unwinds with a private payload that a boundary catches and
+/// turns into a [`Cancelled`] result. A panic hook can use this predicate to
+/// keep intentional cancellations out of error reporting; any other payload is
+/// a real panic.
+pub fn is_cancellation_panic(payload: &(dyn std::any::Any + Send)) -> bool {
+    payload.is::<CancelSignal>()
+}
+
 thread_local! {
     static ACTIVE: RefCell<Vec<CancellationToken>> = const { RefCell::new(Vec::new()) };
     static ABORT: RefCell<Option<Cancelled>> = const { RefCell::new(None) };
@@ -581,5 +591,12 @@ mod tests {
     fn checkpoint_is_a_noop_outside_a_guard() {
         checkpoint();
         assert!(CancellationToken::new().check().is_ok());
+    }
+
+    #[test]
+    fn cancellation_payload_is_distinguished_from_a_real_panic() {
+        assert!(super::is_cancellation_panic(&super::CancelSignal));
+        assert!(!super::is_cancellation_panic(&7_u32));
+        assert!(!super::is_cancellation_panic(&"unrelated"));
     }
 }

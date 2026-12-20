@@ -129,8 +129,79 @@ impl Logger {
 }
 
 /// Installs a panic hook that reports the panic through the logger.
+///
+/// A cancellation checkpoint unwinds with a private payload that the analysis
+/// boundary handles as a normal cancelled result. It is not a server failure,
+/// so the hook keeps it out of the error log; every other panic is still
+/// reported as an error.
 pub(crate) fn install_panic_hook(logger: Logger) {
     std::panic::set_hook(Box::new(move |info| {
-        logger.error(format!("panic: {info}"));
+        report_panic(&logger, info.payload(), info);
     }));
+}
+
+/// Writes one panic report at the level that matches its payload.
+fn report_panic(logger: &Logger, payload: &(dyn std::any::Any + Send), info: impl fmt::Display) {
+    if seal_cancel::is_cancellation_panic(payload) {
+        logger.debug(format!("cancelled: {info}"));
+        return;
+    }
+    logger.error(format!("panic: {info}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use seal_cancel::CancellationToken;
+
+    use super::{Level, Logger, report_panic};
+
+    static NEXT_LOG: AtomicUsize = AtomicUsize::new(0);
+
+    fn temporary_log(name: &str) -> (std::path::PathBuf, Logger) {
+        let id = NEXT_LOG.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "seal-lsp-logging-{}-{id}-{name}.log",
+            std::process::id()
+        ));
+        let logger = Logger::new(Some(path.clone()), Level::Debug);
+        (path, logger)
+    }
+
+    #[test]
+    fn cancellation_is_logged_at_debug_and_real_panics_at_error() {
+        let (path, logger) = temporary_log("panic");
+        let token = CancellationToken::new();
+        token.cancel();
+        let payload_slot = Mutex::new(None);
+        let outcome = token.guard(|| {
+            let payload = std::panic::catch_unwind(seal_cancel::checkpoint).unwrap_err();
+            *payload_slot.lock().expect("payload slot") = Some(payload);
+        });
+        assert!(outcome.is_err(), "the cancelled scope stops");
+        let payload = payload_slot
+            .into_inner()
+            .expect("payload slot")
+            .expect("checkpoint payload");
+        report_panic(&logger, payload.as_ref(), "cancelled at checkpoint");
+        let real: &(dyn std::any::Any + Send) = &7_u32;
+        report_panic(&logger, real, "boom");
+        drop(logger);
+        let text = std::fs::read_to_string(&path).expect("log file exists");
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            text.contains("[DEBUG] cancelled: cancelled at checkpoint"),
+            "unexpected log: {text}"
+        );
+        assert!(
+            !text.contains("[ERROR] cancelled:"),
+            "cancellation must not be an error: {text}"
+        );
+        assert!(
+            text.contains("[ERROR] panic: boom"),
+            "unexpected log: {text}"
+        );
+    }
 }
