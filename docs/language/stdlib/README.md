@@ -46,7 +46,7 @@ the compiler.
 | [`hashset.md`](hashset.md) | `std::hashset`: `HashSet<T, S, A>` over the same table, with membership, insertion, replacement, removal, retention, iteration, the set relationships, and the four set operations |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
 | [`env.md`](env.md) | `std::env`: the program arguments (`args`, `args_bytes`), variables (`var`, `vars`), process writes (`set_var`, `remove_var`), the `VarError` and `VarWriteError` kinds, empty values, and how bytes without a text form are reported |
-| [`time.md`](time.md) | `core::time`: `Duration` (construction from every unit, accessors, checked and saturating arithmetic, and the human and developer presentations), `Timestamp`, the ISO 8601 renderer, and the hosted `std::time::now` clock |
+| [`time.md`](time.md) | `core::time`: `Duration` (construction from every unit, accessors, checked and saturating arithmetic, and the human and developer presentations), `Timestamp`, the ISO 8601 renderer, and the hosted `std::time` wall clock, `Instant` monotonic readings, and `ClockError` |
 | [`logging.md`](logging.md) | `std::log`: `Level` and `LevelFilter`, targets, the logger slot (`set_logger`, `with_logger`, `set_max_level`, `emit`), `Filter` parsing and matching, the `Terminal` and `Json` backends, `Multi` and `Filtered`, and the `error!`/`warn!`/`info!`/`debug!`/`trace!` macros |
 | [`panic.md`](panic.md) | `std::panic`: `panic!`, `unreachable!`, `todo!`, `assert!`, `assert_eq!`, `assert_ne!`, and `debug_assert!` — their messages, the failing path, the exit status, and the location a report names |
 | [`ptr.md`](ptr.md) | `NonNull<T>`, the null-free pointer wrapper, `drop_in_place`, and the canonical checked-reference `Deref`/`DerefMut` implementations |
@@ -207,7 +207,9 @@ std::env::set_var
 std::env::remove_var
 std::env::VarError
 std::env::VarWriteError
+std::time::ClockError
 std::time::Duration
+std::time::Instant
 std::time::Timestamp
 std::time::now
 std::alloc::Layout

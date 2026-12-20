@@ -1,8 +1,15 @@
 // Coverage for the hosted clock: rendering a timestamp as ISO 8601 and reading
 // the system wall clock.
 
+use std::fmt::Argument;
+use std::fmt::Hole;
+use std::fmt::Message;
+use std::fmt::Spec;
+use std::fmt::format_message;
 use std::io::FixedBuffer;
 use std::io::Write;
+use std::time::ClockError;
+use std::time::Instant;
 use std::time::Timestamp;
 use std::time::now;
 
@@ -67,4 +74,86 @@ test func now_reads_a_normalized_wall_clock_time() {
   // 2020-01-01T00:00:00Z: a correct clock cannot be older than this.
   assert(moment.unix_seconds() > 1_577_836_800u64);
   assert(moment.subsec_nanos() < 1_000_000_000u32);
+}
+
+test func instant_try_now_and_now_return_copyable_monotonic_readings() {
+  let first = match Instant::try_now() {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the monotonic clock must be readable"),
+  };
+  let copy = first;
+  let zero = first.checked_duration_since(copy);
+  match zero {
+    Option::Some(value) => assert(value.is_zero()),
+    Option::None => panic("an instant is not after itself"),
+  }
+  let current = Instant::now();
+  assert(current.checked_duration_since(first).is_some());
+}
+
+test func instant_checked_duration_since_rejects_an_earlier_future_reading() {
+  let start = Instant::try_now().unwrap();
+  let mut later = start;
+  let mut attempts: usize = 0;
+  let mut advanced = false;
+  while attempts < 1_000_000 {
+    later = Instant::now();
+    match start.checked_duration_since(later) {
+      Option::Some(_) => {
+        attempts += 1;
+      }
+      Option::None => {
+        advanced = true;
+        break;
+      }
+    }
+  }
+  assert(advanced);
+  match later.checked_duration_since(start) {
+    Option::Some(value) => assert(!value.is_zero()),
+    Option::None => panic("a later instant must not precede the start"),
+  }
+  assert(start.checked_duration_since(later).is_none());
+}
+
+test func clock_error_messages_and_formats_are_stable() {
+  assert_eq!(ClockError::Unavailable.message(), "the clock is unavailable");
+  assert_eq!(
+    ClockError::InvalidReading.message(),
+    "the clock returned an invalid reading",
+  );
+  let unavailable = ClockError::Unavailable;
+  let human_args = [Argument::human(&unavailable)];
+  let human_holes = [Hole {
+    start: 0,
+    end: 2,
+    argument: 0,
+    spec: Spec::default(),
+  }];
+  let human_message = Message {
+    literal: "{}",
+    holes: &human_holes[..],
+    arguments: &human_args[..],
+  };
+  assert_eq!(
+    format_message(&human_message).as_str(),
+    "the clock is unavailable",
+  );
+  let invalid = ClockError::InvalidReading;
+  let developer_args = [Argument::developer(&invalid)];
+  let developer_holes = [Hole {
+    start: 0,
+    end: 2,
+    argument: 0,
+    spec: Spec::default(),
+  }];
+  let developer_message = Message {
+    literal: "{}",
+    holes: &developer_holes[..],
+    arguments: &developer_args[..],
+  };
+  assert_eq!(
+    format_message(&developer_message).as_str(),
+    "ClockError::InvalidReading",
+  );
 }

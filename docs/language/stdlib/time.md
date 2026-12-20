@@ -6,11 +6,13 @@ never allocates, and has no operating-system dependency, so a `core`-only
 package can use it for timeouts, budgets, and formatting.
 
 Reading a clock is a hosted concern. `std::time` re-exports both types and adds
-`now()`, which samples the system wall clock and returns a `Timestamp`; see
-[Reading the clock](#reading-the-clock).
+`now()`, which samples the system wall clock and returns a `Timestamp`;
+`Instant`, an opaque monotonic reading; and `ClockError`, the failure of a
+clock read. See [Reading the clock](#reading-the-clock) and
+[Monotonic instants](#monotonic-instants).
 
 The chapter covers `Duration` first, then [`Timestamp`](#timestamps), the
-[ISO 8601 renderer](#iso-8601), and the hosted clock.
+[ISO 8601 renderer](#iso-8601), the hosted wall clock, and monotonic instants.
 
 ```seal
 use core::time::Duration;
@@ -222,8 +224,64 @@ one from its environment instead.
 
 The call panics when the operating system cannot read the clock. That is a broken
 process rather than a recoverable condition, and returning a fabricated time
-would hide the failure in every log line that follows.
+would hide the failure in every log line that follows. A negative field or an
+unnormalized nanosecond field is also rejected instead of being converted into a
+fabricated timestamp.
 
 The wall clock is not a stopwatch. The operating system disciplines it, so it can
 move backwards or jump forwards; measure elapsed time with a duration taken from
 a monotonic source instead of subtracting two timestamps.
+
+## Monotonic instants
+
+```seal
+public struct Instant {
+  seconds: u64,
+  nanos: u32,
+}
+```
+
+`Instant` is a reading from the system's monotonic clock. It is not a
+`Timestamp`: its origin is arbitrary, it has no calendar meaning, and it cannot
+be converted to a UTC date. Its fields are private and normalized, so only
+differences between two instants from the same process are meaningful. `Instant`
+is `Copy`, `Clone`, `PartialEq`, and `Eq`; it deliberately does not implement
+`Default`, because an instant without a clock reading has no meaningful default
+value.
+
+| Function | Result |
+|----------|--------|
+| `Instant::try_now()` | `Result<Instant, ClockError>`; reads selector 1 of `seal_clock_now` |
+| `Instant::now()` | `Instant`; convenience form that panics on a clock failure |
+| `checked_duration_since(earlier: Instant)` | `Option<Duration>`; `Option::Some` with a non-negative duration when `earlier` is not later than `self`, including zero for equal readings; `Option::None` when `earlier` is later |
+
+`try_now()` uses the same runtime hook as `now()` with the monotonic selector
+(`CLOCK_MONOTONIC` on POSIX and the performance counter on Windows). It returns
+`ClockError::Unavailable` when the runtime call fails and
+`ClockError::InvalidReading` when the call succeeds but returns a negative field
+or a nanoseconds field of one second or more. It never converts an invalid
+reading into a fabricated instant.
+
+`Instant::now()` panics with a distinct message for each of those two errors,
+following the failure style of `std::time::now()`. Use `try_now()` when the
+failure must be handled instead of stopping the process.
+
+`checked_duration_since` subtracts the readings field by field, borrowing one
+second when needed. A later `earlier` returns `Option::None` rather than a
+negative duration or a silent clamp to zero. `ClockError` implements
+`Format<Human>` and `Format<Developer>` and has a `message()` method, so both
+`{}` and `{:?}` are usable in diagnostics.
+
+```seal
+use std::time::Instant;
+
+func main() -> i32 {
+  let start = Instant::try_now().unwrap();
+  let end = Instant::now();
+  match end.checked_duration_since(start) {
+    Option::Some(elapsed) => println!("{} ns", elapsed.as_nanos()),
+    Option::None => println!("clock moved backwards"),
+  }
+  0
+}
+```
