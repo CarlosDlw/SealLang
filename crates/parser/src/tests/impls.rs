@@ -38,6 +38,42 @@ fn an_impl_records_body_definitions_and_header_bindings() {
 }
 
 #[test]
+fn a_qualified_trait_path_with_regions_and_types_is_parsed_before_for() {
+    let (fixture, ast) = parse_clean(
+        "struct Think {} \
+         impl<'a> traits::Borrow<'a, i32> for Think {} \
+         impl<'a> traits::Borrow<'a, Pair<i32, u8>> for Think {}",
+    );
+    let ItemKind::Impl(first) = &ast.item(ast.program().items()[1]).kind else {
+        panic!("expected an impl block");
+    };
+    let trait_ref = first.trait_ref.as_ref().expect("the impl names a trait");
+    assert_eq!(trait_ref.segments.len(), 1);
+    assert_eq!(fixture.symbol(trait_ref.segments[0].name), "traits");
+    assert_eq!(fixture.symbol(trait_ref.name), "Borrow");
+    let args = trait_ref.args.as_ref().expect("the trait arguments");
+    assert_eq!(args.regions.len(), 1);
+    assert_eq!(fixture.symbol(args.regions[0].name), "a");
+    assert_eq!(args.args.len(), 1);
+
+    let ItemKind::Impl(second) = &ast.item(ast.program().items()[2]).kind else {
+        panic!("expected an impl block");
+    };
+    let trait_ref = second.trait_ref.as_ref().expect("the impl names a trait");
+    assert_eq!(fixture.symbol(trait_ref.name), "Borrow");
+    assert_eq!(
+        trait_ref
+            .args
+            .as_ref()
+            .expect("the trait arguments")
+            .args
+            .len(),
+        1,
+        "the nested comma stays inside the type argument"
+    );
+}
+
+#[test]
 fn an_impl_definition_with_bounds_is_rejected() {
     let fixture = Fixture::new(
         "struct Bytes { value: u8 } \

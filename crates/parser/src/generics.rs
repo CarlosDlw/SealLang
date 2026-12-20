@@ -778,15 +778,30 @@ impl Parser<'_> {
         if !matches!(self.current_kind(), TokenKind::Ident(_)) {
             return false;
         }
-        let mut depth = 0i32;
+        let mut angle = 0i32;
+        let mut paren = 0i32;
+        let mut bracket = 0i32;
+        let mut brace = 0i32;
         let mut index = self.index + 1;
         while let Some(token) = self.tokens.get(index) {
+            let nested = paren > 0 || bracket > 0 || brace > 0;
             match token.kind {
-                TokenKind::Lt => depth += 1,
-                TokenKind::Gt => depth -= 1,
-                TokenKind::Shr => depth -= 2,
-                TokenKind::For if depth <= 0 => return true,
-                TokenKind::Comma | TokenKind::Semicolon | TokenKind::LBrace | TokenKind::Eof => {
+                TokenKind::Lt if !nested => angle += 1,
+                TokenKind::Gt if !nested && angle > 0 => angle -= 1,
+                TokenKind::Shr if !nested && angle > 0 => angle = (angle - 2).max(0),
+                TokenKind::LParen => paren += 1,
+                TokenKind::RParen if paren > 0 => paren -= 1,
+                TokenKind::LBracket => bracket += 1,
+                TokenKind::RBracket if bracket > 0 => bracket -= 1,
+                TokenKind::LBrace if angle > 0 || paren > 0 || bracket > 0 || brace > 0 => {
+                    brace += 1;
+                }
+                TokenKind::RBrace if brace > 0 => brace -= 1,
+                TokenKind::For if angle == 0 && !nested => return true,
+                TokenKind::Comma | TokenKind::Semicolon if angle == 0 && !nested => {
+                    return false;
+                }
+                TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof if angle == 0 && !nested => {
                     return false;
                 }
                 _ => {}
@@ -876,6 +891,33 @@ impl Parser<'_> {
                 segments: Vec::new(),
                 span,
                 region: None,
+            },
+            TypeKind::PathMulti {
+                root,
+                root_span,
+                segments,
+                ..
+            } => match segments.split_last() {
+                Some((last, rest)) => {
+                    let mut modules = Vec::with_capacity(segments.len());
+                    modules.push(PathSegment {
+                        name: root,
+                        name_span: root_span,
+                        ctx: last.ctx,
+                        args: None,
+                    });
+                    modules.extend_from_slice(rest);
+                    TraitPath {
+                        name: last.name,
+                        name_span: last.name_span,
+                        ctx: last.ctx,
+                        args: last.args.clone(),
+                        segments: modules,
+                        span,
+                        region: None,
+                    }
+                }
+                None => TraitPath::new(Symbol::EMPTY, span),
             },
             TypeKind::Primitive(_) => {
                 self.error(codes::E1002, span, "expected a trait name before `for`")
