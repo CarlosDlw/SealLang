@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `char`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, `numeric`, `convert`, `borrow`, `error`, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::derive`, `std::env`, `std::ffi`, `std::fs`, `std::hashmap`, `std::hashset`, `std::io`, `std::log`, `std::os`, `std::path`, `std::string`, `std::vec`, and `std::time` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::btreemap`, `std::btreeset`, `std::derive`, `std::env`, `std::ffi`, `std::fs`, `std::hashmap`, `std::hashset`, `std::io`, `std::log`, `std::os`, `std::path`, `std::string`, `std::vec`, and `std::time` | hosted targets |
 
 `core::numeric` gives every numeric primitive the inherent associated constants
 `MIN`, `MAX`, and `BITS`, plus the legacy `min_value()` and `max_value()`
@@ -48,6 +48,8 @@ the compiler.
 | [`cmp.md`](cmp.md) | `core::cmp`: `Ordering` and its queries, the `PartialEq`/`Eq` and `PartialOrd`/`Ord` split, the scalar, text, and float implementations, and how generic code states a comparison bound |
 | [`derive.md`](derive.md) | `std::derive`: the `Clone`, `Copy`, `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, and `Hash` derive macros, generic bounds, the `@default` helper, unions, and manual-implementation conflicts |
 | [`hash.md`](hash.md) | `core::hash`: the `Hash` contract, the `Hasher` sink, the SipHash-1-3 `DefaultHasher` with its reference vectors, the `BuildHasher` factory and `DefaultBuildHasher`, the scalar, text, slice, and `Ordering` implementations, and the rule that equal values hash the same |
+| [`btreemap.md`](btreemap.md) | `std::btreemap`: `BTreeMap<K, V, A>` with its ordered entry and node arenas, node bounds, insertion and removal rebalancing, lookup, extremes, iteration, retention, split, and append |
+| [`btreeset.md`](btreeset.md) | `std::btreeset`: `BTreeSet<T, A>` over the same tree, with membership, insertion, replacement, removal, extraction, retention, ordered iteration, set relationships, the four ordered set operations, split, and append |
 | [`hashmap.md`](hashmap.md) | `std::hashmap`: `HashMap<K, V, S, A>` with its bucket chains, slot vector, free list, load factor, insertion, lookup, removal, iteration, `Default`, and indexed access |
 | [`hashset.md`](hashset.md) | `std::hashset`: `HashSet<T, S, A>` over the same table, with membership, insertion, replacement, removal, retention, iteration, the set relationships, and the four set operations |
 | [`mem.md`](mem.md) | `swap`, `replace`, `take`, `forget`, `ManuallyDrop<T>`, and `MaybeUninit<T>` |
@@ -283,6 +285,22 @@ std::fs::set_permissions
 std::os::RawFd
 std::os::RawHandle
 std::os::chmod
+std::btreemap::BTreeMap
+std::btreemap::Iter
+std::btreemap::IterMut
+std::btreemap::IntoIter
+std::btreemap::Keys
+std::btreemap::Values
+std::btreemap::ValuesMut
+std::btreemap::IntoKeys
+std::btreemap::IntoValues
+std::btreeset::BTreeSet
+std::btreeset::Iter
+std::btreeset::IntoIter
+std::btreeset::Difference
+std::btreeset::Intersection
+std::btreeset::Union
+std::btreeset::SymmetricDifference
 std::hashmap::HashMap
 std::hashmap::Iter
 std::hashmap::IterMut
@@ -400,8 +418,9 @@ public use panic::{assert, assert_eq, assert_ne, debug_assert};
 public use panic::{panic, todo, unreachable};
 ```
 
-The root does not re-export `alloc`, `boxed`, `env`, `ffi`, `hashmap`,
-`hashset`, `vec`, or `string`; those are hosted modules provided by their own
+The root does not re-export `alloc`, `boxed`, `btreemap`, `btreeset`, `env`,
+`ffi`, `hashmap`, `hashset`, `vec`, or `string`; those are hosted modules
+provided by their own
 source files. This keeps one definition of `Default`,
 `Option`, and `Result` in the program, whether a file reaches them through
 `core`, `std`, or the prelude. It also keeps
@@ -430,6 +449,16 @@ the bootstrap honest: `core` and `std` select `stdlib = "none"` and
   and zero-size attempts.
 - [`examples/stdlib/tests/vec.sl`](../../../examples/stdlib/tests/vec.sl) covers
   the growable `Vec` surface, allocator accounting, iterators, and drops.
+- [`examples/stdlib/tests/btreemap.sl`](../../../examples/stdlib/tests/btreemap.sl)
+  covers the ordered map: lookup, replacement, indexed access, extremes,
+  ordered iteration, mutable and owning iterations, rebalancing under many
+  removal orders, retention, append and split, clone, drop accounting, and
+  allocator accounting.
+- [`examples/stdlib/tests/btreeset.sl`](../../../examples/stdlib/tests/btreeset.sl)
+  covers the ordered set: membership, replacement, removal, extraction,
+  rebalancing, retention, ordered iteration, set relationships, the four
+  ordered set operations, append and split, clone, drop accounting, and
+  allocator accounting.
 - [`examples/stdlib/tests/hashset.sl`](../../../examples/stdlib/tests/hashset.sl)
   covers the set surface: membership, replacement, removal, retention with its
   temporary block, growth, both iterators, the four set operations, and element

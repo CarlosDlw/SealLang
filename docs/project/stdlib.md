@@ -77,6 +77,24 @@ stdlib/
         │   ├── iter.sl
         │   ├── mutation.sl
         │   └── traits.sl
+        ├── btreemap.sl
+        ├── btreemap/
+        │   ├── access.sl
+        │   ├── clone.sl
+        │   ├── filter.sl
+        │   ├── insert.sl
+        │   ├── iteration.sl
+        │   ├── remove.sl
+        │   └── traits.sl
+        ├── btreeset.sl
+        ├── btreeset/
+        │   ├── access.sl
+        │   ├── algebra.sl
+        │   ├── clone.sl
+        │   ├── insert.sl
+        │   ├── iteration.sl
+        │   ├── remove.sl
+        │   └── traits.sl
         ├── hashmap.sl
         ├── hashmap/
         │   ├── access.sl
@@ -120,11 +138,19 @@ contracts with `Ordering` in `cmp`, the `Hash` and `Hasher` contracts with the
 SipHash-1-3 `DefaultHasher` in `hash`, and an internal `char` helper, then
 exposes those modules plus its prelude. `std` re-exports those modules from its
 root, re-exports `Clone`, `Default`, `Option`, `Result`, `Some`, `None`, `Ok`, and
-`Err` from its prelude, and exposes its own `alloc`, `boxed`, `vec`, `hashmap`,
-and `hashset` modules.
+`Err` from its prelude, and exposes its own `alloc`, `boxed`, `btreemap`,
+`btreeset`, `vec`, `hashmap`, and `hashset` modules.
 `std::vec` contains the growable `Vec<T, A = Global>`, its capacity, mutation,
 iterator, drop, deref, and indexing layers, and the fallible
-`TryReserveError`; `Vec` is also re-exported by `std::prelude`. `std::hashmap`
+`TryReserveError`; `Vec` is also re-exported by `std::prelude`. `std::btreemap`
+contains `BTreeMap<K, V, A = Global>`: ordered entry and node arenas, node
+bounds and splits, removal rebalancing, lookup, extremes, ordered shared,
+mutable, and owning iteration, retention, `append`, `split_off`, `Default`,
+`Clone`, and `Index`/`IndexMut` over a key view. `std::btreeset` contains
+`BTreeSet<T, A = Global>` over the same tree: membership, `get`, insertion,
+replacement, removal, extraction, retention, ordered iteration, set
+relationships, the four ordered set operations, `append`, `split_off`,
+`Default`, and `Clone`. `std::hashmap`
 contains `HashMap<K, V, S = DefaultBuildHasher, A = Global>`: the bucket chains,
 the slot vector with its free list, growth under the three-quarter load factor,
 insertion, lookup, removal, shared and exclusive iteration, the owning iterator,
@@ -140,7 +166,7 @@ constructors, safe views, extraction, raw-owner, and leak operations; it also
 implements the compiler-provided `Deref`/`DerefMut` protocols for `Box`, while
 `core::ptr` supplies their canonical checked-reference implementations. The module files are
 listed in `std/seal.toml` under
-`[package.api] expose = ["root", "prelude", "alloc", "boxed", "vec", "hashmap", "hashset"]`. Both manifests set
+`[package.api] expose = ["root", "prelude", "alloc", "boxed", "btreemap", "btreeset", "vec", "hashmap", "hashset"]`. Both manifests set
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects
 itself. Both package manifests also declare `edition = "2026"`. The language
 surface is documented in
@@ -153,7 +179,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "0105c6347c06e4a364eaedbcd4ff032be79872eef423e44bacc6fe898d8853f0"
+digest = "fdeb13929a59b9df802149387192d8e86d59435a4003ccd07b0857c0898ce856"
 
 [prelude]
 std = "std::prelude"

@@ -106,7 +106,7 @@ comparison is not an equivalence implements only `PartialEq`.
 | `bool` | yes | yes | yes | yes |
 | `char` | yes | yes | yes | yes |
 | `*str` | yes | yes | yes | yes |
-| `String<A>` | yes | yes | no | no |
+| `String<A>` | yes | yes | yes | yes |
 | `Vec<T, A>` (with `T: PartialEq` / `T: Eq`) | yes | yes | no | no |
 | `f32`, `f64` | yes | no | yes | no |
 
@@ -119,9 +119,10 @@ comparison is not an equivalence implements only `PartialEq`.
   a sorted map of text keys needs; it is not locale-aware collation.
 - `f32` and `f64` return `Option::None` from `partial_cmp` when either side is
   `NaN`, and `eq` is `false` for `NaN` against anything, including itself.
-- `String` compares its UTF-8 bytes and `Vec<T, A>` its elements in order. Both
-  are container key types, so both also implement `Hash`; see
-  [`string.md`](string.md) and [`vec.md`](vec.md).
+- `String` compares and orders its UTF-8 bytes exactly as `*str` does, and
+  `Vec<T, A>` compares its elements in order. Both are container key types, so
+  both also implement `Hash`; see [`string.md`](string.md) and
+  [`vec.md`](vec.md).
 
 ## Implementing a trait
 

@@ -315,11 +315,15 @@ tail. The vector's element type is `u8`, so there are no per-byte destructors.
 
 ## Comparison and hashing
 
-`String` implements `PartialEq`, `Eq`, and `Hash`, so it is a key type for
-`HashMap` and `HashSet`. All three read the UTF-8 bytes and nothing else:
+`String` implements `PartialEq`, `Eq`, `Hash`, `PartialOrd`, and `Ord`, so it is
+a key type for `HashMap`, `HashSet`, `BTreeMap`, and `BTreeSet`. Every
+implementation reads the UTF-8 bytes and nothing else:
 
 - `eq` compares the text, so two strings with the same bytes are equal however
-they were built and wherever they are stored.
+  they were built and wherever they are stored.
+- `cmp` orders the bytes lexicographically, exactly as `*str` does: bytes
+  compare in unsigned order, and a prefix sorts before the longer text. It is
+  not locale-aware collation.
 - `hash` writes the bytes followed by `0xff`, exactly as `*str` does, so a
 string and the view of the same text hash the same value.
 - `==` and `!=` call the implementation, so `left == right` compares the text.
@@ -341,9 +345,8 @@ up with `*String`. Allocate the probe once or compare through `as_str`.
 
 ## Current limits
 
-- `String` has no `Ord`, `PartialOrd`, `Display`, `Debug`, `Extend`,
-  `FromIterator`, `From<&str>`, or `From<String>` implementations. Those
-  protocols are not shipped yet.
+- `String` has no `Display`, `Debug`, `Extend`, `FromIterator`, `From<&str>`,
+  or `From<String>` implementations. Those protocols are not shipped yet.
 - There is no `DerefMut` and no safe `*mut str` view. Mutation goes through the
   methods or the unsafe `as_mut_vec`.
 - There is no `shrink_to`, `drain`, `retain`, `replace_range`, or
@@ -360,6 +363,6 @@ up with `*String`. Allocate the probe once or compare through `as_str`.
 covers construction, copying, UTF-8 validation and error positions, views,
 capacity growth, scalar encoding and decoding, insertion and removal at
 boundaries, truncation, splitting, `Deref` method lookup, `into_bytes`,
-`as_mut_vec`, custom allocator accounting, and deterministic allocation
-failure. The stdlib prelude test also proves that `String` is implicit in a
-hosted package.
+`as_mut_vec`, comparison and lexicographic ordering, hashing, custom allocator
+accounting, and deterministic allocation failure. The stdlib prelude test also
+proves that `String` is implicit in a hosted package.

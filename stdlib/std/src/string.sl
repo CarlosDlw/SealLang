@@ -7,7 +7,10 @@ use core::convert::AsRef;
 use core::convert::From;
 use alloc::Global;
 use core::cmp::Eq;
+use core::cmp::Ord;
+use core::cmp::Ordering;
 use core::cmp::PartialEq;
+use core::cmp::PartialOrd;
 use core::default::Default;
 use core::hash::Hash;
 use core::hash::Hasher;
@@ -562,6 +565,46 @@ impl<A: Allocator> PartialEq for String<A> {
 }
 
 impl<A: Allocator> Eq for String<A> {}
+
+impl<A: Allocator> PartialOrd for String<A> {
+  /// Compares the UTF-8 bytes lexicographically.
+  func partial_cmp(self: *String<A>, other: *String<A>) -> Option<Ordering> {
+    Option::Some(self.cmp(other))
+  }
+}
+
+impl<A: Allocator> Ord for String<A> {
+  /// Orders strings lexicographically by UTF-8 byte.
+  ///
+  /// The order matches `*str`: bytes compare in unsigned order, and a prefix
+  /// sorts before the longer text. It is not locale-aware collation.
+  func cmp(self: *String<A>, other: *String<A>) -> Ordering {
+    let left = (*self).as_bytes();
+    let right = (*other).as_bytes();
+    let limit = if left.len() < right.len() {
+      left.len()
+    } else {
+      right.len()
+    };
+    let mut index = 0usize;
+    while index < limit {
+      if left[index] < right[index] {
+        return Ordering::Less;
+      }
+      if left[index] > right[index] {
+        return Ordering::Greater;
+      }
+      index += 1;
+    }
+    if left.len() < right.len() {
+      Ordering::Less
+    } else if left.len() > right.len() {
+      Ordering::Greater
+    } else {
+      Ordering::Equal
+    }
+  }
+}
 
 impl<A: Allocator> Hash for String<A> {
   /// Feeds the bytes and a terminator, exactly as a `*str` view does, so equal

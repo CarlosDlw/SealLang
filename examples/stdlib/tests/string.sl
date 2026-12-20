@@ -7,6 +7,7 @@ use std::alloc::AllocError;
 use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::alloc::TestAllocator;
+use std::cmp::Ordering;
 use std::hash::BuildHasher;
 use std::hash::DefaultBuildHasher;
 use std::hash::Hash;
@@ -370,6 +371,25 @@ test func strings_compare_by_their_text() {
   // The assertions compare exactly like the operator.
   assert_eq(left, right);
   assert_ne(left, other);
+}
+
+test func strings_order_lexicographically_by_utf8_bytes() {
+  let empty = String::new();
+  let upper = String::from_str("Seal").unwrap();
+  let lower = String::from_str("seal").unwrap();
+  let longer = String::from_str("seal!").unwrap();
+  let accented = String::from_str("é").unwrap();
+  assert(empty.lt(&upper));
+  assert(upper.cmp(&lower) == Ordering::Less);
+  assert(lower.cmp(&longer) == Ordering::Less);
+  assert(longer.cmp(&accented) == Ordering::Less);
+  assert(empty.cmp(&upper) == Ordering::Less);
+  assert(lower.cmp(&upper) == Ordering::Greater);
+  assert(lower.cmp(&lower) == Ordering::Equal);
+  assert(lower.partial_cmp(&longer) == Option::Some(Ordering::Less));
+  assert(lower.partial_cmp(&lower) == Option::Some(Ordering::Equal));
+  assert(lower.le(&lower));
+  assert(longer.ge(&lower));
 }
 
 test func equal_strings_hash_the_same() {
