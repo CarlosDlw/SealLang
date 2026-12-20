@@ -21,7 +21,7 @@ use seal_hash::{FxHashMap, FxHashSet};
 use crate::const_arg::{ConstArg, ConstEvalOutcome, ConstEvaluator, GenericArg};
 use crate::ctxt::TyCtxt;
 use crate::generics::{Bound, ParamEnv, TraitRef};
-use crate::id::{BindingsId, ParamTyId, SubstsId, TyId};
+use crate::id::{AdtId, BindingsId, ParamTyId, SubstsId, TyId};
 use crate::kind::TyKind;
 
 /// The deepest chain of projections one normalization follows.
@@ -153,6 +153,7 @@ struct Normalizer<'a> {
     env: &'a ParamEnv,
     evaluator: Option<&'a dyn ConstEvaluator>,
     stack: Vec<(DefId, TyId, SubstsId)>,
+    warmed_aggregates: FxHashSet<(AdtId, SubstsId)>,
 }
 
 impl<'a> Normalizer<'a> {
@@ -162,6 +163,7 @@ impl<'a> Normalizer<'a> {
             env,
             evaluator,
             stack: Vec::new(),
+            warmed_aggregates: FxHashSet::default(),
         }
     }
 
@@ -244,15 +246,19 @@ impl<'a> Normalizer<'a> {
             TyKind::Adt { adt, args, regions } => {
                 let arguments = self.ctxt.substs_args(args);
                 let (resolved, status) = self.normalize_generic_list(arguments.clone(), depth + 1);
+                let substs = if resolved == arguments {
+                    args
+                } else {
+                    self.ctxt.generic_substs(&resolved)
+                };
+                if self.evaluator.is_some() && generic_args_closed(self.ctxt, &resolved) {
+                    self.warm_aggregate_fields(adt, substs, depth + 1);
+                }
                 Normalized {
                     ty: if resolved == arguments {
                         ty
                     } else {
-                        self.ctxt.adt_ty_with_regions(
-                            adt,
-                            self.ctxt.generic_substs(&resolved),
-                            regions,
-                        )
+                        self.ctxt.adt_ty_with_regions(adt, substs, regions)
                     },
                     status,
                 }
@@ -371,16 +377,48 @@ impl<'a> Normalizer<'a> {
                 if unresolved {
                     return ConstArg::Unevaluated { def, args };
                 }
+                if let Some(cached) = self.ctxt.cached_const_eval(def, args) {
+                    return cached;
+                }
                 let Some(evaluator) = self.evaluator else {
                     return ConstArg::Unevaluated { def, args };
                 };
                 match evaluator.evaluate_const(def, args) {
-                    ConstEvalOutcome::Value(value) => value,
+                    ConstEvalOutcome::Value(value) => {
+                        self.ctxt.cache_const_eval(def, args, value);
+                        value
+                    }
                     ConstEvalOutcome::Symbolic => ConstArg::Unevaluated { def, args },
-                    ConstEvalOutcome::Error | ConstEvalOutcome::Internal(_) => ConstArg::Error,
+                    ConstEvalOutcome::Error | ConstEvalOutcome::Internal(_) => {
+                        self.ctxt.cache_const_eval(def, args, ConstArg::Error);
+                        ConstArg::Error
+                    }
                 }
             }
             other => other,
+        }
+    }
+
+    /// Evaluates the closed const expressions in one concrete aggregate's
+    /// fields and records the values in the type context.
+    ///
+    /// The field templates stay generic, but later phases substitute them
+    /// without an evaluator. Warming the cache here makes that substitution
+    /// return the concrete value instead of an unevaluated expression.
+    fn warm_aggregate_fields(&mut self, adt: AdtId, args: SubstsId, depth: usize) {
+        if depth > MAX_NORMALIZE_DEPTH || !self.warmed_aggregates.insert((adt, args)) {
+            return;
+        }
+        let field_types: Vec<TyId> = self
+            .ctxt
+            .adt(adt)
+            .all_fields()
+            .map(|field| self.ctxt.substitute(field.ty, args))
+            .collect();
+        for field_ty in field_types {
+            if type_has_unevaluated_const(self.ctxt, field_ty) {
+                let _ = self.normalize(field_ty, depth + 1);
+            }
         }
     }
 
@@ -698,6 +736,133 @@ impl<'a> Normalizer<'a> {
                 self.collect_trait_refs(instantiated, traits, seen);
             }
         }
+    }
+}
+
+/// Returns whether every argument has no parameter, inference variable, or
+/// symbolic const expression.
+fn generic_args_closed(ctxt: &TyCtxt, arguments: &[GenericArg]) -> bool {
+    arguments.iter().all(|argument| match argument {
+        GenericArg::Type(ty) => type_closed(ctxt, *ty),
+        GenericArg::Const(value) => const_arg_closed(ctxt, *value),
+    })
+}
+
+/// Returns whether `ty` is fully concrete.
+fn type_closed(ctxt: &TyCtxt, ty: TyId) -> bool {
+    match ctxt.kind(ty) {
+        TyKind::Param(_) | TyKind::Infer(_) => false,
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => type_closed(ctxt, pointee),
+        TyKind::Array { element, length } => {
+            type_closed(ctxt, element) && const_arg_closed(ctxt, length)
+        }
+        TyKind::Slice { element } => type_closed(ctxt, element),
+        TyKind::Tuple(tuple) => ctxt
+            .tuple_elements(tuple)
+            .into_iter()
+            .all(|element| type_closed(ctxt, element)),
+        TyKind::Adt { args, .. } => generic_args_closed(ctxt, &ctxt.substs_args(args)),
+        TyKind::Dyn { args, bindings, .. } => {
+            generic_args_closed(ctxt, &ctxt.substs_args(args))
+                && ctxt
+                    .bindings_entries(bindings)
+                    .into_iter()
+                    .all(|(_, ty)| type_closed(ctxt, ty))
+        }
+        TyKind::Projection { .. } => ctxt
+            .concrete_definition(ty)
+            .is_some_and(|definition| type_closed(ctxt, definition)),
+        TyKind::FnSig(id) => {
+            let signature = ctxt.fn_sig(id);
+            signature
+                .params
+                .iter()
+                .all(|parameter| type_closed(ctxt, *parameter))
+                && type_closed(ctxt, signature.ret)
+        }
+        TyKind::FnPtr(id) => {
+            let definition = ctxt.fn_ptr_def(id);
+            definition
+                .params
+                .iter()
+                .all(|parameter| type_closed(ctxt, *parameter))
+                && type_closed(ctxt, definition.ret)
+        }
+        _ => true,
+    }
+}
+
+fn const_arg_closed(ctxt: &TyCtxt, argument: ConstArg) -> bool {
+    match argument {
+        ConstArg::Value { ty, .. } => type_closed(ctxt, ty),
+        ConstArg::Error => true,
+        ConstArg::Param(_)
+        | ConstArg::Unevaluated { .. }
+        | ConstArg::Hole { .. }
+        | ConstArg::Infer(_) => false,
+    }
+}
+
+/// Returns whether `ty` contains a const argument that still needs evaluation.
+fn type_has_unevaluated_const(ctxt: &TyCtxt, ty: TyId) -> bool {
+    match ctxt.kind(ty) {
+        TyKind::Ref { pointee, .. } | TyKind::RawPtr { pointee, .. } => {
+            type_has_unevaluated_const(ctxt, pointee)
+        }
+        TyKind::Array { element, length } => {
+            matches!(length, ConstArg::Unevaluated { .. })
+                || type_has_unevaluated_const(ctxt, element)
+        }
+        TyKind::Slice { element } => type_has_unevaluated_const(ctxt, element),
+        TyKind::Tuple(tuple) => ctxt
+            .tuple_elements(tuple)
+            .into_iter()
+            .any(|element| type_has_unevaluated_const(ctxt, element)),
+        TyKind::Adt { args, .. } => ctxt
+            .substs_args(args)
+            .into_iter()
+            .any(|argument| generic_arg_has_unevaluated_const(ctxt, argument)),
+        TyKind::Dyn { args, bindings, .. } => {
+            ctxt.substs_args(args)
+                .into_iter()
+                .any(|argument| generic_arg_has_unevaluated_const(ctxt, argument))
+                || ctxt
+                    .bindings_entries(bindings)
+                    .into_iter()
+                    .any(|(_, ty)| type_has_unevaluated_const(ctxt, ty))
+        }
+        TyKind::Projection { self_ty, args, .. } => {
+            type_has_unevaluated_const(ctxt, self_ty)
+                || ctxt
+                    .substs_args(args)
+                    .into_iter()
+                    .any(|argument| generic_arg_has_unevaluated_const(ctxt, argument))
+        }
+        TyKind::FnSig(id) => {
+            let signature = ctxt.fn_sig(id);
+            signature
+                .params
+                .iter()
+                .any(|parameter| type_has_unevaluated_const(ctxt, *parameter))
+                || type_has_unevaluated_const(ctxt, signature.ret)
+        }
+        TyKind::FnPtr(id) => {
+            let definition = ctxt.fn_ptr_def(id);
+            definition
+                .params
+                .iter()
+                .any(|parameter| type_has_unevaluated_const(ctxt, *parameter))
+                || type_has_unevaluated_const(ctxt, definition.ret)
+        }
+        _ => false,
+    }
+}
+
+fn generic_arg_has_unevaluated_const(ctxt: &TyCtxt, argument: GenericArg) -> bool {
+    match argument {
+        GenericArg::Type(ty) => type_has_unevaluated_const(ctxt, ty),
+        GenericArg::Const(ConstArg::Unevaluated { .. }) => true,
+        GenericArg::Const(_) => false,
     }
 }
 

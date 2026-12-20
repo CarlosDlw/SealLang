@@ -212,6 +212,15 @@ pub struct TyCtxt {
     assoc_consts: RefCell<FxHashMap<DefId, (DefId, AssocConstDef)>>,
     generics: RefCell<FxHashMap<DefId, Generics>>,
     param_envs: RefCell<FxHashMap<DefId, ParamEnv>>,
+    /// Evaluated closed type-level const expressions, keyed by their anonymous
+    /// body and concrete arguments.
+    ///
+    /// The evaluator runs in the checker and monomorphization, but layout,
+    /// validation, code generation, and frozen snapshots substitute field
+    /// templates without an evaluator. Recording each closed result here lets
+    /// later substitutions read the concrete value instead of the symbolic
+    /// expression.
+    const_eval_cache: RefCell<FxHashMap<(DefId, SubstsId), ConstArg>>,
     trait_defs: RefCell<FxHashMap<DefId, TraitDef>>,
     trait_impls: RefCell<Vec<TraitImplDef>>,
     trait_impl_index: RefCell<FxHashMap<(DefId, ImplHead), Vec<usize>>>,
@@ -360,6 +369,18 @@ impl TyCtxt {
         self.normalized_declared_rets.borrow().get(&def).copied()
     }
 
+    /// Returns the recorded value of one closed type-level const expression.
+    pub fn cached_const_eval(&self, def: DefId, args: SubstsId) -> Option<ConstArg> {
+        self.const_eval_cache.borrow().get(&(def, args)).copied()
+    }
+
+    /// Records the result of evaluating one closed type-level const expression.
+    pub fn cache_const_eval(&self, def: DefId, args: SubstsId, value: ConstArg) {
+        self.const_eval_cache
+            .borrow_mut()
+            .insert((def, args), value);
+    }
+
     /// Clears the declaration registries of a previous HIR unit while keeping
     /// the interned type arena.
     ///
@@ -370,6 +391,7 @@ impl TyCtxt {
     pub fn reset_hir_registries(&self) {
         self.reuse_adt_defs.set(true);
         self.const_expr_texts.borrow_mut().clear();
+        self.const_eval_cache.borrow_mut().clear();
         self.deferred_const_bodies.borrow_mut().clear();
         self.deferred_const_rets.borrow_mut().clear();
         self.normalized_declared_rets.borrow_mut().clear();
@@ -1433,12 +1455,20 @@ impl TyCtxt {
         self.adts.borrow()[adt].generic_count
     }
 
-    /// Fills the fields of a reserved struct.
+    /// Sets the fields of a struct or union, in declaration order.
+    ///
+    /// Lowering fills the fields from the source types; type checking later
+    /// publishes the normalized template once closed const expressions have
+    /// been evaluated.
     pub fn fill_adt(&self, adt: AdtId, fields: Vec<FieldDef>) {
         self.adts.borrow_mut()[adt].fields = fields;
     }
 
-    /// Fills the variants of a reserved enum, in declaration order.
+    /// Sets the variants of an enum, in declaration order.
+    ///
+    /// Lowering fills the variants from the source declaration; type checking
+    /// later publishes the normalized field templates once closed const
+    /// expressions have been evaluated.
     pub fn fill_variants(&self, adt: AdtId, variants: Vec<VariantDef>) {
         self.adts.borrow_mut()[adt].variants = variants;
     }

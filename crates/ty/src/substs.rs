@@ -224,10 +224,11 @@ fn substitute_const_arg(ctxt: &TyCtxt, argument: ConstArg, args: &[GenericArg]) 
                     other => other,
                 })
                 .collect();
-            ConstArg::Unevaluated {
-                def,
-                args: ctxt.generic_substs(&normalized),
+            let args = ctxt.generic_substs(&normalized);
+            if let Some(value) = ctxt.cached_const_eval(def, args) {
+                return value;
             }
+            ConstArg::Unevaluated { def, args }
         }
         other => other,
     }

@@ -253,6 +253,7 @@ impl<'a> Checker<'a> {
     pub(crate) fn prepare(mut self) -> Self {
         seal_cancel::checkpoint();
         self.normalize_impl_headers();
+        self.normalize_aggregate_fields();
         self.validate_bound_arguments();
         self.validate_impl_const_args();
         self.validate_impl_supertraits();

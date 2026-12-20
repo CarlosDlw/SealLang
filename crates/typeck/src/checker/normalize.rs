@@ -12,14 +12,75 @@
 //! trait goal behind every projection it meets and reports `E3039` when the goal
 //! does not hold, so a projection is never silently treated as an opaque value.
 
+use seal_def::DefKind;
 use seal_error_codes as codes;
 use seal_span::Span;
-use seal_ty::{ConstArg, GenericArg, GenericParamDef, GenericParamKind, TraitRef, TyId, TyKind};
+use seal_ty::{
+    ConstArg, FieldDef, GenericArg, GenericParamDef, GenericParamKind, TraitRef, TyId, TyKind,
+    VariantDef,
+};
 
 use super::Checker;
 use super::trait_solver::Proof;
 
 impl Checker<'_> {
+    /// Normalizes every declared aggregate field, evaluating closed const
+    /// expressions before layout or monomorphization reads it.
+    ///
+    /// Fields are declared once as templates in the type context. Unlike
+    /// signatures and implementation headers, no body check normalizes them
+    /// again, so a closed length such as `[usize; { N }]` with a file-scope
+    /// `const N` would keep its unevaluated form and reach layout and
+    /// monomorphization as a symbolic length.
+    pub(super) fn normalize_aggregate_fields(&mut self) {
+        let definitions: Vec<seal_def::DefId> = self
+            .hir
+            .definitions()
+            .iter_enumerated()
+            .filter(|(_, data)| {
+                matches!(data.kind, DefKind::Struct | DefKind::Union | DefKind::Enum)
+            })
+            .map(|(definition, _)| definition)
+            .collect();
+        let tcx = self.hir.ty_ctxt();
+        for definition in definitions {
+            let Some(adt) = self.hir.adt(definition) else {
+                continue;
+            };
+            let definition_data = tcx.adt(adt);
+            let env = self.hir.param_env(definition);
+            let normalize = |ty| tcx.normalize_with_const(ty, &env, self.evaluator).ty;
+            let fields = definition_data
+                .fields
+                .iter()
+                .map(|field| FieldDef {
+                    def: field.def,
+                    name: field.name,
+                    ty: normalize(field.ty),
+                })
+                .collect();
+            let variants = definition_data
+                .variants
+                .iter()
+                .map(|variant| VariantDef {
+                    def: variant.def,
+                    name: variant.name,
+                    fields: variant
+                        .fields
+                        .iter()
+                        .map(|field| FieldDef {
+                            def: field.def,
+                            name: field.name,
+                            ty: normalize(field.ty),
+                        })
+                        .collect(),
+                })
+                .collect();
+            tcx.fill_adt(adt, fields);
+            tcx.fill_variants(adt, variants);
+        }
+    }
+
     /// Rewrites every projection in `ty` under the current environment.
     ///
     /// A type without projections comes back as the same `TyId`, so this is free

@@ -161,6 +161,56 @@ fn block_scope_constants_work_in_local_array_types_and_repeats() {
 }
 
 #[test]
+fn array_fields_with_named_const_lengths_compile_and_run() {
+    let file = SourceFile::new(
+        "const-array-fields",
+        r#"
+const N: usize = 6;
+struct Node { len: usize, keys: [usize; N] }
+struct Wrapper { node: Node, tail: [u8; { N + 1 }] }
+enum Shape { Full { keys: [usize; N] }, Empty }
+union Bits { keys: [usize; N], tag: usize }
+struct Generic<const M: usize> { slots: [u8; { M + 1 }] }
+func main() -> i32 {
+  let node = Node { len: 1, keys: [usize::MAX; N] };
+  let wrapper = Wrapper { node: node, tail: [2; { N + 1 }] };
+  let shape = Shape::Full { keys: [3; N] };
+  let _bits = Bits { tag: 5 };
+  let generic: Generic<2> = Generic { slots: [4, 5, 6] };
+  let first = match shape {
+    Shape::Full { keys } => keys[5] as i32,
+    Shape::Empty => 1,
+  };
+  if wrapper.node.keys[0] == usize::MAX
+    && wrapper.tail[6] == 2
+    && generic.slots[2] == 6
+  {
+    first
+  } else {
+    2
+  }
+}
+"#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_sealc"))
+        .arg("run")
+        .arg(file.path())
+        .output()
+        .expect("the compiler runs");
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn a_zero_field_struct_without_an_annotation_is_reported() {
     reject(
         "generic-zero-field",
