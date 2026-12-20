@@ -544,7 +544,13 @@ pub(crate) fn build_package_header(
     let mut plan = model.to_plan(db.symbols());
     for (index, entry) in plan.packages.iter_mut().enumerate() {
         if !closure.contains(&index) {
+            // Packages outside the closure take no part in this lowering. Their
+            // API declarations would otherwise fail against the cleared module
+            // graph and report phantom diagnostics on the project's primary file.
             entry.files.clear();
+            entry.exposed.clear();
+            entry.dependencies.clear();
+            entry.prelude = None;
         }
     }
     let mut asts: Vec<(SpanFile, Arc<seal_ast::Ast>)> = Vec::new();

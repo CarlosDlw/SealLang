@@ -1280,6 +1280,32 @@ fn a_revision_cancelled_by_a_write_stores_nothing() {
 }
 
 #[test]
+fn packages_outside_the_lowering_closure_do_not_report_on_the_primary_file() {
+    let files = allocate(2);
+    let mut db = RootDatabase::new();
+    db.set_file_text(files[0], Arc::from("func main() {}\n"));
+    db.set_file_text(files[1], Arc::from("func unused() {}\n"));
+    let mut unrelated = project(&files[1..]);
+    unrelated.packages[0].name = "unrelated".to_owned();
+    unrelated.packages[0].exposed = vec![vec!["missing".to_owned()]];
+    let mut app = project(&files[..1]);
+    app.packages[0].name = "app".to_owned();
+    db.set_project(Project {
+        packages: vec![unrelated.packages.remove(0), app.packages.remove(0)],
+        primary: 1,
+    })
+    .expect("the project is valid");
+    let diagnostics = db
+        .file_frontend_diagnostics(files[0])
+        .expect("the file lowers");
+    assert!(
+        diagnostics.for_file(files[0]).next().is_none(),
+        "a package outside the closure must not report on the app file: {:?}",
+        diagnostics.entries()
+    );
+}
+
+#[test]
 fn per_file_diagnostics_split_header_body_and_frontend_from_one_lowering() {
     let (db, files) =
         setup(&["func same() {}\nfunc same() {}\npublic func broken() -> i32 { true }\n"]);

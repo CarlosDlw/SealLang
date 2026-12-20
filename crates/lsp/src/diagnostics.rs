@@ -134,10 +134,7 @@ pub(crate) fn ide_diagnostic(
             seal_ide::DiagnosticTag::Unnecessary => lsp_types::DiagnosticTag::UNNECESSARY,
         })
         .collect();
-    let data = diagnostic
-        .code
-        .as_ref()
-        .map(|code| serde_json::json!({ "code": code }));
+    let data = diagnostic_data(diagnostic.code.as_deref());
     let mut converted = LspDiagnostic {
         range: crate::convert::range(&index, diagnostic.range, encoding),
         severity: Some(crate::convert::severity(diagnostic.severity)),
@@ -154,6 +151,15 @@ pub(crate) fn ide_diagnostic(
         diagnostic: Some(converted),
         truncated,
     }
+}
+
+/// Builds the opaque data payload shared by frontend and checker diagnostics.
+///
+/// Both sources can report the same error for one file. Their editor-visible
+/// identity is the same only when metadata such as `data` also agrees, so the
+/// two conversions must not label their origin differently.
+pub(crate) fn diagnostic_data(code: Option<&str>) -> Option<serde_json::Value> {
+    code.map(|code| serde_json::json!({ "code": code }))
 }
 
 /// Converts one checker diagnostic with per-diagnostic limits.
@@ -211,7 +217,7 @@ pub(crate) fn check_diagnostic(
         message,
         related_information: (!related.is_empty()).then_some(related),
         tags: None,
-        data: Some(serde_json::json!({ "source": "check" })),
+        data: diagnostic_data(diagnostic.code.as_deref()),
     };
     fit_diagnostic_to_budget(&mut converted, &mut truncated);
     ConvertedDiagnostic {
@@ -554,7 +560,7 @@ mod tests {
         DIAGNOSTIC_FILE_MAX_BYTES, DIAGNOSTIC_ITEM_MAX_BYTES, DIAGNOSTIC_MESSAGE_MAX_BYTES,
         DIAGNOSTIC_RELATED_MAX_COUNT, DIAGNOSTIC_RELATED_MESSAGE_MAX_BYTES, MESSAGE_MARKER,
         cap_diagnostics, check_diagnostic, compose_message_bounded, deduplicate_diagnostics,
-        diagnostic_serialized_len,
+        diagnostic_serialized_len, ide_diagnostic,
     };
     use crate::checker::{CheckDiagnostic, CheckRelated};
 
@@ -603,6 +609,51 @@ mod tests {
         variants.push(with_source);
         assert_eq!(deduplicate_diagnostics(&mut variants), 0);
         assert_eq!(variants.len(), 6);
+    }
+
+    #[test]
+    fn frontend_and_checker_diagnostics_for_the_same_error_collapse() {
+        let vfs = Vfs::new();
+        let path = VfsPath::parse("/ws/main.sl").expect("path");
+        let mut batch = ChangeBatch::new();
+        batch.push(Change::SetOverlay {
+            path: path.clone(),
+            text: Arc::from("func main() {}\n"),
+            version: 1,
+        });
+        let change = vfs.apply(&batch);
+        let vfs = change.vfs;
+        let file = vfs.file_id(&path).expect("file id");
+        let frontend = seal_ide::Diagnostic {
+            severity: seal_ide::Severity::Error,
+            code: Some("E4011".to_owned()),
+            message: "a constant context cannot call a non-`const` function".to_owned(),
+            range: seal_vfs::TextRange::new(0, 4),
+            helps: vec![
+                "declare the callee as `const func`, or move the call to run time".to_owned(),
+            ],
+            ..seal_ide::Diagnostic::default()
+        };
+        let checker = CheckDiagnostic {
+            file: "/ws/main.sl".to_owned(),
+            start: 0,
+            end: 4,
+            severity: DiagnosticSeverity::ERROR,
+            code: Some("E4011".to_owned()),
+            message: "a constant context cannot call a non-`const` function\n\n\
+                      declare the callee as `const func`, or move the call to run time"
+                .to_owned(),
+            related: Vec::new(),
+        };
+        let converted_frontend = ide_diagnostic(&vfs, file, PositionEncoding::Utf16, &frontend)
+            .diagnostic
+            .expect("the frontend diagnostic converts");
+        let converted_checker = check_diagnostic(&vfs, file, PositionEncoding::Utf16, &checker)
+            .diagnostic
+            .expect("the checker diagnostic converts");
+        assert_eq!(converted_frontend.data, converted_checker.data);
+        let (kept, _) = cap_diagnostics(vec![converted_frontend, converted_checker], 10);
+        assert_eq!(kept.len(), 1, "the same error must appear once: {kept:?}");
     }
 
     #[test]

@@ -82,22 +82,28 @@ pub(crate) fn locate(
     files: &SpanFiles,
     lengths: &BTreeMap<FileId, u32>,
 ) -> Vec<LocatedDiagnostic> {
-    let mut entries: Vec<LocatedDiagnostic> = diagnostics
-        .iter()
-        .map(|diagnostic| {
-            let file = compiler::primary_span(diagnostic)
-                .map(|span| files.get(span.file()))
-                .unwrap_or_else(|| files.primary());
-            let text_len = lengths.get(&file).copied().unwrap_or(0);
-            LocatedDiagnostic {
-                file,
-                diagnostic: compiler::convert(diagnostic, text_len, |span| {
-                    let file = files.get(span);
-                    Some((file, lengths.get(&file).copied().unwrap_or(0)))
-                }),
-            }
-        })
-        .collect();
+    let mut entries: Vec<LocatedDiagnostic> = Vec::with_capacity(diagnostics.len());
+    for diagnostic in &diagnostics {
+        // A diagnostic without labels belongs to the package's primary file.
+        // A labeled diagnostic whose file is not in the span map cannot be
+        // placed in any editor file: dropping it is safer than clamping its
+        // offsets onto the primary file and marking unrelated code.
+        let file = match compiler::primary_span(diagnostic) {
+            Some(span) => match files.try_get(span.file()) {
+                Some(file) => file,
+                None => continue,
+            },
+            None => files.primary(),
+        };
+        let text_len = lengths.get(&file).copied().unwrap_or(0);
+        entries.push(LocatedDiagnostic {
+            file,
+            diagnostic: compiler::convert(diagnostic, text_len, |span| {
+                let file = files.try_get(span)?;
+                Some((file, lengths.get(&file).copied().unwrap_or(0)))
+            }),
+        });
+    }
     entries.sort_by(|left, right| {
         left.file
             .cmp(&right.file)

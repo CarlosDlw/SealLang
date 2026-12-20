@@ -126,7 +126,7 @@ impl CheckDiagnostic {
             message: self.message.clone(),
             related_information: (!related.is_empty()).then_some(related),
             tags: None,
-            data: Some(serde_json::json!({"source": "check"})),
+            data: crate::diagnostics::diagnostic_data(self.code.as_deref()),
         })
     }
 }
@@ -148,6 +148,20 @@ struct Record {
     notes: Vec<String>,
     #[serde(default)]
     helps: Vec<String>,
+    #[serde(default)]
+    expansion: Option<RecordExpansion>,
+}
+
+#[derive(Deserialize)]
+struct RecordExpansion {
+    call_site: ExpansionCallSite,
+}
+
+#[derive(Deserialize)]
+struct ExpansionCallSite {
+    file: Option<String>,
+    byte_start: Option<u32>,
+    byte_end: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -255,7 +269,7 @@ fn convert(record: Record) -> Option<CheckDiagnostic> {
         &record.helps,
     );
     let file = primary.file.clone()?;
-    let related = record
+    let mut related: Vec<CheckRelated> = record
         .labels
         .iter()
         .enumerate()
@@ -265,14 +279,24 @@ fn convert(record: Record) -> Option<CheckDiagnostic> {
                 file: label.file.clone()?,
                 start: label.byte_start?,
                 end: label.byte_end?,
-                message: if label.label.is_empty() {
-                    record.message.clone()
-                } else {
-                    label.label.clone()
-                },
+                message: label.label.clone(),
             })
         })
         .collect();
+    if let Some(expansion) = &record.expansion
+        && let (Some(file), Some(start), Some(end)) = (
+            expansion.call_site.file.clone(),
+            expansion.call_site.byte_start,
+            expansion.call_site.byte_end,
+        )
+    {
+        related.push(CheckRelated {
+            file,
+            start,
+            end,
+            message: "the expansion starts here".to_owned(),
+        });
+    }
     Some(CheckDiagnostic {
         file,
         start: primary.byte_start?,
@@ -440,6 +464,19 @@ mod tests {
         assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
         assert_eq!(parsed.diagnostics[0].message, "the entry is missing");
         assert_eq!(parsed.diagnostics[1].message, "bad entry");
+    }
+
+    #[test]
+    fn an_expansion_call_site_becomes_related_information() {
+        let parsed = parse(&[line(
+            r#"{"schema_version":1,"level":"error","code":"E3002","message":"bad","labels":[{"file":"/ws/src/main.sl","byte_start":4,"byte_end":8,"is_primary":true,"label":""}],"expansion":{"rule":0,"mark":1,"parent":null,"call_site":{"file":"/ws/src/main.sl","byte_start":10,"byte_end":15}}}"#,
+        )]);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let related = &parsed.diagnostics[0].related;
+        assert_eq!(related.len(), 1, "{related:?}");
+        assert_eq!(related[0].file, "/ws/src/main.sl");
+        assert_eq!((related[0].start, related[0].end), (10, 15));
+        assert_eq!(related[0].message, "the expansion starts here");
     }
 
     #[test]
