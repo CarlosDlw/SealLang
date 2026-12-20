@@ -60,7 +60,9 @@ matching byte while `text.chars().count()` consumes the remaining scalars.
 
 `from_utf8_checked(*[u8]) -> Result<*str, Utf8Error>` validates external bytes
 in place and reports the first invalid position through `valid_up_to` and
-`error_len`; `from_utf8(*[u8]) -> Option<*str>` is the `Option`-returning
+`error_len`; `Utf8Error` formats as `invalid UTF-8 at byte N` for people and as
+`Utf8Error { valid_up_to: N, error_len: Some(M) }` or `... None }` for
+diagnostics, and it implements `Error`; `from_utf8(*[u8]) -> Option<*str>` is the `Option`-returning
 wrapper, and `from_utf8_unchecked` is an `unsafe func` for bytes the caller
 already validated. None of these constructors allocates. The full byte-index,
 panic-message, empty-pattern, and line-ending rules live in

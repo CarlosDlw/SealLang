@@ -1,5 +1,10 @@
 module str;
 
+use fmt::Developer;
+use fmt::Error as FmtError;
+use fmt::Format;
+use fmt::Formatter;
+use fmt::Human;
 use option::Option;
 use result::Result;
 
@@ -87,6 +92,34 @@ public struct Utf8Error {
 }
 
 impl Copy for Utf8Error {}
+
+impl Format<Human> for Utf8Error {
+  func fmt(self: *Utf8Error, f: *mut Formatter) -> Result<(), FmtError> {
+    f.text("invalid UTF-8 at byte ")?;
+    f.integer((*self).valid_up_to as i128, 64)
+  }
+}
+
+impl Format<Developer> for Utf8Error {
+  func fmt(self: *Utf8Error, f: *mut Formatter) -> Result<(), FmtError> {
+    f.text("Utf8Error { valid_up_to: ")?;
+    f.integer((*self).valid_up_to as i128, 64)?;
+    f.text(", error_len: ")?;
+    match (*self).error_len() {
+      Option::Some(length) => {
+        f.text("Some(")?;
+        f.integer(length as i128, 64)?;
+        f.text(")")?;
+      }
+      Option::None => {
+        f.text("None")?;
+      }
+    }
+    f.text(" }")
+  }
+}
+
+impl<'a> error::Error<'a> for Utf8Error {}
 
 impl Utf8Error {
   /// Returns the byte index of the first invalid sequence.

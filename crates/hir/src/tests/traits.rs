@@ -1332,3 +1332,51 @@ fn an_associated_constant_of_an_impl_keeps_its_self_type() {
     }
     assert_invariants(&fixture, &hir);
 }
+
+#[test]
+fn a_disproved_bound_keeps_a_blanket_and_a_manual_impl_disjoint() {
+    let (fixture, hir) = lower_clean(
+        "trait From<T> {} \
+         trait Into<T> {} \
+         trait TryFrom<T> { type Error; } \
+         struct Even {} \
+         impl<T, U: From<T>> Into<U> for T {} \
+         impl<T, U: Into<T>> TryFrom<U> for T { type Error = i32; } \
+         impl TryFrom<i32> for Even { type Error = i32; }",
+    );
+    assert_eq!(hir.trait_impls().len(), 3);
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn an_implied_bound_still_reports_blanket_overlap() {
+    let fixture = Fixture::new(
+        "trait From<T> {} \
+         trait Into<T> {} \
+         trait TryFrom<T> { type Error; } \
+         struct Even {} \
+         impl<T, U: From<T>> Into<U> for T {} \
+         impl<T, U: Into<T>> TryFrom<U> for T { type Error = i32; } \
+         impl From<i32> for Even {} \
+         impl TryFrom<i32> for Even { type Error = i32; }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2058", "overlaps");
+}
+
+#[test]
+fn a_generic_impl_method_normalizes_its_associated_types() {
+    let (fixture, hir) = lower_clean(
+        "trait Produce<T> { \
+             type Output; \
+             func make(self: Self) -> Self::Output; \
+             func pair(self: Self, value: Self::Output) -> Self::Output; \
+         } \
+         impl<T> Produce<T> for T { \
+             type Output = T; \
+             func make(self: T) -> T { self } \
+             func pair(self: T, value: T) -> T { value } \
+         }",
+    );
+    assert_invariants(&fixture, &hir);
+}

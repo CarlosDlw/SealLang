@@ -492,6 +492,11 @@ impl<'a> Rendering<'a> {
     fn res(&self, res: &Res) -> String {
         match res {
             Res::Function(def) => format!("Function({})", self.def(*def)),
+            Res::AssociatedFunction { function, self_ty } => format!(
+                "AssociatedFunction({} via {})",
+                self.def(*function),
+                self.ty(*self_ty)
+            ),
             Res::TraitFunction {
                 function,
                 trait_ref,

@@ -1409,6 +1409,39 @@ fn a_default_body_reports_an_unknown_method() {
     fixture.expect("E3027", "no method named `missing`");
 }
 
+#[test]
+fn a_blanket_try_from_does_not_steal_a_manual_impl_projection() {
+    let source = "\
+        enum Result<T, E> { Ok(T), Err(E) } \
+        trait From<T> {} \
+        trait Into<T> {} \
+        trait TryFrom<T> { \
+            type Error; \
+            func try_from(value: T) -> Result<Self, Self::Error>; \
+        } \
+        struct Even { value: i32 } \
+        struct NotEven { value: i32 } \
+        impl<T, U: From<T>> Into<U> for T {} \
+        impl<T, U: Into<T>> TryFrom<U> for T { \
+            type Error = (); \
+            func try_from(value: U) -> Result<T, ()> { \
+                let _ = value; \
+                Result::Err(()) \
+            } \
+        } \
+        impl TryFrom<i32> for Even { \
+            type Error = NotEven; \
+            func try_from(value: i32) -> Result<Even, NotEven> { \
+                Result::Err(NotEven { value: value }) \
+            } \
+        } \
+        func tried<U, T: TryFrom<U>>(value: U) -> Result<T, <T as TryFrom<U>>::Error> { \
+            T::try_from(value) \
+        } \
+        func parse(value: i32) -> Result<Even, NotEven> { tried(value) }";
+    check_clean(source);
+}
+
 fn trait_method_named(fixture: &super::support::Fixture, hir: &seal_hir::Hir, name: &str) -> DefId {
     let symbol = fixture.interner().intern(name);
     hir.definitions()

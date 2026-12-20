@@ -479,7 +479,7 @@ impl Checker<'_> {
         matches!(
             self.body().expr(target).kind,
             seal_hir::ExprKind::Path {
-                res: seal_hir::Res::Function(_),
+                res: seal_hir::Res::Function(_) | seal_hir::Res::AssociatedFunction { .. },
                 ..
             }
         )

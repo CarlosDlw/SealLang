@@ -41,7 +41,11 @@ pub(crate) fn callees(hir: &Hir, body: &Body) -> Vec<DefId> {
         for expression in hir_body.exprs().iter() {
             match &expression.kind {
                 seal_hir::ExprKind::Path { res, .. } => match res {
-                    Res::Function(definition) => found.push(*definition),
+                    Res::Function(definition)
+                    | Res::AssociatedFunction {
+                        function: definition,
+                        ..
+                    } => found.push(*definition),
                     Res::TraitFunction { function, .. } => found.push(*function),
                     Res::Const(definition) => found.push(*definition),
                     Res::AssocConst {

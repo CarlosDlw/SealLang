@@ -163,6 +163,7 @@ impl Lowering<'_> {
                         Some(res) => {
                             let (expected, owner) = match res {
                                 crate::Res::Function(function)
+                                | crate::Res::AssociatedFunction { function, .. }
                                 | crate::Res::TraitFunction { function, .. } => {
                                     (self.own_generic_count(function), function)
                                 }
@@ -592,7 +593,7 @@ impl Lowering<'_> {
         // that produced a function reference, so a call, an argument, and a
         // coercion all report the same thing at the place the name is written.
         if let ExprKind::Path {
-            res: crate::Res::Function(function),
+            res: crate::Res::Function(function) | crate::Res::AssociatedFunction { function, .. },
             ..
         } = &kind
         {
@@ -854,6 +855,7 @@ impl Lowering<'_> {
                     name_span,
                     type_args,
                     function_args,
+                    None,
                 );
             }
             InherentLookup::Rejected => return ExprKind::Error,
@@ -889,13 +891,18 @@ impl Lowering<'_> {
         match methods {
             TraitMethodLookup::Found {
                 trait_def,
+                trait_ref,
                 function,
-                ..
             } => {
                 self.warn_deprecated(function, name_span);
                 self.warn_deprecated(trait_def, name_span);
                 let expected = self.own_generic_count(function);
                 let function_args = self.lower_expr_arguments(function, function_args, expected);
+                let qualified = matches!(
+                    self.hir.ty_ctxt().kind(trait_ref.self_ty),
+                    seal_ty::TyKind::Param(_)
+                )
+                .then_some(self_ty);
                 self.qualified_function(
                     function,
                     trait_def,
@@ -903,6 +910,7 @@ impl Lowering<'_> {
                     name_span,
                     type_args,
                     function_args,
+                    qualified,
                 )
             }
             TraitMethodLookup::Default {
@@ -2074,6 +2082,7 @@ impl Lowering<'_> {
     }
 
     /// Turns a resolved associated function into a callable path.
+    #[allow(clippy::too_many_arguments)]
     fn qualified_function(
         &mut self,
         function: DefId,
@@ -2082,6 +2091,7 @@ impl Lowering<'_> {
         name_span: Span,
         args: Option<seal_ty::SubstsId>,
         function_args: Option<seal_ty::SubstsId>,
+        qualified_self: Option<seal_ty::TyId>,
     ) -> ExprKind {
         if self.hir.receiver(function).is_some() {
             let function_name = self.interner.resolve(name);
@@ -2100,8 +2110,12 @@ impl Lowering<'_> {
             return ExprKind::Error;
         }
 
+        let res = match qualified_self {
+            Some(self_ty) => crate::Res::AssociatedFunction { function, self_ty },
+            None => crate::Res::Function(function),
+        };
         ExprKind::Path {
-            res: crate::Res::Function(function),
+            res,
             args,
             function_args,
         }
@@ -3322,7 +3336,10 @@ impl Lowering<'_> {
                 _ => crate::Res::Function(definition),
             };
             let (expected, owner) = match res {
-                crate::Res::Function(function) => (self.own_generic_count(function), function),
+                crate::Res::Function(function)
+                | crate::Res::AssociatedFunction { function, .. } => {
+                    (self.own_generic_count(function), function)
+                }
                 _ => (0, self.expression_owner()),
             };
             let generic = function_args.or(root_args);

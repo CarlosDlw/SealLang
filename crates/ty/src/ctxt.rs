@@ -439,6 +439,9 @@ impl TyCtxt {
         let arguments = self.substs_args(trait_ref.args);
         let implementations = self.trait_impls.borrow();
         let mut selected = None;
+        let mut ambiguous_bounds = false;
+        let env = ParamEnv::new();
+        let mut cache = FxHashMap::default();
         for implementation in implementations.iter() {
             if implementation.trait_ref.trait_def != trait_ref.trait_def {
                 continue;
@@ -490,7 +493,20 @@ impl TyCtxt {
                     }
                 }
             }
-            if !complete || selected.is_some() {
+            if !complete {
+                return None;
+            }
+            let bounds = crate::trait_solver::Solver::new(self, &env, None, &mut cache)
+                .check_impl_bounds(implementation.def, matched.left(), matched.left_consts(), 0);
+            match bounds {
+                crate::trait_solver::Proof::Proven => {}
+                crate::trait_solver::Proof::Missing => continue,
+                crate::trait_solver::Proof::Ambiguous | crate::trait_solver::Proof::Recursive => {
+                    ambiguous_bounds = true;
+                    continue;
+                }
+            }
+            if selected.is_some() || ambiguous_bounds {
                 return None;
             }
             selected = Some((implementation.clone(), impl_arguments));

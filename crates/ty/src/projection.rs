@@ -7,25 +7,26 @@
 //! so the trait's `Self` and arguments are replaced by the projection's own
 //! before the bounds can answer anything.
 
-use seal_hir::Hir;
-use seal_ty::{Bound, GenericArg, TraitRef, TyId};
+use crate::const_arg::GenericArg;
+use crate::ctxt::TyCtxt;
+use crate::generics::{Bound, TraitRef};
+use crate::id::TyId;
 
 /// Returns the bounds `projection` promises, instantiated for its use site.
 ///
 /// A projection of a trait with no matching declaration, or one whose
 /// declaration carries no bounds, promises nothing and returns an empty list.
-pub(super) fn projection_bounds(hir: &Hir, projection: TyId) -> Vec<Bound> {
-    let ctxt = hir.ty_ctxt();
+pub fn projection_bounds(ctxt: &TyCtxt, projection: TyId) -> Vec<Bound> {
     let Some((assoc, self_ty, args)) = ctxt.projection_parts(projection) else {
         return Vec::new();
     };
-    let Some(generics) = hir.generics(assoc) else {
+    let Some(generics) = ctxt.generics(assoc) else {
         return Vec::new();
     };
     let Some(trait_def) = generics.parent else {
         return Vec::new();
     };
-    let Some(definition) = hir.trait_definition(trait_def) else {
+    let Some(definition) = ctxt.trait_def(trait_def) else {
         return Vec::new();
     };
     let Some(declaration) = definition

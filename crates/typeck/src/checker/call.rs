@@ -32,7 +32,12 @@ impl Checker<'_> {
     ) -> TyId {
         let (function, supplied_trait_ref) = match self.body().expr(callee).kind.clone() {
             ExprKind::Path {
-                res: Res::Function(definition),
+                res:
+                    Res::Function(definition)
+                    | Res::AssociatedFunction {
+                        function: definition,
+                        ..
+                    },
                 ..
             } => (Some(definition), None),
             ExprKind::Path {
@@ -121,8 +126,15 @@ impl Checker<'_> {
             );
         }
         let from_impl = self.impl_of_function(function).is_some();
+        let associated_self = self.body().expr_associated_self(callee);
         let (seed, const_seed) = if from_impl {
-            match self.associated_seed(function, explicit.as_deref(), expected, span) {
+            match self.associated_seed(
+                function,
+                explicit.as_deref(),
+                expected,
+                associated_self,
+                span,
+            ) {
                 Some(seed) => seed,
                 None => {
                     for arg in args {

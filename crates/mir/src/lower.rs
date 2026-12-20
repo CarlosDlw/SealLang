@@ -1258,7 +1258,7 @@ impl<'a> BodyLowering<'a> {
                 }
             }
             ExprKind::Path {
-                res: Res::Function(_) | Res::TraitFunction { .. },
+                res: Res::Function(_) | Res::AssociatedFunction { .. } | Res::TraitFunction { .. },
                 ..
             } => {
                 if let Some(dest) = dest {
@@ -2158,7 +2158,12 @@ impl<'a> BodyLowering<'a> {
 
         let function = match self.body.expr(callee).kind.clone() {
             ExprKind::Path {
-                res: Res::Function(definition),
+                res:
+                    Res::Function(definition)
+                    | Res::AssociatedFunction {
+                        function: definition,
+                        ..
+                    },
                 ..
             } => Some(definition),
             ExprKind::Path {
@@ -3450,7 +3455,7 @@ impl<'a> BodyLowering<'a> {
                 ..
             } => self.lower_local_operand(local, ty, span),
             ExprKind::Path {
-                res: Res::Function(_) | Res::TraitFunction { .. },
+                res: Res::Function(_) | Res::AssociatedFunction { .. } | Res::TraitFunction { .. },
                 ..
             } => match self.typeck.function_address(expr) {
                 Some(instance) => {

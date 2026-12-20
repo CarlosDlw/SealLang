@@ -12,20 +12,20 @@
 
 use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
-use seal_hir::Hir;
-use seal_ty::{
-    Bound, ConstArg, ConstParamId, GenericArg, GenericParamDef, GenericParamKind, ParamEnv,
-    ParamTyId, TraitRef, TyId, TyKind,
-};
 
-use super::projection;
+use crate::const_arg::{ConstArg, ConstEvaluator, GenericArg};
+use crate::ctxt::TyCtxt;
+use crate::generics::{Bound, GenericParamDef, GenericParamKind, ParamEnv, TraitImplDef, TraitRef};
+use crate::id::{ConstParamId, ParamTyId, SubstsId, TyId};
+use crate::kind::TyKind;
+use crate::projection;
 
 /// The maximum number of nested proof steps for one goal.
 pub(super) const MAX_PROOF_DEPTH: usize = 32;
 
 /// The result of proving one trait goal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Proof {
+pub enum Proof {
     /// Exactly one implementation satisfies the goal.
     Proven,
     /// No implementation and no bound satisfies the goal.
@@ -37,24 +37,24 @@ pub(crate) enum Proof {
 }
 
 /// Shared state for one top-level proof.
-pub(super) struct Solver<'a> {
-    pub(super) hir: &'a Hir,
-    pub(super) env: &'a ParamEnv,
-    pub(super) evaluator: Option<&'a dyn seal_ty::ConstEvaluator>,
-    pub(super) cache: &'a mut FxHashMap<TraitRef, Proof>,
-    pub(super) active: FxHashSet<TraitRef>,
+pub struct Solver<'a> {
+    ctxt: &'a TyCtxt,
+    env: &'a ParamEnv,
+    evaluator: Option<&'a dyn ConstEvaluator>,
+    cache: &'a mut FxHashMap<TraitRef, Proof>,
+    active: FxHashSet<TraitRef>,
 }
 
 impl<'a> Solver<'a> {
-    /// Creates a solver over `hir` and the caller's parameter environment.
-    pub(super) fn new(
-        hir: &'a Hir,
+    /// Creates a solver over `ctxt` and the caller's parameter environment.
+    pub fn new(
+        ctxt: &'a TyCtxt,
         env: &'a ParamEnv,
-        evaluator: Option<&'a dyn seal_ty::ConstEvaluator>,
+        evaluator: Option<&'a dyn ConstEvaluator>,
         cache: &'a mut FxHashMap<TraitRef, Proof>,
     ) -> Self {
         Self {
-            hir,
+            ctxt,
             env,
             evaluator,
             cache,
@@ -63,7 +63,7 @@ impl<'a> Solver<'a> {
     }
 
     /// Proves `goal`, using and updating the cache.
-    pub(super) fn prove(&mut self, goal: TraitRef, depth: usize) -> Proof {
+    pub fn prove(&mut self, goal: TraitRef, depth: usize) -> Proof {
         if let Some(proof) = self.cache.get(&goal) {
             return *proof;
         }
@@ -77,7 +77,7 @@ impl<'a> Solver<'a> {
     }
 
     fn search(&mut self, goal: TraitRef, depth: usize) -> Proof {
-        match self.hir.ty_ctxt().kind(goal.self_ty) {
+        match self.ctxt.kind(goal.self_ty) {
             TyKind::Error => Proof::Proven,
             TyKind::Param(param) => self.prove_from_env(goal, param),
             TyKind::Projection { .. } => self.prove_from_projection(goal),
@@ -115,7 +115,7 @@ impl<'a> Solver<'a> {
     /// do for a type parameter.
     fn prove_from_projection(&mut self, goal: TraitRef) -> Proof {
         let mut found = Vec::new();
-        for bound in projection::projection_bounds(self.hir, goal.self_ty) {
+        for bound in projection::projection_bounds(self.ctxt, goal.self_ty) {
             let Bound::Trait(candidate) = bound else {
                 continue;
             };
@@ -147,14 +147,11 @@ impl<'a> Solver<'a> {
             }
             return;
         }
-        let Some(definition) = self.hir.trait_definition(candidate.trait_def) else {
+        let Some(definition) = self.ctxt.trait_def(candidate.trait_def) else {
             return;
         };
         for supertrait in &definition.supertraits {
-            let Some(instantiated) = self
-                .hir
-                .ty_ctxt()
-                .instantiate_supertrait(*supertrait, *candidate)
+            let Some(instantiated) = self.ctxt.instantiate_supertrait(*supertrait, *candidate)
             else {
                 continue;
             };
@@ -171,13 +168,13 @@ impl<'a> Solver<'a> {
 
     /// Proves a goal from the principal trait and supertraits of a trait object.
     ///
-    /// [`TyCtxt::dyn_trait_refs`](seal_ty::TyCtxt::dyn_trait_refs) already
+    /// [`TyCtxt::dyn_trait_refs`] already
     /// flattens supertraits depth-first and removes duplicate paths, so a
     /// diamond does not turn one proof into an ambiguity. Distinct arguments of
     /// the same supertrait remain distinct references and only the exact goal
     /// matches.
     fn prove_from_dyn(&self, goal: TraitRef) -> Proof {
-        let refs = self.hir.ty_ctxt().dyn_trait_refs(goal.self_ty);
+        let refs = self.ctxt.dyn_trait_refs(goal.self_ty);
         if refs.iter().any(|candidate| {
             candidate.trait_def == goal.trait_def && self.trait_refs_equal(*candidate, goal)
         }) {
@@ -198,7 +195,7 @@ impl<'a> Solver<'a> {
     /// candidate may bind more names than the goal, which is what a bound written
     /// as `T: Trait<A = u8, B = i32>` providing `T: Trait<A = u8>` means.
     fn bindings_match(&self, candidate: TraitRef, goal: TraitRef) -> bool {
-        let tcx = self.hir.ty_ctxt();
+        let tcx = self.ctxt;
         tcx.bindings_entries(goal.bindings)
             .into_iter()
             .all(|(assoc, expected)| {
@@ -211,11 +208,7 @@ impl<'a> Solver<'a> {
     fn prove_from_impls(&mut self, goal: TraitRef, depth: usize) -> Proof {
         let mut proven = 0usize;
         let mut ambiguous = false;
-        for implementation in self
-            .hir
-            .ty_ctxt()
-            .trait_impls_for(goal.trait_def, goal.self_ty)
-        {
+        for implementation in self.ctxt.trait_impls_for(goal.trait_def, goal.self_ty) {
             let Some((mapping, const_mapping)) = self.match_impl(&implementation.trait_ref, goal)
             else {
                 continue;
@@ -255,8 +248,8 @@ impl<'a> Solver<'a> {
     )> {
         let mut mapping = FxHashMap::default();
         let mut const_mapping = FxHashMap::default();
-        let tcx = self.hir.ty_ctxt();
-        if !seal_ty::match_template_with_consts(
+        let tcx = self.ctxt;
+        if !crate::match_template_with_consts(
             tcx,
             header.self_ty,
             goal.self_ty,
@@ -273,7 +266,7 @@ impl<'a> Solver<'a> {
         for (pattern, actual) in header_args.into_iter().zip(goal_args) {
             match (pattern, actual) {
                 (GenericArg::Type(pattern), GenericArg::Type(actual)) => {
-                    if !seal_ty::match_template_with_consts(
+                    if !crate::match_template_with_consts(
                         tcx,
                         pattern,
                         actual,
@@ -284,7 +277,7 @@ impl<'a> Solver<'a> {
                     }
                 }
                 (GenericArg::Const(pattern), GenericArg::Const(actual)) => {
-                    if !seal_ty::match_const_arg(pattern, actual, &mut const_mapping) {
+                    if !crate::match_const_arg(pattern, actual, &mut const_mapping) {
                         return None;
                     }
                 }
@@ -309,16 +302,16 @@ impl<'a> Solver<'a> {
     /// with the same instantiation.
     fn implementation_provides_bindings(
         &self,
-        implementation: &seal_ty::TraitImplDef,
+        implementation: &TraitImplDef,
         goal: TraitRef,
         mapping: &FxHashMap<ParamTyId, TyId>,
         const_mapping: &FxHashMap<ConstParamId, ConstArg>,
     ) -> Option<FxHashMap<ParamTyId, TyId>> {
-        let tcx = self.hir.ty_ctxt();
+        let tcx = self.ctxt;
         let mut mapping = mapping.clone();
         for (assoc, expected) in tcx.bindings_entries(goal.bindings) {
             let definition = implementation.assoc_ty(assoc)?;
-            let params = self.hir.flattened_generics(implementation.def);
+            let params = self.ctxt.flattened_generics(implementation.def);
             let arguments: Vec<GenericArg> = params
                 .iter()
                 .map(|parameter| match parameter.kind {
@@ -347,21 +340,22 @@ impl<'a> Solver<'a> {
             // parameters. A generic implementation provides every item type its
             // parameter can take, so the definition is a template for the goal;
             // only a concrete mismatch rejects it.
-            if !match_type(self.hir, normalized, expected, &mut mapping) {
+            if !match_type(self.ctxt, normalized, expected, &mut mapping) {
                 return None;
             }
         }
         Some(mapping)
     }
 
-    fn check_impl_bounds(
+    /// Checks every declared bound of `impl_def` under a parameter mapping.
+    pub fn check_impl_bounds(
         &mut self,
         impl_def: DefId,
         mapping: &FxHashMap<ParamTyId, TyId>,
         const_mapping: &FxHashMap<ConstParamId, ConstArg>,
         depth: usize,
     ) -> Proof {
-        let params = self.hir.flattened_generics(impl_def);
+        let params = self.ctxt.flattened_generics(impl_def);
         let mut arguments = Vec::with_capacity(params.len());
         for parameter in &params {
             match parameter.kind {
@@ -379,7 +373,7 @@ impl<'a> Solver<'a> {
                 }
             }
         }
-        let substs = self.hir.ty_ctxt().generic_substs(&arguments);
+        let substs = self.ctxt.generic_substs(&arguments);
         let mut result = Proof::Proven;
         for parameter in &params {
             let GenericParamKind::Type(param) = parameter.kind else {
@@ -402,36 +396,35 @@ impl<'a> Solver<'a> {
         &mut self,
         parameter: &GenericParamDef,
         argument: TyId,
-        substs: seal_ty::SubstsId,
+        substs: SubstsId,
         depth: usize,
     ) -> Proof {
         let mut result = Proof::Proven;
         for bound in &parameter.bounds {
             match bound {
                 Bound::Sized { relaxed: false } => {
-                    if !self.hir.ty_ctxt().is_sized(argument) {
+                    if !self.ctxt.is_sized(argument) {
                         return Proof::Missing;
                     }
                 }
                 Bound::Sized { relaxed: true } => {}
                 Bound::Copy => {
-                    if !self.hir.ty_ctxt().is_copy_with(argument, self.env) {
+                    if !self.ctxt.is_copy_with(argument, self.env) {
                         return Proof::Missing;
                     }
                 }
                 Bound::Trait(trait_ref) => {
-                    let self_ty = self.hir.ty_ctxt().substitute(trait_ref.self_ty, substs);
+                    let self_ty = self.ctxt.substitute(trait_ref.self_ty, substs);
                     let args: Vec<GenericArg> = self
-                        .hir
-                        .ty_ctxt()
+                        .ctxt
                         .substs_args(trait_ref.args)
                         .into_iter()
-                        .map(|argument| self.hir.ty_ctxt().substitute_generic_arg(argument, substs))
+                        .map(|argument| self.ctxt.substitute_generic_arg(argument, substs))
                         .collect();
                     let goal = TraitRef::new(
                         trait_ref.trait_def,
                         self_ty,
-                        self.hir.ty_ctxt().generic_substs(&args),
+                        self.ctxt.generic_substs(&args),
                     );
                     match self.prove(goal, depth + 1) {
                         Proof::Proven => {}
@@ -449,114 +442,12 @@ impl<'a> Solver<'a> {
 /// Matches a type template against a concrete type, binding template params.
 ///
 /// The algorithm is shared with HIR impl selection and coherence, so the
-/// definition lives in [`seal_ty::match_template`].
-pub(super) fn match_type(
-    hir: &Hir,
+/// definition lives in [`crate::match_template`].
+pub fn match_type(
+    ctxt: &TyCtxt,
     pattern: TyId,
     actual: TyId,
     mapping: &mut FxHashMap<ParamTyId, TyId>,
 ) -> bool {
-    seal_ty::match_template(hir.ty_ctxt(), pattern, actual, mapping)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use seal_diagnostics::{DiagCtxt, SilentEmitter};
-    use seal_hir::Hir;
-    use seal_span::{FileName, SourceMap};
-    use seal_symbol::Interner;
-    use seal_ty::{IntTy, ParamEnv, TraitRef, TyId};
-
-    use super::{Proof, Solver};
-
-    fn lower(source: &str) -> (Hir, Interner) {
-        let map = Arc::new(SourceMap::new());
-        let id = map
-            .add_file(FileName::virtual_name("test.sl"), source.to_owned())
-            .expect("test source registers");
-        let file = map.file(id).expect("registered file exists");
-        let dcx = DiagCtxt::new(Box::new(SilentEmitter::new()), Arc::clone(&map));
-        let interner = Interner::new();
-        let lexed = seal_lexer::lex(&file, &dcx, &interner);
-        let ast = seal_parser::parse(&lexed, &dcx, &interner);
-        let hir = Hir::lower(&ast, &dcx, &interner);
-        (hir, interner)
-    }
-
-    fn object(hir: &Hir, interner: &Interner, name: &str, args: &[TyId]) -> TyId {
-        let trait_def = hir
-            .trait_def(interner.intern(name))
-            .unwrap_or_else(|| panic!("trait `{name}` was not lowered"));
-        hir.ty_ctxt().dyn_ty(trait_def, hir.ty_ctxt().substs(args))
-    }
-
-    fn goal(hir: &Hir, interner: &Interner, name: &str, object: TyId, args: &[TyId]) -> TraitRef {
-        let trait_def = hir
-            .trait_def(interner.intern(name))
-            .unwrap_or_else(|| panic!("trait `{name}` was not lowered"));
-        TraitRef::new(trait_def, object, hir.ty_ctxt().substs(args))
-    }
-
-    fn prove(hir: &Hir, goal: TraitRef) -> Proof {
-        let env = ParamEnv::new();
-        let mut cache = seal_hash::FxHashMap::default();
-        Solver::new(hir, &env, None, &mut cache).prove(goal, 0)
-    }
-
-    #[test]
-    fn dyn_object_proves_principal_and_super_traits() {
-        let (hir, interner) = lower("trait Base {} trait Child: Base {} trait Missing {}");
-        let object = object(&hir, &interner, "Child", &[]);
-
-        assert_eq!(
-            prove(&hir, goal(&hir, &interner, "Child", object, &[])),
-            Proof::Proven
-        );
-        assert_eq!(
-            prove(&hir, goal(&hir, &interner, "Base", object, &[])),
-            Proof::Proven
-        );
-        assert_eq!(
-            prove(&hir, goal(&hir, &interner, "Missing", object, &[])),
-            Proof::Missing
-        );
-    }
-
-    #[test]
-    fn dyn_diamond_supertraits_are_not_ambiguous() {
-        let (hir, interner) = lower(
-            "trait Root {} trait Left: Root {} trait Right: Root {} trait Leaf: Left + Right {}",
-        );
-        let object = object(&hir, &interner, "Leaf", &[]);
-        assert_eq!(
-            prove(&hir, goal(&hir, &interner, "Root", object, &[])),
-            Proof::Proven
-        );
-    }
-
-    #[test]
-    fn dyn_goals_keep_distinct_trait_arguments() {
-        let (hir, interner) =
-            lower("trait Convert<T> {} trait Both: Convert<i32> + Convert<bool> {}");
-        let object = object(&hir, &interner, "Both", &[]);
-        let tcx = hir.ty_ctxt();
-        let int = tcx.int_ty(IntTy::I32);
-        let bool_ty = tcx.bool_ty();
-        let byte = tcx.uint_ty(seal_ty::UintTy::U8);
-
-        assert_eq!(
-            prove(&hir, goal(&hir, &interner, "Convert", object, &[int])),
-            Proof::Proven
-        );
-        assert_eq!(
-            prove(&hir, goal(&hir, &interner, "Convert", object, &[bool_ty])),
-            Proof::Proven
-        );
-        assert_eq!(
-            prove(&hir, goal(&hir, &interner, "Convert", object, &[byte])),
-            Proof::Missing
-        );
-    }
+    crate::match_template(ctxt, pattern, actual, mapping)
 }

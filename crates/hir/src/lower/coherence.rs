@@ -2,17 +2,23 @@
 //!
 //! The check runs on the impl headers, before any body or method is validated.
 //! Two headers overlap when a substitution exists that makes their self types
-//! and trait arguments equal; bounds on the impl's parameters are ignored,
-//! because a bound restricts which types can use an impl but does not make two
-//! impls disjoint. Ambiguity is rejected here so the solver never has to guess.
+//! and trait arguments equal and the bounds of both implementations can hold
+//! for that substitution. A bound that is already disproved for the unified
+//! headers makes the implementations disjoint; a bound with free parameters is
+//! treated as satisfiable so coherence stays conservative. Ambiguity is
+//! rejected here so the solver never has to guess.
 
 use seal_def::DefId;
 use seal_error_codes as codes;
-use seal_hash::FxHashSet;
+use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
-use seal_ty::{TemplateUnifier, TraitRef, TyId};
+use seal_ty::{
+    Bound, ConstArg, GenericArg, GenericParamKind, ParamEnv, TemplateMatch, TemplateUnifier,
+    TraitRef, TyCtxt, TyId,
+};
 
 use super::Lowering;
+use crate::trait_solver::{Proof, Solver};
 
 /// One impl header considered by the coherence check.
 struct Header {
@@ -145,7 +151,10 @@ impl Lowering<'_> {
 
     /// Returns the unifying substitution when the two headers can be equal.
     ///
-    /// The returned text is empty when the headers are already identical.
+    /// The returned text is empty when the headers are already identical. A
+    /// unification whose constraints make one implementation's bounds
+    /// impossible is not an overlap: that implementation cannot apply to any
+    /// type the other one covers.
     fn overlapping_header(&self, left: &Header, right: &Header) -> Option<Option<String>> {
         let ctxt = self.hir.ty_ctxt();
         let mut unifier = TemplateUnifier::new(ctxt);
@@ -163,6 +172,11 @@ impl Lowering<'_> {
             }
         }
         let matched = unifier.into_match();
+        if !self.impl_bounds_can_hold(left, &matched, true)
+            || !self.impl_bounds_can_hold(right, &matched, false)
+        {
+            return None;
+        }
         let mut bindings: Vec<(String, String)> = matched
             .left()
             .iter()
@@ -181,6 +195,76 @@ impl Lowering<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         Some(Some(text))
+    }
+
+    /// Returns whether every bound declared by one implementation can hold
+    /// under a header unification.
+    ///
+    /// A bound that still mentions a parameter can be satisfied by some
+    /// instantiation, so it does not make the implementations disjoint. A
+    /// closed bound is proved with the same solver used for callers; only a
+    /// definite `Missing` proof removes the overlap.
+    fn impl_bounds_can_hold(
+        &self,
+        header: &Header,
+        matched: &TemplateMatch,
+        use_left: bool,
+    ) -> bool {
+        let ctxt = self.hir.ty_ctxt();
+        let params = self.hir.flattened_generics(header.def);
+        let type_mapping = if use_left {
+            matched.left()
+        } else {
+            matched.right()
+        };
+        let const_mapping = if use_left {
+            matched.left_consts()
+        } else {
+            matched.right_consts()
+        };
+        let arguments: Vec<GenericArg> = params
+            .iter()
+            .map(|parameter| match parameter.kind {
+                GenericParamKind::Type(param) => GenericArg::Type(
+                    type_mapping
+                        .get(&param)
+                        .copied()
+                        .unwrap_or_else(|| ctxt.param_ty(param)),
+                ),
+                GenericParamKind::Const { param, .. } => GenericArg::Const(
+                    const_mapping
+                        .get(&param)
+                        .copied()
+                        .unwrap_or(ConstArg::Param(param)),
+                ),
+            })
+            .collect();
+        let substs = ctxt.generic_substs(&arguments);
+        for parameter in &params {
+            for bound in &parameter.bounds {
+                let Bound::Trait(trait_ref) = bound else {
+                    continue;
+                };
+                let self_ty = ctxt.substitute(trait_ref.self_ty, substs);
+                let args: Vec<GenericArg> = ctxt
+                    .substs_args(trait_ref.args)
+                    .into_iter()
+                    .map(|argument| ctxt.substitute_generic_arg(argument, substs))
+                    .collect();
+                if goal_has_open_parameters(ctxt, self_ty, &args) {
+                    continue;
+                }
+                let goal = TraitRef::new(trait_ref.trait_def, self_ty, ctxt.generic_substs(&args));
+                let env = ParamEnv::new();
+                let mut cache = FxHashMap::default();
+                if Solver::new(self.hir.as_ref(), &env, None, &mut cache).prove(goal, 0)
+                    == Proof::Missing
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Returns `true` for a header with no parameters at all.
@@ -224,4 +308,24 @@ impl Lowering<'_> {
             .help("remove one of the implementations, or make their headers disjoint")
             .emit();
     }
+}
+
+/// Reports whether a trait goal still mentions an open parameter.
+///
+/// A bound over an open parameter may be satisfied by some instantiation, so
+/// coherence keeps it as a possible overlap. Only a fully closed goal can be
+/// disproved by the solver.
+fn goal_has_open_parameters(ctxt: &TyCtxt, self_ty: TyId, args: &[GenericArg]) -> bool {
+    if ctxt.contains_param(self_ty) {
+        return true;
+    }
+    args.iter().any(|argument| match argument {
+        GenericArg::Type(ty) => ctxt.contains_param(*ty),
+        GenericArg::Const(ConstArg::Value { ty, .. })
+        | GenericArg::Const(ConstArg::Hole { ty }) => ctxt.contains_param(*ty),
+        GenericArg::Const(
+            ConstArg::Param(_) | ConstArg::Unevaluated { .. } | ConstArg::Infer(_),
+        ) => true,
+        GenericArg::Const(ConstArg::Error) => false,
+    })
 }

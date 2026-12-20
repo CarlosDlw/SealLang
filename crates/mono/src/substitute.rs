@@ -8,6 +8,7 @@ use seal_mir::{AggregateKind, Body, CallTarget, Operand, Rvalue, StatementKind};
 
 use seal_span::Span;
 use seal_symbol::Interner;
+use seal_ty::trait_solver::{Proof, Solver};
 use seal_ty::{
     Bound, Instance, ParamEnv, SubstsId, TemplateUnifier, TraitImplDef, TraitRef, TyCtxt, TyId,
     TyKind,
@@ -367,6 +368,9 @@ pub(crate) fn resolve_trait_instance(
 
     let method_name = hir.definitions().name(instance.def);
     let mut matches: Vec<(TraitImplDef, Vec<seal_ty::GenericArg>)> = Vec::new();
+    let mut ambiguous_bounds = false;
+    let env = ParamEnv::new();
+    let mut cache = seal_hash::FxHashMap::default();
     for implementation in hir.trait_impls() {
         if implementation.trait_ref.trait_def != trait_def {
             continue;
@@ -416,6 +420,20 @@ pub(crate) fn resolve_trait_instance(
                 parameter: interner.resolve(parameter.name).to_owned(),
             });
         }
+        let bounds = Solver::new(tcx, &env, None, &mut cache).check_impl_bounds(
+            implementation.def,
+            matched.left(),
+            matched.left_consts(),
+            0,
+        );
+        match bounds {
+            Proof::Proven => {}
+            Proof::Missing => continue,
+            Proof::Ambiguous | Proof::Recursive => {
+                ambiguous_bounds = true;
+                continue;
+            }
+        }
         matches.push((implementation, impl_arguments));
     }
 
@@ -425,7 +443,7 @@ pub(crate) fn resolve_trait_instance(
             self_type: display_type(tcx, interner, self_ty),
         });
     }
-    if matches.len() > 1 {
+    if matches.len() > 1 || ambiguous_bounds {
         return Err(MonoError::AmbiguousImpl {
             trait_name,
             self_type: display_type(tcx, interner, self_ty),

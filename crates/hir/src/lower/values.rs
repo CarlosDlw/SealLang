@@ -410,6 +410,7 @@ fn render_const_expr(
             crate::Res::Const(def)
             | crate::Res::Static(def)
             | crate::Res::Function(def)
+            | crate::Res::AssociatedFunction { function: def, .. }
             | crate::Res::Local(def) => {
                 out.push_str(interner.resolve(definitions.name(*def)));
             }

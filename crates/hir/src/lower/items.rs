@@ -10,7 +10,9 @@ use seal_error_codes as codes;
 use seal_hash::FxHashMap;
 use seal_span::Span;
 use seal_symbol::{Symbol, SyntaxContextId};
-use seal_ty::{AdtKind, GenericSignature, NormalizeStatus, RefKind, TraitRef, TyId, TyKind};
+use seal_ty::{
+    AdtKind, Bound, GenericSignature, NormalizeStatus, ParamEnv, RefKind, TraitRef, TyId, TyKind,
+};
 
 use super::{ItemRef, Lowering};
 use crate::generics::InherentImpl;
@@ -2374,6 +2376,7 @@ impl Lowering<'_> {
                                 method,
                                 function,
                                 implementation.trait_ref,
+                                implementation.impl_def,
                                 (&trait_name, &type_name),
                             );
                         }
@@ -2771,6 +2774,48 @@ impl Lowering<'_> {
         })
     }
 
+    /// Builds the environment that normalizes associated types in a method
+    /// signature.
+    ///
+    /// For a generic self type, `Self::Assoc` resolves through the implicit
+    /// `Self: Trait` bound of the implementation being checked. The bound is
+    /// local to signature validation: method bodies keep their declared
+    /// bounds, so unrelated traits with the same method name stay resolvable.
+    fn signature_normalization_env(
+        &self,
+        function: DefId,
+        trait_ref: TraitRef,
+        impl_def: DefId,
+    ) -> ParamEnv {
+        let mut env = self.hir.param_env(function);
+        let TyKind::Param(self_param) = self.hir.ty_ctxt().kind(trait_ref.self_ty) else {
+            return env;
+        };
+        let Some(implementation) = self
+            .hir
+            .trait_impls()
+            .into_iter()
+            .find(|implementation| implementation.def == impl_def)
+        else {
+            return env;
+        };
+        let already = env.bounds(self_param).iter().any(|bound| {
+            matches!(
+                bound,
+                Bound::Trait(existing)
+                    if existing.trait_def == trait_ref.trait_def
+                        && existing.self_ty == trait_ref.self_ty
+            )
+        });
+        if !already {
+            let bindings = self.hir.ty_ctxt().bindings(&implementation.assoc_types);
+            let bound_ref = TraitRef::new(trait_ref.trait_def, trait_ref.self_ty, trait_ref.args)
+                .with_bindings(bindings);
+            env.insert(self_param, vec![Bound::Trait(bound_ref)]);
+        }
+        env
+    }
+
     /// Compares one implementation function with its source trait method.
     fn check_trait_method(
         &mut self,
@@ -2778,6 +2823,7 @@ impl Lowering<'_> {
         declared: &seal_ty::TraitMethodDef,
         function: DefId,
         trait_ref: TraitRef,
+        impl_def: DefId,
         names: (&str, &str),
     ) {
         let (trait_name, type_name) = names;
@@ -2786,6 +2832,7 @@ impl Lowering<'_> {
         };
 
         let receiver = self.hir.receiver(function);
+        let env = self.signature_normalization_env(function, trait_ref, impl_def);
         let mut difference = if implemented.is_unsafe != declared.is_unsafe {
             Some("the `unsafe` marker does not match the trait declaration".to_owned())
         } else if raw.receiver != receiver {
@@ -2799,17 +2846,19 @@ impl Lowering<'_> {
         } else {
             match self.instantiate_trait_signature(declared, trait_ref, function) {
                 Err(difference) => Some(difference),
-                Ok(expected) => self.compare_parameter_types(&expected.params, &implemented.params),
+                Ok(expected) => {
+                    self.compare_parameter_types(&expected.params, &implemented.params, &env)
+                }
             }
         };
         if difference.is_none() {
             if let Ok(expected) = self.instantiate_trait_signature(declared, trait_ref, function) {
-                difference = self.compare_return_type(expected.ret, implemented.ret);
+                difference = self.compare_return_type(expected.ret, implemented.ret, &env);
             }
         }
 
         let Some(difference) = difference else {
-            self.check_method_regions(raw, declared, trait_ref, function, &implemented);
+            self.check_method_regions(raw, declared, trait_ref, function, &implemented, &env);
             return;
         };
         self.error(
@@ -2847,6 +2896,7 @@ impl Lowering<'_> {
             return;
         }
         let receiver = self.hir.receiver(function);
+        let env = self.hir.param_env(function);
         let expected_receiver = protocol_receiver(method);
         let mut difference = if implemented.is_unsafe != method.is_unsafe {
             Some("the `unsafe` marker does not match the compiler-provided declaration".to_owned())
@@ -2861,12 +2911,14 @@ impl Lowering<'_> {
         } else {
             match self.instantiate_trait_signature(method, trait_ref, function) {
                 Err(difference) => Some(difference),
-                Ok(expected) => self.compare_parameter_types(&expected.params, &implemented.params),
+                Ok(expected) => {
+                    self.compare_parameter_types(&expected.params, &implemented.params, &env)
+                }
             }
         };
         if difference.is_none() {
             if let Ok(expected) = self.instantiate_trait_signature(method, trait_ref, function) {
-                difference = self.compare_return_type(expected.ret, implemented.ret);
+                difference = self.compare_return_type(expected.ret, implemented.ret, &env);
             }
         }
 
@@ -2983,6 +3035,7 @@ impl Lowering<'_> {
         trait_ref: TraitRef,
         function: DefId,
         implemented: &ImplSignature,
+        env: &ParamEnv,
     ) {
         let Ok(expected) = self.instantiate_trait_signature(declared, trait_ref, function) else {
             return;
@@ -2991,12 +3044,12 @@ impl Lowering<'_> {
         for (index, (expected, found)) in
             expected.params.iter().zip(&implemented.params).enumerate()
         {
-            if self.region_contract_differs(*expected, *found) {
+            if self.region_contract_differs(*expected, *found, env) {
                 offending = Some((format!("parameter {}", index + 1), *expected, *found));
                 break;
             }
         }
-        if offending.is_none() && self.region_contract_differs(expected.ret, implemented.ret) {
+        if offending.is_none() && self.region_contract_differs(expected.ret, implemented.ret, env) {
             offending = Some(("the result".to_owned(), expected.ret, implemented.ret));
         }
         let Some((place, expected, found)) = offending else {
@@ -3020,8 +3073,8 @@ impl Lowering<'_> {
 
     /// Returns `true` when two signature types agree structurally but name
     /// different regions at the same position.
-    fn region_contract_differs(&self, expected: TyId, found: TyId) -> bool {
-        if !self.trait_types_compatible(expected, found) {
+    fn region_contract_differs(&self, expected: TyId, found: TyId, env: &ParamEnv) -> bool {
+        if !self.trait_types_compatible(expected, found, env) {
             return false;
         }
         let expected = self.hir.ty_ctxt().regions_of(expected);
@@ -3037,28 +3090,33 @@ impl Lowering<'_> {
         })
     }
 
-    fn compare_parameter_types(&self, expected: &[TyId], found: &[TyId]) -> Option<String> {
+    fn compare_parameter_types(
+        &self,
+        expected: &[TyId],
+        found: &[TyId],
+        env: &ParamEnv,
+    ) -> Option<String> {
         for (index, (expected, found)) in expected.iter().zip(found).enumerate() {
-            if !self.trait_types_compatible(*expected, *found) {
+            if !self.trait_types_compatible(*expected, *found, env) {
                 return Some(format!(
                     "parameter {} has type `{}`, but the trait declares `{}`",
                     index + 1,
-                    self.normalized_display(*found),
-                    self.normalized_display(*expected)
+                    self.normalized_display(*found, env),
+                    self.normalized_display(*expected, env)
                 ));
             }
         }
         None
     }
 
-    fn compare_return_type(&self, expected: TyId, found: TyId) -> Option<String> {
-        if self.trait_types_compatible(expected, found) {
+    fn compare_return_type(&self, expected: TyId, found: TyId, env: &ParamEnv) -> Option<String> {
+        if self.trait_types_compatible(expected, found, env) {
             None
         } else {
             Some(format!(
                 "the return type is `{}`, but the trait declares `{}`",
-                self.normalized_display(found),
-                self.normalized_display(expected)
+                self.normalized_display(found, env),
+                self.normalized_display(expected, env)
             ))
         }
     }
@@ -3069,10 +3127,9 @@ impl Lowering<'_> {
     /// the concrete type it chooses. Both describe the same type once the
     /// projection is resolved, so the comparison normalizes first; the diagnostic
     /// shows the normalized types, which is what the author needs to see.
-    fn trait_types_compatible(&self, expected: TyId, found: TyId) -> bool {
-        let env = seal_ty::ParamEnv::new();
-        let expected = self.hir.ty_ctxt().normalize(expected, &env);
-        let found = self.hir.ty_ctxt().normalize(found, &env);
+    fn trait_types_compatible(&self, expected: TyId, found: TyId, env: &ParamEnv) -> bool {
+        let expected = self.hir.ty_ctxt().normalize(expected, env);
+        let found = self.hir.ty_ctxt().normalize(found, env);
         // A projection with several candidate impls has no single chosen type
         // to compare here. The impl-level associated-type check reports the real
         // problem once, so this comparison must not cascade into a second
@@ -3092,12 +3149,8 @@ impl Lowering<'_> {
     ///
     /// A signature mismatch shows what each side means, not the spelling the
     /// source used; the projection is only interesting where it stays unresolved.
-    fn normalized_display(&self, ty: TyId) -> String {
-        let normalized = self
-            .hir
-            .ty_ctxt()
-            .normalize(ty, &seal_ty::ParamEnv::new())
-            .ty;
+    fn normalized_display(&self, ty: TyId, env: &ParamEnv) -> String {
+        let normalized = self.hir.ty_ctxt().normalize(ty, env).ty;
         self.display_ty(normalized)
     }
 

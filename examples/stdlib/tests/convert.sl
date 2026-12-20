@@ -6,9 +6,20 @@
 use core::borrow::Borrow;
 use core::convert::AsMut;
 use core::convert::AsRef;
+use core::convert::CharTryFromError;
 use core::convert::From;
+use core::convert::Infallible;
 use core::convert::Into;
+use core::convert::TryFrom;
+use core::convert::TryFromFloatError;
+use core::convert::TryFromIntError;
+use core::convert::TryInto;
 use core::error::Error;
+use core::fmt::Developer;
+use core::fmt::Format;
+use core::fmt::Human;
+use core::str::from_utf8_checked;
+use core::str::Utf8Error;
 use std::borrow::Borrow as StdStdBorrow;
 use std::convert::AsRef as StdAsRef;
 use std::convert::From as StdFrom;
@@ -31,6 +42,26 @@ struct Code {
 impl From<i32> for Code {
   func from(value: i32) -> Code {
     Code { value: value }
+  }
+}
+
+struct Even {
+  value: i32,
+}
+
+struct NotEven {
+  value: i32,
+}
+
+impl TryFrom<i32> for Even {
+  type Error = NotEven;
+
+  func try_from(value: i32) -> Result<Even, NotEven> {
+    if value % 2 == 0 {
+      Result::Ok(Even { value: value })
+    } else {
+      Result::Err(NotEven { value: value })
+    }
   }
 }
 
@@ -62,6 +93,24 @@ func made<U, T: From<U>>(value: U) -> T {
 
 func std_made<U, T: StdFrom<U>>(value: U) -> T {
   T::from(value)
+}
+
+func tried<U, T: TryFrom<U>>(value: U) -> Result<T, <T as TryFrom<U>>::Error> {
+  T::try_from(value)
+}
+
+func tried_into<U, T: TryInto<U>>(value: T) -> Result<U, <T as TryInto<U>>::Error> {
+  value.try_into()
+}
+
+func assert_conversion_error<E: Error<'static>>() {}
+
+func assert_error_format<E: Format<Human> + Format<Developer>>() {}
+
+func assert_infallible_try<T: TryFrom<i32, Error = Infallible>>(
+  value: i32,
+) -> Result<T, Infallible> {
+  T::try_from(value)
 }
 
 func read_ref<T: AsRef<i32>>(value: *T) -> i32 {
@@ -249,6 +298,96 @@ test func error_kind_converts_into_io_error() {
 
 func generic_from<U, T: From<U>>(value: U) -> T {
   T::from(value)
+}
+
+test func try_conversions_use_blankets_and_custom_errors() {
+  let from_try: Result<Code, Infallible> = Code::try_from(9);
+  let from_code = from_try.unwrap();
+  assert_eq!(from_code.value, 9);
+  let via_try_into: Result<Code, Infallible> = 11i32.try_into();
+  let via_code = via_try_into.unwrap();
+  assert_eq!(via_code.value, 11);
+  let identity: Result<i32, Infallible> = 13i32.try_into();
+  assert_eq!(identity.unwrap(), 13);
+  let generic_try: Result<Code, Infallible> = tried(17);
+  let generic_code = generic_try.unwrap();
+  assert_eq!(generic_code.value, 17);
+  let generic_try_into: Result<Code, Infallible> = tried_into(19);
+  let generic_into_code = generic_try_into.unwrap();
+  assert_eq!(generic_into_code.value, 19);
+  let bounded: Result<Code, Infallible> = assert_infallible_try::<Code>(23);
+  let bounded_code = bounded.unwrap();
+  assert_eq!(bounded_code.value, 23);
+
+  let even: Result<Even, NotEven> = tried(24);
+  match even {
+    Result::Ok(value) => assert_eq!(value.value, 24),
+    Result::Err(_) => panic("24 is even"),
+  }
+  let odd: Result<Even, NotEven> = tried_into(25);
+  match odd {
+    Result::Ok(_) => panic("25 is not even"),
+    Result::Err(error) => assert_eq!(error.value, 25),
+  }
+}
+
+test func conversion_errors_format_and_satisfy_the_error_contract() {
+  assert_conversion_error::<Infallible>();
+  assert_conversion_error::<TryFromIntError>();
+  assert_conversion_error::<CharTryFromError>();
+  assert_conversion_error::<TryFromFloatError>();
+  assert_conversion_error::<Utf8Error>();
+  assert_error_format::<Infallible>();
+  assert_error_format::<TryFromIntError>();
+  assert_error_format::<CharTryFromError>();
+  assert_error_format::<TryFromFloatError>();
+  assert_error_format::<Utf8Error>();
+
+  let not_finite = TryFromFloatError::NotFinite;
+  assert_eq!(
+    format!("{}", not_finite).as_str(),
+    "cannot convert a non-finite float to an integer",
+  );
+  assert_eq!(
+    format!("{:?}", not_finite).as_str(),
+    "TryFromFloatError::NotFinite",
+  );
+  assert(error_source(&not_finite).is_none());
+  let overflow = TryFromFloatError::Overflow;
+  assert_eq!(
+    format!("{}", overflow).as_str(),
+    "float value out of range for this integer type",
+  );
+  assert_eq!(
+    format!("{:?}", overflow).as_str(),
+    "TryFromFloatError::Overflow",
+  );
+  assert(error_source(&overflow).is_none());
+
+  let invalid_bytes: [u8; 1] = [0xffu8];
+  let invalid = match from_utf8_checked(&invalid_bytes[..]) {
+    Result::Ok(_) => panic("0xff is not valid UTF-8"),
+    Result::Err(error) => error,
+  };
+  assert_eq!(
+    format!("{}", invalid).as_str(),
+    "invalid UTF-8 at byte 0",
+  );
+  assert_eq!(
+    format!("{:?}", invalid).as_str(),
+    "Utf8Error { valid_up_to: 0, error_len: Some(1) }",
+  );
+  assert(error_source(&invalid).is_none());
+
+  let truncated_bytes: [u8; 1] = [0xc2u8];
+  let truncated = match from_utf8_checked(&truncated_bytes[..]) {
+    Result::Ok(_) => panic("a lone lead byte is incomplete UTF-8"),
+    Result::Err(error) => error,
+  };
+  assert_eq!(
+    format!("{:?}", truncated).as_str(),
+    "Utf8Error { valid_up_to: 0, error_len: None }",
+  );
 }
 
 test func shipped_errors_satisfy_the_error_trait() {

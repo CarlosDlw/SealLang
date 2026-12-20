@@ -35,9 +35,11 @@ mod init;
 mod kind;
 mod metadata;
 mod normalize;
+pub mod projection;
 mod region;
 mod substs;
 mod template;
+pub mod trait_solver;
 mod unsize;
 mod view;
 

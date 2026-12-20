@@ -267,6 +267,18 @@ impl Body {
             _ => None,
         }
     }
+
+    /// Returns the qualifier type of an associated function with a generic
+    /// implementation, when the path wrote one.
+    pub fn expr_associated_self(&self, expr: HirExprId) -> Option<TyId> {
+        match self.expr(expr).kind {
+            ExprKind::Path {
+                res: crate::Res::AssociatedFunction { self_ty, .. },
+                ..
+            } => Some(self_ty),
+            _ => None,
+        }
+    }
 }
 
 /// A lowered parameter.

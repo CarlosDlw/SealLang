@@ -37,6 +37,11 @@ as the error, so walking a chain cannot outlive the value that owns it.
 | Type | Module | Notes |
 |------|--------|-------|
 | `ParseError` | `core::from_str` | has a developer presentation with kind and byte index |
+| `TryFromIntError` | `core::convert` | integer conversion outside the destination range |
+| `CharTryFromError` | `core::convert` | code point that is not a Unicode scalar value |
+| `TryFromFloatError` | `core::convert` | non-finite or out-of-range float conversion |
+| `Infallible` | `core::convert` | empty enum used by infallible conversions |
+| `Utf8Error` | `core::str` | invalid UTF-8 position and invalid sequence length |
 | `io::Error` | `core::io` | has no nested source by default |
 | `ClockError` | `std::time` | has no nested source by default |
 

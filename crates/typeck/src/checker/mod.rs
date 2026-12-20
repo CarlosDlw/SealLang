@@ -35,7 +35,6 @@ mod operators;
 mod pattern;
 mod place;
 mod pointee_metadata;
-mod projection;
 mod protocol;
 mod raw_contract;
 mod raw_view;
@@ -46,9 +45,10 @@ pub(crate) use raw_view::raw_view_pointee_supported;
 mod slice;
 mod slice_patterns;
 mod stmt;
-mod trait_solver;
 
-pub(crate) use trait_solver::Proof;
+use seal_hir::projection;
+use seal_hir::trait_solver;
+pub(crate) use seal_hir::trait_solver::Proof;
 
 mod try_expr;
 mod types;

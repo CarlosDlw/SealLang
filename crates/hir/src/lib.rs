@@ -51,8 +51,10 @@ mod module;
 mod module_scope;
 mod pattern;
 mod primitives;
+pub mod projection;
 mod res;
 mod signature;
+pub mod trait_solver;
 mod traits;
 
 #[cfg(test)]

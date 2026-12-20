@@ -441,7 +441,9 @@ impl Checker<'_> {
                 ExprKind::Call { callee, .. } => {
                     if let ExprKind::Path { res, .. } = self.body().expr(*callee).kind.clone() {
                         match res {
-                            Res::Function(function) => self.check_const_call(function, span),
+                            Res::Function(function) | Res::AssociatedFunction { function, .. } => {
+                                self.check_const_call(function, span)
+                            }
                             Res::TraitFunction { .. } => self.report_const_dispatch(span),
                             _ => {}
                         }
@@ -653,7 +655,9 @@ impl Checker<'_> {
                 self_ty,
                 trait_ref,
             } => self.check_assoc_const_read(expr, constant, self_ty, trait_ref, span),
-            Res::Function(function) => self.check_function_value(expr, function, span, expected),
+            Res::Function(function) | Res::AssociatedFunction { function, .. } => {
+                self.check_function_value(expr, function, span, expected)
+            }
             // A capture is reached through `ExprKind::Capture`; a path that
             // still resolves to one is recovery from another error.
             Res::Capture { .. } => self.error_ty(),
@@ -792,8 +796,9 @@ impl Checker<'_> {
         }
 
         let from_impl = self.impl_of_function(function).is_some();
+        let associated_self = self.body().expr_associated_self(expr);
         let (seed, const_seed) = if from_impl {
-            match self.associated_seed(function, explicit.as_deref(), None, span) {
+            match self.associated_seed(function, explicit.as_deref(), None, associated_self, span) {
                 Some(seed) => seed,
                 None => return self.error_ty(),
             }

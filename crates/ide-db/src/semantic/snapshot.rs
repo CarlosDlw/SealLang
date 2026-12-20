@@ -2953,7 +2953,10 @@ pub(super) fn build_file(
                 ExprKind::Call { callee, args } => {
                     let callee_expr = body.expr(*callee);
                     let ExprKind::Path {
-                        res: Res::Function(def) | Res::TraitFunction { function: def, .. },
+                        res:
+                            Res::Function(def)
+                            | Res::AssociatedFunction { function: def, .. }
+                            | Res::TraitFunction { function: def, .. },
                         args: path_args,
                         function_args,
                     } = &callee_expr.kind

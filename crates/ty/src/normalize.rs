@@ -20,9 +20,10 @@ use seal_hash::{FxHashMap, FxHashSet};
 
 use crate::const_arg::{ConstArg, ConstEvalOutcome, ConstEvaluator, GenericArg};
 use crate::ctxt::TyCtxt;
-use crate::generics::{Bound, ParamEnv, TraitRef};
+use crate::generics::{Bound, GenericParamKind, ParamEnv, TraitRef};
 use crate::id::{AdtId, BindingsId, ParamTyId, SubstsId, TyId};
 use crate::kind::TyKind;
+use crate::trait_solver::{Proof, Solver};
 
 /// The deepest chain of projections one normalization follows.
 ///
@@ -606,6 +607,8 @@ impl<'a> Normalizer<'a> {
     ) -> Normalized {
         let actual_args = self.ctxt.substs_args(args);
         let mut matched = Vec::new();
+        let mut ambiguous_bounds = false;
+        let mut cache = FxHashMap::default();
         for implementation in self.ctxt.trait_impls_for(parent, self_ty) {
             let mut mapping = FxHashMap::default();
             let mut const_mapping = FxHashMap::default();
@@ -638,14 +641,38 @@ impl<'a> Normalizer<'a> {
             let Some(definition) = implementation.assoc_ty(assoc) else {
                 continue;
             };
+            let complete =
+                self.ctxt
+                    .flattened_generics(implementation.def)
+                    .iter()
+                    .all(|parameter| match parameter.kind {
+                        GenericParamKind::Type(param) => mapping.contains_key(&param),
+                        GenericParamKind::Const { param, .. } => const_mapping.contains_key(&param),
+                    });
+            if complete {
+                let bounds = Solver::new(self.ctxt, self.env, self.evaluator, &mut cache)
+                    .check_impl_bounds(implementation.def, &mapping, &const_mapping, depth);
+                match bounds {
+                    Proof::Proven => {}
+                    Proof::Missing => continue,
+                    Proof::Ambiguous | Proof::Recursive => {
+                        ambiguous_bounds = true;
+                        continue;
+                    }
+                }
+            }
             matched.push((implementation, definition, mapping, const_mapping));
         }
         match matched.len() {
+            0 if ambiguous_bounds => Normalized {
+                ty: projection,
+                status: NormalizeStatus::Ambiguous,
+            },
             0 => Normalized {
                 ty: projection,
                 status: NormalizeStatus::Missing,
             },
-            1 => {
+            1 if !ambiguous_bounds => {
                 let Some((implementation, definition, mapping, const_mapping)) = matched.pop()
                 else {
                     return Normalized {

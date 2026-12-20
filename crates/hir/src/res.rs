@@ -12,6 +12,19 @@ use seal_ty::{ConstParamId, TraitRef, TyId};
 pub enum Res {
     /// A function item.
     Function(DefId),
+    /// An associated function reached through a qualified type whose
+    /// implementation is generic over `Self`.
+    ///
+    /// The stored type is the qualifier before `::`. A blanket implementation
+    /// (`impl<T> Trait for T`) cannot supply the implementation's parameters
+    /// from its own header, so callers match the self parameter against this
+    /// type before instantiating the function.
+    AssociatedFunction {
+        /// The implementation function.
+        function: DefId,
+        /// The type written before `::`.
+        self_ty: TyId,
+    },
     /// An associated trait function whose implementation is selected later.
     ///
     /// A default associated function has no impl function of its own. The
@@ -85,6 +98,7 @@ impl Res {
     pub const fn def(self) -> DefId {
         match self {
             Self::Function(def)
+            | Self::AssociatedFunction { function: def, .. }
             | Self::Const(def)
             | Self::ConstParam { def, .. }
             | Self::AssocConst { constant: def, .. }

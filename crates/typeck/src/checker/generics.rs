@@ -1372,12 +1372,16 @@ impl Checker<'_> {
     /// The explicit list belongs to the aggregate in the type namespace, not to
     /// the function. Matching the impl self type maps those aggregate arguments
     /// back to the impl's own parameters. The list is complete; HIR fills any
-    /// trailing default before lowering the path.
+    /// trailing default before lowering the path. A blanket implementation has
+    /// a parameter as its self type; the qualified self type recorded by HIR is
+    /// matched against it instead.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn associated_seed(
         &mut self,
         function: DefId,
         explicit: Option<&[GenericArg]>,
         expected: Option<TyId>,
+        qualified_self: Option<TyId>,
         span: Span,
     ) -> Option<(
         FxHashMap<ParamTyId, TyId>,
@@ -1389,55 +1393,78 @@ impl Checker<'_> {
         let Some(self_ty) = self.impl_self_ty(impl_def) else {
             return Some((FxHashMap::default(), FxHashMap::default()));
         };
-        let kind = self.hir.ty_ctxt().kind(self_ty);
-        let TyKind::Adt { adt, .. } = kind else {
-            // An inherent impl on a primitive or `str` has no aggregate type
-            // arguments to seed. Its associated functions take their arguments
-            // from the call itself, so the seed is empty.
-            let simple_inherent = self.hir.inherent_impls().iter().any(|implementation| {
-                implementation.def == impl_def && implementation.generics.is_empty()
-            });
-            if simple_inherent {
-                return Some((FxHashMap::default(), FxHashMap::default()));
+        let ctxt = self.hir.ty_ctxt();
+        let kind = ctxt.kind(self_ty);
+        let blanket = matches!(kind, TyKind::Param(_));
+        let actual = match kind {
+            TyKind::Adt { adt, .. } => {
+                if let Some(explicit) = explicit {
+                    Some(ctxt.adt_ty_with(adt, ctxt.generic_substs(explicit)))
+                } else if let Some(qualified) =
+                    qualified_self.filter(|ty| !ctxt.contains_param(*ty))
+                    && let TyKind::Adt {
+                        adt: qualified_adt, ..
+                    } = ctxt.kind(qualified)
+                    && qualified_adt == adt
+                {
+                    Some(qualified)
+                } else if let Some(expected) = expected
+                    && let TyKind::Adt {
+                        adt: expected_adt, ..
+                    } = ctxt.kind(expected)
+                    && expected_adt == adt
+                {
+                    Some(expected)
+                } else {
+                    None
+                }
             }
-            self.error(
-                codes::E3045,
-                span,
-                "this associated function is not reachable through an aggregate type",
-            )
-            .emit();
-            return None;
-        };
-        let actual = if let Some(explicit) = explicit {
-            Some(
-                self.hir
-                    .ty_ctxt()
-                    .adt_ty_with(adt, self.hir.ty_ctxt().generic_substs(explicit)),
-            )
-        } else if let Some(expected) = expected
-            && let TyKind::Adt {
-                adt: expected_adt, ..
-            } = self.hir.ty_ctxt().kind(expected)
-            && expected_adt == adt
-        {
-            Some(expected)
-        } else {
-            None
+            TyKind::Param(_) => qualified_self
+                .filter(|ty| !ctxt.contains_param(*ty))
+                .or_else(|| expected.filter(|ty| !ctxt.contains_param(*ty))),
+            _ => {
+                // An inherent impl on a primitive or `str` has no aggregate type
+                // arguments to seed. Its associated functions take their arguments
+                // from the call itself, so the seed is empty.
+                let simple_inherent = self.hir.inherent_impls().iter().any(|implementation| {
+                    implementation.def == impl_def && implementation.generics.is_empty()
+                });
+                if simple_inherent {
+                    return Some((FxHashMap::default(), FxHashMap::default()));
+                }
+                self.error(
+                    codes::E3045,
+                    span,
+                    "this associated function is not reachable through an aggregate type",
+                )
+                .emit();
+                return None;
+            }
         };
         let Some(actual) = actual else {
+            if blanket {
+                self.error(
+                    codes::E3045,
+                    span,
+                    "the self type of this associated function could not be inferred",
+                )
+                .help("write type arguments before `::`, as in `Type::<T>::function`")
+                .emit();
+                return None;
+            }
             return Some((FxHashMap::default(), FxHashMap::default()));
         };
         let mut mapping = FxHashMap::default();
         let mut const_mapping = FxHashMap::default();
         if seal_ty::match_template_with_consts(
-            self.hir.ty_ctxt(),
+            ctxt,
             self_ty,
             actual,
             &mut mapping,
             &mut const_mapping,
         ) {
             Some((mapping, const_mapping))
-        } else if explicit.is_some() {
+        } else if explicit.is_some() || blanket {
             let name = self.def_name(function);
             self.error(
                 codes::E3045,

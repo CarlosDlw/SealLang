@@ -62,7 +62,9 @@ impl Checker<'_> {
                 let function = matches!(
                     self.body().expr(operand).kind,
                     ExprKind::Path {
-                        res: seal_hir::Res::Function(_) | seal_hir::Res::TraitFunction { .. },
+                        res: seal_hir::Res::Function(_)
+                            | seal_hir::Res::AssociatedFunction { .. }
+                            | seal_hir::Res::TraitFunction { .. },
                         ..
                     }
                 );

@@ -36,7 +36,7 @@ the compiler.
 | Chapter | Contents |
 |---------|----------|
 | [`clone.md`](clone.md) | `core::clone`: the `Clone` contract, the scalar, text, option, result, tuple, and container implementations, what each copy owns, and the difference from `Copy` |
-| [`convert.md`](convert.md) | `core::convert`: `From`/`Into` and `AsRef`/`AsMut`, the reflexive and blanket implementations, the standard library conversions and views, and unsized view arguments |
+| [`convert.md`](convert.md) | `core::convert`: `From`/`Into`, `TryFrom`/`TryInto`, `Infallible` and conversion errors, `AsRef`/`AsMut`, the reflexive and blanket implementations, the standard library conversions and views, and unsized view arguments |
 | [`borrow.md`](borrow.md) | `core::borrow`: the key-preserving `Borrow` contract, its standard library implementations, and the difference from `AsRef` |
 | [`error.md`](error.md) | `core::error`: the `Error` trait, its formatting obligations, source chains, and its standard library implementations |
 | [`default.md`](default.md) | `Default`, its scalar, container, pointer, and tuple implementations, and the prelude paths |
@@ -139,6 +139,12 @@ its own modules, so these paths all name the same canonical declarations:
 core::default::Default
 core::convert::From<T>
 core::convert::Into<T>
+core::convert::TryFrom<T>
+core::convert::TryInto<T>
+core::convert::Infallible
+core::convert::TryFromIntError
+core::convert::CharTryFromError
+core::convert::TryFromFloatError
 core::convert::AsRef<T>
 core::convert::AsMut<T>
 core::borrow::Borrow<'a, T>
@@ -166,6 +172,12 @@ core::io::ErrorKind
 std::default::Default
 std::convert::From<T>
 std::convert::Into<T>
+std::convert::TryFrom<T>
+std::convert::TryInto<T>
+std::convert::Infallible
+std::convert::TryFromIntError
+std::convert::CharTryFromError
+std::convert::TryFromFloatError
 std::convert::AsRef<T>
 std::convert::AsMut<T>
 std::borrow::Borrow<'a, T>

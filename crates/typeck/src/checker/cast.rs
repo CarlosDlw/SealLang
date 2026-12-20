@@ -56,7 +56,7 @@ impl Checker<'_> {
             }
             if let ExprKind::Path { res, .. } = self.body().expr(operand).kind.clone() {
                 match res {
-                    Res::Function(function) => {
+                    Res::Function(function) | Res::AssociatedFunction { function, .. } => {
                         return self.check_function_address_cast(
                             expr,
                             operand,
@@ -398,8 +398,15 @@ impl Checker<'_> {
         }
 
         let from_impl = self.impl_of_function(function).is_some();
+        let associated_self = self.body().expr_associated_self(operand);
         let (seed, const_seed) = if from_impl {
-            match self.associated_seed(function, explicit.as_deref(), None, as_span) {
+            match self.associated_seed(
+                function,
+                explicit.as_deref(),
+                None,
+                associated_self,
+                as_span,
+            ) {
                 Some(seed) => seed,
                 None => return self.error_ty(),
             }
