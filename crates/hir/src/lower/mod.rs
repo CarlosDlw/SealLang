@@ -165,6 +165,7 @@ mod stmt;
 mod structs;
 mod supermacro;
 mod supertraits;
+mod test_uses;
 mod types;
 mod unions;
 mod values;
@@ -3099,12 +3100,13 @@ impl<'a> Lowering<'a> {
         self.warn_deprecated_imports();
         let tables = self.imports.clone();
         for (file, table) in tables.iter().enumerate() {
-            let used = self
+            let mut used = self
                 .used_imports
                 .borrow()
                 .get(file)
                 .cloned()
                 .unwrap_or_default();
+            self.mark_inactive_test_uses(file, table, &mut used);
             let used_globs = self
                 .used_globs
                 .borrow()

@@ -1397,6 +1397,30 @@ fn a_whitespace_edit_inside_a_body_rebases_its_diagnostic() {
 }
 
 #[test]
+fn an_import_used_by_a_test_body_is_not_unused() {
+    let files = allocate(2);
+    let mut db = RootDatabase::new();
+    db.set_file_text(
+        files[0],
+        Arc::from("use util::helper;\n@test\nfunc uses_helper() { assert_eq(helper(), 2); }\n"),
+    );
+    db.set_file_text(
+        files[1],
+        Arc::from("module util;\ninternal func helper() -> i32 { 2 }\n"),
+    );
+    let mut model = project(&files);
+    model.packages[0].cfg.test = true;
+    db.set_project(model).expect("the project is valid");
+    let body = db.file_body_diagnostics(files[0]).expect("the file lowers");
+    assert!(
+        body.for_file(files[0])
+            .all(|diagnostic| !diagnostic.message.contains("never used")),
+        "a test body uses the import: {:?}",
+        body.entries()
+    );
+}
+
+#[test]
 fn a_local_constant_or_static_initializer_is_checked_like_seal_check() {
     let (db, files) =
         setup(&["func main() {\n  const LIMIT: i32 = true;\n  static VALUE: bool = 1;\n}\n"]);

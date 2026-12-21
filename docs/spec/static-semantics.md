@@ -871,7 +871,9 @@ glob imports, then the prelude. A module item or explicit import shadows a glob
 without a diagnostic. Two globs that reach the same canonical target are one
 candidate; two distinct candidates for a used name are `E2105` at the use site,
 with a span for every contributing glob and a deterministic help list. A glob
-that contributes no resolved name is an `unused_import`.
+that contributes no resolved name is an `unused_import`. An import named by an
+inactive test, benchmark, or test-conditioned declaration counts as used in the
+production configuration, so a test-only import is not `unused_import`.
 
 A unit variant imported as a value is an expression; a positional variant is
 constructed with a call. A variant with fields used as a bare value is `E2106`,

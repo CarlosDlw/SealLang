@@ -474,12 +474,13 @@ fn compile_input(
     dependencies.push(dependency);
 
     let unit_key = format!(
-        "{}:{}:{:032x}:{:?}:{}",
+        "{}:{}:{:032x}:{:?}:{}:{}",
         input.display(),
         session.target().triple(),
         session.options().target_fingerprint().as_u128(),
         stdlib_mode(arguments),
-        arguments.no_prelude
+        arguments.no_prelude,
+        crate::frontend::package_plan_key(session, &plan)
     );
     // The document reports what this input added, so the counters are captured
     // before its lowering and not after the previous input's.
@@ -609,7 +610,7 @@ fn compile_package(
     all_dependencies.append(&mut dependencies);
 
     let unit_key = format!(
-        "{}:{}:{:032x}:{:?}:{}",
+        "{}:{}:{:032x}:{:?}:{}:{}",
         arguments
             .inputs
             .iter()
@@ -619,7 +620,8 @@ fn compile_package(
         session.target().triple(),
         session.options().target_fingerprint().as_u128(),
         stdlib_mode(arguments),
-        arguments.no_prelude
+        arguments.no_prelude,
+        crate::frontend::package_plan_key(session, &plan)
     );
     let expansion = matches!(&request, Request::Expand { .. })
         .then(|| crate::expand_json::Baseline::capture(session));
@@ -995,28 +997,12 @@ fn compile_plan_file(
         .stdlib
         .as_ref()
         .map_or("none", |stdlib| stdlib.digest.as_str());
-    let primary = plan.packages.get(plan.primary);
-    let primary_sources = primary
-        .map(|package| {
-            package
-                .files
-                .iter()
-                .map(|file| file.path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        })
-        .unwrap_or_default();
     let entry_key = plan.entry.as_deref().unwrap_or("");
     let unit_key = format!(
-        "plan:{}:{}:{:032x}:{entry_key}:{primary_sources}:{stdlib_key}:{}",
+        "plan:{}:{:032x}:{entry_key}:{stdlib_key}:{}",
         plan.target,
-        plan.primary,
         session.options().target_fingerprint().as_u128(),
-        plan.packages
-            .iter()
-            .map(|package| format!("{}:{}", package.name, package.edition))
-            .collect::<Vec<_>>()
-            .join(",")
+        crate::frontend::package_plan_key(session, &package_plan)
     );
     let expansion = matches!(&request, Request::Expand { .. })
         .then(|| crate::expand_json::Baseline::capture(session));

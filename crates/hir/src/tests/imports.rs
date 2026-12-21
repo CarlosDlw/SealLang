@@ -128,6 +128,82 @@ fn an_import_that_resolution_never_uses_is_a_warning() {
 }
 
 #[test]
+fn an_import_used_only_by_an_inactive_test_body_is_not_unused() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use app::helper;\n\
+             @test\n\
+             func checks_helper() { assert_eq!(helper(), 1); }\n\
+             func main() {}",
+        ),
+        ("app.sl", "module app;\ninternal func helper() -> i32 { 1 }"),
+    ]);
+    let _ = fixture.lower_package();
+    assert!(
+        fixture
+            .diagnostics()
+            .iter()
+            .all(|diagnostic| !diagnostic.message().contains("never used")),
+        "a test body's import must not warn in a production build: {:?}",
+        fixture
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.message())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn an_import_used_only_by_a_test_cfg_body_is_not_unused() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use app::helper;\n\
+             @cfg(test)\n\
+             func checks_helper() { assert_eq!(helper(), 1); }\n\
+             func main() {}",
+        ),
+        ("app.sl", "module app;\ninternal func helper() -> i32 { 1 }"),
+    ]);
+    let _ = fixture.lower_package();
+    assert!(
+        fixture
+            .diagnostics()
+            .iter()
+            .all(|diagnostic| !diagnostic.message().contains("never used")),
+        "a cfg(test) body's import must not warn in a production build: {:?}",
+        fixture
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.message())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn an_import_shadowed_by_a_local_binding_inside_a_test_body_is_still_unused() {
+    let fixture = Fixture::package(&[
+        (
+            "main.sl",
+            "use app::helper;\n\
+             @test\n\
+             func local_only() { let helper = 1; let value = helper; }\n\
+             func main() {}",
+        ),
+        ("app.sl", "module app;\ninternal func helper() -> i32 { 1 }"),
+    ]);
+    let _ = fixture.lower_package();
+    assert!(
+        fixture
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message().contains("never used")),
+        "a local binding with the same name does not use the import"
+    );
+}
+
+#[test]
 fn an_import_name_cannot_replace_an_item_of_the_module() {
     let fixture = Fixture::package(&[
         (

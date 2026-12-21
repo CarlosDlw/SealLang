@@ -96,6 +96,12 @@ configuration selection. This is intentional: a test may use `assert`, private
 setup helpers, or APIs that only make sense in a harness, and a production build
 must not pay for them.
 
+An import that only an inactive `@test`, `@bench`, or `@cfg(test)` item names
+still counts as used for `unused_import`. A normal check, a dependency compiled
+for an integration test, and a test run therefore do not warn about an import
+that serves the test body. The inactive body itself is still not resolved or
+type-checked outside its configuration.
+
 A test target sets `cfg(test)` for its primary package. A benchmark target sets
 `cfg(bench)`. The two configurations are not active at the same time:
 

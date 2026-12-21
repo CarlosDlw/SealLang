@@ -637,7 +637,10 @@ precedence. An
 An inactive item, module, or import is removed before name resolution, type
 checking, and code generation. It produces no definition, no symbol, and no
 `unused_import` warning; code inside it is never resolved, so it may name
-items that do not exist in the current configuration. This is why two
+items that do not exist in the current configuration. An import that an
+inactive test or benchmark item names still counts as used, so a test-only
+import does not warn in a normal build; see
+[testing.md](testing.md#2-configuration-gating). This is why two
 `cfg`-exclusive declarations may share one name:
 
 ```text

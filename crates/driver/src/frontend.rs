@@ -265,6 +265,85 @@ where
     }
 }
 
+/// Returns a stable cache identity for one lowered package plan.
+///
+/// The frontend query cache is keyed by the target and this identity, so every
+/// plan fact that can change the lowered tree, its diagnostics, or its type
+/// facts must participate: package names, editions, instances, files, exposed
+/// API, dependency edges, prelude source, standard-library flag, and the full
+/// `cfg` environment (including `cfg(test)`, `cfg(bench)`, features, and
+/// declared environment values). Two targets of one project can share package
+/// names, entry, and source paths while differing only in configuration; they
+/// must never share a cached HIR or body.
+///
+/// File names, not file ids, enter the identity: a persistent session assigns
+/// a new id when a file's content changes, and the content itself is already a
+/// query dependency, so the key stays stable across edits to the same file.
+pub(crate) fn package_plan_key(session: &Session, plan: &PackagePlan) -> Fingerprint {
+    let mut hasher = StableHasher::new();
+    hasher.write_usize(plan.packages.len());
+    hasher.write_u32(plan.primary.index());
+    for package in &plan.packages {
+        hasher.write_str(session.interner().resolve(package.name));
+        hasher.write_u16(package.edition.year());
+        hasher.write_u32(package.instance.index());
+        hasher.write_usize(package.files.len());
+        for file in &package.files {
+            let name = session
+                .source_map()
+                .file(file.file)
+                .map(|source| source.name().to_string())
+                .unwrap_or_default();
+            hasher.write_str(&name);
+            hasher.write_u8(u8::from(file.primary));
+        }
+        hasher.write_usize(package.exposed.len());
+        for module in &package.exposed {
+            hash_module_path(&mut hasher, session, module);
+        }
+        hasher.write_usize(package.dependencies.len());
+        for dependency in &package.dependencies {
+            hasher.write_str(session.interner().resolve(dependency.alias));
+            hasher.write_u32(dependency.package.index());
+        }
+        let cfg = &package.cfg;
+        hasher.write_usize(cfg.features.len());
+        for feature in &cfg.features {
+            hasher.write_str(feature);
+        }
+        hasher.write_str(&cfg.target_os);
+        hasher.write_str(&cfg.target_arch);
+        hasher.write_str(&cfg.target_env);
+        hasher.write_u8(cfg.pointer_width);
+        hasher.write_u8(u8::from(cfg.debug_assertions));
+        hasher.write_u8(u8::from(cfg.test));
+        hasher.write_u8(u8::from(cfg.bench));
+        hasher.write_usize(cfg.env.len());
+        for (name, value) in &cfg.env {
+            hasher.write_str(name);
+            hasher.write_str(value);
+        }
+        match &package.prelude {
+            Some(prelude) => {
+                hasher.write_u8(1);
+                hasher.write_u32(prelude.package.index());
+                hash_module_path(&mut hasher, session, &prelude.module);
+            }
+            None => hasher.write_u8(0),
+        }
+        hasher.write_u8(u8::from(package.stdlib));
+    }
+    hasher.finish()
+}
+
+/// Feeds one module path into `hasher` with resolved segment names.
+fn hash_module_path(hasher: &mut StableHasher, session: &Session, path: &seal_hir::ModulePath) {
+    hasher.write_usize(path.segments().len());
+    for segment in path.segments() {
+        hasher.write_str(session.interner().resolve(*segment));
+    }
+}
+
 /// Returns a fingerprint of every compiled macro definition.
 ///
 /// The definitions are ordered by handle, so two runs that compiled the same
@@ -393,7 +472,9 @@ mod tests {
     use seal_session::{Options, Session};
     use seal_span::FileName;
 
-    use super::{ast_dependency, declaration_source_fingerprint, lex, lower_package, parse};
+    use super::{
+        ast_dependency, declaration_source_fingerprint, lex, lower_package, package_plan_key, parse,
+    };
     use crate::macro_host::with_budget_limits;
     use crate::tests::support::{lower_one, lower_source};
     use seal_supermacro::BudgetLimits;
@@ -830,6 +911,88 @@ func main() -> i32 { (count!(1) + other!(2)) as i32 }
             first.output, second.output,
             "the produced tokens are the same; only the body changed"
         );
+    }
+
+    #[test]
+    fn package_plan_key_tracks_every_plan_fact_and_ignores_the_content_id() {
+        use seal_def::{PackageId, PackageInstanceId};
+        use seal_hir::{ModulePath, PackagePlanDependency, PreludeSource};
+        use seal_version::Edition;
+
+        let session =
+            Session::with_emitter(Options::default(), Some(Box::new(SilentEmitter::default())))
+                .expect("session");
+        let file_id = session
+            .add_file(
+                FileName::virtual_name("main.sl"),
+                "func main() -> i32 { 0 }".to_owned(),
+            )
+            .expect("source");
+        let plan = PackagePlan::single(session.interner().intern("main"), file_id);
+        let base = package_plan_key(&session, &plan);
+        assert_eq!(base, package_plan_key(&session, &plan));
+
+        let mut cfg_test = plan.clone();
+        cfg_test.packages[0].cfg.test = true;
+        assert_ne!(base, package_plan_key(&session, &cfg_test));
+
+        let mut feature = plan.clone();
+        feature.packages[0].cfg.features.insert("extra".to_owned());
+        assert_ne!(base, package_plan_key(&session, &feature));
+
+        let mut name = plan.clone();
+        name.packages[0].name = session.interner().intern("renamed");
+        assert_ne!(base, package_plan_key(&session, &name));
+
+        let mut edition = plan.clone();
+        edition.packages[0].edition = Edition::new(2027);
+        assert_ne!(base, package_plan_key(&session, &edition));
+
+        let mut instance = plan.clone();
+        instance.packages[0].instance = PackageInstanceId::from_u32(1).expect("instance index");
+        assert_ne!(base, package_plan_key(&session, &instance));
+
+        let mut primary_flag = plan.clone();
+        primary_flag.packages[0].files[0].primary = false;
+        assert_ne!(base, package_plan_key(&session, &primary_flag));
+
+        let mut exposed = plan.clone();
+        exposed.packages[0]
+            .exposed
+            .push(ModulePath::new(vec![session.interner().intern("api")]));
+        assert_ne!(base, package_plan_key(&session, &exposed));
+
+        let mut dependency = plan.clone();
+        dependency.packages[0]
+            .dependencies
+            .push(PackagePlanDependency {
+                alias: session.interner().intern("dep"),
+                package: PackageId::from_u32(0).expect("package index"),
+            });
+        assert_ne!(base, package_plan_key(&session, &dependency));
+
+        let mut prelude = plan.clone();
+        prelude.packages[0].prelude = Some(PreludeSource {
+            package: PackageId::from_u32(0).expect("package index"),
+            module: ModulePath::new(vec![session.interner().intern("prelude")]),
+        });
+        assert_ne!(base, package_plan_key(&session, &prelude));
+
+        let mut stdlib = plan.clone();
+        stdlib.packages[0].stdlib = true;
+        assert_ne!(base, package_plan_key(&session, &stdlib));
+
+        // Editing the same named file in a persistent session assigns a new
+        // file id; the plan identity must stay stable so body caches can hit.
+        let edited_id = session
+            .add_file_distinct(
+                FileName::virtual_name("main.sl"),
+                "func main() -> i32 { 1 }".to_owned(),
+            )
+            .expect("edited source");
+        assert_ne!(file_id, edited_id);
+        let edited = PackagePlan::single(session.interner().intern("main"), edited_id);
+        assert_eq!(base, package_plan_key(&session, &edited));
     }
 
     #[test]

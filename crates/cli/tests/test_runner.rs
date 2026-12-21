@@ -561,6 +561,89 @@ fn config_resolves_cli_environment_and_default_origins() {
 }
 
 #[test]
+fn all_targets_accepts_imports_used_by_test_bodies() {
+    let fixture = fixture("test-imports");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[project]\nname = \"checktests\"\n\n[package]\nname = \"checktests\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "use util::helper;\n\n\
+         public func value() -> i32 { 1 }\n\n\
+         @test\n\
+         func uses_helper() { assert_eq!(helper(), 2); }\n",
+    );
+    write(
+        &fixture.root.join("src/util.sl"),
+        "module util;\n\ninternal func helper() -> i32 { 2 }\n",
+    );
+    write(
+        &fixture.root.join("tests/integration.sl"),
+        "use checktests::value;\n\n\
+         @test\n\
+         func uses_value() { assert_eq!(value(), 1); }\n",
+    );
+
+    let checked = output(
+        seal()
+            .arg("check")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--all-targets"),
+    );
+    assert_success(&checked);
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert!(
+        !stderr.contains("unused_import") && !stderr.contains("never used"),
+        "an import used by a test body must not warn: {stderr}"
+    );
+
+    let tested = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--no-cache"),
+    );
+    assert_success(&tested);
+    let stdout = String::from_utf8_lossy(&tested.stdout);
+    assert!(stdout.contains("PASS uses_helper"), "{stdout}");
+    assert!(stdout.contains("PASS uses_value"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&tested.stderr);
+    assert!(
+        !stderr.contains("unused_import") && !stderr.contains("never used"),
+        "running the tests must not warn about test-only imports: {stderr}"
+    );
+}
+
+#[test]
+fn all_targets_checks_type_errors_inside_test_bodies() {
+    let fixture = fixture("test-body-type-error");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[project]\nname = \"testbody\"\n\n[package]\nname = \"testbody\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "public func value() -> i32 { 1 }\n\n\
+         @test\n\
+         func bad_test_body() { let value: i32 = true; }\n",
+    );
+
+    let checked = output(
+        seal()
+            .arg("check")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--all-targets"),
+    );
+    assert_eq!(checked.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert!(stderr.contains("E3001"), "{stderr}");
+}
+
+#[test]
 fn lint_denies_stable_warning_names() {
     let fixture = fixture("lint");
     write(
