@@ -15,13 +15,22 @@ const SOURCES: &[&str] = &[
     "runtime/core/fs.c",
     "runtime/core/io.c",
     "runtime/core/panic.c",
+    "runtime/core/process.c",
+    "runtime/core/process_unix.c",
+    "runtime/core/process_windows.c",
     "runtime/core/time.c",
+    "runtime/core/wtf8.c",
     "runtime/heap/alloc.c",
     "runtime/heap/system.c",
 ];
 
 /// Shared ABI and backend headers included by the runtime translation units.
-const HEADERS: &[&str] = &["runtime/include/seal_rt.h", "runtime/heap/system.h"];
+const HEADERS: &[&str] = &[
+    "runtime/include/process_internal.h",
+    "runtime/include/seal_rt.h",
+    "runtime/include/wtf8.h",
+    "runtime/heap/system.h",
+];
 
 fn main() {
     for source in SOURCES.iter().chain(HEADERS.iter()) {
@@ -47,7 +56,14 @@ fn main() {
         .flag_if_supported("-fno-unwind-tables")
         .flag_if_supported("-fno-asynchronous-unwind-tables");
 
+    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     for source in SOURCES {
+        if source.ends_with("process_unix.c") && windows {
+            continue;
+        }
+        if source.ends_with("process_windows.c") && !windows {
+            continue;
+        }
         build.file(manifest.join(source));
     }
 

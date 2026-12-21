@@ -297,6 +297,278 @@ SEAL_EXPORT int32_t seal_fs_v1_chmod(const uint8_t *path, size_t path_length,
                                      uint32_t mode, int32_t *raw_error);
 
 /*
+ * Process runtime ABI, version 1.
+ *
+ * Handles are opaque u64 values. Pipe handles use the same operating-system
+ * descriptor/handle representation as the filesystem ABI, so seal_fs_v1_read,
+ * seal_fs_v1_write, and seal_fs_v1_close_file work on them. Process and job
+ * handles are released only by seal_proc_v1_release.
+ *
+ * SEAL_PROC_NO_HANDLE marks an absent pipe handle because descriptor zero is a
+ * valid handle. Process identifiers are u32 values.
+ *
+ * Text encoding: on POSIX every byte string is passed exactly as stored, with
+ * no encoding validation. On Windows every byte string is canonical WTF-8 and
+ * is converted losslessly to UTF-16, preserving unpaired surrogates. A zero
+ * byte below the supplied length is rejected with
+ * SEAL_PROC_KIND_INVALID_INPUT before any system call.
+ *
+ * Status codes use the same numbering as ErrorKind and the filesystem ABI:
+ *   0   success (or the documented timeout status for wait/ready)
+ *   1..18  SEAL_PROC_KIND_* error categories
+ *   19  SEAL_PROC_KIND_OUT_OF_MEMORY
+ * On failure, and when `raw_error` is non-null, `*raw_error` receives the raw
+ * operating-system error when one exists (errno on POSIX, GetLastError on
+ * Windows); it is zero for validation and allocation failures. Callers branch
+ * on the stable status, not on the raw code.
+ */
+
+#define SEAL_PROC_KIND_NOT_FOUND 1
+#define SEAL_PROC_KIND_PERMISSION_DENIED 2
+#define SEAL_PROC_KIND_ALREADY_EXISTS 3
+#define SEAL_PROC_KIND_INVALID_INPUT 4
+#define SEAL_PROC_KIND_INVALID_DATA 5
+#define SEAL_PROC_KIND_INTERRUPTED 6
+#define SEAL_PROC_KIND_UNEXPECTED_EOF 7
+#define SEAL_PROC_KIND_WOULD_BLOCK 8
+#define SEAL_PROC_KIND_WRITE_ZERO 9
+#define SEAL_PROC_KIND_DIRECTORY_NOT_EMPTY 10
+#define SEAL_PROC_KIND_IS_DIRECTORY 11
+#define SEAL_PROC_KIND_NOT_DIRECTORY 12
+#define SEAL_PROC_KIND_CROSSES_DEVICES 13
+#define SEAL_PROC_KIND_READ_ONLY 14
+#define SEAL_PROC_KIND_STORAGE_FULL 15
+#define SEAL_PROC_KIND_FILE_TOO_LARGE 16
+#define SEAL_PROC_KIND_UNSUPPORTED 17
+#define SEAL_PROC_KIND_OTHER 18
+#define SEAL_PROC_KIND_OUT_OF_MEMORY 19
+
+/* Absent pipe handle sentinel (UINT64_MAX). */
+#define SEAL_PROC_NO_HANDLE UINT64_MAX
+
+/* Standard-stream configuration codes. */
+#define SEAL_PROC_STDIO_INHERIT 0u
+#define SEAL_PROC_STDIO_NULL 1u
+#define SEAL_PROC_STDIO_PIPE 2u
+#define SEAL_PROC_STDIO_FILE 3u
+
+/* Environment operation codes for the encoded environment block. */
+#define SEAL_PROC_ENV_SET 1u
+#define SEAL_PROC_ENV_REMOVE 2u
+
+/* Event bits reported by seal_proc_v1_ready. */
+#define SEAL_PROC_EVENT_EXITED 1u
+#define SEAL_PROC_EVENT_STDIN_WRITABLE 2u
+#define SEAL_PROC_EVENT_STDOUT_READABLE 4u
+#define SEAL_PROC_EVENT_STDERR_READABLE 8u
+
+/* Normalized wait-state value stored in SealProcWait::state. */
+#define SEAL_PROC_WAIT_STATE_NONE 0
+#define SEAL_PROC_WAIT_STATE_EXITED 1
+
+/*
+ * Exact spawn input encoding.
+ *
+ * `program` is the exact program bytes/units, must be non-empty, and must not
+ * contain NUL. The runtime never invokes a shell. A program containing a path
+ * separator is executed directly; a bare name is resolved against the child's
+ * effective PATH (with PATHEXT on Windows). On POSIX argv[0] is the exact
+ * program bytes; on Windows the command line starts with the quoted program
+ * text and then each argument.
+ *
+ * `arguments` is a NUL-separated block with `argument_count` entries. Each
+ * entry is arbitrary non-NUL bytes terminated by one NUL byte; an empty
+ * argument is an immediate NUL byte. The count is the exact number of entries
+ * and the block must end immediately after the last terminator. When
+ * `argument_count` is zero, `arguments_length` must be zero and the pointer is
+ * ignored. The block does not include argv[0].
+ *
+ * The environment starts from the parent environment when `env_inherit` is 1
+ * and from an empty environment when it is 0. `environment` is an ordered
+ * block of `environment_count` operations. Each operation starts with a
+ * 12-byte little-endian header:
+ *   u32 op           SEAL_PROC_ENV_SET (1) or SEAL_PROC_ENV_REMOVE (2)
+ *   u32 name_length
+ *   u32 value_length
+ * followed by `name_length` name bytes and `value_length` value bytes. A set
+ * operation requires a non-empty name without '=' and without NUL, and a
+ * value without NUL. A remove operation requires `value_length == 0` and the
+ * same name rules. Operations apply in order: set replaces an existing entry,
+ * remove removes all matching entries, and a later operation overrides an
+ * earlier one. POSIX names are byte-exact; Windows names compare
+ * case-insensitively according to Windows environment rules. Hidden Windows
+ * drive-current-directory entries are preserved while inheriting and cannot
+ * be named by an operation. When `environment_count` is zero,
+ * `environment_length` must be zero and the pointer is ignored.
+ *
+ * `cwd` is the child working directory when `has_cwd` is 1. Relative working
+ * directories are resolved by the platform before the child program runs;
+ * relative program paths and relative PATH entries resolve against the child's
+ * working directory. When `has_cwd` is 0, `cwd_length` must be zero and the
+ * pointer is ignored. An empty working directory is passed to the platform and
+ * fails with the platform's working-directory error rather than being
+ * replaced.
+ *
+ * `stdin_mode`, `stdout_mode`, and `stderr_mode` are one of the
+ * SEAL_PROC_STDIO_* codes. A FILE stream requires the matching `*_file` handle
+ * to be a valid filesystem handle; the runtime duplicates it for the child and
+ * never closes the caller's handle. For INHERIT, NULL, and PIPE streams the
+ * matching `*_file` field must be SEAL_PROC_NO_HANDLE. `flags` is reserved and
+ * must be zero.
+ */
+typedef struct SealProcSpawnSpec {
+    const uint8_t *program;
+    size_t program_length;
+    const uint8_t *arguments;
+    size_t arguments_length;
+    const uint8_t *environment;
+    size_t environment_length;
+    const uint8_t *cwd;
+    size_t cwd_length;
+    uint64_t stdin_file;
+    uint64_t stdout_file;
+    uint64_t stderr_file;
+    uint32_t argument_count;
+    uint32_t environment_count;
+    uint32_t env_inherit;
+    uint32_t has_cwd;
+    uint32_t stdin_mode;
+    uint32_t stdout_mode;
+    uint32_t stderr_mode;
+    uint32_t flags;
+} SealProcSpawnSpec;
+
+/*
+ * Result of a successful spawn. `process` is the POSIX pid or the Windows
+ * process HANDLE. `control` is zero on POSIX or the Windows Job Object HANDLE.
+ * `pid` is the process identifier. A pipe handle is SEAL_PROC_NO_HANDLE when
+ * that stream was not configured as PIPE; when present it is owned by the
+ * caller and is closed with the filesystem ABI. seal_proc_v1_release does not
+ * close pipe handles. On failure every field is zero except pipe handles,
+ * which are SEAL_PROC_NO_HANDLE.
+ */
+typedef struct SealProcSpawned {
+    uint64_t process;
+    uint64_t control;
+    uint64_t stdin_handle;
+    uint64_t stdout_handle;
+    uint64_t stderr_handle;
+    uint32_t pid;
+    uint32_t reserved;
+} SealProcSpawned;
+
+/*
+ * Normalized wait result. `state` is SEAL_PROC_WAIT_STATE_EXITED when a child
+ * exited; `has_exit_code` is 1 for a normal exit and `has_signal` is 1 for a
+ * signal termination on POSIX. `core_dumped` is 1 only when the platform
+ * reports a core dump. On Windows `has_signal` and `core_dumped` are always
+ * zero. All fields are zero when wait times out. `reserved0` and `reserved1`
+ * are always zero.
+ */
+typedef struct SealProcWait {
+    int32_t state;
+    int32_t has_exit_code;
+    int32_t has_signal;
+    int32_t core_dumped;
+    uint32_t exit_code;
+    uint32_t signal;
+    uint32_t reserved0;
+    uint32_t reserved1;
+} SealProcWait;
+
+/*
+ * Spawns a child from `spec`. On success fills `out`, transfers the parent
+ * pipe handles to the caller, and returns 0. On failure leaves no child, pipe,
+ * job, or temporary handle open, fills `out` with the empty result described
+ * above, and returns a stable status plus the raw OS error when available.
+ * Spawn setup and exec failures on POSIX are reported through an error pipe
+ * and the failed child is reaped before returning; a failed exec is never
+ * reported as exit code 127.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_spawn(const SealProcSpawnSpec *spec,
+                                       SealProcSpawned *out,
+                                       int32_t *raw_error);
+
+/*
+ * Waits for `process` to exit up to a monotonic deadline. A negative
+ * `timeout_seconds` waits without a deadline and requires
+ * `timeout_nanos == 0`; otherwise `timeout_seconds >= 0` and `timeout_nanos`
+ * is in 0..999999999. Returns 0 after observing and consuming the child's OS
+ * wait status exactly once (out_wait is filled), returns 1 when the deadline
+ * expired without consuming the status (out_wait is zero), and returns a
+ * stable error status otherwise. Interrupted waits are retried with the
+ * remaining monotonic deadline.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_wait(uint64_t process,
+                                      int64_t timeout_seconds,
+                                      int32_t timeout_nanos,
+                                      SealProcWait *out_wait,
+                                      int32_t *raw_error);
+
+/*
+ * Polls a child and its pipe handles for readiness up to a monotonic deadline.
+ * The timeout encoding matches seal_proc_v1_wait. Absent pipe handles are
+ * passed as SEAL_PROC_NO_HANDLE and ignored. `*out_events` receives a mask of
+ * SEAL_PROC_EVENT_* bits. Returns 0 when at least one event bit is set, 1 when
+ * the deadline expired with no events, and a stable error status otherwise.
+ * Exit observation is non-reaping: the caller later calls seal_proc_v1_wait to
+ * consume the status. POSIX reports stdin writable readiness when `want_write`
+ * is nonzero; Windows never reports STDIN_WRITABLE (capture uses the input
+ * pump ABI added in a later phase). A zero timeout performs one immediate
+ * observation.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_ready(uint64_t process,
+                                       uint64_t stdin_handle,
+                                       uint64_t stdout_handle,
+                                       uint64_t stderr_handle,
+                                       uint32_t want_write,
+                                       int64_t timeout_seconds,
+                                       int32_t timeout_nanos,
+                                       uint32_t *out_events,
+                                       int32_t *raw_error);
+
+/*
+ * Sends SIGTERM to the child or its process group/job. When `target_tree` is
+ * zero the direct child is targeted and `group` is ignored. When `target_tree`
+ * is nonzero, `group` must be the POSIX process-group id or Windows Job Object
+ * handle returned by spawn; POSIX uses kill(-group, SIGTERM) and Windows uses
+ * TerminateJobObject(job, 1), reporting success when the group/job has no
+ * remaining members. Windows direct termination uses TerminateProcess(proc,
+ * 1). A direct child that already exited is handled by the caller's cached
+ * status check; an ESRCH race on a direct signal is returned as NOT_FOUND.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_terminate(uint64_t process, uint64_t group,
+                                           int32_t target_tree,
+                                           int32_t *raw_error);
+
+/* Same contract as terminate, using SIGKILL or TerminateProcess. */
+SEAL_EXPORT int32_t seal_proc_v1_kill(uint64_t process, uint64_t group,
+                                      int32_t target_tree,
+                                      int32_t *raw_error);
+
+/*
+ * Sends signal number `signal` to the direct POSIX child. Invalid signal
+ * numbers return INVALID_INPUT. Windows has no portable direct signal model
+ * and always returns SEAL_PROC_KIND_UNSUPPORTED with raw_error set to
+ * ERROR_CALL_NOT_IMPLEMENTED.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_send_signal(uint64_t process, int32_t signal,
+                                             int32_t *raw_error);
+
+/*
+ * Releases the owned process and control handles. On POSIX this is a no-op
+ * because process handles are pids and have no OS handle to close. On Windows
+ * it closes the process handle and the Job Object handle. When `detach` is
+ * nonzero the Windows job's kill-on-close policy is cleared before any handle
+ * is closed; if clearing fails, no handle is closed and the error is returned
+ * so the caller keeps ownership. On normal release closing the job applies its
+ * kill-on-close policy. `detach` must be 0 or 1. Close failures are reported
+ * after attempting to close each valid handle.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_release(uint64_t process, uint64_t group,
+                                         int32_t detach, int32_t *raw_error);
+
+/*
  * Allocates `size` bytes aligned to `align`, which must be a power of two.
  * Returns NULL for invalid alignment, layout overflow, or allocation failure.
  * A zero size returns a non-null dangling pointer equal to `align` without

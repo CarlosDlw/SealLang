@@ -126,14 +126,35 @@ impl Compiler {
 
     /// Links `objects` and `libraries` into `output`.
     pub(crate) fn link(&self, objects: &[&Path], libraries: &[&Path], output: &Path) {
+        self.link_with_system_libraries(objects, libraries, &[], output);
+    }
+
+    /// Links `objects`, `libraries`, and named platform system libraries.
+    pub(crate) fn link_with_system_libraries(
+        &self,
+        objects: &[&Path],
+        libraries: &[&Path],
+        system_libraries: &[&str],
+        output: &Path,
+    ) {
         let mut command = Command::new(&self.program);
         if self.msvc {
             command
                 .arg("/nologo")
                 .arg(format!("/Fe:{}", output.display()));
             command.args(objects).args(libraries);
+            for library in system_libraries {
+                if library.ends_with(".lib") {
+                    command.arg(library);
+                } else {
+                    command.arg(format!("{library}.lib"));
+                }
+            }
         } else {
             command.args(objects).args(libraries);
+            for library in system_libraries {
+                command.arg(format!("-l{library}"));
+            }
             command.arg("-o").arg(output);
         }
         run(&mut command);
