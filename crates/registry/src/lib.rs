@@ -10,6 +10,7 @@ pub mod client;
 pub mod config;
 pub mod download;
 pub mod error;
+pub mod github;
 pub mod index;
 pub mod log;
 pub mod provenance;

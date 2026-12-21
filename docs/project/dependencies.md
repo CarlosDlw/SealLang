@@ -27,6 +27,64 @@ A path must stay inside the project root. The target package must have a
 Escapes, missing manifests, and cycles are reported while the project loads
 (`E8021`–`E8023`, `E8006`).
 
+## GitHub sources without a registry
+
+Until a hosted registry is available, a package can be installed directly from
+a GitHub repository:
+
+```console
+$ seal add --git https://github.com/User/Name --yes
+$ seal add --git User/Name --yes
+$ seal add widget --git User/Name --rev v1.2.0 --path crates/widget --yes
+```
+
+`--git` accepts `https://github.com/User/Name`, the `User/Name` shorthand, and
+`git@github.com:User/Name.git`; embedded credentials, plain HTTP, other hosts,
+query strings, and non-repository views are rejected (`E8020`/`E8024`). The
+optional positional argument is the import alias, optionally with a version
+requirement (`widget@^1.2`), or a `User/Name` identity that must match `--git`.
+Without an alias, the package name from `seal.toml` supplies one (`-` becomes
+`_`). `--rev` accepts a branch, tag, or commit, and `--path` selects a package
+inside a monorepo. Both require `--git`.
+
+The installer resolves the revision through the GitHub REST API (`HEAD` is the
+default branch; a full commit hash skips the API call), downloads the
+repository tarball over HTTPS with bounded retries, redirects, and a 512 MiB
+body limit, and extracts it with the same safety checks as a registry archive:
+no absolute or `..` paths, no links or special files, no duplicates, at most
+50,000 entries, 64 MiB per file, 512 MiB total, and one top-level snapshot
+directory that is stripped. The extracted `seal.toml` must parse, declare a
+`[package]` with a semantic version, avoid the reserved `core`/`std` names, and
+resolve to a library target.
+
+The snapshot lives at `deps/<owner>/<repo>/<commit>/` and the manifest gains a
+path dependency to the package root (including `--path` when given). A
+`.seal-github.toml` marker records the source, owner, repo, requested revision,
+commit, archive SHA-256, and deterministic tree digest. Reuse requires a matching
+marker and tree digest; an unmarked directory is never overwritten (`E8089`).
+The installed snapshot is ordinary project source: it is skipped by workspace
+member discovery and source globs, copied by `seal verify-repro`, and kept by
+`seal clean`. `deps/` is reserved for these snapshots.
+
+The command then loads the project, writes `seal.lock`, and runs `seal check`.
+Any failure restores the manifest and lockfile and removes a snapshot created by
+that run; `--dry-run` does the same without keeping the manifest edit. After
+success, builds are offline (`seal build --offline`) and require no network.
+`GITHUB_TOKEN` or `GH_TOKEN` is sent as a bearer token for private repositories
+and never logged. `SEAL_GITHUB_API_URL` overrides the GitHub API base for a
+mirror or local test server; HTTPS is required except for a loopback server.
+Git submodules and Git LFS content are not included in GitHub tarballs, so a
+repository that depends on them must materialize those files in its snapshot.
+
+`seal remove <alias> --yes` removes the dependency entry and lockfile records,
+checks the project, and then deletes the managed snapshot under `deps/` if no
+other dependency uses it. `--dry-run` prints whether the snapshot would be
+removed or kept. A failed check keeps the snapshot and restores the manifest
+and lockfile; a failed snapshot deletion also restores them. A path
+dependency may still point inside the snapshot (for example a second `--path`
+package from the same repository); in that case the snapshot is kept until the
+last dependency using it is removed.
+
 ## Registry dependencies
 
 A registry dependency needs a trusted index:

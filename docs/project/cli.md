@@ -161,6 +161,9 @@ select the only package that has a binary or test target. They still report
 ```console
 $ seal add foo@1.2 --yes
 $ seal add @scope/foo@^2 --features std --dry-run
+$ seal add --git https://github.com/User/Name --yes
+$ seal add --git User/Name --yes
+$ seal add foo --git User/Name --rev v1.2.0 --path crates/foo --yes
 $ seal remove foo --yes
 $ seal update
 $ seal update foo --precise foo@1.2.0
@@ -180,6 +183,34 @@ and lockfile back if the check fails. The global `--offline`,
 `update` refreshes every registry edge or only the named packages;
 `--precise package@version` pins one selection and `--dry-run` leaves the
 lockfile untouched.
+
+`add --git <REPO>` is the registry-free path for a GitHub package. `<REPO>`
+accepts a `https://github.com/User/Name` (or `.git`) URL or the `User/Name`
+shorthand; SSH `git@github.com:User/Name.git` is accepted too. An optional
+positional argument picks the import alias (`foo`) or adds a version
+requirement (`foo@^1.2`); a positional `User/Name` is checked against `--git`.
+Without it, the alias comes from the package name in `seal.toml` (`-` becomes
+`_`). `--rev` selects a branch, tag, or commit and `--path` selects a package
+subdirectory in a monorepo.
+
+The command resolves the commit, downloads the GitHub archive over HTTPS with
+bounded retries and size limits, checks the archive with the same path/link
+and expansion limits as a registry package, validates the package manifest,
+and installs an immutable snapshot under `deps/<owner>/<repo>/<commit>/`. The
+manifest then gains a normal path dependency to that snapshot, `seal.lock` is
+written, and `seal check` runs. Any failure restores the manifest and lockfile
+and removes the newly created snapshot; `--dry-run` also removes it after
+printing the proposal. A successful install builds offline; `GITHUB_TOKEN` or
+`GH_TOKEN` authorizes private repositories, and `SEAL_GITHUB_API_URL` overrides
+the REST API base for a mirror or test server. The snapshot is never fetched
+again during a build; run `seal add --git` again with a new `--rev` to update
+it. Git submodules and Git LFS files are not part of a GitHub archive.
+
+`seal remove <alias> --yes` removes the dependency and, after `seal check`
+succeeds, deletes the managed GitHub snapshot under `deps/` when no other
+dependency uses it. `--dry-run` reports whether the snapshot would be removed
+or kept. If the check or the snapshot removal fails, the manifest and lockfile
+are restored.
 
 `vendor` resolves the current graph when no lockfile exists, copies every locked
 registry package into `vendor/` with checksum and tree verification, writes the

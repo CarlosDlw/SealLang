@@ -3,6 +3,8 @@
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+use flate2::read::GzDecoder;
+
 use crate::error::{RegistryError, RegistryResult};
 
 const MAX_ENTRIES: usize = 50_000;
@@ -16,6 +18,42 @@ const MAX_PATH: usize = 1024;
 /// devices, FIFOs, duplicate entries, and decompression bombs are rejected.
 /// The directory is removed on every error.
 pub fn extract(archive: &Path, destination: &Path) -> RegistryResult<()> {
+    extract_prepared(destination, |destination| {
+        let file = std::fs::File::open(archive).map_err(|error| {
+            RegistryError::archive(format!("cannot open `{}`: {error}", archive.display()))
+        })?;
+        let decoder = zstd::Decoder::new(file).map_err(|error| {
+            RegistryError::archive(format!(
+                "cannot decompress `{}`: {error}",
+                archive.display()
+            ))
+        })?;
+        extract_reader(decoder, destination, Layout::PackageRoot)
+    })
+}
+
+/// Extracts a GitHub `.tar.gz` repository snapshot into `destination`.
+///
+/// The archive must contain exactly one common top-level directory, which is
+/// stripped. The same path, link, duplicate, and size checks as [`extract`]
+/// apply, and the destination is removed on every error.
+pub fn extract_github_archive(bytes: &[u8], destination: &Path) -> RegistryResult<()> {
+    extract_prepared(destination, |destination| {
+        let decoder = GzDecoder::new(bytes);
+        extract_reader(decoder, destination, Layout::StripTopDirectory)
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    PackageRoot,
+    StripTopDirectory,
+}
+
+fn extract_prepared(
+    destination: &Path,
+    run: impl FnOnce(&Path) -> RegistryResult<()>,
+) -> RegistryResult<()> {
     if destination.exists() {
         return Err(RegistryError::archive(format!(
             "the extraction destination `{}` already exists",
@@ -28,33 +66,35 @@ pub fn extract(archive: &Path, destination: &Path) -> RegistryResult<()> {
             destination.display()
         ))
     })?;
-    let result = extract_inner(archive, destination);
+    let result = run(destination);
     if result.is_err() {
         let _ = std::fs::remove_dir_all(destination);
     }
     result
 }
 
-fn extract_inner(archive: &Path, destination: &Path) -> RegistryResult<()> {
-    let file = std::fs::File::open(archive).map_err(|error| {
-        RegistryError::archive(format!("cannot open `{}`: {error}", archive.display()))
-    })?;
-    let decoder = zstd::Decoder::new(file).map_err(|error| {
-        RegistryError::archive(format!(
-            "cannot decompress `{}`: {error}",
-            archive.display()
-        ))
-    })?;
-    let mut archive = tar::Archive::new(decoder);
+fn extract_reader<R: Read>(reader: R, destination: &Path, layout: Layout) -> RegistryResult<()> {
+    let mut archive = tar::Archive::new(reader);
     let mut count = 0usize;
     let mut total = 0u64;
     let mut seen = std::collections::BTreeSet::new();
+    let mut top: Option<std::ffi::OsString> = None;
     let entries = archive
         .entries()
         .map_err(|error| RegistryError::archive(format!("cannot read the archive: {error}")))?;
     for entry in entries {
         let entry = entry
             .map_err(|error| RegistryError::archive(format!("invalid archive entry: {error}")))?;
+        let kind = entry.header().entry_type();
+        if matches!(
+            kind,
+            tar::EntryType::XHeader
+                | tar::EntryType::XGlobalHeader
+                | tar::EntryType::GNULongName
+                | tar::EntryType::GNULongLink
+        ) {
+            continue;
+        }
         let mode = entry.header().mode().unwrap_or(0o644) & 0o777;
         count += 1;
         if count > MAX_ENTRIES {
@@ -65,14 +105,45 @@ fn extract_inner(archive: &Path, destination: &Path) -> RegistryResult<()> {
         let path = entry
             .path()
             .map_err(|error| RegistryError::archive(format!("invalid entry path: {error}")))?;
-        let relative = safe_path(&path)?;
+        let safe = safe_path(&path)?;
+        let relative = match layout {
+            Layout::PackageRoot => safe,
+            Layout::StripTopDirectory => {
+                let mut components = safe.components();
+                let first = components
+                    .next()
+                    .ok_or_else(|| RegistryError::archive("an archive entry has an empty path"))?;
+                let name = first.as_os_str().to_os_string();
+                match &top {
+                    Some(existing) if existing != &name => {
+                        return Err(RegistryError::archive(format!(
+                            "the archive contains more than one top-level directory: `{}` and `{}`",
+                            existing.to_string_lossy(),
+                            name.to_string_lossy()
+                        )));
+                    }
+                    None => top = Some(name),
+                    _ => {}
+                }
+                let rest: PathBuf = components.collect();
+                if rest.as_os_str().is_empty() {
+                    if !matches!(kind, tar::EntryType::Directory) {
+                        return Err(RegistryError::archive(format!(
+                            "the archive entry `{}` is at the top level; expected one top-level directory",
+                            safe.display()
+                        )));
+                    }
+                    continue;
+                }
+                rest
+            }
+        };
         if !seen.insert(relative.clone()) {
             return Err(RegistryError::archive(format!(
                 "the archive contains `{}` twice",
                 relative.display()
             )));
         }
-        let kind = entry.header().entry_type();
         match kind {
             tar::EntryType::Directory => {
                 std::fs::create_dir_all(destination.join(&relative)).map_err(|error| {
@@ -158,7 +229,12 @@ fn extract_inner(archive: &Path, destination: &Path) -> RegistryResult<()> {
             )?;
         }
     }
-    if !destination.join("seal.toml").is_file() {
+    if layout == Layout::StripTopDirectory && top.is_none() {
+        return Err(RegistryError::archive(
+            "the archive has no top-level repository directory",
+        ));
+    }
+    if layout == Layout::PackageRoot && !destination.join("seal.toml").is_file() {
         return Err(RegistryError::archive(
             "the package archive has no `seal.toml` at its root",
         ));
@@ -337,6 +413,90 @@ mod tests {
             std::fs::read(destination.join("seal.toml")).unwrap(),
             manifest
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn gzip_archive(entries: &[(&str, tar::EntryType, &str)]) -> Vec<u8> {
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        for (name, kind, contents) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(name).unwrap();
+            header.set_entry_type(*kind);
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append(&header, contents.as_bytes()).unwrap();
+        }
+        let encoder = builder.into_inner().unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn a_github_archive_strips_its_top_directory() {
+        let root = temporary();
+        let bytes = gzip_archive(&[
+            ("widget-abc", tar::EntryType::Directory, ""),
+            (
+                "widget-abc/seal.toml",
+                tar::EntryType::Regular,
+                "[package]\nname = \"widget\"\nversion = \"1.0.0\"\n",
+            ),
+            (
+                "widget-abc/src/lib.sl",
+                tar::EntryType::Regular,
+                "public func answer() -> i32 { 42 }\n",
+            ),
+        ]);
+        let destination = root.join("out");
+        extract_github_archive(&bytes, &destination).unwrap();
+        assert!(destination.join("seal.toml").is_file());
+        assert_eq!(
+            std::fs::read_to_string(destination.join("src/lib.sl")).unwrap(),
+            "public func answer() -> i32 { 42 }\n"
+        );
+        assert!(!destination.join("widget-abc").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_github_archive_rejects_bad_layouts_and_links() {
+        let root = temporary();
+        for (name, bytes, needle) in [
+            (
+                "root file",
+                gzip_archive(&[("seal.toml", tar::EntryType::Regular, "x")]),
+                "top level",
+            ),
+            (
+                "two roots",
+                gzip_archive(&[
+                    ("a/seal.toml", tar::EntryType::Regular, "x"),
+                    ("b/seal.toml", tar::EntryType::Regular, "x"),
+                ]),
+                "more than one top-level",
+            ),
+            (
+                "link",
+                gzip_archive(&[("repo/link", tar::EntryType::Symlink, "")]),
+                "link or special file",
+            ),
+            (
+                "duplicate",
+                gzip_archive(&[
+                    ("repo/seal.toml", tar::EntryType::Regular, "a"),
+                    ("repo/seal.toml", tar::EntryType::Regular, "b"),
+                ]),
+                "twice",
+            ),
+        ] {
+            let destination = root.join(name.replace(' ', "-"));
+            let error = extract_github_archive(&bytes, &destination).unwrap_err();
+            assert!(error.message().contains(needle), "{name}: {error}");
+            assert!(!destination.exists(), "{name}: destination kept");
+        }
+        let error = extract_github_archive(b"not gzip", &root.join("garbage")).unwrap_err();
+        assert_eq!(error.code(), "E8027");
         let _ = std::fs::remove_dir_all(root);
     }
 }

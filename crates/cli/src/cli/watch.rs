@@ -194,7 +194,7 @@ fn visit(directory: &Path, snapshot: &mut Snapshot) -> std::io::Result<()> {
         if entry.file_type()?.is_dir() {
             if matches!(
                 name.to_string_lossy().as_ref(),
-                ".git" | "seal" | "target" | "vendor" | "node_modules"
+                ".git" | "seal" | "target" | "vendor" | "node_modules" | "deps"
             ) {
                 continue;
             }

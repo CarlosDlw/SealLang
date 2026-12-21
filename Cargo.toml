@@ -84,6 +84,7 @@ version-ranges = { version = "0.1", features = ["semver"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 tar = "0.4"
 zstd = "0.13"
+flate2 = "1"
 url = "2.5"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 base64 = "0.23"

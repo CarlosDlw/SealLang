@@ -221,10 +221,14 @@ bar = { version = "^3", package = "bar-package", features = ["std"] }
 
 A missing path, a version that does not match, an edge that leaves the project,
 a registry configuration without a trusted TUF root, and a dependency cycle are
-reported before compilation (`E8021`–`E8024`, `E8006`). Git edges are rejected
-explicitly rather than ignored. See [dependencies.md](dependencies.md) for
-resolution, the lockfile, vendor, audit, and SBOM behavior, and
-[registry.md](registry.md) for the wire protocol and trust chain.
+reported before compilation (`E8021`–`E8024`, `E8006`). A `git = "..."` manifest
+edge is still rejected explicitly rather than ignored. To use a GitHub
+repository while no registry exists, run `seal add --git <URL|User/Name>`; it
+verifies the snapshot and installs it under `deps/` as a normal path dependency,
+so builds stay offline and the manifest keeps the path syntax above. See
+[dependencies.md](dependencies.md) for that install flow as well as resolution,
+the lockfile, vendor, audit, and SBOM behavior, and [registry.md](registry.md)
+for the wire protocol and trust chain.
 
 A project with registry dependencies declares `[registry]` in the root manifest
 and pins its trust root:

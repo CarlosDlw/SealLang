@@ -45,6 +45,7 @@ toml.workspace = true
 clap_complete.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 seal-fs.workspace = true
 seal-ide.workspace = true
 seal-remote-server = { path = "../remote-server" }

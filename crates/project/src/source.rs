@@ -210,7 +210,7 @@ fn skip(path: &Path, root: &Path) -> bool {
         };
         matches!(
             name.to_str(),
-            Some(".git" | "target" | "node_modules" | "seal" | ".seal")
+            Some(".git" | "target" | "node_modules" | "seal" | ".seal" | "deps")
         )
     })
 }
@@ -235,5 +235,12 @@ mod tests {
         let root = Path::new("/tmp/project");
         let path = root.join("src").join("a").join("b.sl");
         assert_eq!(relative_slash(&path, root).unwrap(), "src/a/b.sl");
+    }
+
+    #[test]
+    fn installed_dependencies_are_not_package_sources() {
+        let root = Path::new("/tmp/project");
+        assert!(skip(&root.join("deps/acme/widget/abc/src/lib.sl"), root));
+        assert!(!skip(&root.join("src/lib.sl"), root));
     }
 }

@@ -718,7 +718,7 @@ fn skip(path: &Path, root: &Path) -> bool {
             Component::Normal(name)
                 if matches!(
                     name.to_str(),
-                    Some(".git" | "target" | "node_modules" | "seal" | "vendor")
+                    Some(".git" | "target" | "node_modules" | "seal" | "vendor" | "deps")
                 )
         )
     })
@@ -1018,4 +1018,16 @@ fn visit(
     states.insert(key.clone(), 2);
     order.push(key.clone());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_dependencies_are_skipped_during_member_discovery() {
+        let root = Path::new("/tmp/project");
+        assert!(skip(&root.join("deps/acme/widget/abc/seal.toml"), root));
+        assert!(!skip(&root.join("crates/app/seal.toml"), root));
+    }
 }

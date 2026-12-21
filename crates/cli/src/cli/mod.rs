@@ -1325,8 +1325,17 @@ pub(crate) enum CacheCommand {
 /// `seal add`.
 #[derive(Debug, Args)]
 pub(crate) struct AddArgs {
-    /// A dependency such as `foo`, `foo@1.2`, or `@scope/foo@^2`.
-    pub(crate) spec: String,
+    /// A dependency such as `foo`, `foo@1.2`, `@scope/foo@^2`, or GitHub `User/Name`.
+    pub(crate) spec: Option<String>,
+    /// Install directly from a GitHub URL or `User/Name`.
+    #[arg(long, value_name = "REPO")]
+    pub(crate) git: Option<String>,
+    /// Branch, tag, or commit to install from GitHub.
+    #[arg(long, value_name = "REV", requires = "git")]
+    pub(crate) rev: Option<String>,
+    /// Package subdirectory inside a GitHub repository snapshot.
+    #[arg(long = "path", value_name = "PATH", requires = "git")]
+    pub(crate) path: Option<String>,
     /// Enable these features on the dependency.
     #[arg(long, value_delimiter = ',', value_name = "FEATURE")]
     pub(crate) features: Vec<String>,

@@ -87,22 +87,42 @@ pub(crate) fn add_dependency(
     optional: bool,
     default_features: bool,
 ) -> Result<String, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
-    let mut document: DocumentMut = text
-        .parse()
-        .map_err(|error| format!("cannot parse `{}`: {error}", path.display()))?;
-    let dependencies = document
-        .entry("dependencies")
-        .or_insert(Item::Table(Table::new()));
-    let table = dependencies
-        .as_table_mut()
-        .ok_or_else(|| "`[dependencies]` is not a table".to_owned())?;
-    let mut dependency = InlineTable::new();
-    dependency.insert("version", Value::from(spec.requirement.clone()));
-    if spec.package != spec.alias {
-        dependency.insert("package", Value::from(spec.package.clone()));
-    }
+    edit_dependencies(path, |table| {
+        let mut dependency = InlineTable::new();
+        dependency.insert("version", Value::from(spec.requirement.clone()));
+        if spec.package != spec.alias {
+            dependency.insert("package", Value::from(spec.package.clone()));
+        }
+        apply_dependency_options(&mut dependency, features, optional, default_features);
+        table.insert(&spec.alias, Item::Value(Value::InlineTable(dependency)));
+        Ok(())
+    })
+}
+
+/// Adds or replaces one path dependency in a manifest.
+pub(crate) fn add_path_dependency(
+    path: &Path,
+    alias: &str,
+    relative: &str,
+    features: &[String],
+    optional: bool,
+    default_features: bool,
+) -> Result<String, String> {
+    edit_dependencies(path, |table| {
+        let mut dependency = InlineTable::new();
+        dependency.insert("path", Value::from(relative.to_owned()));
+        apply_dependency_options(&mut dependency, features, optional, default_features);
+        table.insert(alias, Item::Value(Value::InlineTable(dependency)));
+        Ok(())
+    })
+}
+
+fn apply_dependency_options(
+    dependency: &mut InlineTable,
+    features: &[String],
+    optional: bool,
+    default_features: bool,
+) {
     if !features.is_empty() {
         let mut array = Array::new();
         for feature in features {
@@ -116,12 +136,32 @@ pub(crate) fn add_dependency(
     if optional {
         dependency.insert("optional", Value::from(true));
     }
-    table.insert(&spec.alias, Item::Value(Value::InlineTable(dependency)));
+}
+
+fn edit_dependencies(
+    path: &Path,
+    edit: impl FnOnce(&mut Table) -> Result<(), String>,
+) -> Result<String, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+    let mut document: DocumentMut = text
+        .parse()
+        .map_err(|error| format!("cannot parse `{}`: {error}", path.display()))?;
+    let dependencies = document
+        .entry("dependencies")
+        .or_insert(Item::Table(Table::new()));
+    let table = dependencies
+        .as_table_mut()
+        .ok_or_else(|| "`[dependencies]` is not a table".to_owned())?;
+    edit(table)?;
     Ok(document.to_string())
 }
 
-/// Removes one dependency and returns the new manifest text.
-pub(crate) fn remove_dependency(path: &Path, alias: &str) -> Result<String, String> {
+/// Removes one dependency and returns the new manifest text and its path, if any.
+pub(crate) fn remove_dependency(
+    path: &Path,
+    alias: &str,
+) -> Result<(String, Option<String>), String> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
     let mut document: DocumentMut = text
@@ -131,10 +171,64 @@ pub(crate) fn remove_dependency(path: &Path, alias: &str) -> Result<String, Stri
         .get_mut("dependencies")
         .and_then(Item::as_table_mut)
         .ok_or_else(|| format!("`{}` has no `[dependencies]` table", path.display()))?;
-    if table.remove(alias).is_none() {
-        return Err(format!("the manifest has no dependency named `{alias}`"));
+    let removed = table
+        .remove(alias)
+        .ok_or_else(|| format!("the manifest has no dependency named `{alias}`"))?;
+    let dependency_path = match &removed {
+        Item::Value(Value::InlineTable(table)) => table
+            .get("path")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        Item::Table(table) => table
+            .get("path")
+            .and_then(Item::as_str)
+            .map(ToOwned::to_owned),
+        _ => None,
+    };
+    Ok((document.to_string(), dependency_path))
+}
+
+/// Computes a forward-slash relative path from `from_dir` to `target`.
+pub(crate) fn relative_path(from_dir: &Path, target: &Path) -> Result<String, String> {
+    let from = from_dir
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve `{}`: {error}", from_dir.display()))?;
+    let to = target
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve `{}`: {error}", target.display()))?;
+    let from_components: Vec<_> = from.components().collect();
+    let to_components: Vec<_> = to.components().collect();
+    let common = from_components
+        .iter()
+        .zip(&to_components)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut parts = Vec::new();
+    for _ in common..from_components.len() {
+        parts.push("..".to_owned());
     }
-    Ok(document.to_string())
+    for component in &to_components[common..] {
+        match component {
+            std::path::Component::Normal(name) => {
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| format!("the path `{}` is not valid UTF-8", target.display()))?;
+                parts.push(name.to_owned());
+            }
+            _ => {
+                return Err(format!(
+                    "cannot make `{}` relative to `{}`",
+                    target.display(),
+                    from_dir.display()
+                ));
+            }
+        }
+    }
+    if parts.is_empty() {
+        Ok(".".to_owned())
+    } else {
+        Ok(parts.join("/"))
+    }
 }
 
 /// Prints the packages that changed between two lockfiles.
