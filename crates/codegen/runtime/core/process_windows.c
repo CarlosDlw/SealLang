@@ -435,6 +435,9 @@ static int32_t seal_win_build_command_line(const SealWinWide *tokens,
             return SEAL_PROC_KIND_INVALID_INPUT;
         }
         if (total > SEAL_WIN_MAX_COMMAND_LINE) {
+            if (raw_error != NULL) {
+                *raw_error = (int32_t)ERROR_FILENAME_EXCED_RANGE;
+            }
             return SEAL_PROC_KIND_INVALID_INPUT;
         }
     }
@@ -451,7 +454,9 @@ static int32_t seal_win_build_command_line(const SealWinWide *tokens,
     }
     line[position] = L'\0';
     *out_line = line;
-    (void)raw_error;
+    if (raw_error != NULL) {
+        *raw_error = 0;
+    }
     return 0;
 }
 
@@ -1442,6 +1447,23 @@ static int seal_win_close_reported(HANDLE *handle, DWORD *first_error) {
     }
     *handle = NULL;
     return *first_error == 0;
+}
+
+int32_t seal_proc_platform_detach(uint64_t process, uint64_t group,
+                                  int32_t *raw_error) {
+    (void)process;
+    HANDLE job_handle = (HANDLE)(uintptr_t)group;
+    if (group == 0 || group == SEAL_PROC_NO_HANDLE) {
+        return 0;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION job_info;
+    memset(&job_info, 0, sizeof(job_info));
+    if (!SetInformationJobObject(job_handle,
+                                 JobObjectExtendedLimitInformation,
+                                 &job_info, sizeof(job_info))) {
+        return seal_win_status(GetLastError(), raw_error);
+    }
+    return 0;
 }
 
 int32_t seal_proc_platform_release(uint64_t process, uint64_t group,

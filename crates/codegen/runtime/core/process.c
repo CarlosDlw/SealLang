@@ -358,6 +358,12 @@ SEAL_EXPORT int32_t seal_proc_v1_send_signal(uint64_t process, int32_t signal,
     return seal_proc_platform_send_signal(process, signal, raw_error);
 }
 
+SEAL_EXPORT int32_t seal_proc_v1_detach(uint64_t process, uint64_t group,
+                                        int32_t *raw_error) {
+    seal_proc_note_error(raw_error, 0);
+    return seal_proc_platform_detach(process, group, raw_error);
+}
+
 SEAL_EXPORT int32_t seal_proc_v1_release(uint64_t process, uint64_t group,
                                          int32_t detach, int32_t *raw_error) {
     seal_proc_note_error(raw_error, 0);

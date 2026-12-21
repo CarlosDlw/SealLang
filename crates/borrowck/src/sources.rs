@@ -82,7 +82,6 @@ impl SourceTable {
 
 /// Summarizes every body of `mir`, resolving calls between them.
 pub(crate) fn analyze(hir: &Hir, mir: &Mir) -> SourceTable {
-    let tcx = hir.ty_ctxt();
     let mut table = SourceTable::default();
     for body in mir.bodies() {
         table.0.insert(body.owner, Vec::new());
@@ -90,7 +89,7 @@ pub(crate) fn analyze(hir: &Hir, mir: &Mir) -> SourceTable {
     loop {
         let mut changed = false;
         for body in mir.bodies() {
-            let entries = summary(tcx, body, &table);
+            let entries = summary(hir, body, &table);
             let slot = table
                 .0
                 .get_mut(&body.owner)
@@ -108,8 +107,8 @@ pub(crate) fn analyze(hir: &Hir, mir: &Mir) -> SourceTable {
 }
 
 /// Returns the fields of one body's result that borrow from a parameter.
-fn summary(tcx: &TyCtxt, body: &Body, table: &SourceTable) -> Entries {
-    let exit = analyze_body(tcx, body, table);
+fn summary(hir: &Hir, body: &Body, table: &SourceTable) -> Entries {
+    let exit = analyze_body(hir, body, table);
     let mut entries: Entries = Vec::new();
     for (block_id, block) in body.blocks.iter_enumerated() {
         if !matches!(block.terminator.kind, TerminatorKind::Return) {
@@ -236,10 +235,22 @@ impl Taint {
     }
 
     /// Records `incoming` at `place`, dropping what the write replaces.
-    fn assign(&mut self, place: &Place, incoming: Vec<(Vec<Projection>, FxHashSet<Source>)>) {
+    ///
+    /// A path whose field type cannot hold a reference carries no taint: a
+    /// pointer load is conservatively seeded with every parameter, and keeping
+    /// that taint in a field that is not a reference would tie the whole value
+    /// to unrelated arguments.
+    fn assign(
+        &mut self,
+        tcx: &TyCtxt,
+        body: &Body,
+        place: &Place,
+        incoming: Vec<(Vec<Projection>, FxHashSet<Source>)>,
+    ) {
         let Some(local) = place.local_id() else {
             return;
         };
+        let root_ty = body.local(local).ty;
         let base = crate::origins::union_normalized(&place.projections).to_vec();
         let paths = &mut self.locals[local.index() as usize];
         paths.retain(|(path, _)| !path.starts_with(&base));
@@ -249,6 +260,9 @@ impl Taint {
             }
             let mut full = base.clone();
             full.extend(path);
+            if !path_can_hold_reference(tcx, root_ty, &full) {
+                continue;
+            }
             paths.push((full, positions));
         }
     }
@@ -263,8 +277,20 @@ impl Taint {
     }
 }
 
+/// Returns whether the value at `path` in `root_ty` may hold a reference.
+fn path_can_hold_reference(tcx: &TyCtxt, root_ty: TyId, path: &[Projection]) -> bool {
+    let mut ty = root_ty;
+    for projection in path {
+        match project_ty(tcx, ty, projection) {
+            Some(next) => ty = next,
+            None => return true,
+        }
+    }
+    tcx.contains_reference(ty)
+}
+
 /// Returns the taint after each block, the state a terminator reads.
-fn analyze_body(tcx: &TyCtxt, body: &Body, table: &SourceTable) -> Vec<Taint> {
+fn analyze_body(hir: &Hir, body: &Body, table: &SourceTable) -> Vec<Taint> {
     let mut entry: Vec<Option<Taint>> = vec![None; body.blocks.len()];
     entry[body.entry.index() as usize] = Some(Taint::seeded(body));
     let mut queue = std::collections::VecDeque::from([body.entry]);
@@ -275,7 +301,7 @@ fn analyze_body(tcx: &TyCtxt, body: &Body, table: &SourceTable) -> Vec<Taint> {
             .expect("a queued block has an incoming state");
         let block = body.block(block_id);
         for statement in &block.statements {
-            transfer(tcx, statement, body, table, &mut state);
+            transfer(hir, statement, body, table, &mut state);
         }
         for successor in block.terminator.kind.successors() {
             let slot = &mut entry[successor.index() as usize];
@@ -298,7 +324,7 @@ fn analyze_body(tcx: &TyCtxt, body: &Body, table: &SourceTable) -> Vec<Taint> {
             .clone()
             .unwrap_or_else(|| Taint::empty(body));
         for statement in &block.statements {
-            transfer(tcx, statement, body, table, &mut state);
+            transfer(hir, statement, body, table, &mut state);
         }
         exit.push(state);
     }
@@ -307,12 +333,13 @@ fn analyze_body(tcx: &TyCtxt, body: &Body, table: &SourceTable) -> Vec<Taint> {
 
 /// Applies one statement to the taint state.
 fn transfer(
-    tcx: &TyCtxt,
+    hir: &Hir,
     statement: &seal_mir::Statement,
     body: &Body,
     table: &SourceTable,
     state: &mut Taint,
 ) {
+    let tcx = hir.ty_ctxt();
     let (place, rvalue) = match &statement.kind {
         StatementKind::Assign { place, rvalue } => (place, rvalue),
         // A value that is dropped no longer reaches the result through its
@@ -333,18 +360,19 @@ fn transfer(
     if place.is_deref() {
         return;
     }
-    let incoming = rvalue_paths(tcx, rvalue, body, table, state);
-    state.assign(place, incoming);
+    let incoming = rvalue_paths(hir, rvalue, body, table, state);
+    state.assign(tcx, body, place, incoming);
 }
 
 /// Returns the fields the value `rvalue` builds may carry.
 fn rvalue_paths(
-    tcx: &TyCtxt,
+    hir: &Hir,
     rvalue: &Rvalue,
     body: &Body,
     table: &SourceTable,
     state: &Taint,
 ) -> Vec<(Vec<Projection>, FxHashSet<Source>)> {
+    let tcx = hir.ty_ctxt();
     let mut entries: Vec<(Vec<Projection>, FxHashSet<Source>)> = Vec::new();
     let mut whole = FxHashSet::default();
     match rvalue {
@@ -354,12 +382,12 @@ fn rvalue_paths(
         Rvalue::Ref { place, .. } | Rvalue::RawView { place, .. } => {
             whole = match first_deref(place) {
                 Some(index) => state.at(tcx, &pointer_place(place, index)),
-                None => extend_place(tcx, place, body, state),
+                None => extend_place(hir, place, body, state),
             };
         }
-        Rvalue::OwnedView { owner, .. } => whole = extend_place(tcx, owner, body, state),
+        Rvalue::OwnedView { owner, .. } => whole = extend_place(hir, owner, body, state),
         Rvalue::SliceRef { base, .. } | Rvalue::StrView { base, .. } => {
-            whole = extend_place(tcx, base, body, state);
+            whole = extend_place(hir, base, body, state);
         }
         Rvalue::MakeTraitObject { source, .. }
         | Rvalue::MakeUnsized { source, .. }
@@ -367,30 +395,30 @@ fn rvalue_paths(
         | Rvalue::Cast {
             operand: source, ..
         }
-        | Rvalue::Use(source) => whole = extend_operand(tcx, source, body, state),
+        | Rvalue::Use(source) => whole = extend_operand(hir, source, body, state),
         Rvalue::Call { target, args, .. } => {
-            entries = call_paths(tcx, *target, args, table, state);
+            entries = call_paths(hir, *target, args, table, state);
         }
         Rvalue::HostCall { args, .. } => {
             for argument in args {
-                whole.extend(extend_operand(tcx, argument, body, state));
+                whole.extend(extend_operand(hir, argument, body, state));
             }
         }
         Rvalue::IndirectCall { callee, args, .. } => {
-            whole.extend(extend_operand(tcx, callee, body, state));
+            whole.extend(extend_operand(hir, callee, body, state));
             for argument in args {
-                whole.extend(extend_operand(tcx, argument, body, state));
+                whole.extend(extend_operand(hir, argument, body, state));
             }
         }
         Rvalue::DynamicCall { receiver, args, .. } => {
-            whole.extend(extend_operand(tcx, receiver, body, state));
+            whole.extend(extend_operand(hir, receiver, body, state));
             for argument in args {
-                whole.extend(extend_operand(tcx, argument, body, state));
+                whole.extend(extend_operand(hir, argument, body, state));
             }
         }
         Rvalue::Aggregate { kind, fields } => {
             for (field, operand) in fields {
-                let taint = extend_operand(tcx, operand, body, state);
+                let taint = extend_operand(hir, operand, body, state);
                 if !taint.is_empty() {
                     entries.push((
                         crate::origins::aggregate_field_projections(kind, *field),
@@ -401,13 +429,13 @@ fn rvalue_paths(
         }
         Rvalue::Tuple { elements, .. } | Rvalue::Array { elements, .. } => {
             for (index, element) in elements.iter().enumerate() {
-                let taint = extend_operand(tcx, element, body, state);
+                let taint = extend_operand(hir, element, body, state);
                 if !taint.is_empty() {
                     entries.push((vec![Projection::TupleField(index as u32)], taint));
                 }
             }
         }
-        Rvalue::Repeat { value, .. } => whole = extend_operand(tcx, value, body, state),
+        Rvalue::Repeat { value, .. } => whole = extend_operand(hir, value, body, state),
         // A length, a discriminant, a constant, a module path, or an arithmetic
         // result holds a value, never a reference.
         Rvalue::Len { .. }
@@ -431,12 +459,13 @@ fn rvalue_paths(
 /// external function, a function pointer, a symbolic bound), keep every
 /// argument: the callee may return any of them.
 fn call_paths(
-    tcx: &TyCtxt,
+    hir: &Hir,
     target: CallTarget,
     args: &[Operand],
     table: &SourceTable,
     state: &Taint,
 ) -> Vec<(Vec<Projection>, FxHashSet<Source>)> {
+    let tcx = hir.ty_ctxt();
     let selected = target
         .try_instance()
         .map(|instance| table.of(instance.def))
@@ -500,14 +529,9 @@ fn pointer_place(place: &Place, deref: usize) -> Place {
 }
 
 /// Returns the sources a read of `operand` may reach.
-fn extend_operand(
-    tcx: &TyCtxt,
-    operand: &Operand,
-    body: &Body,
-    state: &Taint,
-) -> FxHashSet<Source> {
+fn extend_operand(hir: &Hir, operand: &Operand, body: &Body, state: &Taint) -> FxHashSet<Source> {
     match operand.place() {
-        Some(place) => extend_place(tcx, &place, body, state),
+        Some(place) => extend_place(hir, &place, body, state),
         None => FxHashSet::default(),
     }
 }
@@ -517,13 +541,17 @@ fn extend_operand(
 /// A load through a reference names no location: the pointee could hold a
 /// reference to any parameter's storage, so it carries every parameter, and the
 /// path inside the argument stays open.
-fn extend_place(tcx: &TyCtxt, place: &Place, body: &Body, state: &Taint) -> FxHashSet<Source> {
+fn extend_place(hir: &Hir, place: &Place, body: &Body, state: &Taint) -> FxHashSet<Source> {
     if place.is_deref() {
+        let ty = crate::origins::place_ty(hir, body, place);
+        if !hir.ty_ctxt().contains_reference(ty) {
+            return FxHashSet::default();
+        }
         return (0..body.arg_count as u32)
             .map(|position| (position, Vec::new()))
             .collect();
     }
-    state.at(tcx, place)
+    state.at(hir.ty_ctxt(), place)
 }
 
 /// Truncates a source path to the longest prefix the parameter's type proves.

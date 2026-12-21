@@ -128,7 +128,7 @@ impl ErrorKind {
 
   /// Maps a runtime status code to a kind. Unknown codes become `OTHER`.
   internal func from_status(status: i32) -> ErrorKind {
-    if status >= 1 && status <= 18 {
+    if status >= 1 && status <= 19 {
       ErrorKind { code: status as u16 }
     } else {
       ErrorKind::OTHER

@@ -35,6 +35,7 @@ expose = [
   "os",
   "panic",
   "path",
+  "process",
   "string",
   "time",
   "vec",

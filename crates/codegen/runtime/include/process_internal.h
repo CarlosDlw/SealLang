@@ -60,6 +60,8 @@ int32_t seal_proc_platform_kill(uint64_t process, uint64_t group,
                                 int32_t target_tree, int32_t *raw_error);
 int32_t seal_proc_platform_send_signal(uint64_t process, int32_t signal,
                                        int32_t *raw_error);
+int32_t seal_proc_platform_detach(uint64_t process, uint64_t group,
+                                  int32_t *raw_error);
 int32_t seal_proc_platform_release(uint64_t process, uint64_t group,
                                    int32_t detach, int32_t *raw_error);
 

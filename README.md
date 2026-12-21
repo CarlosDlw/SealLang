@@ -341,7 +341,7 @@ syntax, casts, `Copy`/`Sized`/`Drop`, reference rules, and the layout algorithm.
 | [`docs/language/editions.md`](docs/language/editions.md) | Package-scoped editions, `deprecated(...)` placement, warnings, lint control, and removal policy |
 | [`docs/language/modules.md`](docs/language/modules.md) | Modules, imports, visibility, public API, `cfg`, and cycles |
 | [`docs/language/prelude.md`](docs/language/prelude.md) | Plan-selected preludes, precedence, opt-out, and diagnostics |
-| [`docs/language/stdlib/`](docs/language/stdlib/README.md) | `core`/`std`, `Option`/`Result` and their methods, propagation, strings, `NonNull`, `mem`, canonical paths, and preludes |
+| [`docs/language/stdlib/`](docs/language/stdlib/README.md) | `core`/`std`, `Option`/`Result` and their methods, propagation, strings, `NonNull`, `mem`, `std::process`, canonical paths, and preludes |
 | [`docs/language/testing.md`](docs/language/testing.md) | `test`/`bench` functions, discovery, isolation, and reports |
 | [`docs/install.md`](docs/install.md) | Building and installing `seal`, `sealc`, and the standard library on Linux |
 | [`docs/migration.md`](docs/migration.md) | Moving from `sealc` and single-file programs to `seal` projects |

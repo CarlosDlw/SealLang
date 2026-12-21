@@ -4,7 +4,7 @@
 //! region in the callee's own signature. The call site then reads the callee's
 //! body: only the parameters that actually reach the result keep their loans.
 
-use super::support::{check_clean, check_errors};
+use super::support::{Fixture, check_clean, check_errors};
 
 /// A failure type whose payload carries a reference, and a value to borrow.
 ///
@@ -110,6 +110,52 @@ fn a_callee_without_a_body_keeps_the_union() {
              apply(&bag) \
          }",
     ));
+    fixture.expect("E5004", "local");
+}
+
+#[test]
+fn a_result_field_without_reference_keeps_the_receiver_free() {
+    let fixture = Fixture::new(
+        "enum Result<T, E> { Ok(T), Err(E) } \
+         enum Failure { Name(*str) } \
+         struct Status { code: i32 } \
+         impl Copy for Status {} \
+         struct State { status: Status } \
+         impl State { \
+             func read(self: *mut State) -> Result<Status, Failure> { \
+                 Result::Ok((*self).status) \
+             } \
+         } \
+         func run() -> i32 { \
+             let mut state = State { status: Status { code: 7 } }; \
+             let result = state.read(); \
+             drop(state); \
+             match result { \
+                 Result::Ok(status) => status.code, \
+                 Result::Err(_) => 1, \
+             } \
+         }",
+    );
+    fixture.check();
+    fixture.assert_clean();
+}
+
+#[test]
+fn a_result_reference_payload_still_ties_the_result_to_the_receiver() {
+    let fixture = check_errors(
+        "enum Result<T, E> { Ok(T), Err(E) } \
+         enum Failure { Name(*str) } \
+         struct State { name: *str } \
+         impl State { \
+             func read(self: *mut State) -> Result<*str, Failure> { \
+                 Result::Ok((*self).name) \
+             } \
+         } \
+         func run() -> Result<*str, Failure> { \
+             let mut state = State { name: \"state\" }; \
+             state.read() \
+         }",
+    );
     fixture.expect("E5004", "local");
 }
 

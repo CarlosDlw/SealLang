@@ -2328,14 +2328,18 @@ static void test_detach(void) {
         return;
     }
 #if defined(_WIN32)
-    CHECK(seal_proc_v1_release(spawned.process, spawned.control, 1, &raw) == 0);
+    CHECK(seal_proc_v1_detach(spawned.process, spawned.control, &raw) == 0);
     int alive = 0;
+    CHECK(process_is_alive(spawned.pid, &alive) == 0);
+    CHECK(alive == 1);
+    CHECK(seal_proc_v1_release(spawned.process, spawned.control, 0, &raw) == 0);
     CHECK(process_is_alive(spawned.pid, &alive) == 0);
     CHECK(alive == 1);
     (void)terminate_raw_windows(spawned.pid);
     spawned.process = 0;
     spawned.control = 0;
 #else
+    CHECK(seal_proc_v1_detach(spawned.process, spawned.control, &raw) == 0);
     CHECK(seal_proc_v1_release(spawned.process, spawned.control, 1, &raw) == 0);
     int alive = 0;
     CHECK(process_is_alive(spawned.process, &alive) == 0);

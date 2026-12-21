@@ -67,6 +67,8 @@ internal func error_from_status(status: i32, raw_error: i32) -> Error {
     15 => ErrorKind::STORAGE_FULL,
     16 => ErrorKind::FILE_TOO_LARGE,
     17 => ErrorKind::UNSUPPORTED,
+    18 => ErrorKind::OTHER,
+    19 => ErrorKind::OUT_OF_MEMORY,
     _ => ErrorKind::OTHER,
   };
   if raw_error != 0 {

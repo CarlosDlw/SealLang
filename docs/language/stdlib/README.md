@@ -5,7 +5,7 @@ The standard library is ordinary Seal source split into two packages:
 | Package | Contents | Availability |
 |---------|----------|--------------|
 | `core` | `default`, `option`, `result`, `str`, `char`, `ptr`, `mem`, `matches`, `from_str`, `cmp`, `hash`, `time`, `numeric`, `convert`, `borrow`, `error`, and the core prelude | dependency-free; no operating system or runtime |
-| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::btreemap`, `std::btreeset`, `std::derive`, `std::env`, `std::ffi`, `std::fs`, `std::hashmap`, `std::hashset`, `std::io`, `std::log`, `std::os`, `std::path`, `std::string`, `std::vec`, and `std::time` | hosted targets |
+| `std` | a facade over `core`, the hosted prelude, `std::alloc`, `std::boxed`, `std::btreemap`, `std::btreeset`, `std::derive`, `std::env`, `std::ffi`, `std::fs`, `std::hashmap`, `std::hashset`, `std::io`, `std::log`, `std::os`, `std::path`, `std::process`, `std::string`, `std::vec`, and `std::time` | hosted targets |
 
 `core::numeric` gives every numeric primitive the inherent associated constants
 `MIN`, `MAX`, and `BITS`, plus the legacy `min_value()` and `max_value()`
@@ -65,6 +65,7 @@ the compiler.
 | [`path.md`](path.md) | `std::path`: borrowed `Path`, owned `PathBuf`, platform lexical rules, `ComponentKind`/`Component`/`Components`, joining, prefixes, lossy display, and allocation failures |
 | [`fs.md`](fs.md) | `std::fs`: `File`, `OpenOptions`, metadata/file types/permissions, `ReadDir`/`DirEntry`, directory operations, links, copy/rename/canonicalize, error mapping, and symlink-safe recursive removal |
 | [`os.md`](os.md) | `std::os`: Unix `RawFd`/`chmod`/`Metadata::mode`, Windows `RawHandle`, raw ownership rules, and platform differences |
+| [`process.md`](process.md) | `std::process`: `Command` stdio type states, typed input validation, `Child`/`DetachedChild`, cached and bounded waits, signals and tree termination, `Drop` cleanup, detach semantics, and the typed error model |
 | [`vec.md`](vec.md) | The growable `Vec<T, A = Global>`: construction (including `vec!`), capacity, mutation, views, iteration, drops, zero-sized elements, allocators, raw parts, and failure behavior |
 | [`string.md`](string.md) | The owned `String<A = Global>`: construction, UTF-8 validation and recovery, views, capacity, mutation, splitting, `Deref<Target = str>`, allocators, and failure behavior |
 
@@ -297,6 +298,27 @@ std::fs::set_permissions
 std::os::RawFd
 std::os::RawHandle
 std::os::chmod
+std::process::Command
+std::process::Child
+std::process::DetachedChild
+std::process::ChildStdin
+std::process::ChildStdout
+std::process::ChildStderr
+std::process::Inherit
+std::process::Null
+std::process::Piped
+std::process::Redirected
+std::process::ProcessId
+std::process::ExitCode
+std::process::ExitStatus
+std::process::Signal
+std::process::WaitOutcome
+std::process::ProcessError
+std::process::ProcessStage
+std::process::InputError
+std::process::InputField
+std::process::StreamKind
+std::process::DEFAULT_OUTPUT_LIMIT
 std::btreemap::BTreeMap
 std::btreemap::Iter
 std::btreemap::IterMut

@@ -319,8 +319,10 @@ SEAL_EXPORT int32_t seal_fs_v1_chmod(const uint8_t *path, size_t path_length,
  *   19  SEAL_PROC_KIND_OUT_OF_MEMORY
  * On failure, and when `raw_error` is non-null, `*raw_error` receives the raw
  * operating-system error when one exists (errno on POSIX, GetLastError on
- * Windows); it is zero for validation and allocation failures. Callers branch
- * on the stable status, not on the raw code.
+ * Windows); it is zero for validation and allocation failures, except that a
+ * Windows command line beyond the platform limit reports INVALID_INPUT with
+ * raw_error set to ERROR_FILENAME_EXCED_RANGE (206). Callers branch on the
+ * stable status, not on the raw code.
  */
 
 #define SEAL_PROC_KIND_NOT_FOUND 1
@@ -554,6 +556,17 @@ SEAL_EXPORT int32_t seal_proc_v1_kill(uint64_t process, uint64_t group,
  */
 SEAL_EXPORT int32_t seal_proc_v1_send_signal(uint64_t process, int32_t signal,
                                              int32_t *raw_error);
+
+/*
+ * Clears the Windows job's kill-on-close policy while retaining every handle,
+ * so a later release does not terminate the child or its descendants. On
+ * POSIX this is a no-op and returns 0. On failure no policy or handle changes
+ * and the caller still owns both handles. Use this before transferring
+ * ownership to a detached process handle; release then closes the handles
+ * without killing the child.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_detach(uint64_t process, uint64_t group,
+                                        int32_t *raw_error);
 
 /*
  * Releases the owned process and control handles. On POSIX this is a no-op
