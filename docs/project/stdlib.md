@@ -185,7 +185,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "fdeb13929a59b9df802149387192d8e86d59435a4003ccd07b0857c0898ce856"
+digest = "8778505a85ee49ee80258fd06d71780fc284a13e7e6202525fe0d3b23c251a8f"
 
 [prelude]
 std = "std::prelude"

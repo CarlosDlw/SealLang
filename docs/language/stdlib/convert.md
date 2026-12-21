@@ -201,13 +201,36 @@ transfer that allocation without copying it.
 
 ## Primitive conversions
 
+Every type also has the reflexive `From<T> for T` implementation, so a same-type
+conversion is not repeated in the tables below.
+
+### Exact integer widening (`From`)
+
 Integer widening that is exact for every source value is a `From`
-implementation. This includes every unsigned-to-signed widening, every
-same-signedness widening, and the pointer-width pairs selected by
+implementation. The pointer-width rows apply only under
 `@cfg(target.pointer_width == 32)` or `@cfg(target.pointer_width == 64)`.
-Every other ordered integer pair implements `TryFrom` with `TryFromIntError`.
-Narrowing, loss of sign, and unsigned-to-signed conversions that can exceed the
-signed maximum report an error instead of truncating.
+
+| Source | Destinations |
+|--------|--------------|
+| `i8` | `i16`, `i32`, `i64`, `i128`, `isize` |
+| `i16` | `i32`, `i64`, `i128`, `isize` |
+| `i32` | `i64`, `i128`, `isize` |
+| `i64` | `i128`, `isize` (64-bit only) |
+| `isize` | `i64`, `i128`, `i32` (32-bit only) |
+| `u8` | `u16`, `u32`, `u64`, `u128`, `usize`, `i16`, `i32`, `i64`, `i128`, `isize` |
+| `u16` | `u32`, `u64`, `u128`, `usize`, `i32`, `i64`, `i128`, `isize` |
+| `u32` | `u64`, `u128`, `usize`, `i64`, `i128`, `isize` (64-bit only) |
+| `u64` | `u128`, `i128`, `usize` (64-bit only) |
+| `usize` | `u64`, `u128`, `i128`, `i64` (32-bit only), `u32` (32-bit only) |
+
+### Fallible integer conversions (`TryFrom`)
+
+Every ordered pair of distinct primitive integer types that is not an exact
+widening in the table above implements `TryFrom<Source> for Destination` with
+`TryFromIntError`. This covers every narrowing, every signed-to-unsigned pair
+(including same-width pairs), every unsigned-to-signed pair that can exceed the
+signed maximum, and every pointer-width pair for which exactness depends on the
+target.
 
 ```seal
 let wide: i64 = i64::from(255u8);
@@ -216,14 +239,21 @@ assert(wide == 255);
 assert(narrow.is_err());
 ```
 
-`From<bool>` is implemented for `u8` and `i32`. `From<char>` is implemented
-for `u32`, `From<u8>` is implemented for `char`, and `TryFrom<char>` is
-implemented for `u8` and `u16`. `TryFrom<u32>` for `char` accepts only Unicode
-scalar values and rejects surrogate code points with `CharTryFromError`.
-`From<f32>` for `f64` is exact and preserves infinities, NaN, and the sign of
-zero. `TryFrom<f32>` and `TryFrom<f64>` for every integer type truncate toward
-zero, reject NaN and infinities with `TryFromFloatError::NotFinite`, and reject
-out-of-range finite values with `TryFromFloatError::Overflow`.
+### Characters, booleans, and floats
+
+| Source | Destination | Trait | Error |
+|--------|-------------|-------|-------|
+| `bool` | `u8`, `i32` | `From` | none (`false` is 0, `true` is 1) |
+| `char` | `u32` | `From` | none |
+| `u8` | `char` | `From` | none (Latin-1 scalar) |
+| `char` | `u8`, `u16` | `TryFrom` | `CharTryFromError` (code point above destination maximum) |
+| `u32` | `char` | `TryFrom` | `CharTryFromError` (surrogate or above `U+10FFFF`) |
+| `f32` | `f64` | `From` | none (preserves infinities, NaN, and signed zero) |
+| `f32`, `f64` | every signed and unsigned integer type | `TryFrom` | `TryFromFloatError` |
+
+Float-to-integer conversions truncate toward zero, reject NaN and infinities
+with `TryFromFloatError::NotFinite`, and reject out-of-range finite values with
+`TryFromFloatError::Overflow`.
 
 ## User implementations
 

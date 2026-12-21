@@ -313,7 +313,10 @@ explicit and numeric-only, written `value as Type`: integers narrow and extend,
 integers convert to and from `f32`/`f64`, and float-to-integer truncates toward
 zero, saturates, and maps NaN to zero. `bool`, `char`, enums, references, and
 aggregates are not `as` casts; `bool.to_i32()` and `char.to_u32()` remain the
-named conversions for those scalars.
+named conversions for those scalars. The standard library also provides the
+infallible `From`/`Into` and fallible `TryFrom`/`TryInto` contracts in
+[`core::convert`](docs/language/stdlib/convert.md), including the checked numeric,
+text, FFI, OS-string, and path conversions and their typed errors.
 
 See [`docs/types.md`](docs/types.md) for sizes, alignments, ranges, literal
 syntax, casts, `Copy`/`Sized`/`Drop`, reference rules, and the layout algorithm.
