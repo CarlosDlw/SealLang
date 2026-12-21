@@ -15,6 +15,44 @@ use crate::{Package, Project, Target};
 /// The maximum number of feature variants kept for one package.
 pub(crate) const MAX_FEATURE_VARIANTS: usize = 8;
 
+/// Feature sets resolved for one package and target under default options.
+///
+/// Editor and tooling callers use this to mirror the configuration `seal check`
+/// gives a package without running a full plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnalysisFeatures {
+    /// Features of the package itself as the primary instance.
+    pub primary: BTreeSet<String>,
+    /// Features of every dependency package instance, merged by source package
+    /// index. The primary package is not included.
+    pub dependencies: BTreeMap<usize, BTreeSet<String>>,
+}
+
+/// Resolves the default-enabled features for `package` and `target`.
+pub(crate) fn analysis_features(
+    project: &Project,
+    package: usize,
+    target: &Target,
+) -> ProjectResult<AnalysisFeatures> {
+    let cfg = CfgEnvironment::for_triple(&seal_target::host_triple());
+    let options = crate::PlanOptions::default();
+    let graph = resolve(project, package, target, &options, &cfg)?;
+    let mut dependencies: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+    for (index, instance) in graph.instances.iter().enumerate() {
+        if index == graph.primary {
+            continue;
+        }
+        dependencies
+            .entry(instance.package)
+            .or_default()
+            .extend(instance.features.iter().cloned());
+    }
+    Ok(AnalysisFeatures {
+        primary: graph.instances[graph.primary].features.clone(),
+        dependencies,
+    })
+}
+
 /// One package instance selected for a target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Instance {

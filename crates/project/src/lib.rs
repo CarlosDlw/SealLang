@@ -28,6 +28,7 @@ pub use discovery::{
     TOOLCHAIN_MANIFEST_NAME, discover,
 };
 pub use error::{ProjectError, ProjectResult};
+pub use features::AnalysisFeatures;
 pub use lockfile::{LockCfg, LockDependency, LockInstance, LockNative, LockPackage, Lockfile};
 pub use plan::{PlanOptions, package_alias};
 pub use query::{GraphEdge, GraphKind, GraphNode, ProjectGraph};
@@ -273,6 +274,20 @@ impl Project {
     /// Loads the project with explicit registry options.
     pub fn load_with(root: &Path, options: &ProjectOptions) -> ProjectResult<Self> {
         graph::load(root, options)
+    }
+
+    /// Resolves the default-enabled features of `package` and `target`.
+    ///
+    /// The default plan options apply: default features are enabled, no extra or
+    /// all features are requested, and the host target is selected. The result
+    /// names the primary package's feature set and the set of every dependency
+    /// instance in the graph, merged by source package index.
+    pub fn default_analysis_features(
+        &self,
+        package: usize,
+        target: &Target,
+    ) -> ProjectResult<AnalysisFeatures> {
+        features::analysis_features(self, package, target)
     }
 
     /// Returns the package at `index`.

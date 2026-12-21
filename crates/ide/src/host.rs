@@ -518,6 +518,7 @@ mod tests {
             let bench = package.bench;
             let target = package.target;
             let env = package.env;
+            let features = package.features;
             let mut converted = Package {
                 name: package.name,
                 edition: package.edition,
@@ -546,6 +547,7 @@ mod tests {
             converted.cfg.pointer_width = target.pointer_width;
             converted.cfg.debug_assertions = target.debug_assertions;
             converted.cfg.env = env;
+            converted.cfg.features = features;
             packages.push(converted);
         }
         let primary = sources.primary.min(packages.len().saturating_sub(1));
@@ -2092,6 +2094,26 @@ public func use_it(user: *User) -> i32 { user.probe_USER() }\n";
         assert_eq!(
             snapshot.file_diagnostics(main, &CancellationToken::new()),
             Ok(diagnostics)
+        );
+    }
+
+    #[test]
+    fn a_stdlib_macro_helper_body_does_not_resolve_a_caller_local() {
+        let source = "public func main() {\n\
+            \x20 let message = \"ok\";\n\
+            \x20 match Option::Some(message) {\n\
+            \x20   Option::Some(message) => { assert_eq!(message, \"ok\"); }\n\
+            \x20   Option::None => panic(\"none\"),\n\
+            \x20 }\n\
+            }\n";
+        let (_scratch, host, main, _) = stdlib_project_host("macro-helper-caller-local", source);
+        let diagnostics = host
+            .snapshot()
+            .file_diagnostics(main, &CancellationToken::new())
+            .expect("the body analyzes without panicking");
+        assert!(
+            diagnostics.is_empty(),
+            "the assertion macro helper keeps its own scope: {diagnostics:?}"
         );
     }
 

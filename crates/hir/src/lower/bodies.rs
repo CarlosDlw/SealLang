@@ -346,10 +346,19 @@ impl Lowering<'_> {
         flags: BodyFlags,
     ) {
         // Bodies are independent: a closure frame left behind by the enclosing
-        // body must not reach the next one. The owner and the loop depth are
-        // restored for the same reason: a pass that runs after every body, such
-        // as the deprecation check on an import, must not read the last body's
-        // state.
+        // body must not reach the next one. Macro compilation can lower
+        // another owner's body while this one is running, so the lexical
+        // scopes, generic scopes, capture barrier, and const-expression state
+        // of the caller are saved and cleared as well. The owner and the loop
+        // depth are restored for the same reason: a pass that runs after every
+        // body, such as the deprecation check on an import, must not read the
+        // last body's state.
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_generics = std::mem::take(&mut self.generic_scopes);
+        let saved_generic_owners = std::mem::take(&mut self.generic_owner_stack);
+        let saved_capture = self.capture.take();
+        let saved_const_expr_used = self.const_expr_used_params.replace(None);
+        let saved_ptr_regions = std::mem::take(&mut self.ptr_regions);
         let saved_closures = std::mem::take(&mut self.closure_env);
         let saved_function = self.function.replace(owner);
         let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
@@ -381,6 +390,12 @@ impl Lowering<'_> {
         self.self_ty = saved_self;
         self.current_impl_trait = saved_trait;
         self.pop_generic_scope(generic_levels);
+        self.ptr_regions = saved_ptr_regions;
+        self.const_expr_used_params.replace(saved_const_expr_used);
+        self.capture = saved_capture;
+        self.generic_owner_stack = saved_generic_owners;
+        self.generic_scopes = saved_generics;
+        self.scopes = saved_scopes;
         self.closure_env = saved_closures;
         self.loop_depth = saved_loop_depth;
         self.function = saved_function;

@@ -16,7 +16,7 @@
 //! files and reports a warning, so one broken project never keeps the others
 //! from loading.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use seal_fs::{EntryKind, ProjectFs};
@@ -103,6 +103,8 @@ pub struct PackageSources {
     pub target: TargetSources,
     /// Declared environment values visible to `cfg(env("..."))`.
     pub env: BTreeMap<String, String>,
+    /// Features enabled for this package under the view's default configuration.
+    pub features: BTreeSet<String>,
 }
 
 /// One test or benchmark target that needs its own analysis view.
@@ -121,6 +123,8 @@ struct ViewRecipe {
     files: Vec<SourceFile>,
     /// Whether the owning package declares a library target.
     has_library: bool,
+    /// Features resolved for this target, keyed by base package index.
+    features: BTreeMap<usize, BTreeSet<String>>,
 }
 
 /// One source file and whether it is the package entry point.
@@ -265,6 +269,11 @@ fn build_view(base: &ProjectSources, recipe: &ViewRecipe) -> Option<ProjectSourc
         package.test = false;
         package.bench = false;
     }
+    for (index, features) in &recipe.features {
+        if let Some(package) = packages.get_mut(*index) {
+            package.features = features.clone();
+        }
+    }
     let test = recipe.kind == TargetKind::Test;
     let bench = recipe.kind == TargetKind::Bench;
     let primary = if !recipe.has_library || overlaps {
@@ -275,6 +284,10 @@ fn build_view(base: &ProjectSources, recipe: &ViewRecipe) -> Option<ProjectSourc
         recipe.package
     } else {
         let alias = package_alias(&owning.name);
+        let features = packages
+            .get(recipe.package)
+            .map(|package| package.features.clone())
+            .unwrap_or_default();
         packages.push(PackageSources {
             name: owning.name.clone(),
             edition: owning.edition,
@@ -290,6 +303,7 @@ fn build_view(base: &ProjectSources, recipe: &ViewRecipe) -> Option<ProjectSourc
             bench,
             target: owning.target.clone(),
             env: owning.env.clone(),
+            features,
         });
         packages.len() - 1
     };
@@ -370,6 +384,7 @@ fn load_stdlib(warnings: &mut Vec<String>) -> Option<StdlibSources> {
             bench: false,
             target: TargetSources::host(),
             env: BTreeMap::new(),
+            features: BTreeSet::new(),
         });
     }
 
@@ -448,7 +463,14 @@ fn manifest_root(
 ) -> (Vec<PackageSources>, usize, Vec<ViewRecipe>) {
     let mut packages = Vec::with_capacity(project.packages.len());
     let mut recipes = Vec::new();
-    for package in &project.packages {
+    let mut base_features: Vec<BTreeSet<String>> = vec![BTreeSet::new(); project.packages.len()];
+    for (index, package) in project.packages.iter().enumerate() {
+        let Some(target) = package.library().or_else(|| package.targets.first()) else {
+            continue;
+        };
+        merge_default_features(project, index, target, &mut base_features, warnings);
+    }
+    for (package_index, package) in project.packages.iter().enumerate() {
         let target = package.library().or_else(|| package.targets.first());
         let mut files = Vec::new();
         match target {
@@ -532,7 +554,6 @@ fn manifest_root(
                 })
         });
         let local = matches!(package.source, PackageSource::Path);
-        let package_index = packages.len();
         packages.push(PackageSources {
             name: package.name.clone(),
             edition: package.edition,
@@ -550,6 +571,7 @@ fn manifest_root(
                 .iter()
                 .map(|(name, value)| (name.clone(), value.value().to_owned()))
                 .collect(),
+            features: base_features[package_index].clone(),
         });
         if local {
             for target in &package.targets {
@@ -571,17 +593,79 @@ fn manifest_root(
                 if files.is_empty() {
                     continue;
                 }
+                let features =
+                    target_view_features(project, offset, package_index, target, warnings);
                 recipes.push(ViewRecipe {
                     package: package_index,
                     kind: target.kind,
                     files,
                     has_library: package.library().is_some(),
+                    features,
                 });
             }
         }
     }
     let primary = project.default_package().unwrap_or(0);
     (packages, primary, recipes)
+}
+
+/// Merges the default features of one package plan into the base view map.
+fn merge_default_features(
+    project: &seal_project::Project,
+    package: usize,
+    target: &seal_project::Target,
+    features: &mut [BTreeSet<String>],
+    warnings: &mut Vec<String>,
+) {
+    match project.default_analysis_features(package, target) {
+        Ok(resolved) => {
+            features[package].extend(resolved.primary);
+            for (dependency, enabled) in resolved.dependencies {
+                if let Some(slot) = features.get_mut(dependency) {
+                    slot.extend(enabled);
+                }
+            }
+        }
+        Err(error) => warnings.push(format!(
+            "the default features of the target `{}` in the package `{}` could not be resolved: {error}",
+            target.name,
+            project.package(package).name
+        )),
+    }
+}
+
+/// Resolves the feature facts of one test or benchmark target view.
+///
+/// Keys are base package indexes, so the view can replace the features of every
+/// package the target plan reaches.
+fn target_view_features(
+    project: &seal_project::Project,
+    offset: usize,
+    package: usize,
+    target: &seal_project::Target,
+    warnings: &mut Vec<String>,
+) -> BTreeMap<usize, BTreeSet<String>> {
+    match project.default_analysis_features(package, target) {
+        Ok(resolved) => {
+            let mut features: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+            for (dependency, enabled) in resolved.dependencies {
+                features
+                    .entry(offset + dependency)
+                    .or_default()
+                    .extend(enabled);
+            }
+            features.insert(offset + package, resolved.primary);
+            features
+        }
+        Err(error) => {
+            warnings.push(format!(
+                "the default features of the target `{}` in the package `{}` could not be resolved: {error}",
+                target.name,
+                project.package(package).name
+            ));
+            BTreeMap::new()
+        }
+    }
 }
 
 /// Builds the packages of a loose root.
@@ -784,6 +868,7 @@ fn loose_package(name: &str, files: Vec<SourceFile>) -> PackageSources {
         bench: false,
         target: TargetSources::host(),
         env: BTreeMap::new(),
+        features: BTreeSet::new(),
     }
 }
 
@@ -1116,6 +1201,42 @@ mod tests {
             !view.packages[demo].test,
             "the library stays in its production configuration in the test view"
         );
+    }
+
+    #[test]
+    fn default_features_flow_into_every_view() {
+        let scratch = Scratch::new("features");
+        scratch.file(
+            "seal.toml",
+            &demo_manifest("\n[package.features]\ndefault = [\"llvm_23_1\"]\nllvm_23_1 = []\n"),
+        );
+        scratch.file("src/lib.sl", "public func llvm() -> i32 { 1 }\n");
+        scratch.file(
+            "tests/check.sl",
+            "@test\nfunc check() { assert(1 == 1); }\n",
+        );
+        let root = path(scratch.root.to_str().expect("UTF-8 path"));
+
+        let views = load_views(&RealFs, std::slice::from_ref(&root));
+        assert_eq!(views.len(), 2, "one base view and one test view");
+        for view in &views {
+            for demo in view
+                .packages
+                .iter()
+                .filter(|package| !package.stdlib && package.name == "demo")
+            {
+                assert!(
+                    demo.features.contains("default"),
+                    "the default feature is expanded: {:?}",
+                    demo.features
+                );
+                assert!(
+                    demo.features.contains("llvm_23_1"),
+                    "the named feature is enabled: {:?}",
+                    demo.features
+                );
+            }
+        }
     }
 
     #[test]

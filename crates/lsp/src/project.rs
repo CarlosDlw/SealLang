@@ -150,6 +150,7 @@ fn convert(vfs: &Vfs, sources: ProjectSources) -> Project {
         let bench = package.bench;
         let target = package.target;
         let env = package.env;
+        let features = package.features;
         let mut converted = Package {
             name: package.name,
             edition: package.edition,
@@ -178,6 +179,7 @@ fn convert(vfs: &Vfs, sources: ProjectSources) -> Project {
         converted.cfg.pointer_width = target.pointer_width;
         converted.cfg.debug_assertions = target.debug_assertions;
         converted.cfg.env = env;
+        converted.cfg.features = features;
         packages.push(converted);
     }
     if packages.is_empty() {
@@ -344,6 +346,55 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.code.as_deref() == Some("E3001")),
             "the test body is type-checked: {diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn default_features_reach_the_analysis_cfg() {
+        let scratch = Scratch::new("features");
+        scratch.file(
+            "seal.toml",
+            "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\n\
+             version = \"0.1.0\"\nedition = \"2026\"\n\n\
+             [package.features]\ndefault = [\"extra\"]\nextra = []\n\n\
+             [package.api]\nexpose = [\"root\", \"support\"]\n",
+        );
+        scratch.file("src/lib.sl", "public func root() -> i32 { 0 }\n");
+        scratch.file(
+            "src/support.sl",
+            "module support;\npublic func call() -> i32 { ffi::raw() }\n",
+        );
+        scratch.file(
+            "src/ffi/raw.sl",
+            "@cfg(feature(\"extra\"))\nmodule ffi;\ninternal func raw() -> i32 { 1 }\n",
+        );
+        let mut workspace = Workspace::new();
+        workspace.add_root(scratch.path(""));
+
+        let mut host = AnalysisHost::new(Arc::new(Vfs::new()), Workspace::new());
+        install(&mut host, &workspace).expect("the project is valid");
+        let project = host.project().expect("a project is installed");
+        let demo = project
+            .packages
+            .iter()
+            .find(|package| !package.stdlib && package.name == "demo")
+            .expect("the package is installed");
+        assert!(
+            demo.cfg.features.contains("extra"),
+            "the default feature reaches the analysis cfg: {:?}",
+            demo.cfg.features
+        );
+        let support = host
+            .vfs()
+            .file_id(&scratch.path("src/support.sl"))
+            .expect("the module file is loaded");
+        let diagnostics = host
+            .snapshot()
+            .file_diagnostics(support, &CancellationToken::new())
+            .expect("analysis succeeds");
+        assert!(
+            diagnostics.is_empty(),
+            "the configured module item resolves: {diagnostics:?}"
         );
     }
 

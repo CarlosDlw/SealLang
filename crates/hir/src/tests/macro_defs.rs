@@ -10,7 +10,8 @@ use seal_def::{DefId, DefKind};
 
 use crate::tests::support::Fixture;
 use crate::{
-    BodyId, DefinitionOutcome, EmptyHost, Hir, MacroDefId, MacroDefinition, MacroHost, Namespace,
+    BodyId, DefinitionOutcome, EmptyHost, ExprKind, Hir, MacroDefId, MacroDefinition, MacroHost,
+    Namespace, Res,
 };
 
 /// The types the definition contract names, so the fixtures report nothing else.
@@ -707,6 +708,98 @@ impl MacroHost for Counting {
     fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<crate::Expansion> {
         None
     }
+}
+
+/// A host that asks for one helper body before compiling a definition.
+struct NeedsHelper {
+    helper: DefId,
+    asked: bool,
+}
+
+impl MacroHost for NeedsHelper {
+    fn compile_definition(&mut self, _request: MacroDefinition<'_>) -> DefinitionOutcome {
+        if self.asked {
+            return DefinitionOutcome::Compiled;
+        }
+        self.asked = true;
+        DefinitionOutcome::NeedsBodies(vec![self.helper])
+    }
+
+    fn expand(&mut self, _request: crate::ExpansionRequest<'_>) -> Option<crate::Expansion> {
+        None
+    }
+}
+
+#[test]
+fn a_macro_helper_body_does_not_capture_its_caller_locals() {
+    let source = format!(
+        "{TYPES}\
+         @supermacro\n\
+         func trigger(input: Invocation) -> Outcome<Expr> {{ let _ = input; }}\n\
+         @macro_helper\n\
+         func helper() -> u64 {{ message() }}\n\
+         @macro_helper\n\
+         func message() -> u64 {{ 7 }}\n\
+         func main() -> u64 {{\n\
+             let message = 1u64;\n\
+             let _ = trigger!(1);\n\
+             message\n\
+         }}\n"
+    );
+    let fixture = Fixture::package(&[("main.sl", &source)]);
+    let (plan, asts) = fixture.package_plan(&[]);
+    let asts: Vec<_> = asts
+        .into_iter()
+        .map(|(file, ast)| (file, std::sync::Arc::new(ast)))
+        .collect();
+    let dcx = fixture.snapshot_dcx();
+    let mut header_host = EmptyHost;
+    let snapshot = crate::lower_package_header_snapshot(
+        &plan,
+        &asts,
+        std::sync::Arc::clone(&dcx),
+        fixture.shared_interner(),
+        seal_ty::TyCtxt::with_c_abi(seal_ty::CAbiProperties::default()),
+        &mut header_host,
+    )
+    .expect("the shared pass freezes into a snapshot");
+    let main = definition(&fixture, snapshot.hir(), "main");
+    let helper = definition(&fixture, snapshot.hir(), "helper");
+    let message = definition(&fixture, snapshot.hir(), "message");
+    let mut body_host = NeedsHelper {
+        helper,
+        asked: false,
+    };
+    let lowered = snapshot
+        .lower_body_from_header(main, &dcx, &mut body_host)
+        .expect("the snapshot lowers the body");
+    assert!(
+        body_host.asked,
+        "the host asks for the helper body while lowering the caller"
+    );
+    let helper_body = lowered
+        .hir
+        .body_id_of(helper)
+        .expect("the requested helper body is lowered");
+    let body = lowered.hir.body(helper_body);
+    let mut resolved = None;
+    for expression in body.exprs().iter() {
+        let ExprKind::Path { res, .. } = &expression.kind else {
+            continue;
+        };
+        assert!(
+            !matches!(res, Res::Local(_)),
+            "the helper body must not resolve a caller local: {res:?}"
+        );
+        if let Res::Function(function) = res {
+            resolved = Some(*function);
+        }
+    }
+    assert_eq!(
+        resolved,
+        Some(message),
+        "the helper call resolves its own module function"
+    );
 }
 
 #[test]
