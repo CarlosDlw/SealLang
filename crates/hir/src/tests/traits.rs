@@ -1349,6 +1349,39 @@ fn a_disproved_bound_keeps_a_blanket_and_a_manual_impl_disjoint() {
 }
 
 #[test]
+fn an_impossible_open_bound_keeps_a_generic_manual_impl_disjoint() {
+    let (fixture, hir) = lower_clean(
+        "trait From<T> {} \
+         trait Into<T> {} \
+         trait TryFrom<T> { type Error; } \
+         struct Text<A> {} \
+         struct Bytes<A> {} \
+         impl<T, U: From<T>> Into<U> for T {} \
+         impl<T, U: Into<T>> TryFrom<U> for T { type Error = i32; } \
+         impl<A> TryFrom<Bytes<A>> for Text<A> { type Error = i32; }",
+    );
+    assert_eq!(hir.trait_impls().len(), 3);
+    assert_invariants(&fixture, &hir);
+}
+
+#[test]
+fn a_concrete_from_impl_still_reports_a_generic_manual_try_from_overlap() {
+    let fixture = Fixture::new(
+        "trait From<T> {} \
+         trait Into<T> {} \
+         trait TryFrom<T> { type Error; } \
+         struct Text<A> {} \
+         struct Bytes<A> {} \
+         impl<T, U: From<T>> Into<U> for T {} \
+         impl<T, U: Into<T>> TryFrom<U> for T { type Error = i32; } \
+         impl From<Bytes<i32>> for Text<i32> {} \
+         impl<A> TryFrom<Bytes<A>> for Text<A> { type Error = i32; }",
+    );
+    let _ = fixture.lower();
+    fixture.expect("E2058", "overlaps");
+}
+
+#[test]
 fn an_implied_bound_still_reports_blanket_overlap() {
     let fixture = Fixture::new(
         "trait From<T> {} \

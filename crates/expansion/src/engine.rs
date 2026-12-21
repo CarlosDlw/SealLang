@@ -401,13 +401,72 @@ pub fn tokens_fingerprint(tokens: &[Token]) -> seal_hash::Fingerprint {
 /// first call's names, and a name only the first invocation may see (`E2002`)
 /// would be reported for the second. The caller's own context is part of the
 /// input for the same reason: it is what `context_call_site` hands the body.
-pub fn contexts_fingerprint(tokens: &[Token], caller: SyntaxContextId) -> seal_hash::Fingerprint {
+///
+/// A context is hashed through its stable key, not its table handle. Handles are
+/// interned per session and depend on allocation order, so hashing them makes
+/// the identity of a call change between builds — and a persistent cache entry
+/// written under one build can then answer a different call in the next. A
+/// context the caller cannot name keeps the invocation out of the persistent
+/// cache: its handle still separates calls inside one session, but it cannot
+/// name the same invocation across sessions.
+pub fn contexts_fingerprint(
+    tokens: &[Token],
+    caller: SyntaxContextId,
+    key: &dyn Fn(SyntaxContextId) -> Option<seal_expand::ContextKey>,
+) -> ContextFingerprint {
     let mut hasher = seal_hash::StableHasher::new();
-    hasher.write_u32(caller.index() as u32);
+    let mut cacheable = hash_context(&mut hasher, caller, key);
     for token in tokens {
-        hasher.write_u32(token.ctx.index() as u32);
+        cacheable &= hash_context(&mut hasher, token.ctx, key);
     }
-    hasher.finish()
+    ContextFingerprint {
+        fingerprint: hasher.finish(),
+        cacheable,
+    }
+}
+
+/// The fingerprint of one invocation's syntax contexts and whether it can be
+/// named across sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextFingerprint {
+    fingerprint: seal_hash::Fingerprint,
+    cacheable: bool,
+}
+
+impl ContextFingerprint {
+    /// Returns the fingerprint value.
+    pub fn fingerprint(self) -> seal_hash::Fingerprint {
+        self.fingerprint
+    }
+
+    /// Returns whether every context has a stable key for the persistent cache.
+    pub fn cacheable(self) -> bool {
+        self.cacheable
+    }
+}
+
+/// Hashes one context through its stable key, or its handle when it has none.
+fn hash_context(
+    hasher: &mut seal_hash::StableHasher,
+    ctx: SyntaxContextId,
+    key: &dyn Fn(SyntaxContextId) -> Option<seal_expand::ContextKey>,
+) -> bool {
+    match key(ctx) {
+        Some(key) => {
+            hasher.write_u8(1);
+            hasher.write_u32(key.site.package);
+            hasher.write_u32(key.site.instance);
+            hasher.write_u32(key.site.module);
+            hasher.write_u32(key.site.file);
+            hasher.write_u32(key.mark);
+            true
+        }
+        None => {
+            hasher.write_u8(0);
+            hasher.write_u32(ctx.index() as u32);
+            false
+        }
+    }
 }
 
 /// Maps the engine's form onto the front end's vocabulary.
@@ -1695,7 +1754,7 @@ mod tests {
     use seal_span::{FileName, SourceMap};
     use seal_supermacro::{BudgetExhausted, BudgetKind, BudgetLimits, ChainBudget, ChainHandle};
 
-    use super::{budget_code, report_budget, retained_bytes};
+    use super::{budget_code, contexts_fingerprint, report_budget, retained_bytes};
 
     /// An emitter that keeps every diagnostic the driver emits.
     #[derive(Clone, Default)]
@@ -1721,6 +1780,42 @@ mod tests {
             .expect("source");
         let span = session.source_map().span(file, 0..8).expect("a valid span");
         (session, capture, span)
+    }
+
+    #[test]
+    fn context_fingerprints_follow_the_stable_key_not_the_handle() {
+        let (_session, _, span) = reporting_session();
+        let first_handle = seal_symbol::SyntaxContextId::from_index(3);
+        let second_handle = seal_symbol::SyntaxContextId::from_index(9);
+        let site = seal_expand::DefSite::new(1, 2, 3, 4);
+        let key = seal_expand::ContextKey::new(site, 7);
+        let other = seal_expand::ContextKey::new(site, 8);
+        let same_key = |ctx| match ctx {
+            ctx if ctx == first_handle || ctx == second_handle => Some(key),
+            _ => None,
+        };
+        let first_token = seal_lexer::Token::new(seal_lexer::TokenKind::Comma, span, false)
+            .with_ctx(first_handle);
+        let second_token = seal_lexer::Token::new(seal_lexer::TokenKind::Comma, span, false)
+            .with_ctx(second_handle);
+        let first = contexts_fingerprint(&[first_token], first_handle, &same_key);
+        let second = contexts_fingerprint(&[second_token], second_handle, &same_key);
+        assert!(first.cacheable(), "named contexts are cacheable");
+        assert_eq!(
+            first, second,
+            "the same stable keys must have the same identity in different sessions"
+        );
+        let different = contexts_fingerprint(&[second_token], second_handle, &|_| Some(other));
+        assert_ne!(
+            first.fingerprint(),
+            different.fingerprint(),
+            "a different stable key must give a different identity"
+        );
+        let unnamed = contexts_fingerprint(&[first_token], first_handle, &|_| None);
+        assert!(
+            !unnamed.cacheable(),
+            "a context without a stable key must not enter the persistent cache"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ use core::borrow::Borrow;
 use core::clone::Clone;
 use core::convert::AsRef;
 use core::convert::From;
+use core::convert::TryFrom;
 use alloc::Global;
 use core::cmp::Eq;
 use core::cmp::Ord;
@@ -12,6 +13,12 @@ use core::cmp::Ordering;
 use core::cmp::PartialEq;
 use core::cmp::PartialOrd;
 use core::default::Default;
+use core::error::Error;
+use core::fmt::Developer;
+use core::fmt::Error as FmtError;
+use core::fmt::Format;
+use core::fmt::Formatter;
+use core::fmt::Human;
 use core::hash::Hash;
 use core::hash::Hasher;
 use core::option::Option;
@@ -703,3 +710,58 @@ impl<A: Allocator> From<FromUtf8Error<A>> for Vec<u8, A> {
     value.into_bytes()
   }
 }
+
+impl TryFrom<*str> for String {
+  type Error = TryReserveError;
+
+  /// Copies `value` into a new global string, or reports the allocation failure.
+  func try_from(value: *str) -> Result<String, TryReserveError> {
+    String::from_str(value)
+  }
+}
+
+impl<A: Allocator> TryFrom<Vec<u8, A>> for String<A> {
+  type Error = FromUtf8Error<A>;
+
+  /// Wraps valid UTF-8 bytes, or returns the original vector in the error.
+  func try_from(value: Vec<u8, A>) -> Result<String<A>, FromUtf8Error<A>> {
+    String::<A>::from_utf8(value)
+  }
+}
+
+/// Writes the invalid UTF-8 detail fields shared by developer formatting.
+func write_utf8_details(error: Utf8Error, f: *mut Formatter) -> Result<(), FmtError> {
+  f.text("valid_up_to: ")?;
+  f.integer(error.valid_up_to() as i128, 64)?;
+  f.text(", error_len: ")?;
+  match error.error_len() {
+    Option::Some(length) => {
+      f.text("Some(")?;
+      f.integer(length as i128, 64)?;
+      f.text(")")?;
+    }
+    Option::None => {
+      f.text("None")?;
+    }
+  }
+  Result::Ok(())
+}
+
+impl<A> Format<Human> for FromUtf8Error<A> {
+  func fmt(self: *FromUtf8Error<A>, f: *mut Formatter) -> Result<(), FmtError> {
+    let error = (*self).utf8_error;
+    f.text("invalid UTF-8 at byte ")?;
+    f.integer(error.valid_up_to() as i128, 64)
+  }
+}
+
+impl<A> Format<Developer> for FromUtf8Error<A> {
+  func fmt(self: *FromUtf8Error<A>, f: *mut Formatter) -> Result<(), FmtError> {
+    f.text("FromUtf8Error { ")?;
+    let error = (*self).utf8_error;
+    write_utf8_details(error, f)?;
+    f.text(" }")
+  }
+}
+
+impl<'a, A> Error<'a> for FromUtf8Error<A> {}

@@ -324,3 +324,38 @@ test func unix_paths_round_trip_non_utf8_os_strings() {
   assert(buffer.pop());
   assert(buffer.is_empty());
 }
+
+test func path_try_from_trait_paths_round_trip() {
+  let from_text = match PathBuf::try_from("dir/file") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("path allocation succeeds"),
+  };
+  assert_eq!(from_text.as_path().to_str().unwrap(), "dir/file");
+
+  let borrowed = Path::new("a/b");
+  let copied = expect_path(PathBuf::try_from(&borrowed));
+  assert_eq!(copied.as_path().to_str().unwrap(), "a/b");
+
+  let text = match String::try_from(from_text) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the path is valid UTF-8"),
+  };
+  assert_eq!(text.as_str(), "dir/file");
+}
+
+@cfg(target.os != "windows")
+test func path_string_try_from_recovers_non_utf8_bytes() {
+  let bytes: [u8; 3] = [102u8, 0xffu8, 111u8];
+  let os = match OsString::from_bytes(&bytes[..]) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("Unix accepts non-UTF-8 bytes"),
+  };
+  let path = PathBuf::from_os_string(os);
+  let failure = match String::try_from(path) {
+    Result::Ok(_) => panic("the path is not valid UTF-8"),
+    Result::Err(error) => error,
+  };
+  assert_eq!(failure.utf8_error().valid_up_to(), 1usize);
+  let recovered = failure.into_os_string();
+  assert_eq!(recovered.as_bytes(), &bytes[..]);
+}

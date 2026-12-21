@@ -108,8 +108,12 @@ failure and return `TryReserveError` without mutating the source path.
 | `clear()` | Removes every byte while keeping the allocation. |
 | `push(child: *Path)` / `push_str(child: *str)` / `push_os(child: *OsStr)` | Appends using the join rules above; returns `TryReserveError` and leaves the value unchanged on failure. |
 | `pop()` | Removes the final component and returns `true`; returns `false` when there is no parent (empty, root, or prefix-only). Removing the only relative component leaves the empty path. |
+| `PathBuf::try_from(*Path)` / `PathBuf::try_from(*str)` | Trait paths over `from_path` and `from_str`; return `Result<PathBuf, TryReserveError>`. |
+| `String::try_from(PathBuf)` | Trait path over `into_os_string().into_string()`; returns `Result<String, OsIntoStringError>`, whose `into_os_string()` recovers the original path bytes. |
 
-`PathBuf` implements `Format<Human>` and `Format<Developer>` with the same
+The `TryFrom` rows are trait entry points and do not replace `from_str` or
+`from_path`, which stay the inherent constructors. `PathBuf` implements
+`Format<Human>` and `Format<Developer>` with the same
 lossy/quoted behavior and flag restrictions as `Path`. It does not implement
 `Clone`, `PartialEq`, or `Eq`; use `as_path()` comparisons or
 `PathBuf::from_path` for copies.

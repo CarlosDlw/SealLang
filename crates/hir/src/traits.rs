@@ -156,6 +156,17 @@ impl TraitImpls {
         concrete.chain(blanket)
     }
 
+    /// Counts the implementations of `trait_def` that may apply to `owner`.
+    ///
+    /// Several implementations for one type can carry different trait
+    /// arguments, so the caller may need to keep an associated function call
+    /// symbolic until the argument types select one of them.
+    pub(crate) fn impl_count(&self, owner: ImplOwner, trait_def: DefId) -> usize {
+        self.matching(owner)
+            .filter(|entry| entry.trait_ref.trait_def == trait_def)
+            .count()
+    }
+
     /// Returns the function implementing `name` for `type_def`.
     ///
     /// `default` receives an implemented trait reference and returns the trait

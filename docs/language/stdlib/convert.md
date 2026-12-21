@@ -124,6 +124,15 @@ implements `From` overlaps the blanket and is rejected by coherence.
 | `TryFromFloatError::NotFinite` | NaN or infinity converted to an integer | `cannot convert a non-finite float to an integer` | `TryFromFloatError::NotFinite` |
 | `TryFromFloatError::Overflow` | finite float outside the destination range | `float value out of range for this integer type` | `TryFromFloatError::Overflow` |
 | `Utf8Error` | bytes at `valid_up_to` are not valid UTF-8 | `invalid UTF-8 at byte N` | `Utf8Error { valid_up_to: N, error_len: Some(M) }` or `... None }` |
+| `TryReserveError` | allocation capacity overflow or allocator refusal | `the requested capacity is too large` or `the allocator could not provide memory` | `TryReserveError::CapacityOverflow` or `TryReserveError::AllocationFailed` |
+| `FromUtf8Error<A>` | `Vec<u8, A>` is not valid UTF-8 | `invalid UTF-8 at byte N` | `FromUtf8Error { valid_up_to: N, error_len: Some(M) }` or `... None }` |
+| `NulError` | interior zero byte at position N | `interior zero byte at position N` | `NulError { position: N }` |
+| `CStringError` | interior zero or allocation failure | `interior zero byte at position N` or a `TryReserveError` message | `CStringError::InteriorNul(NulError { position: N })` or `CStringError::Allocation(TryReserveError::...)` |
+| `IntoStringError<A>` | `CString<A>` is not valid UTF-8 | `invalid UTF-8 at byte N` | `IntoStringError { valid_up_to: N, error_len: Some(M) }` or `... None }` |
+| `FromVecWithNulError<A>` | owned buffer is not NUL-terminated or has an interior zero | `buffer is not NUL-terminated` or `interior zero byte at position N` | `FromVecWithNulError::NotNulTerminated` or `FromVecWithNulError::InteriorNul { position: N }` |
+| `FromBytesWithNulError` | byte view is not NUL-terminated or has an interior zero | `buffer is not NUL-terminated` or `interior zero byte at position N` | `FromBytesWithNulError::NotNulTerminated` or `FromBytesWithNulError::InteriorNul(N)` |
+| `OsStringError` | invalid platform encoding or allocation failure | `bytes are not valid for the platform OS string encoding` or a `TryReserveError` message | `OsStringError::InvalidEncoding` or `OsStringError::Allocation(TryReserveError::...)` |
+| `OsIntoStringError<A>` | `OsString<A>` is not valid UTF-8 | `invalid UTF-8 at byte N` | `OsIntoStringError { valid_up_to: N, error_len: Some(M) }` or `... None }` |
 
 `Infallible` is an empty enum: it has no values, so a function that returns it
 cannot return through that type. `TryFromIntError` and `CharTryFromError` have
@@ -133,7 +142,9 @@ with `NotFinite` and `Overflow` variants. `Infallible`, `TryFromIntError`,
 `CharTryFromError`, and `TryFromFloatError` implement `Copy`, `Clone`,
 `PartialEq`, `Eq`, `Format<Human>`, `Format<Developer>`, and
 [`Error`](error.md). `Utf8Error` implements `Copy`, both formatting traits, and
-[`Error`](error.md).
+[`Error`](error.md). Every hosted conversion error listed above implements
+`Format<Human>`, `Format<Developer>`, and [`Error`](error.md); the allocation
+errors delegate their message to `TryReserveError`.
 
 ## Standard library implementations
 
@@ -143,6 +154,8 @@ with `NotFinite` and `Overflow` variants. `Infallible`, `TryFromIntError`,
 | `AsRef<str>` | `String<A>` | shared `str` view of the content |
 | `AsRef<[u8]>` | `String<A>` | shared view of the UTF-8 bytes |
 | `From<String<A>>` | `Vec<u8, A>` | transfers the byte allocation without copying |
+| `TryFrom<*str>` | `String` | copies text; error `TryReserveError` |
+| `TryFrom<Vec<u8, A>>` | `String<A>` | validates UTF-8; error `FromUtf8Error<A>` |
 | `From<FromUtf8Error<A>>` | `Vec<u8, A>` | recovers the bytes that failed validation |
 | `AsRef<[T]>` | `Vec<T, A>` | shared slice view of the initialized elements |
 | `AsMut<[T]>` | `Vec<T, A>` | exclusive slice view of the initialized elements |
@@ -151,16 +164,40 @@ with `NotFinite` and `Overflow` variants. `Infallible`, `TryFromIntError`,
 | `AsRef<[u8]>` | `CStr` | content bytes without the terminator |
 | `AsRef<[u8]>` | `CString<A>` | content bytes without the terminator |
 | `From<CString<A>>` | `Vec<u8, A>` | transfers the byte allocation without the terminator |
+| `TryFrom<*str>` | `CString` | copies text and appends NUL; error `CStringError` |
+| `TryFrom<*[u8]>` | `CString` | copies bytes and appends NUL; error `CStringError` |
+| `TryFrom<Vec<u8, A>>` | `CString<A>` | adopts a NUL-terminated buffer; error `FromVecWithNulError<A>` |
+| `From<FromVecWithNulError<A>>` | `Vec<u8, A>` | recovers the owned buffer after a failed adoption |
+| `TryFrom<CString<A>>` | `String<A>` | validates UTF-8; error `IntoStringError<A>` |
+| `From<IntoStringError<A>>` | `CString<A>` | recovers the original C string after failed UTF-8 validation |
 | `AsRef<[u8]>` | `OsStr` | native platform bytes |
 | `AsRef<[u8]>` | `OsString<A>` | native platform bytes |
 | `From<*str>` | `OsStr` | creates a view without copying |
 | `From<OsString<A>>` | `Vec<u8, A>` | transfers the native byte allocation |
+| `TryFrom<*str>` | `OsString` | copies UTF-8 bytes; error `TryReserveError` |
+| `TryFrom<*[u8]>` | `OsString` | validates and copies native bytes; error `OsStringError` |
+| `TryFrom<Vec<u8, A>>` | `OsString<A>` | adopts a validated buffer; error `OsStringError` |
+| `TryFrom<OsString<A>>` | `String<A>` | validates UTF-8; error `OsIntoStringError<A>` |
 | `From<OsIntoStringError<A>>` | `OsString<A>` | recovers the owned string from a failed conversion |
 | `AsRef<OsStr>` | `Path` | underlying OS string view |
 | `From<OsStr>` | `Path` | wraps the view without copying |
 | `From<*str>` | `Path` | creates a path view without copying |
 | `From<OsString>` | `PathBuf` | creates an owned path without copying |
 | `From<PathBuf>` | `OsString` | returns the owned OS string |
+| `TryFrom<*Path>` | `PathBuf` | copies a borrowed path; error `TryReserveError` |
+| `TryFrom<*str>` | `PathBuf` | copies UTF-8 text into a path; error `TryReserveError` |
+| `TryFrom<PathBuf>` | `String` | validates path bytes as UTF-8; error `OsIntoStringError` |
+
+The fallible `TryFrom` implementations are trait entry points over the existing
+inherent constructors and do not replace them: `String::from_str`,
+`String::from_utf8`, `CString::new`, `CString::from_vec_with_nul`,
+`OsString::from_str`, `OsString::from_bytes`, `PathBuf::from_str`, and
+`PathBuf::from_path` remain available for concrete calls, allocator selection,
+and constructor documentation. A failed fallible conversion keeps the original
+allocation in its error (`FromUtf8Error::into_bytes`, `FromVecWithNulError`'s
+recovery `From` impl, `IntoStringError`'s recovery `From` impl,
+`OsIntoStringError::into_os_string`), and the recovery `From` implementations
+transfer that allocation without copying it.
 
 ## Primitive conversions
 

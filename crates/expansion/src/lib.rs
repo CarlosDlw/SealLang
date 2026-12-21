@@ -31,8 +31,8 @@ pub mod timings;
 
 pub use context::EngineContext;
 pub use engine::{
-    Authority, Invocation, contexts_fingerprint, cost, error, form_of, mode_of, report_budget,
-    report_cancelled, retained_bytes, run, tokens_fingerprint,
+    Authority, ContextFingerprint, Invocation, contexts_fingerprint, cost, error, form_of, mode_of,
+    report_budget, report_cancelled, retained_bytes, run, tokens_fingerprint,
 };
 pub use policy::MacroPolicy;
 pub use timings::{MacroTimings, TimingSnapshot};

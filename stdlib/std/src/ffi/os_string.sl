@@ -15,7 +15,9 @@ use core::cmp::Eq;
 use core::cmp::PartialEq;
 use core::convert::AsRef;
 use core::convert::From;
+use core::convert::TryFrom;
 use core::default::Default;
+use core::error::Error;
 use core::fmt::Developer;
 use core::fmt::Error as FmtError;
 use core::fmt::Format;
@@ -451,5 +453,85 @@ impl<A> From<OsIntoStringError<A>> for OsString<A> {
   /// Recovers the original OS string from a failed UTF-8 conversion.
   func from(value: OsIntoStringError<A>) -> OsString<A> {
     value.into_os_string()
+  }
+}
+
+impl Format<Human> for OsStringError {
+  func fmt(self: *OsStringError, f: *mut Formatter) -> Result<(), FmtError> {
+    match self {
+      OsStringError::InvalidEncoding => {
+        f.text("bytes are not valid for the platform OS string encoding")
+      }
+      OsStringError::Allocation(error) => write_reserve_human(error, f),
+    }
+  }
+}
+
+impl Format<Developer> for OsStringError {
+  func fmt(self: *OsStringError, f: *mut Formatter) -> Result<(), FmtError> {
+    match self {
+      OsStringError::InvalidEncoding => f.text("OsStringError::InvalidEncoding"),
+      OsStringError::Allocation(error) => {
+        f.text("OsStringError::Allocation(")?;
+        write_reserve_developer(error, f)?;
+        f.text(")")
+      }
+    }
+  }
+}
+
+impl<'a> Error<'a> for OsStringError {}
+
+impl<A> Format<Human> for OsIntoStringError<A> {
+  func fmt(self: *OsIntoStringError<A>, f: *mut Formatter) -> Result<(), FmtError> {
+    let error = (*self).utf8_error;
+    write_utf8_human(error, f)
+  }
+}
+
+impl<A> Format<Developer> for OsIntoStringError<A> {
+  func fmt(self: *OsIntoStringError<A>, f: *mut Formatter) -> Result<(), FmtError> {
+    f.text("OsIntoStringError { ")?;
+    let error = (*self).utf8_error;
+    write_utf8_details(error, f)?;
+    f.text(" }")
+  }
+}
+
+impl<'a, A> Error<'a> for OsIntoStringError<A> {}
+
+impl TryFrom<*str> for OsString {
+  type Error = TryReserveError;
+
+  /// Copies the UTF-8 bytes of `value`, or reports the allocation failure.
+  func try_from(value: *str) -> Result<OsString, TryReserveError> {
+    OsString::from_str(value)
+  }
+}
+
+impl TryFrom<*[u8]> for OsString {
+  type Error = OsStringError;
+
+  /// Copies native bytes after validating the platform encoding.
+  func try_from(value: *[u8]) -> Result<OsString, OsStringError> {
+    OsString::from_bytes(value)
+  }
+}
+
+impl<A: Allocator> TryFrom<Vec<u8, A>> for OsString<A> {
+  type Error = OsStringError;
+
+  /// Adopts an owned buffer that already has a valid representation.
+  func try_from(value: Vec<u8, A>) -> Result<OsString<A>, OsStringError> {
+    OsString::<A>::from_vec_in(value)
+  }
+}
+
+impl<A: Allocator> TryFrom<OsString<A>> for String<A> {
+  type Error = OsIntoStringError<A>;
+
+  /// Validates UTF-8 and returns the original `OsString` on failure.
+  func try_from(value: OsString<A>) -> Result<String<A>, OsIntoStringError<A>> {
+    value.into_string()
   }
 }

@@ -1465,6 +1465,16 @@ impl Hir {
         self.inherent_impls.push(implementation);
     }
 
+    /// Returns how many implementations of `trait_def` can apply to `type_def`.
+    ///
+    /// A nominal type may implement one trait several times with disjoint trait
+    /// arguments. Calls such as `Type::name(value)` then stay symbolic until
+    /// type checking selects the implementation from the argument types.
+    pub fn trait_impl_count(&self, type_def: DefId, trait_def: DefId) -> usize {
+        self.trait_impls
+            .impl_count(ImplOwner::Type(type_def), trait_def)
+    }
+
     /// Returns the trait method `name` implemented by `type_def`.
     ///
     /// Inherent functions are not considered here: callers try [`Hir::method`]

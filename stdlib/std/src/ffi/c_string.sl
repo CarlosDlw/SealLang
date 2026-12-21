@@ -6,6 +6,7 @@ use alloc::Allocator;
 use alloc::Global;
 use core::convert::AsRef;
 use core::convert::From;
+use core::convert::TryFrom;
 use core::option::Option;
 use core::result::Result;
 use core::str::Utf8Error;
@@ -376,5 +377,48 @@ impl<A: Allocator> From<CString<A>> for Vec<u8, A> {
   /// Transfers the byte allocation without the terminator.
   func from(value: CString<A>) -> Vec<u8, A> {
     value.into_bytes()
+  }
+}
+
+impl TryFrom<*str> for CString {
+  type Error = CStringError;
+
+  /// Copies `value` and appends the terminator, rejecting interior zero bytes.
+  func try_from(value: *str) -> Result<CString, CStringError> {
+    CString::try_new(value)
+  }
+}
+
+impl TryFrom<*[u8]> for CString {
+  type Error = CStringError;
+
+  /// Copies arbitrary bytes and appends the terminator.
+  func try_from(value: *[u8]) -> Result<CString, CStringError> {
+    CString::try_from_bytes(value)
+  }
+}
+
+impl<A: Allocator> TryFrom<Vec<u8, A>> for CString<A> {
+  type Error = FromVecWithNulError<A>;
+
+  /// Adopts an owned buffer that already ends in exactly one zero byte.
+  func try_from(value: Vec<u8, A>) -> Result<CString<A>, FromVecWithNulError<A>> {
+    CString::<A>::from_vec_with_nul(value)
+  }
+}
+
+impl<A: Allocator> TryFrom<CString<A>> for String<A> {
+  type Error = IntoStringError<A>;
+
+  /// Validates UTF-8 and returns the original `CString` on failure.
+  func try_from(value: CString<A>) -> Result<String<A>, IntoStringError<A>> {
+    value.into_string()
+  }
+}
+
+impl<A> From<IntoStringError<A>> for CString<A> {
+  /// Recovers the original C string from a failed UTF-8 conversion.
+  func from(value: IntoStringError<A>) -> CString<A> {
+    value.into_cstring()
   }
 }

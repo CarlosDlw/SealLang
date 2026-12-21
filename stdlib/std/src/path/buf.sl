@@ -3,6 +3,7 @@
 module path;
 
 use core::convert::From;
+use core::convert::TryFrom;
 use core::fmt::Developer;
 use core::fmt::Error as FmtError;
 use core::fmt::Format;
@@ -12,12 +13,14 @@ use core::fmt::Spec;
 use core::fmt::ValueKind;
 use core::option::Option;
 use core::result::Result;
+use ffi::OsIntoStringError;
 use ffi::OsStr;
 use ffi::OsString;
 use sys::has_root;
 use sys::is_absolute;
 use sys::is_separator;
 use sys::prefix_len;
+use string::String;
 use sys::separator_byte;
 use vec::TryReserveError;
 
@@ -263,5 +266,32 @@ impl From<PathBuf> for OsString {
   /// Consumes the path and returns its owned OS string.
   func from(value: PathBuf) -> OsString {
     value.into_os_string()
+  }
+}
+
+impl TryFrom<*Path> for PathBuf {
+  type Error = TryReserveError;
+
+  /// Copies the path bytes into a new global path buffer.
+  func try_from(value: *Path) -> Result<PathBuf, TryReserveError> {
+    PathBuf::from_path(value)
+  }
+}
+
+impl TryFrom<*str> for PathBuf {
+  type Error = TryReserveError;
+
+  /// Copies UTF-8 text into a new global path buffer.
+  func try_from(value: *str) -> Result<PathBuf, TryReserveError> {
+    PathBuf::from_str(value)
+  }
+}
+
+impl TryFrom<PathBuf> for String {
+  type Error = OsIntoStringError;
+
+  /// Validates the path bytes as UTF-8; on failure the error keeps the OS string.
+  func try_from(value: PathBuf) -> Result<String, OsIntoStringError> {
+    value.into_os_string().into_string()
   }
 }

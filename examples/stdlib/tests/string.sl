@@ -400,6 +400,37 @@ test func equal_strings_hash_the_same() {
   assert(digest(&left) != digest(&other));
 }
 
+test func string_try_from_trait_paths_copy_and_recover_bytes() {
+  let copied = match String::try_from("é") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation succeeds"),
+  };
+  assert_eq!(copied.as_str(), "é");
+
+  let mut valid = Vec::<u8>::with_capacity(2usize);
+  valid.push(0xc3u8);
+  valid.push(0xa9u8);
+  let from_vec = match String::try_from(valid) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the bytes are valid UTF-8"),
+  };
+  assert_eq!(from_vec.as_str(), "é");
+
+  let mut invalid = Vec::<u8>::with_capacity(2usize);
+  invalid.push(0x61u8);
+  invalid.push(0xffu8);
+  let failure = match String::try_from(invalid) {
+    Result::Ok(_) => panic!("invalid UTF-8 must fail"),
+    Result::Err(error) => error,
+  };
+  assert_eq!(failure.utf8_error().valid_up_to(), 1usize);
+  assert_eq!(failure.as_bytes().len(), 2usize);
+  let recovered = failure.into_bytes();
+  assert_eq!(recovered.len(), 2usize);
+  assert_eq!(recovered.capacity(), 2usize);
+  assert_eq!(recovered[1], 0xffu8);
+}
+
 test func a_string_hashes_like_the_view_of_its_text() {
   let text = String::from_str("view").unwrap();
   let view = text.as_str();

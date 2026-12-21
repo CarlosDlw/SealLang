@@ -260,7 +260,14 @@ byte-index rules.
 
 The error owns the vector, so `into_bytes` is the no-copy recovery path. A
 caller that only needs the position can borrow `as_bytes` or copy the
-`Utf8Error`.
+`Utf8Error`. `FromUtf8Error` implements `Format<Human>`, `Format<Developer>`,
+and [`core::error::Error`](error.md).
+
+With `core::convert::TryFrom` in scope, `String::try_from(*str)` copies text
+and reports `TryReserveError`, while `String::try_from(Vec<u8, A>)` validates
+the owned bytes and keeps the original vector in `FromUtf8Error<A>`. These
+trait entry points delegate to `String::from_str` and `String::from_utf8`; they
+do not replace the inherent constructors.
 
 ## Errors and panics
 

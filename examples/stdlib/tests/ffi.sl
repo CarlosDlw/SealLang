@@ -12,6 +12,7 @@ use std::ffi::CString;
 use std::ffi::CStringError;
 use std::ffi::FromBytesWithNulError;
 use std::ffi::FromVecWithNulError;
+use std::string::String;
 use std::vec::Vec;
 
 extern "c" {
@@ -961,4 +962,74 @@ func allocate_and_drop() {
   assert(!value.as_ptr().is_null());
   assert(!value.as_c_char_ptr().is_null());
   assert(unsafe { strlen(value.as_ptr()) } == 4);
+}
+
+@test func c_string_try_from_trait_paths_preserve_allocator_and_bytes() {
+  let copied: Result<CString, CStringError> = CString::try_from("seal");
+  assert_eq!(copied.unwrap().as_bytes(), "seal".as_bytes());
+  let with_zero: [u8; 3] = [0x61u8, 0x00u8, 0x62u8];
+  match CString::try_from(&with_zero[..]) {
+    Result::Ok(_) => panic("an interior zero must fail"),
+    Result::Err(CStringError::InteriorNul(nul)) => assert_eq!(nul.position(), 1usize),
+    Result::Err(_) => panic("the interior zero is the expected failure"),
+  }
+
+  reset_counts();
+  {
+    let mut buffer = Vec::<u8, CountingAllocator>::with_capacity_in(3usize, CountingAllocator {});
+    buffer.push(0x68u8);
+    buffer.push(0x69u8);
+    buffer.push(0x00u8);
+    let value = match CString::<CountingAllocator>::try_from(buffer) {
+      Result::Ok(value) => value,
+      Result::Err(_) => panic("the buffer is terminated"),
+    };
+    assert_eq!(value.as_bytes(), "hi".as_bytes());
+    let full = value.into_bytes_with_nul();
+    assert_eq!(full.len(), 3usize);
+    assert_eq!(full.capacity(), 3usize);
+  }
+  assert_eq!(allocation_count(), 1usize);
+  assert_eq!(deallocation_count(), 1usize);
+
+  reset_counts();
+  {
+    let mut buffer = Vec::<u8, CountingAllocator>::with_capacity_in(2usize, CountingAllocator {});
+    buffer.push(0x68u8);
+    buffer.push(0x69u8);
+    let failure = match CString::<CountingAllocator>::try_from(buffer) {
+      Result::Ok(_) => panic("an unterminated buffer must fail"),
+      Result::Err(error) => error,
+    };
+    let recovered: Vec<u8, CountingAllocator> = failure.into();
+    assert_eq!(recovered.len(), 2usize);
+    assert_eq!(recovered.capacity(), 2usize);
+    assert_eq!(recovered[0], 0x68u8);
+  }
+  assert_eq!(allocation_count(), 1usize);
+  assert_eq!(deallocation_count(), 1usize);
+
+  reset_counts();
+  {
+    let mut buffer = Vec::<u8, CountingAllocator>::with_capacity_in(3usize, CountingAllocator {});
+    buffer.push(0x61u8);
+    buffer.push(0xffu8);
+    buffer.push(0x00u8);
+    let cstring = match CString::<CountingAllocator>::try_from(buffer) {
+      Result::Ok(value) => value,
+      Result::Err(_) => panic!("the buffer is terminated"),
+    };
+    let failure = match String::<CountingAllocator>::try_from(cstring) {
+      Result::Ok(_) => panic!("invalid UTF-8 must fail"),
+      Result::Err(error) => error,
+    };
+    assert_eq!(failure.utf8_error().valid_up_to(), 1usize);
+    let recovered: CString<CountingAllocator> = failure.into();
+    let full = recovered.into_bytes_with_nul();
+    assert_eq!(full.len(), 3usize);
+    assert_eq!(full.capacity(), 3usize);
+    assert_eq!(full[1], 0xffu8);
+  }
+  assert_eq!(allocation_count(), 1usize);
+  assert_eq!(deallocation_count(), 1usize);
 }

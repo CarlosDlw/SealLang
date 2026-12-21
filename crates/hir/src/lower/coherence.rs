@@ -4,9 +4,9 @@
 //! Two headers overlap when a substitution exists that makes their self types
 //! and trait arguments equal and the bounds of both implementations can hold
 //! for that substitution. A bound that is already disproved for the unified
-//! headers makes the implementations disjoint; a bound with free parameters is
-//! treated as satisfiable so coherence stays conservative. Ambiguity is
-//! rejected here so the solver never has to guess.
+//! headers makes the implementations disjoint. An open bound is disproved only
+//! when no instantiation of its parameters can satisfy it; ambiguity stays
+//! conservative and is rejected here so the solver never has to guess.
 
 use seal_def::DefId;
 use seal_error_codes as codes;
@@ -14,7 +14,7 @@ use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
 use seal_ty::{
     Bound, ConstArg, GenericArg, GenericParamKind, ParamEnv, TemplateMatch, TemplateUnifier,
-    TraitRef, TyCtxt, TyId,
+    TraitRef, TyCtxt, TyId, TyKind,
 };
 
 use super::Lowering;
@@ -200,10 +200,10 @@ impl Lowering<'_> {
     /// Returns whether every bound declared by one implementation can hold
     /// under a header unification.
     ///
-    /// A bound that still mentions a parameter can be satisfied by some
-    /// instantiation, so it does not make the implementations disjoint. A
-    /// closed bound is proved with the same solver used for callers; only a
-    /// definite `Missing` proof removes the overlap.
+    /// A closed bound is proved with the same solver used for callers. A bound
+    /// that still mentions a parameter is checked for a possible instance:
+    /// coherence rejects the pair only when no instantiation of the open
+    /// parameters can satisfy the bound.
     fn impl_bounds_can_hold(
         &self,
         header: &Header,
@@ -251,16 +251,20 @@ impl Lowering<'_> {
                     .into_iter()
                     .map(|argument| ctxt.substitute_generic_arg(argument, substs))
                     .collect();
-                if goal_has_open_parameters(ctxt, self_ty, &args) {
-                    continue;
-                }
                 let goal = TraitRef::new(trait_ref.trait_def, self_ty, ctxt.generic_substs(&args));
-                let env = ParamEnv::new();
-                let mut cache = FxHashMap::default();
-                if Solver::new(self.hir.as_ref(), &env, None, &mut cache).prove(goal, 0)
-                    == Proof::Missing
-                {
-                    return false;
+                if goal_has_open_parameters(ctxt, self_ty, &args) {
+                    let mut active = FxHashSet::default();
+                    if !self.goal_can_hold(goal, 0, &mut active) {
+                        return false;
+                    }
+                } else {
+                    let env = ParamEnv::new();
+                    let mut cache = FxHashMap::default();
+                    if Solver::new(self.hir.as_ref(), &env, None, &mut cache).prove(goal, 0)
+                        == Proof::Missing
+                    {
+                        return false;
+                    }
                 }
             }
         }
@@ -284,6 +288,123 @@ impl Lowering<'_> {
                 seal_ty::GenericArg::Const(seal_ty::ConstArg::Param(_)) => false,
                 seal_ty::GenericArg::Const(_) => true,
             })
+    }
+
+    /// Returns whether some instantiation of the open parameters can satisfy
+    /// `goal` under the implementations declared in the program.
+    ///
+    /// A goal that the solver proves or leaves ambiguous is possible. Only a
+    /// definite `Missing` result is refined by unifying the goal against the
+    /// headers of every implementation of the trait and checking whether their
+    /// own bounds could hold; a goal whose type is a parameter, projection, or
+    /// trait object stays conservatively possible because its shape can change
+    /// with the instantiation.
+    fn goal_can_hold(
+        &self,
+        goal: TraitRef,
+        depth: usize,
+        active: &mut FxHashSet<TraitRef>,
+    ) -> bool {
+        if depth >= 32 || !active.insert(goal) {
+            return true;
+        }
+        let env = ParamEnv::new();
+        let mut cache = FxHashMap::default();
+        let proof = Solver::new(self.hir.as_ref(), &env, None, &mut cache).prove(goal, 0);
+        let possible = proof != Proof::Missing || self.goal_may_match_impl(goal, depth, active);
+        active.remove(&goal);
+        possible
+    }
+
+    /// Returns whether an implementation header can unify with `goal` and its
+    /// bounds can hold for some substitution.
+    fn goal_may_match_impl(
+        &self,
+        goal: TraitRef,
+        depth: usize,
+        active: &mut FxHashSet<TraitRef>,
+    ) -> bool {
+        let ctxt = self.hir.ty_ctxt();
+        if matches!(
+            ctxt.kind(goal.self_ty),
+            TyKind::Param(_) | TyKind::Projection { .. } | TyKind::Dyn { .. } | TyKind::Error
+        ) {
+            return true;
+        }
+        for implementation in ctxt.trait_impls() {
+            let header = implementation.trait_ref;
+            if header.trait_def != goal.trait_def {
+                continue;
+            }
+            let mut unifier = TemplateUnifier::new(ctxt);
+            if !unifier.unify(goal.self_ty, header.self_ty) {
+                continue;
+            }
+            let goal_args = ctxt.substs_args(goal.args);
+            let header_args = ctxt.substs_args(header.args);
+            if goal_args.len() != header_args.len() {
+                continue;
+            }
+            let mut unified = true;
+            for (left, right) in goal_args.into_iter().zip(header_args) {
+                if !unifier.unify_generic_args(left, right) {
+                    unified = false;
+                    break;
+                }
+            }
+            if !unified {
+                continue;
+            }
+            let matched = unifier.into_match();
+            let params = self.hir.flattened_generics(implementation.def);
+            let arguments: Vec<GenericArg> = params
+                .iter()
+                .map(|parameter| match parameter.kind {
+                    GenericParamKind::Type(param) => GenericArg::Type(
+                        matched
+                            .right()
+                            .get(&param)
+                            .copied()
+                            .unwrap_or_else(|| ctxt.param_ty(param)),
+                    ),
+                    GenericParamKind::Const { param, .. } => GenericArg::Const(
+                        matched
+                            .right_consts()
+                            .get(&param)
+                            .copied()
+                            .unwrap_or(ConstArg::Param(param)),
+                    ),
+                })
+                .collect();
+            let substs = ctxt.generic_substs(&arguments);
+            let mut bounds_possible = true;
+            for parameter in &params {
+                for bound in &parameter.bounds {
+                    let Bound::Trait(trait_ref) = bound else {
+                        continue;
+                    };
+                    let self_ty = ctxt.substitute(trait_ref.self_ty, substs);
+                    let args: Vec<GenericArg> = ctxt
+                        .substs_args(trait_ref.args)
+                        .into_iter()
+                        .map(|argument| ctxt.substitute_generic_arg(argument, substs))
+                        .collect();
+                    let bound_goal =
+                        TraitRef::new(trait_ref.trait_def, self_ty, ctxt.generic_substs(&args));
+                    if !self.goal_can_hold(bound_goal, depth + 1, active) {
+                        bounds_possible = false;
+                        break;
+                    }
+                }
+                if !bounds_possible {
+                    break;
+                }
+            }
+            if bounds_possible {
+                return true;
+            }
+        }
+        false
     }
 
     fn report_overlap(&mut self, left: &Header, right: &Header, witness: Option<String>) {
@@ -312,9 +433,9 @@ impl Lowering<'_> {
 
 /// Reports whether a trait goal still mentions an open parameter.
 ///
-/// A bound over an open parameter may be satisfied by some instantiation, so
-/// coherence keeps it as a possible overlap. Only a fully closed goal can be
-/// disproved by the solver.
+/// An open goal needs the possible-instance check in [`Lowering::goal_can_hold`],
+/// because the rigid solver cannot rule out implementations that apply only to
+/// some instantiation of the parameter.
 fn goal_has_open_parameters(ctxt: &TyCtxt, self_ty: TyId, args: &[GenericArg]) -> bool {
     if ctxt.contains_param(self_ty) {
         return true;

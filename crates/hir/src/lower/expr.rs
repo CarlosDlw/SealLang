@@ -895,6 +895,27 @@ impl Lowering<'_> {
                 trait_ref,
                 function,
             } => {
+                if self.hir.trait_impl_count(type_def, trait_def) > 1 {
+                    let Some(definition) = self.hir.trait_definition(trait_def) else {
+                        return ExprKind::Error;
+                    };
+                    let Some(method) = definition.method(name).cloned() else {
+                        return ExprKind::Error;
+                    };
+                    let Some(inferred_self) =
+                        self.inferred_associated_self(type_def, adt, type_args, type_span)
+                    else {
+                        return ExprKind::Error;
+                    };
+                    return self.lower_inferred_trait_associated(
+                        trait_def,
+                        method,
+                        function_args,
+                        name,
+                        name_span,
+                        inferred_self,
+                    );
+                }
                 self.warn_deprecated(function, name_span);
                 self.warn_deprecated(trait_def, name_span);
                 let expected = self.own_generic_count(function);
@@ -918,6 +939,27 @@ impl Lowering<'_> {
                 trait_ref,
                 function,
             } => {
+                if self.hir.trait_impl_count(type_def, trait_ref.trait_def) > 1 {
+                    let Some(definition) = self.hir.trait_definition(trait_ref.trait_def) else {
+                        return ExprKind::Error;
+                    };
+                    let Some(method) = definition.method(name).cloned() else {
+                        return ExprKind::Error;
+                    };
+                    let Some(inferred_self) =
+                        self.inferred_associated_self(type_def, adt, type_args, type_span)
+                    else {
+                        return ExprKind::Error;
+                    };
+                    return self.lower_inferred_trait_associated(
+                        trait_ref.trait_def,
+                        method,
+                        function_args,
+                        name,
+                        name_span,
+                        inferred_self,
+                    );
+                }
                 let Some(trait_ref) = self.instantiate_impl_trait_ref(trait_ref, self_ty) else {
                     self.report_unmatched_impl(trait_ref, name, name_span);
                     return ExprKind::Error;
@@ -2119,6 +2161,68 @@ impl Lowering<'_> {
             args: type_args,
             regions,
             fields,
+        }
+    }
+
+    /// Returns the qualified nominal type for a symbolic trait call, applying
+    /// declared defaults to omitted type arguments.
+    fn inferred_associated_self(
+        &mut self,
+        type_def: DefId,
+        adt: seal_ty::AdtId,
+        type_args: Option<seal_ty::SubstsId>,
+        type_span: Span,
+    ) -> Option<seal_ty::TyId> {
+        let substs = match type_args {
+            Some(substs) => substs,
+            None => self.complete_type_arguments(type_def, &[], None, false, type_span)?,
+        };
+        Some(self.hir.ty_ctxt().adt_ty_with(adt, substs))
+    }
+
+    /// Lowers an associated function of a nominal type when the trait has more
+    /// than one implementation for the type.
+    ///
+    /// The argument types select the implementation during type checking, so
+    /// the call records the trait method and the qualified type instead of one
+    /// implementation fixed by declaration order.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_inferred_trait_associated(
+        &mut self,
+        trait_def: DefId,
+        method: seal_ty::TraitMethodDef,
+        function_args: Option<&seal_ast::GenericArgs>,
+        name: Symbol,
+        name_span: Span,
+        self_ty: seal_ty::TyId,
+    ) -> ExprKind {
+        if method.receiver.is_some() {
+            let function_name = self.interner.resolve(name);
+            self.error(
+                codes::E2019,
+                name_span,
+                format!("`{function_name}` is a method, not an associated function"),
+            )
+            .help(format!(
+                "call it on a value, as in `value.{function_name}()`"
+            ))
+            .emit();
+            return ExprKind::Error;
+        }
+        if !self.require_visible(trait_def, name_span) {
+            return ExprKind::Error;
+        }
+        self.warn_deprecated(trait_def, name_span);
+        self.warn_deprecated(method.def, name_span);
+        let expected = method.generics.params.len();
+        let function_args = self.lower_expr_arguments(method.def, function_args, expected);
+        ExprKind::Path {
+            res: crate::Res::InferredTraitFunction {
+                function: method.def,
+                self_ty,
+            },
+            args: None,
+            function_args,
         }
     }
 

@@ -281,3 +281,48 @@ test func os_string_allocation_failures_are_reported_without_panicking() {
   }
   assert(owned.is_empty());
 }
+
+test func os_string_try_from_trait_paths_copy_and_adopt_bytes() {
+  let from_str = match OsString::try_from("native") {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic("the global allocation succeeds"),
+  };
+  assert_eq!(from_str.as_bytes(), "native".as_bytes());
+
+  let raw: [u8; 3] = [0x61u8, 0x62u8, 0x63u8];
+  let from_bytes = match OsString::try_from(&raw[..]) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic!("ASCII bytes are valid"),
+  };
+  assert_eq!(from_bytes.as_bytes(), &raw[..]);
+
+  let mut vector = Vec::<u8, TestAllocator>::with_capacity_in(3usize, TestAllocator::new());
+  vector.push(0x78u8);
+  vector.push(0x79u8);
+  vector.push(0x7au8);
+  let adopted = match OsString::<TestAllocator>::try_from(vector) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic!("the bytes are valid on this platform"),
+  };
+  assert_eq!(adopted.as_bytes(), "xyz".as_bytes());
+  let recovered = adopted.into_bytes();
+  assert_eq!(recovered.len(), 3usize);
+  assert_eq!(recovered.capacity(), 3usize);
+  assert_eq!(recovered[2], 0x7au8);
+}
+
+@cfg(target.os != "windows")
+test func os_string_try_from_string_recovers_non_utf8_bytes() {
+  let raw: [u8; 3] = [0x66u8, 0xffu8, 0x6fu8];
+  let os = match OsString::try_from(&raw[..]) {
+    Result::Ok(value) => value,
+    Result::Err(_) => panic!("Unix accepts non-UTF-8 bytes"),
+  };
+  let failure = match String::try_from(os) {
+    Result::Ok(_) => panic!("the bytes are not valid UTF-8"),
+    Result::Err(error) => error,
+  };
+  assert_eq!(failure.utf8_error().valid_up_to(), 1usize);
+  let recovered: OsString = failure.into();
+  assert_eq!(recovered.as_bytes(), &raw[..]);
+}

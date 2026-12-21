@@ -278,13 +278,22 @@ func round_trip() -> bool {
 | `OsStringError` | `InvalidEncoding` for bytes that are not valid for the target OS string encoding (Windows only; Unix accepts every byte sequence), or `Allocation(TryReserveError)` for an allocation failure in `from_bytes`/`push_os_str`/`push_bytes`. |
 | `OsIntoStringError<A>` | Invalid UTF-8 in `OsString::into_string`; carries `utf8_error()` and `into_os_string()` so the original allocation is preserved. |
 
+All seven error types implement `Format<Human>`, `Format<Developer>`, and
+[`core::error::Error`](error.md). `NulError` formats its position, the two
+buffer errors distinguish a missing terminator from an interior zero, and the
+UTF-8 errors delegate to the shared `Utf8Error` text (for example
+`invalid UTF-8 at byte 1` in human mode). `CStringError`, `OsStringError`, and
+`TryReserveError` carry their allocation error through the same contract.
+
 ## Conversions
 
 | From | To | How |
 |------|----|-----|
-| `*str` | `CString` | `CString::new` (copies, rejects interior zeros) |
-| `*[u8]` | `CString` | `CString::from_bytes` |
-| `Vec<u8>` (terminated) | `CString` | `CString::from_vec_with_nul` (adopts, never allocates) |
+| `*str` | `CString` | `CString::new` (copies, rejects interior zeros); `TryFrom<*str>` |
+| `*[u8]` | `CString` | `CString::from_bytes`; `TryFrom<*[u8]>` |
+| `Vec<u8>` (terminated) | `CString` | `CString::from_vec_with_nul` (adopts, never allocates); `TryFrom<Vec<u8, A>>` |
+| `FromVecWithNulError<A>` | `Vec<u8, A>` | recovery `From` impl preserves the buffer and allocator |
+| `IntoStringError<A>` | `CString<A>` | recovery `From` impl preserves the original C string |
 | `CStr` | `CString` | `CString::from_c_str` (copies) |
 | `CString` | `CStr` | `as_c_str` |
 | `CString` | `*str` | `to_str` |
@@ -301,12 +310,13 @@ func round_trip() -> bool {
 | `*str` | `OsStr` | `OsStr::from_str` (borrow) |
 | `*[u8]` | `OsStr` | `OsStr::from_bytes` (checked) or `unsafe OsStr::from_bytes_unchecked` |
 | `OsStr` | `OsString` | `OsString::from_os_str` / `OsStr::to_os_string` (copy) |
-| `*str` | `OsString` | `OsString::from_str` (copy) |
-| `*[u8]` | `OsString` | `OsString::from_bytes` (validated copy) |
-| `Vec<u8>` | `OsString` | `OsString::from_vec` (adopt after validation) |
+| `*str` | `OsString` | `OsString::from_str` (copy); `TryFrom<*str>` |
+| `*[u8]` | `OsString` | `OsString::from_bytes` (validated copy); `TryFrom<*[u8]>` |
+| `Vec<u8>` | `OsString` | `OsString::from_vec` (adopt after validation); `TryFrom<Vec<u8, A>>` |
 | `OsString` | `OsStr` | `as_os_str` (borrow) |
 | `OsString` | `*str` | `to_str` (borrow, validated) |
-| `OsString` | `String` | `into_string` (validated) or `to_string_lossy` (lossy copy) |
+| `OsString` | `String` | `into_string` (validated) or `to_string_lossy` (lossy copy); `TryFrom<OsString<A>>` |
+| `OsIntoStringError<A>` | `OsString<A>` | recovery `From` impl preserves the original OS string |
 | `OsString` | `Vec<u8>` | `into_bytes` (adopt) |
 | `OsString` | `PathBuf` | `PathBuf::from_os_string` (adopt) |
 | `Path` | `OsStr` | `as_os_str` (borrow) |
@@ -314,6 +324,13 @@ func round_trip() -> bool {
 `c"..."` remains a `*raw u8`; the type system does not mark it as terminated,
 so the conversion to `CStr` is unsafe even though the literal is terminated by
 construction.
+
+The `TryFrom` rows are trait entry points over the constructors and do not
+replace them: the inherent `new`, `from_bytes`, `from_vec_with_nul`, `from_str`,
+`from_bytes`, and `into_string` methods remain the concrete API, including for
+allocator selection. A failed trait conversion recovers the original allocation
+through `from_vec_with_nul`'s error `Into<Vec<u8, A>>`, `IntoStringError`'s
+`Into<CString<A>>`, and `OsIntoStringError::into_os_string`.
 
 ## Unsafe operations and panics
 

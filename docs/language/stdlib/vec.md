@@ -286,9 +286,12 @@ must drop every element removed by a shrink before the call.
 - `CapacityOverflow`: the element count cannot form a valid `Layout`.
 - `AllocationFailed`: the backend returned `AllocError`.
 
-The fallible methods return the error and leave the vector unchanged. The
-convenience methods panic with a stable message: `Vec capacity overflow` or
-`Vec allocation failed`. Bounds failures panic with an operation-specific
+The fallible methods return the error and leave the vector unchanged.
+`TryReserveError` implements `Format<Human>`, `Format<Developer>`, and
+[`core::error::Error`](error.md); human formatting reports
+`the requested capacity is too large` or `the allocator could not provide
+memory`, while developer formatting names the variant. The convenience methods
+panic with a stable message: `Vec capacity overflow` or `Vec allocation failed`. Bounds failures panic with an operation-specific
 message such as `Vec insert index is out of bounds`, `Vec remove index is out of
 bounds`, `Vec swap index is out of bounds`, `Vec split_at index is out of
 bounds`, `Vec index is out of bounds`, or `Vec set_len exceeds capacity`.

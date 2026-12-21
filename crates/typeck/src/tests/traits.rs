@@ -1421,6 +1421,22 @@ fn a_default_body_reports_an_unknown_method() {
 }
 
 #[test]
+fn a_nominal_associated_trait_function_selects_by_argument_type() {
+    let source = "\
+        struct Text {} \
+        trait Build<T> { func build(value: T) -> Self; } \
+        impl Build<i32> for Text { \
+            func build(value: i32) -> Text { let _ = value; Text {} } \
+        } \
+        impl Build<bool> for Text { \
+            func build(value: bool) -> Text { let _ = value; Text {} } \
+        } \
+        func from_int() -> Text { Text::build(1i32) } \
+        func from_bool() -> Text { Text::build(true) }";
+    check_clean(source);
+}
+
+#[test]
 fn a_blanket_try_from_does_not_steal_a_manual_impl_projection() {
     let source = "\
         enum Result<T, E> { Ok(T), Err(E) } \

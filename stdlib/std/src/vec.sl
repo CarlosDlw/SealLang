@@ -4,6 +4,12 @@ use alloc::Allocator;
 use alloc::Global;
 use alloc::Layout;
 use core::default::Default;
+use core::error::Error;
+use core::fmt::Developer;
+use core::fmt::Error as FmtError;
+use core::fmt::Format;
+use core::fmt::Formatter;
+use core::fmt::Human;
 use core::mem::MaybeUninit;
 use core::option::Option;
 use core::ptr::NonNull;
@@ -45,6 +51,26 @@ public enum TryReserveError {
   /// The backend returned `AllocError`.
   AllocationFailed,
 }
+
+impl Format<Human> for TryReserveError {
+  func fmt(self: *TryReserveError, f: *mut Formatter) -> Result<(), FmtError> {
+    f.text(match self {
+      TryReserveError::CapacityOverflow => "the requested capacity is too large",
+      TryReserveError::AllocationFailed => "the allocator could not provide memory",
+    })
+  }
+}
+
+impl Format<Developer> for TryReserveError {
+  func fmt(self: *TryReserveError, f: *mut Formatter) -> Result<(), FmtError> {
+    f.text(match self {
+      TryReserveError::CapacityOverflow => "TryReserveError::CapacityOverflow",
+      TryReserveError::AllocationFailed => "TryReserveError::AllocationFailed",
+    })
+  }
+}
+
+impl<'a> Error<'a> for TryReserveError {}
 
 /// Returns a non-null, aligned dangling pointer for an empty `T` vector.
 func dangling<T>() -> NonNull<T> {

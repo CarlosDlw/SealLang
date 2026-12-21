@@ -1089,6 +1089,7 @@ impl DefinitionHost<'_> {
             module: request.module,
             call_path: request.call_path,
             call_span: request.call_span,
+            queries: &*request.queries,
         });
         let runtime =
             crate::expansion_runtime::Runtime::new(Rc::clone(table), budget.clone(), chain.clone());
@@ -1145,7 +1146,7 @@ impl DefinitionHost<'_> {
             .set_input(
                 InputKind::Source,
                 name.clone(),
-                identity.as_u128().to_be_bytes(),
+                identity.fingerprint.as_u128().to_be_bytes(),
             )
             .ok()?;
         let dependency = session.queries().input_dependency(input).ok()?;
@@ -1155,11 +1156,12 @@ impl DefinitionHost<'_> {
         // before the memo because a value that arrived from a worker has no
         // closure to look in: it is stored by `store_prepared`, so the one place
         // that answers both paths is here, where the pass is available.
-        if let Some(cache) = cache
+        if identity.cacheable
+            && let Some(cache) = cache
             && let Some(cached) = from_cache(
                 session,
                 cache,
-                identity,
+                identity.fingerprint,
                 &mut *request.queries,
                 crate::macro_cache::Invocation {
                     owner: request.owner,
@@ -1204,7 +1206,7 @@ impl DefinitionHost<'_> {
                     |cached: &Cached<ReplayableExpansion>| {
                         crate::expansion::retained_bytes(cached.value.tokens.len())
                     },
-                    || Ok(QueryOutput::new(cached, identity)),
+                    || Ok(QueryOutput::new(cached, identity.fingerprint)),
                 )
                 .ok()?;
             return Some(seal_hir::Expansion { tokens, record });
@@ -1220,19 +1222,21 @@ impl DefinitionHost<'_> {
                 &budget,
                 key,
                 dependency,
-                identity,
+                identity.fingerprint,
                 call_span,
                 &definition.name,
                 prepared,
             )?;
-            if let Some(cache) = cache {
+            if identity.cacheable
+                && let Some(cache) = cache
+            {
                 // The stored record is the one this thread returns, not the one
                 // the worker produced: the pooled value's cost names this
                 // chain's frame, and an entry must replay what the caller saw.
                 store_in_cache(
                     session,
                     cache,
-                    identity,
+                    identity.fingerprint,
                     &expansion.record,
                     &prepared.diagnostics,
                     &mut *request.queries,
@@ -1333,7 +1337,7 @@ impl DefinitionHost<'_> {
                         query_cache::replay(session, &cached);
                         return Err(QueryError::Cancelled);
                     }
-                    Ok(QueryOutput::new(cached, identity))
+                    Ok(QueryOutput::new(cached, identity.fingerprint))
                 },
             )
             .ok()?;
@@ -1370,14 +1374,16 @@ impl DefinitionHost<'_> {
             ) {
                 return None;
             }
-        } else if let Some(cache) = cache {
+        } else if identity.cacheable
+            && let Some(cache) = cache
+        {
             // The run produced a value, so the next build can reuse it. A
             // cancelled run never reaches here: it returned an error from the
             // closure above, which stores nothing.
             store_in_cache(
                 session,
                 cache,
-                identity,
+                identity.fingerprint,
                 &replayable.record,
                 &output.value().diagnostics,
                 &mut *request.queries,
@@ -1459,6 +1465,21 @@ struct InvocationKey<'a> {
     call_path: seal_span::Span,
     /// The span of the whole call.
     call_span: seal_span::Span,
+    /// The pass that owns the syntax context table.
+    queries: &'a dyn seal_hir::TypeQueries,
+}
+
+/// The identity of one invocation and whether the persistent cache can use it.
+///
+/// The fingerprint names the call inside one session. The persistent cache also
+/// needs every context in the call to have a stable key, because handles are
+/// interned per session and a stored entry must answer the same call in the
+/// next build. An invocation with an unnameable context is memoized but never
+/// written to or read from the persistent cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InvocationIdentity {
+    fingerprint: Fingerprint,
+    cacheable: bool,
 }
 
 /// Returns the identity of one invocation.
@@ -1472,12 +1493,16 @@ struct InvocationKey<'a> {
 /// editing the item must invalidate the run even though the attribute's spans
 /// did not move. A generated item's tokens carry the generating expansion's
 /// contexts, so those enter too.
-fn invocation_identity(key: &InvocationKey<'_>) -> Fingerprint {
+fn invocation_identity(key: &InvocationKey<'_>) -> InvocationIdentity {
     let arguments = crate::expansion::tokens_fingerprint(key.arguments);
-    let contexts = crate::expansion::contexts_fingerprint(key.arguments, key.caller_ctx);
+    let context_key = |ctx: seal_symbol::SyntaxContextId| key.queries.context_key(ctx);
+    let contexts =
+        crate::expansion::contexts_fingerprint(key.arguments, key.caller_ctx, &context_key);
+    let target_contexts =
+        crate::expansion::contexts_fingerprint(key.target, key.caller_ctx, &context_key);
     let target = stable_hash_of(&(
         crate::expansion::tokens_fingerprint(key.target),
-        crate::expansion::contexts_fingerprint(key.target, key.caller_ctx),
+        target_contexts.fingerprint(),
     ));
     let position = match key.position {
         seal_hir::InvocationPosition::Expr => 0u8,
@@ -1487,14 +1512,14 @@ fn invocation_identity(key: &InvocationKey<'_>) -> Fingerprint {
         seal_hir::InvocationPosition::Item => 4,
     };
     let build = (key.build.debug_assertions, key.build.test, key.build.bench);
-    stable_hash_of(&(
+    let fingerprint = stable_hash_of(&(
         stable_hash_of(&(
             key.definition,
             key.policy,
             build,
             position,
             arguments,
-            contexts,
+            contexts.fingerprint(),
         )),
         stable_hash_of(&(
             key.module.index(),
@@ -1504,7 +1529,11 @@ fn invocation_identity(key: &InvocationKey<'_>) -> Fingerprint {
             key.call_span.hi().to_u32(),
             target,
         )),
-    ))
+    ));
+    InvocationIdentity {
+        fingerprint,
+        cacheable: contexts.cacheable() && target_contexts.cacheable(),
+    }
 }
 
 /// Everything the fingerprint of a definition covers.
