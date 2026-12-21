@@ -4,7 +4,12 @@
 //! environment, working-directory, and standard-stream inputs, then spawns or
 //! runs it without invoking a shell. The builder is split by concern across
 //! `process/error.sl`, `process/status.sl`, `process/stdio.sl`,
-//! `process/command.sl`, and `process/child.sl`.
+//! `process/command.sl`, `process/child.sl`, and `process/output.sl`.
+//!
+//! Capture operations (`Command::output*` and `Child::wait_with_output*`)
+//! multiplex stdin, stdout, stderr, and process exit in one readiness loop,
+//! enforce a per-stream byte limit, support monotonic deadlines, and clean up
+//! the process tree on every failure.
 //!
 //! `Command<In, Out, Err>` carries the selected stdio modes as type states.
 //! A pipe endpoint can be taken only from the matching `Piped` specialization.

@@ -70,11 +70,15 @@ SEAL_NORETURN SEAL_EXPORT void seal_exit(int32_t code);
 SEAL_EXPORT int seal_clock_now(int32_t clock, int64_t *seconds, int32_t *nanos);
 
 /*
- * Records the process arguments. The generated C entry calls this once, before
- * any Seal code runs. `argc` and `argv` must be the values the system passed
- * to `main`; Windows ignores them and reads the wide command line instead, so
- * every argument keeps its exact text. The recorded array stays valid for the
- * whole process, as the C runtime guarantees for the arguments of `main`.
+ * Records the process arguments and initializes runtime process state. The
+ * generated C entry calls this once, before any Seal code runs. `argc` and
+ * `argv` must be the values the system passed to `main`; Windows ignores them
+ * and reads the wide command line instead, so every argument keeps its exact
+ * text. The recorded array stays valid for the whole process, as the C runtime
+ * guarantees for the arguments of `main`. On POSIX this also ignores SIGPIPE
+ * so a broken output or child pipe returns EPIPE instead of terminating the
+ * program; spawned children restore the default SIGPIPE disposition before
+ * exec.
  */
 SEAL_EXPORT void seal_args_init(int32_t argc, char **argv);
 
@@ -364,6 +368,13 @@ SEAL_EXPORT int32_t seal_fs_v1_chmod(const uint8_t *path, size_t path_length,
 #define SEAL_PROC_EVENT_STDOUT_READABLE 4u
 #define SEAL_PROC_EVENT_STDERR_READABLE 8u
 
+/* Completion states reported by the stdin pump ABI. */
+#define SEAL_PROC_INPUT_STATE_DONE 0
+#define SEAL_PROC_INPUT_STATE_BROKEN_PIPE 1
+#define SEAL_PROC_INPUT_STATE_CANCELLED 2
+#define SEAL_PROC_INPUT_STATE_ERROR 3
+#define SEAL_PROC_INPUT_STATE_RUNNING 4
+
 /* Normalized wait-state value stored in SealProcWait::state. */
 #define SEAL_PROC_WAIT_STATE_NONE 0
 #define SEAL_PROC_WAIT_STATE_EXITED 1
@@ -510,13 +521,16 @@ SEAL_EXPORT int32_t seal_proc_v1_wait(uint64_t process,
 /*
  * Polls a child and its pipe handles for readiness up to a monotonic deadline.
  * The timeout encoding matches seal_proc_v1_wait. Absent pipe handles are
- * passed as SEAL_PROC_NO_HANDLE and ignored. `*out_events` receives a mask of
+ * passed as SEAL_PROC_NO_HANDLE and ignored. A zero `process` watches only the
+ * registered pipes and never reports EXITED; this lets a caller drain pipes
+ * after the direct child was already reaped. A nonzero `process` must be the
+ * handle returned by spawn. `*out_events` receives a mask of
  * SEAL_PROC_EVENT_* bits. Returns 0 when at least one event bit is set, 1 when
  * the deadline expired with no events, and a stable error status otherwise.
  * Exit observation is non-reaping: the caller later calls seal_proc_v1_wait to
  * consume the status. POSIX reports stdin writable readiness when `want_write`
- * is nonzero; Windows never reports STDIN_WRITABLE (capture uses the input
- * pump ABI added in a later phase). A zero timeout performs one immediate
+ * is nonzero; Windows never reports STDIN_WRITABLE and uses the input pump ABI
+ * below for non-blocking stdin feeding. A zero timeout performs one immediate
  * observation.
  */
 SEAL_EXPORT int32_t seal_proc_v1_ready(uint64_t process,
@@ -580,6 +594,49 @@ SEAL_EXPORT int32_t seal_proc_v1_detach(uint64_t process, uint64_t group,
  */
 SEAL_EXPORT int32_t seal_proc_v1_release(uint64_t process, uint64_t group,
                                          int32_t detach, int32_t *raw_error);
+
+/*
+ * Starts writing `data` to the child's stdin pipe on a background thread.
+ * `pipe` must be a pipe handle returned by spawn and stays owned by the
+ * caller; the caller must not close it until the pump is finished. `data` and
+ * `length` must describe a non-empty buffer; the caller keeps the bytes valid
+ * until seal_proc_v1_input_finish returns. On success `out_pump` receives a
+ * nonzero pump identifier and the caller owns it until finish. Windows
+ * implements the pump; POSIX returns SEAL_PROC_KIND_UNSUPPORTED because its
+ * capture loop polls stdin writable readiness directly. Invalid input returns
+ * SEAL_PROC_KIND_INVALID_INPUT with no pump created.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_input_start(uint64_t pipe,
+                                             const uint8_t *data,
+                                             size_t length, uint64_t *out_pump,
+                                             int32_t *raw_error);
+
+/*
+ * Observes a pump without waiting or consuming it. `*out_state` receives the
+ * current SEAL_PROC_INPUT_STATE_* value and `*out_written` receives a snapshot
+ * of the number of pipe bytes accepted so far. Returns 0 and leaves the pump
+ * owned by the caller. POSIX returns SEAL_PROC_KIND_UNSUPPORTED.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_input_poll(uint64_t pump, int32_t *out_state,
+                                            size_t *out_written,
+                                            int32_t *raw_error);
+
+/*
+ * Stops a pump, joins its thread, releases it, and returns its completion
+ * state in `out_state` and the number of pipe bytes accepted in
+ * `out_written`. `cancel` must be 0 or 1. When `cancel` is nonzero the pump
+ * stops writing as soon as the current blocked write can be interrupted;
+ * when it is zero the pump is allowed to finish writing the buffer. A child
+ * that closed its stdin pipe is reported as SEAL_PROC_INPUT_STATE_BROKEN_PIPE
+ * with status 0. A pump write failure other than a broken pipe returns a
+ * stable error status with the raw error and sets state
+ * SEAL_PROC_INPUT_STATE_ERROR. The pump identifier is consumed on every return
+ * path. POSIX returns SEAL_PROC_KIND_UNSUPPORTED.
+ */
+SEAL_EXPORT int32_t seal_proc_v1_input_finish(uint64_t pump, int32_t cancel,
+                                              int32_t *out_state,
+                                              size_t *out_written,
+                                              int32_t *raw_error);
 
 /*
  * Allocates `size` bytes aligned to `align`, which must be a power of two.

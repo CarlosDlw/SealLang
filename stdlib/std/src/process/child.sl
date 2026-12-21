@@ -249,25 +249,30 @@ func close_pipe_slot(slot: *mut Option<File>) {
   drop(previous);
 }
 
+func child_core_from_spawned(
+  spawned: sys::ProcessSpawned,
+  output_limit: usize,
+) -> ChildCore {
+  ChildCore {
+    state: ProcessState {
+      process: spawned.process,
+      control: spawned.control,
+      pid: spawned.pid,
+      status: Option::None,
+    },
+    stdin_pipe: pipe_file(spawned.stdin_handle),
+    stdout_pipe: pipe_file(spawned.stdout_handle),
+    stderr_pipe: pipe_file(spawned.stderr_handle),
+    output_limit: output_limit,
+  }
+}
+
 impl<In, Out, Err> Child<In, Out, Err> {
   internal func from_spawned(
     spawned: sys::ProcessSpawned,
     output_limit: usize,
   ) -> Child<In, Out, Err> {
-    Child {
-      core: ChildCore {
-        state: ProcessState {
-          process: spawned.process,
-          control: spawned.control,
-          pid: spawned.pid,
-          status: Option::None,
-        },
-        stdin_pipe: pipe_file(spawned.stdin_handle),
-        stdout_pipe: pipe_file(spawned.stdout_handle),
-        stderr_pipe: pipe_file(spawned.stderr_handle),
-        output_limit: output_limit,
-      },
-    }
+    Child { core: child_core_from_spawned(spawned, output_limit) }
   }
 
   /// Returns the child's process identifier.

@@ -83,6 +83,15 @@ internal const ENV_REMOVE: u32 = 2;
 /// Absent pipe handle sentinel shared with `seal_rt.h`.
 internal const NO_HANDLE: u64 = 18_446_744_073_709_551_615;
 
+/// Readiness event bits reported by `seal_proc_v1_ready`.
+internal const EVENT_EXITED: u32 = 1;
+internal const EVENT_STDIN_WRITABLE: u32 = 2;
+internal const EVENT_STDOUT_READABLE: u32 = 4;
+internal const EVENT_STDERR_READABLE: u32 = 8;
+
+/// Running state value returned by the stdin pump poll.
+internal const INPUT_STATE_RUNNING: i32 = 4;
+
 /// State value for an exited child in `ProcessWaitRaw`.
 internal const WAIT_STATE_EXITED: i32 = 1;
 
@@ -118,6 +127,18 @@ extern "c" {
     raw_error: *raw mut i32,
   ) -> i32;
 
+  func seal_proc_v1_ready(
+    process: u64,
+    stdin_handle: u64,
+    stdout_handle: u64,
+    stderr_handle: u64,
+    want_write: u32,
+    timeout_seconds: i64,
+    timeout_nanos: i32,
+    out_events: *raw mut u32,
+    raw_error: *raw mut i32,
+  ) -> i32;
+
   func seal_proc_v1_send_signal(
     process: u64,
     signal: i32,
@@ -134,6 +155,29 @@ extern "c" {
     process: u64,
     group: u64,
     detach: i32,
+    raw_error: *raw mut i32,
+  ) -> i32;
+
+  func seal_proc_v1_input_start(
+    pipe_handle: u64,
+    data: *raw u8,
+    length: usize,
+    out_pump: *raw mut u64,
+    raw_error: *raw mut i32,
+  ) -> i32;
+
+  func seal_proc_v1_input_poll(
+    pump: u64,
+    out_state: *raw mut i32,
+    out_written: *raw mut usize,
+    raw_error: *raw mut i32,
+  ) -> i32;
+
+  func seal_proc_v1_input_finish(
+    pump: u64,
+    cancel: i32,
+    out_state: *raw mut i32,
+    out_written: *raw mut usize,
     raw_error: *raw mut i32,
   ) -> i32;
 }
@@ -371,6 +415,118 @@ internal func wait(
     Result::Ok(Option::Some(out))
   } else if status == 1 {
     Result::Ok(Option::None)
+  } else {
+    Result::Err(error_from_status(status, raw_error))
+  }
+}
+
+/// Polls a child and its pipe handles for readiness up to a deadline.
+///
+/// A zero `process` watches only the registered pipes and never reports exit.
+/// Returns `Ok(None)` when the deadline expired with no events.
+internal func ready(
+  process: u64,
+  stdin_handle: u64,
+  stdout_handle: u64,
+  stderr_handle: u64,
+  want_write: bool,
+  timeout_seconds: i64,
+  timeout_nanos: i32,
+) -> Result<Option<u32>, Error> {
+  let mut events = 0u32;
+  let mut raw_error = 0i32;
+  let events_out = &mut events as *raw mut u32;
+  let error_out = &mut raw_error as *raw mut i32;
+  let write_flag = if want_write { 1u32 } else { 0u32 };
+  let status = unsafe {
+    seal_proc_v1_ready(
+      process,
+      stdin_handle,
+      stdout_handle,
+      stderr_handle,
+      write_flag,
+      timeout_seconds,
+      timeout_nanos,
+      events_out,
+      error_out,
+    )
+  };
+  if status == 0 {
+    Result::Ok(Option::Some(events))
+  } else if status == 1 {
+    Result::Ok(Option::None)
+  } else {
+    Result::Err(error_from_status(status, raw_error))
+  }
+}
+
+/// Starts the background stdin pump with a borrowed input slice.
+///
+/// The data slice must stay valid until `input_finish` returns. Windows
+/// implements the pump; POSIX returns `UNSUPPORTED`.
+internal func input_start(pipe_handle: u64, data: *[u8]) -> Result<u64, Error> {
+  let raw_data = data as *raw [u8];
+  let mut pump: u64 = 0;
+  let mut raw_error = 0i32;
+  let pump_out = &mut pump as *raw mut u64;
+  let error_out = &mut raw_error as *raw mut i32;
+  let status = unsafe {
+    seal_proc_v1_input_start(
+      pipe_handle,
+      raw_data.data(),
+      raw_data.len(),
+      pump_out,
+      error_out,
+    )
+  };
+  if status == 0 {
+    Result::Ok(pump)
+  } else {
+    Result::Err(error_from_status(status, raw_error))
+  }
+}
+
+/// Observes the current stdin pump state without waiting or consuming it.
+internal func input_poll(pump: u64) -> Result<i32, Error> {
+  let mut state = 0i32;
+  let mut written = 0usize;
+  let mut raw_error = 0i32;
+  let state_out = &mut state as *raw mut i32;
+  let written_out = &mut written as *raw mut usize;
+  let error_out = &mut raw_error as *raw mut i32;
+  let status = unsafe {
+    seal_proc_v1_input_poll(pump, state_out, written_out, error_out)
+  };
+  if status == 0 {
+    Result::Ok(state)
+  } else {
+    Result::Err(error_from_status(status, raw_error))
+  }
+}
+
+/// Stops, joins, and releases a stdin pump.
+///
+/// Returns the completion state. A pump write failure other than a broken
+/// pipe is returned as an `Err` with the mapped status.
+internal func input_finish(pump: u64, cancel: bool) -> Result<i32, Error> {
+  let mut state = 0i32;
+  let mut written = 0usize;
+  let mut raw_error = 0i32;
+  let state_out = &mut state as *raw mut i32;
+  let written_out = &mut written as *raw mut usize;
+  let error_out = &mut raw_error as *raw mut i32;
+  let cancel_flag = if cancel { 1i32 } else { 0i32 };
+  let status = unsafe {
+    seal_proc_v1_input_finish(
+      pump,
+      cancel_flag,
+      state_out,
+      written_out,
+      error_out,
+    )
+  };
+  if status == 0 {
+    Result::Ok(state)
   } else {
     Result::Err(error_from_status(status, raw_error))
   }

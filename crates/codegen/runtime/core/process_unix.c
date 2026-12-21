@@ -1045,7 +1045,7 @@ int32_t seal_proc_platform_ready(uint64_t process, uint64_t stdin_handle,
     (void)raw_error;
     return SEAL_PROC_KIND_UNSUPPORTED;
 #else
-    if (process == 0 || process > (uint64_t)INT32_MAX) {
+    if (process > (uint64_t)INT32_MAX) {
         return SEAL_PROC_KIND_INVALID_INPUT;
     }
     if (stdin_handle != SEAL_PROC_NO_HANDLE &&
@@ -1070,8 +1070,10 @@ int32_t seal_proc_platform_ready(uint64_t process, uint64_t stdin_handle,
     }
     for (;;) {
         int exited = 0;
-        if (seal_unix_process_exited(pid, &exited, &error) != 0) {
-            return seal_unix_errno_status(error, raw_error);
+        if (process != 0) {
+            if (seal_unix_process_exited(pid, &exited, &error) != 0) {
+                return seal_unix_errno_status(error, raw_error);
+            }
         }
         uint32_t events = 0;
         if (exited) {
@@ -1202,4 +1204,37 @@ int32_t seal_proc_platform_release(uint64_t process, uint64_t group,
     (void)detach;
     (void)raw_error;
     return 0;
+}
+
+int32_t seal_proc_platform_input_start(uint64_t pipe, const uint8_t *data,
+                                       size_t length, uint64_t *out_pump,
+                                       int32_t *raw_error) {
+    (void)pipe;
+    (void)data;
+    (void)length;
+    (void)out_pump;
+    seal_unix_note_error(raw_error, 0);
+    return SEAL_PROC_KIND_UNSUPPORTED;
+}
+
+int32_t seal_proc_platform_input_poll(uint64_t pump, int32_t *out_state,
+                                      size_t *out_written,
+                                      int32_t *raw_error) {
+    (void)pump;
+    (void)out_state;
+    (void)out_written;
+    seal_unix_note_error(raw_error, 0);
+    return SEAL_PROC_KIND_UNSUPPORTED;
+}
+
+int32_t seal_proc_platform_input_finish(uint64_t pump, int32_t cancel,
+                                        int32_t *out_state,
+                                        size_t *out_written,
+                                        int32_t *raw_error) {
+    (void)pump;
+    (void)cancel;
+    (void)out_state;
+    (void)out_written;
+    seal_unix_note_error(raw_error, 0);
+    return SEAL_PROC_KIND_UNSUPPORTED;
 }

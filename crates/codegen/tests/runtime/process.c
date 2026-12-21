@@ -38,6 +38,7 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -453,6 +454,37 @@ static int child_echo_stdin(void) {
     }
 }
 
+static int child_spawn_descendant_exit(void) {
+    size_t self_length = 0;
+    wchar_t *self_wide = wtf8_to_wide_alloc(self_path, &self_length);
+    if (self_wide == NULL) {
+        return 1;
+    }
+    size_t command_length = self_length + 64;
+    wchar_t *command = (wchar_t *)xcalloc(command_length, sizeof(wchar_t));
+    int written =
+        swprintf(command, command_length, L"\"%ls\" sleep 400", self_wide);
+    free(self_wide);
+    if (written < 0) {
+        free(command);
+        return 1;
+    }
+    STARTUPINFOW startup;
+    memset(&startup, 0, sizeof(startup));
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION info;
+    memset(&info, 0, sizeof(info));
+    if (!CreateProcessW(NULL, command, NULL, NULL, TRUE, 0, NULL, NULL,
+                        &startup, &info)) {
+        free(command);
+        return 1;
+    }
+    free(command);
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+    return write_stdout_all("parent", 6);
+}
+
 static int child_grandchild(void) {
     size_t self_length = 0;
     wchar_t *self_wide = wtf8_to_wide_alloc(self_path, &self_length);
@@ -551,6 +583,24 @@ static int child_grandchild(void) {
     for (;;) {
         pause();
     }
+}
+
+static int child_spawn_descendant_exit(void) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        return 1;
+    }
+    if (pid == 0) {
+        struct timespec pause = {0, 200000000L};
+        while (nanosleep(&pause, &pause) != 0) {
+            if (errno != EINTR) {
+                _exit(1);
+            }
+        }
+        (void)write_stdout_all("late", 4);
+        _exit(0);
+    }
+    return write_stdout_all("parent", 6);
 }
 #endif
 
@@ -673,6 +723,9 @@ static int run_child(void) {
     }
     if (strcmp(mode, "grandchild") == 0) {
         return child_grandchild();
+    }
+    if (strcmp(mode, "spawn-descendant-exit") == 0) {
+        return child_spawn_descendant_exit();
     }
     return 2;
 }
@@ -2472,6 +2525,515 @@ static void test_cleanup_loop(void) {
     env_free(&env);
 }
 
+static void abort_spawned_capture(SealProcSpawned *spawned,
+                                  SealProcWait *wait) {
+    int32_t raw = 0;
+    if (spawned->stdin_handle != SEAL_PROC_NO_HANDLE) {
+        close_pipe_checked(&spawned->stdin_handle);
+    }
+    if (spawned->stdout_handle != SEAL_PROC_NO_HANDLE) {
+        close_pipe_checked(&spawned->stdout_handle);
+    }
+    if (spawned->stderr_handle != SEAL_PROC_NO_HANDLE) {
+        close_pipe_checked(&spawned->stderr_handle);
+    }
+    if (spawned->process != 0) {
+        uint64_t group =
+            spawned->control != 0 ? spawned->control : spawned->process;
+        (void)seal_proc_v1_kill(spawned->process, group, 1, &raw);
+        if (wait != NULL) {
+            int32_t wait_raw = 0;
+            (void)seal_proc_v1_wait(spawned->process, -1, 0, wait, &wait_raw);
+        }
+        int32_t release_raw = 0;
+        (void)seal_proc_v1_release(spawned->process, spawned->control, 0,
+                                   &release_raw);
+        spawned->process = 0;
+        spawned->control = 0;
+    }
+}
+
+static int multiplex_echo_large(SealProcSpawned *spawned,
+                                const uint8_t *input, size_t length,
+                                Buffer *out, Buffer *err,
+                                int64_t timeout_seconds, SealProcWait *wait,
+                                int32_t *raw_error) {
+    uint64_t pump = 0;
+    int use_pump = 0;
+    int feeding = spawned->stdin_handle != SEAL_PROC_NO_HANDLE;
+    size_t offset = 0;
+#if defined(_WIN32)
+    if (feeding) {
+        int32_t start_raw = 0;
+        int32_t start_status = seal_proc_v1_input_start(
+            spawned->stdin_handle, input, length, &pump, &start_raw);
+        if (start_status != 0) {
+            fprintf(stderr, "input pump start failed: %d raw %d\n",
+                    start_status, start_raw);
+            failures++;
+            abort_spawned_capture(spawned, wait);
+            return -1;
+        }
+        use_pump = 1;
+        feeding = 0;
+    }
+#endif
+    int result = 0;
+    int exited = 0;
+    while (!exited && result == 0) {
+        uint32_t events = 0;
+        int32_t ready_raw = 0;
+        int want_write = (!use_pump && feeding) ? 1 : 0;
+        int32_t wait_seconds = (int32_t)timeout_seconds;
+        int32_t wait_nanos = 0;
+        if (use_pump) {
+            wait_seconds = 0;
+            wait_nanos = 20000000;
+        }
+        int32_t ready_status = seal_proc_v1_ready(
+            spawned->process,
+            want_write ? spawned->stdin_handle : SEAL_PROC_NO_HANDLE,
+            spawned->stdout_handle, spawned->stderr_handle,
+            (uint32_t)want_write, wait_seconds, wait_nanos, &events,
+            &ready_raw);
+        if (ready_status == 1) {
+            if (!use_pump) {
+                fprintf(stderr, "large capture timed out\n");
+                failures++;
+                result = 1;
+                break;
+            }
+        } else if (ready_status != 0) {
+            fprintf(stderr, "large capture ready failed: %d raw %d\n",
+                    ready_status, ready_raw);
+            failures++;
+            result = 1;
+            break;
+        }
+        if ((events & SEAL_PROC_EVENT_EXITED) != 0) {
+            exited = 1;
+        }
+        if ((events & SEAL_PROC_EVENT_STDOUT_READABLE) != 0 &&
+            spawned->stdout_handle != SEAL_PROC_NO_HANDLE) {
+            uint8_t chunk[65536];
+            size_t chunk_length = 0;
+            if (read_some_ready(spawned->stdout_handle, chunk,
+                                sizeof(chunk), &chunk_length) != 0) {
+                failures++;
+                result = 1;
+                break;
+            }
+            if (chunk_length == 0) {
+                close_pipe_checked(&spawned->stdout_handle);
+            } else {
+                buffer_append(out, chunk, chunk_length);
+            }
+        }
+        if ((events & SEAL_PROC_EVENT_STDERR_READABLE) != 0 &&
+            spawned->stderr_handle != SEAL_PROC_NO_HANDLE) {
+            uint8_t chunk[65536];
+            size_t chunk_length = 0;
+            if (read_some_ready(spawned->stderr_handle, chunk,
+                                sizeof(chunk), &chunk_length) != 0) {
+                failures++;
+                result = 1;
+                break;
+            }
+            if (chunk_length == 0) {
+                close_pipe_checked(&spawned->stderr_handle);
+            } else {
+                buffer_append(err, chunk, chunk_length);
+            }
+        }
+        if (want_write && (events & SEAL_PROC_EVENT_STDIN_WRITABLE) != 0 &&
+            feeding) {
+            size_t remaining = length - offset;
+            size_t want = remaining > 4096 ? 4096 : remaining;
+            if (want == 0) {
+                close_pipe_checked(&spawned->stdin_handle);
+                feeding = 0;
+            } else {
+                size_t written = 0;
+                int32_t write_raw = 0;
+                int32_t write_status = seal_fs_v1_write(
+                    spawned->stdin_handle, input + offset, want, &written,
+                    &write_raw);
+                if (write_status == SEAL_PROC_KIND_INTERRUPTED) {
+                    /* Retry on the next writable observation. */
+                } else if (write_status == SEAL_PROC_KIND_UNEXPECTED_EOF) {
+                    close_pipe_checked(&spawned->stdin_handle);
+                    feeding = 0;
+                } else if (write_status != 0 || written == 0) {
+                    fprintf(stderr,
+                            "large capture stdin write failed: %d raw %d\n",
+                            write_status, write_raw);
+                    failures++;
+                    result = 1;
+                    break;
+                } else {
+                    offset += written;
+                    if (offset >= length) {
+                        close_pipe_checked(&spawned->stdin_handle);
+                        feeding = 0;
+                    }
+                }
+            }
+        }
+#if defined(_WIN32)
+        if (use_pump) {
+            int32_t state = 0;
+            size_t pump_written = 0;
+            int32_t poll_raw = 0;
+            int32_t poll_status =
+                seal_proc_v1_input_poll(pump, &state, &pump_written, &poll_raw);
+            if (poll_status != 0) {
+                fprintf(stderr, "input pump poll failed: %d raw %d\n",
+                        poll_status, poll_raw);
+                failures++;
+                result = 1;
+                break;
+            }
+            if (state != SEAL_PROC_INPUT_STATE_RUNNING) {
+                int32_t finish_state = 0;
+                size_t finish_written = 0;
+                int32_t finish_raw = 0;
+                int32_t finish_status = seal_proc_v1_input_finish(
+                    pump, 0, &finish_state, &finish_written, &finish_raw);
+                pump = 0;
+                use_pump = 0;
+                close_pipe_checked(&spawned->stdin_handle);
+                if (finish_status != 0) {
+                    fprintf(stderr,
+                            "input pump finish failed: %d raw %d\n",
+                            finish_status, finish_raw);
+                    failures++;
+                    result = 1;
+                    break;
+                }
+            }
+        }
+#endif
+        if (exited) {
+            break;
+        }
+    }
+    if (use_pump) {
+        int32_t finish_state = 0;
+        size_t finish_written = 0;
+        int32_t finish_raw = 0;
+        int32_t finish_status = seal_proc_v1_input_finish(
+            pump, 1, &finish_state, &finish_written, &finish_raw);
+        pump = 0;
+        use_pump = 0;
+        if (finish_status != 0 && result == 0) {
+            fprintf(stderr, "input pump cancel failed: %d raw %d\n",
+                    finish_status, finish_raw);
+            failures++;
+            result = 1;
+        }
+        if (spawned->stdin_handle != SEAL_PROC_NO_HANDLE) {
+            close_pipe_checked(&spawned->stdin_handle);
+        }
+    }
+    if (result != 0) {
+        abort_spawned_capture(spawned, wait);
+        return -1;
+    }
+    if (spawned->stdin_handle != SEAL_PROC_NO_HANDLE) {
+        close_pipe_checked(&spawned->stdin_handle);
+    }
+    return drain_child_capture(spawned, out, err, timeout_seconds, wait,
+                               raw_error);
+}
+
+static void test_capture_extended(void) {
+    ArgsBuilder args = {{NULL, 0, 0}, 0};
+    EnvBuilder env = {{NULL, 0, 0}, 0, 1};
+    SealProcSpawned spawned;
+    int32_t raw = 0;
+    SealProcWait wait;
+    Buffer out = {NULL, 0, 0};
+    Buffer err = {NULL, 0, 0};
+
+    /* A descendant keeps the pipes open after the direct child exits. */
+    args_reset(&args);
+    args_add_str(&args, "spawn-descendant-exit");
+    int32_t status = spawn_core(
+        self_path, strlen(self_path), &args, &env, NULL, 0, 0,
+        SEAL_PROC_STDIO_NULL, SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_PIPE,
+        SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_PIPE, SEAL_PROC_NO_HANDLE,
+        &spawned, &raw);
+    CHECK(status == 0);
+    if (status == 0) {
+        CHECK(drain_child_capture(&spawned, &out, &err, 10, &wait, &raw) == 0);
+        CHECK(wait.has_exit_code == 1 && wait.exit_code == 0);
+        expect_bytes("descendant stdout", out.data, out.length,
+                     (const uint8_t *)"parent", 6);
+        expect_bytes("descendant stderr", err.data, err.length, NULL, 0);
+    }
+    buffer_clear(&out);
+    buffer_clear(&err);
+
+    /* Pipe-only readiness with process 0 after consuming the wait status. */
+    args_reset(&args);
+    args_add_str(&args, "exit-code");
+    args_add_str(&args, "0");
+    status = spawn_core(
+        self_path, strlen(self_path), &args, &env, NULL, 0, 0,
+        SEAL_PROC_STDIO_NULL, SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_PIPE,
+        SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_NULL, SEAL_PROC_NO_HANDLE,
+        &spawned, &raw);
+    CHECK(status == 0);
+    if (status == 0) {
+        int32_t wait_raw = 0;
+        CHECK(seal_proc_v1_wait(spawned.process, -1, 0, &wait, &wait_raw) ==
+              0);
+        CHECK(wait.has_exit_code == 1 && wait.exit_code == 0);
+        uint64_t stdout_handle = spawned.stdout_handle;
+        spawned.stdout_handle = SEAL_PROC_NO_HANDLE;
+        int finished = 0;
+        int saw_exited = 0;
+        for (int attempt = 0; attempt < 8 && !finished; attempt++) {
+            uint32_t events = 0;
+            int32_t ready_raw = 0;
+            int32_t ready_status = seal_proc_v1_ready(
+                0, SEAL_PROC_NO_HANDLE, stdout_handle, SEAL_PROC_NO_HANDLE, 0,
+                0, 0, &events, &ready_raw);
+            CHECK(ready_status == 0 || ready_status == 1);
+            if (ready_status != 0) {
+                finished = 1;
+                break;
+            }
+            if ((events & SEAL_PROC_EVENT_EXITED) != 0) {
+                saw_exited = 1;
+            }
+            if ((events & SEAL_PROC_EVENT_STDOUT_READABLE) != 0 &&
+                stdout_handle != SEAL_PROC_NO_HANDLE) {
+                uint8_t chunk[64];
+                size_t chunk_length = 0;
+                if (read_some_ready(stdout_handle, chunk, sizeof(chunk),
+                                    &chunk_length) != 0) {
+                    failures++;
+                    break;
+                }
+                if (chunk_length == 0) {
+                    close_pipe_checked(&stdout_handle);
+                }
+            }
+        }
+        CHECK(!saw_exited);
+        if (stdout_handle != SEAL_PROC_NO_HANDLE) {
+            close_pipe_checked(&stdout_handle);
+        }
+        int32_t release_raw = 0;
+        CHECK(seal_proc_v1_release(spawned.process, spawned.control, 0,
+                                   &release_raw) == 0);
+        spawned.process = 0;
+        spawned.control = 0;
+    }
+
+    /* A broken stdin pipe reports UNEXPECTED_EOF and never kills the parent. */
+    args_reset(&args);
+    args_add_str(&args, "exit-code");
+    args_add_str(&args, "0");
+    status = spawn_core(
+        self_path, strlen(self_path), &args, &env, NULL, 0, 0,
+        SEAL_PROC_STDIO_PIPE, SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_NULL,
+        SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_NULL, SEAL_PROC_NO_HANDLE,
+        &spawned, &raw);
+    CHECK(status == 0);
+    if (status == 0) {
+        int32_t wait_raw = 0;
+        CHECK(seal_proc_v1_wait(spawned.process, -1, 0, &wait, &wait_raw) ==
+              0);
+        uint8_t byte = 'x';
+        size_t written = 0;
+        int32_t write_raw = 0;
+        int32_t write_status = seal_fs_v1_write(
+            spawned.stdin_handle, &byte, 1, &written, &write_raw);
+        CHECK(write_status == SEAL_PROC_KIND_UNEXPECTED_EOF);
+        CHECK(write_raw != 0);
+        close_pipe_checked(&spawned.stdin_handle);
+        int32_t release_raw = 0;
+        CHECK(seal_proc_v1_release(spawned.process, spawned.control, 0,
+                                   &release_raw) == 0);
+        spawned.process = 0;
+        spawned.control = 0;
+    }
+
+    /* Input pump argument validation and POSIX unsupported mapping. */
+    {
+        uint64_t pump = 99;
+        int32_t start_raw = 1234;
+        uint8_t byte = 'x';
+        CHECK(seal_proc_v1_input_start(0, &byte, 1, &pump, &start_raw) ==
+              SEAL_PROC_KIND_INVALID_INPUT);
+        CHECK(pump == 0);
+        CHECK(seal_proc_v1_input_start(12, NULL, 1, &pump, &start_raw) ==
+              SEAL_PROC_KIND_INVALID_INPUT);
+        CHECK(seal_proc_v1_input_start(12, &byte, 0, &pump, &start_raw) ==
+              SEAL_PROC_KIND_INVALID_INPUT);
+        int32_t state = -1;
+        size_t written = 0;
+        CHECK(seal_proc_v1_input_poll(0, &state, &written, &raw) ==
+              SEAL_PROC_KIND_INVALID_INPUT);
+        CHECK(seal_proc_v1_input_poll(1, NULL, &written, &raw) ==
+              SEAL_PROC_KIND_INVALID_INPUT);
+        CHECK(seal_proc_v1_input_finish(1, 2, &state, &written, &raw) ==
+              SEAL_PROC_KIND_INVALID_INPUT);
+        CHECK(seal_proc_v1_input_finish(0, 0, &state, &written, &raw) ==
+              SEAL_PROC_KIND_INVALID_INPUT);
+#if !defined(_WIN32)
+        pump = 77;
+        CHECK(seal_proc_v1_input_start(1, &byte, 1, &pump, &start_raw) ==
+              SEAL_PROC_KIND_UNSUPPORTED);
+        CHECK(pump == 0);
+        CHECK(seal_proc_v1_input_poll(1, &state, &written, &raw) ==
+              SEAL_PROC_KIND_UNSUPPORTED);
+        CHECK(seal_proc_v1_input_finish(1, 0, &state, &written, &raw) ==
+              SEAL_PROC_KIND_UNSUPPORTED);
+#endif
+    }
+
+    /* Large input and echoed output larger than the pipe capacity. */
+    const size_t large_size = 262144;
+    uint8_t *large = (uint8_t *)xmalloc(large_size);
+    for (size_t index = 0; index < large_size; index++) {
+        large[index] = (uint8_t)((index * 31u + 7u) & 0xffu);
+    }
+    int before = count_open_handles();
+    CHECK(before >= 0);
+    for (int iteration = 0; iteration < 4; iteration++) {
+        args_reset(&args);
+        args_add_str(&args, "echo-stdin");
+        raw = 0;
+        status = spawn_core(
+            self_path, strlen(self_path), &args, &env, NULL, 0, 0,
+            SEAL_PROC_STDIO_PIPE, SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_PIPE,
+            SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_PIPE, SEAL_PROC_NO_HANDLE,
+            &spawned, &raw);
+        CHECK(status == 0);
+        if (status != 0) {
+            break;
+        }
+        buffer_clear(&out);
+        buffer_clear(&err);
+        if (multiplex_echo_large(&spawned, large, large_size, &out, &err,
+                                 15, &wait, &raw) != 0) {
+            failures++;
+            break;
+        }
+        CHECK(wait.has_exit_code == 1 && wait.exit_code == 0);
+        expect_bytes("large echo stdout", out.data, out.length, large,
+                     large_size);
+        expect_bytes("large echo stderr", err.data, err.length, NULL, 0);
+    }
+    int after = count_open_handles();
+    if (before >= 0 && after >= 0) {
+        CHECK(after == before);
+    }
+    free(large);
+    buffer_clear(&out);
+    buffer_clear(&err);
+
+    /* Ready timeout returns 1, and the tree can be killed and reaped. */
+    args_reset(&args);
+    args_add_str(&args, "sleep");
+    args_add_str(&args, "5000");
+    status = spawn_core(
+        self_path, strlen(self_path), &args, &env, NULL, 0, 0,
+        SEAL_PROC_STDIO_NULL, SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_PIPE,
+        SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_NULL, SEAL_PROC_NO_HANDLE,
+        &spawned, &raw);
+    CHECK(status == 0);
+    if (status == 0) {
+        uint32_t events = 99;
+        int32_t ready_raw = 0;
+        int32_t ready_status = seal_proc_v1_ready(
+            spawned.process, SEAL_PROC_NO_HANDLE, spawned.stdout_handle,
+            SEAL_PROC_NO_HANDLE, 0, 0, 50000000, &events, &ready_raw);
+        CHECK(ready_status == 1);
+        CHECK(events == 0);
+        uint64_t group =
+            spawned.control != 0 ? spawned.control : spawned.process;
+        CHECK(seal_proc_v1_kill(spawned.process, group, 1, &raw) == 0);
+        CHECK(wait_and_release(&spawned, 10, &wait, &raw) == 0);
+#if defined(_WIN32)
+        CHECK(wait.has_exit_code == 1 && wait.exit_code == 1);
+#else
+        CHECK(wait.has_signal == 1 && wait.signal == (uint32_t)SIGKILL);
+#endif
+    }
+
+    buffer_free(&out);
+    buffer_free(&err);
+    args_free(&args);
+    env_free(&env);
+}
+
+#if !defined(_WIN32)
+static void sigalrm_noop(int signal_number) {
+    (void)signal_number;
+}
+
+static void test_interrupted_wait_ready(void) {
+    ArgsBuilder args = {{NULL, 0, 0}, 0};
+    EnvBuilder env = {{NULL, 0, 0}, 0, 1};
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = sigalrm_noop;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+    struct sigaction previous;
+    CHECK(sigaction(SIGALRM, &action, &previous) == 0);
+    struct itimerval timer;
+    memset(&timer, 0, sizeof(timer));
+    timer.it_value.tv_usec = 10000;
+    timer.it_interval.tv_usec = 10000;
+    CHECK(setitimer(ITIMER_REAL, &timer, NULL) == 0);
+    for (int use_ready = 0; use_ready < 2; use_ready++) {
+        args_reset(&args);
+        args_add_str(&args, "sleep");
+        args_add_str(&args, "120");
+        SealProcSpawned spawned;
+        int32_t raw = 0;
+        int32_t status = spawn_core(
+            self_path, strlen(self_path), &args, &env, NULL, 0, 0,
+            SEAL_PROC_STDIO_NULL, SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_NULL,
+            SEAL_PROC_NO_HANDLE, SEAL_PROC_STDIO_NULL, SEAL_PROC_NO_HANDLE,
+            &spawned, &raw);
+        CHECK(status == 0);
+        if (status != 0) {
+            continue;
+        }
+        if (use_ready) {
+            uint32_t events = 0;
+            int32_t ready_raw = 0;
+            int32_t ready_status = seal_proc_v1_ready(
+                spawned.process, SEAL_PROC_NO_HANDLE, SEAL_PROC_NO_HANDLE,
+                SEAL_PROC_NO_HANDLE, 0, 5, 0, &events, &ready_raw);
+            CHECK(ready_status == 0);
+            CHECK((events & SEAL_PROC_EVENT_EXITED) != 0);
+        }
+        SealProcWait wait;
+        int32_t wait_raw = 0;
+        int32_t wait_status =
+            seal_proc_v1_wait(spawned.process, 5, 0, &wait, &wait_raw);
+        CHECK(wait_status == 0);
+        CHECK(wait.has_exit_code == 1 && wait.exit_code == 0);
+        int32_t release_raw = 0;
+        CHECK(seal_proc_v1_release(spawned.process, spawned.control, 0,
+                                   &release_raw) == 0);
+    }
+    struct itimerval disable;
+    memset(&disable, 0, sizeof(disable));
+    CHECK(setitimer(ITIMER_REAL, &disable, NULL) == 0);
+    CHECK(sigaction(SIGALRM, &previous, NULL) == 0);
+    args_free(&args);
+    env_free(&env);
+}
+#endif
+
 static int run_parent_tests(void) {
     if (make_temp_root() != 0) {
         fprintf(stderr, "cannot create the test temporary directory\n");
@@ -2482,6 +3044,10 @@ static int run_parent_tests(void) {
     test_environment();
     test_cwd_and_path();
     test_stdio_and_capture();
+    test_capture_extended();
+#if !defined(_WIN32)
+    test_interrupted_wait_ready();
+#endif
     test_file_stdio();
     test_exit_and_waits();
     test_process_tree();
@@ -2505,6 +3071,7 @@ int main(int argc, char **argv) {
 #else
     init_posix_arguments(argc, argv);
 #endif
+    seal_args_init(argc, argv);
     if (harness_argc >= 2) {
         return run_child();
     }

@@ -372,3 +372,56 @@ SEAL_EXPORT int32_t seal_proc_v1_release(uint64_t process, uint64_t group,
     }
     return seal_proc_platform_release(process, group, detach, raw_error);
 }
+
+SEAL_EXPORT int32_t seal_proc_v1_input_start(uint64_t pipe,
+                                             const uint8_t *data,
+                                             size_t length, uint64_t *out_pump,
+                                             int32_t *raw_error) {
+    seal_proc_note_error(raw_error, 0);
+    if (out_pump == NULL) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    *out_pump = 0;
+    if (pipe == 0 || pipe == SEAL_PROC_NO_HANDLE || data == NULL ||
+        length == 0) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    return seal_proc_platform_input_start(pipe, data, length, out_pump,
+                                          raw_error);
+}
+
+SEAL_EXPORT int32_t seal_proc_v1_input_poll(uint64_t pump, int32_t *out_state,
+                                            size_t *out_written,
+                                            int32_t *raw_error) {
+    seal_proc_note_error(raw_error, 0);
+    if (out_state == NULL || out_written == NULL) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    *out_state = SEAL_PROC_INPUT_STATE_ERROR;
+    *out_written = 0;
+    if (pump == 0) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    return seal_proc_platform_input_poll(pump, out_state, out_written,
+                                         raw_error);
+}
+
+SEAL_EXPORT int32_t seal_proc_v1_input_finish(uint64_t pump, int32_t cancel,
+                                              int32_t *out_state,
+                                              size_t *out_written,
+                                              int32_t *raw_error) {
+    seal_proc_note_error(raw_error, 0);
+    if (out_state == NULL || out_written == NULL) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    *out_state = SEAL_PROC_INPUT_STATE_ERROR;
+    *out_written = 0;
+    if (cancel != 0 && cancel != 1) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    if (pump == 0) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    return seal_proc_platform_input_finish(pump, cancel, out_state,
+                                           out_written, raw_error);
+}

@@ -32,6 +32,7 @@
 #include <shellapi.h>
 #include <wchar.h>
 #else
+#include <signal.h>
 /* The process environment table, as the C startup code leaves it. */
 extern char **environ;
 #endif
@@ -70,6 +71,14 @@ void seal_args_init(int32_t argc, char **argv) {
     seal_arguments_count = 0;
     seal_arguments = NULL;
 #else
+    /* A broken stdout or child pipe is reported as EPIPE by the I/O and
+     * process APIs instead of terminating the program with SIGPIPE. Child
+     * setup restores the default disposition before exec. */
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = SIG_IGN;
+    sigemptyset(&action.sa_mask);
+    (void)sigaction(SIGPIPE, &action, NULL);
     if (argc < 0 || argv == NULL) {
         seal_arguments_count = 0;
         seal_arguments = NULL;

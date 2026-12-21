@@ -1338,7 +1338,7 @@ int32_t seal_proc_platform_ready(uint64_t process, uint64_t stdin_handle,
                                  int32_t *raw_error) {
     (void)stdin_handle;
     (void)want_write;
-    if (process == 0 || process == SEAL_PROC_NO_HANDLE) {
+    if (process == SEAL_PROC_NO_HANDLE) {
         return SEAL_PROC_KIND_INVALID_INPUT;
     }
     if (stdout_handle == 0 && stdout_handle != SEAL_PROC_NO_HANDLE) {
@@ -1354,14 +1354,16 @@ int32_t seal_proc_platform_ready(uint64_t process, uint64_t stdin_handle,
     seal_win_deadline_ms(timeout_seconds, timeout_nanos, &infinite, &deadline);
     for (;;) {
         uint32_t events = 0;
-        DWORD waited = WaitForSingleObject(handle, 0);
-        if (waited == WAIT_OBJECT_0) {
-            events |= SEAL_PROC_EVENT_EXITED;
-        } else if (waited == WAIT_FAILED) {
-            return seal_win_status(GetLastError(), raw_error);
-        } else if (waited != WAIT_TIMEOUT) {
-            seal_win_note_error(raw_error, 0);
-            return SEAL_PROC_KIND_OTHER;
+        if (process != 0) {
+            DWORD waited = WaitForSingleObject(handle, 0);
+            if (waited == WAIT_OBJECT_0) {
+                events |= SEAL_PROC_EVENT_EXITED;
+            } else if (waited == WAIT_FAILED) {
+                return seal_win_status(GetLastError(), raw_error);
+            } else if (waited != WAIT_TIMEOUT) {
+                seal_win_note_error(raw_error, 0);
+                return SEAL_PROC_KIND_OTHER;
+            }
         }
         int32_t status = seal_win_probe_pipes(stdout_handle, stderr_handle,
                                               &events, raw_error);
@@ -1386,13 +1388,17 @@ int32_t seal_proc_platform_ready(uint64_t process, uint64_t stdin_handle,
             slice_ms = 5;
         }
         DWORD slice = slice_ms == 0 ? 1 : (DWORD)slice_ms;
-        DWORD result = WaitForSingleObject(handle, slice);
-        if (result == WAIT_FAILED) {
-            return seal_win_status(GetLastError(), raw_error);
-        }
-        if (result == WAIT_ABANDONED) {
-            seal_win_note_error(raw_error, 0);
-            return SEAL_PROC_KIND_OTHER;
+        if (process != 0) {
+            DWORD result = WaitForSingleObject(handle, slice);
+            if (result == WAIT_FAILED) {
+                return seal_win_status(GetLastError(), raw_error);
+            }
+            if (result == WAIT_ABANDONED) {
+                seal_win_note_error(raw_error, 0);
+                return SEAL_PROC_KIND_OTHER;
+            }
+        } else {
+            Sleep(slice);
         }
     }
 }
@@ -1493,5 +1499,172 @@ int32_t seal_proc_platform_release(uint64_t process, uint64_t group,
     if (first_error != 0) {
         return seal_win_status(first_error, raw_error);
     }
+    return 0;
+}
+
+#define SEAL_WIN_INPUT_CHUNK 4096u
+
+typedef struct SealWinInputPump {
+    HANDLE pipe;
+    const uint8_t *data;
+    size_t length;
+    volatile LONG64 written;
+    volatile LONG cancel;
+    volatile LONG state;
+    DWORD write_error;
+    HANDLE thread;
+} SealWinInputPump;
+
+static DWORD WINAPI seal_win_input_thread(LPVOID parameter) {
+    SealWinInputPump *pump = (SealWinInputPump *)parameter;
+    size_t offset = 0;
+    while (offset < pump->length) {
+        if (InterlockedCompareExchange(&pump->cancel, 0, 0) != 0) {
+            InterlockedExchange(&pump->state,
+                                SEAL_PROC_INPUT_STATE_CANCELLED);
+            return 0;
+        }
+        size_t remaining = pump->length - offset;
+        DWORD chunk = remaining > SEAL_WIN_INPUT_CHUNK
+                          ? SEAL_WIN_INPUT_CHUNK
+                          : (DWORD)remaining;
+        DWORD count = 0;
+        if (!WriteFile(pump->pipe, pump->data + offset, chunk, &count, NULL)) {
+            DWORD error = GetLastError();
+            if (InterlockedCompareExchange(&pump->cancel, 0, 0) != 0) {
+                InterlockedExchange(&pump->state,
+                                    SEAL_PROC_INPUT_STATE_CANCELLED);
+                return 0;
+            }
+            if (error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA ||
+                error == ERROR_PIPE_NOT_CONNECTED ||
+                error == ERROR_HANDLE_EOF) {
+                InterlockedExchange(&pump->state,
+                                    SEAL_PROC_INPUT_STATE_BROKEN_PIPE);
+                return 0;
+            }
+            pump->write_error = error;
+            InterlockedExchange(&pump->state, SEAL_PROC_INPUT_STATE_ERROR);
+            return 0;
+        }
+        if (count == 0) {
+            InterlockedExchange(&pump->state,
+                                SEAL_PROC_INPUT_STATE_BROKEN_PIPE);
+            return 0;
+        }
+        offset += (size_t)count;
+        InterlockedExchange64(&pump->written, (LONG64)offset);
+    }
+    InterlockedExchange(&pump->state, SEAL_PROC_INPUT_STATE_DONE);
+    return 0;
+}
+
+int32_t seal_proc_platform_input_start(uint64_t pipe, const uint8_t *data,
+                                       size_t length, uint64_t *out_pump,
+                                       int32_t *raw_error) {
+    *out_pump = 0;
+    if (pipe == 0 || pipe == SEAL_PROC_NO_HANDLE || data == NULL ||
+        length == 0) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    SealWinInputPump *pump = (SealWinInputPump *)calloc(1, sizeof(*pump));
+    if (pump == NULL) {
+        return SEAL_PROC_KIND_OUT_OF_MEMORY;
+    }
+    pump->pipe = (HANDLE)(uintptr_t)pipe;
+    pump->data = data;
+    pump->length = length;
+    InterlockedExchange(&pump->cancel, 0);
+    InterlockedExchange64(&pump->written, 0);
+    InterlockedExchange(&pump->state, SEAL_PROC_INPUT_STATE_RUNNING);
+    pump->thread = CreateThread(NULL, 0, seal_win_input_thread, pump, 0,
+                                NULL);
+    if (pump->thread == NULL) {
+        DWORD error = GetLastError();
+        free(pump);
+        return seal_win_status(error, raw_error);
+    }
+    *out_pump = (uint64_t)(uintptr_t)pump;
+    return 0;
+}
+
+int32_t seal_proc_platform_input_poll(uint64_t id, int32_t *out_state,
+                                      size_t *out_written,
+                                      int32_t *raw_error) {
+    (void)raw_error;
+    if (id == 0) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    SealWinInputPump *pump = (SealWinInputPump *)(uintptr_t)id;
+    *out_state = (int32_t)InterlockedCompareExchange(&pump->state, 0, 0);
+    LONG64 written = InterlockedCompareExchange64(&pump->written, 0, 0);
+    *out_written = written < 0 ? 0 : (size_t)written;
+    return 0;
+}
+
+int32_t seal_proc_platform_input_finish(uint64_t id, int32_t cancel,
+                                        int32_t *out_state,
+                                        size_t *out_written,
+                                        int32_t *raw_error) {
+    if (id == 0) {
+        return SEAL_PROC_KIND_INVALID_INPUT;
+    }
+    SealWinInputPump *pump = (SealWinInputPump *)(uintptr_t)id;
+    if (cancel != 0) {
+        InterlockedExchange(&pump->cancel, 1);
+        for (int attempt = 0;; attempt++) {
+            DWORD waited = WaitForSingleObject(pump->thread, 0);
+            if (waited == WAIT_OBJECT_0) {
+                break;
+            }
+            if (waited == WAIT_FAILED) {
+                DWORD error = GetLastError();
+                (void)CloseHandle(pump->thread);
+                free(pump);
+                return seal_win_status(error, raw_error);
+            }
+            if (attempt >= 400) {
+                (void)TerminateThread(pump->thread, 0);
+                (void)WaitForSingleObject(pump->thread, INFINITE);
+                break;
+            }
+            (void)CancelSynchronousIo(pump->thread);
+            waited = WaitForSingleObject(pump->thread, 25);
+            if (waited == WAIT_OBJECT_0) {
+                break;
+            }
+            if (waited == WAIT_FAILED) {
+                DWORD error = GetLastError();
+                (void)CloseHandle(pump->thread);
+                free(pump);
+                return seal_win_status(error, raw_error);
+            }
+        }
+    } else {
+        DWORD waited = WaitForSingleObject(pump->thread, INFINITE);
+        if (waited == WAIT_FAILED) {
+            DWORD error = GetLastError();
+            (void)CloseHandle(pump->thread);
+            free(pump);
+            return seal_win_status(error, raw_error);
+        }
+    }
+    (void)CloseHandle(pump->thread);
+    int32_t state = (int32_t)InterlockedCompareExchange(&pump->state, 0, 0);
+    DWORD error = pump->write_error;
+    LONG64 written = InterlockedCompareExchange64(&pump->written, 0, 0);
+    free(pump);
+    *out_written = written < 0 ? 0 : (size_t)written;
+    if (state == SEAL_PROC_INPUT_STATE_RUNNING) {
+        state = SEAL_PROC_INPUT_STATE_ERROR;
+        if (error == 0) {
+            error = ERROR_OPERATION_ABORTED;
+        }
+    }
+    *out_state = state;
+    if (state == SEAL_PROC_INPUT_STATE_ERROR) {
+        return seal_win_status(error, raw_error);
+    }
+    seal_win_note_error(raw_error, 0);
     return 0;
 }

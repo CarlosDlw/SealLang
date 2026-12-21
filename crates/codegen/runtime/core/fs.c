@@ -1133,6 +1133,8 @@ static int32_t seal_fs_errno_status(int error, int32_t *raw_error) {
     case ENOTSUP:
 #endif
         return SEAL_FS_KIND_UNSUPPORTED;
+    case EPIPE:
+        return SEAL_FS_KIND_UNEXPECTED_EOF;
     default:
         return SEAL_FS_KIND_OTHER;
     }

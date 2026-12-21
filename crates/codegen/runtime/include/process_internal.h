@@ -64,5 +64,15 @@ int32_t seal_proc_platform_detach(uint64_t process, uint64_t group,
                                   int32_t *raw_error);
 int32_t seal_proc_platform_release(uint64_t process, uint64_t group,
                                    int32_t detach, int32_t *raw_error);
+int32_t seal_proc_platform_input_start(uint64_t pipe, const uint8_t *data,
+                                       size_t length, uint64_t *out_pump,
+                                       int32_t *raw_error);
+int32_t seal_proc_platform_input_poll(uint64_t pump, int32_t *out_state,
+                                      size_t *out_written,
+                                      int32_t *raw_error);
+int32_t seal_proc_platform_input_finish(uint64_t pump, int32_t cancel,
+                                        int32_t *out_state,
+                                        size_t *out_written,
+                                        int32_t *raw_error);
 
 #endif /* SEAL_PROCESS_INTERNAL_H */
