@@ -65,7 +65,7 @@ the compiler.
 | [`path.md`](path.md) | `std::path`: borrowed `Path`, owned `PathBuf`, platform lexical rules, `ComponentKind`/`Component`/`Components`, joining, prefixes, lossy display, and allocation failures |
 | [`fs.md`](fs.md) | `std::fs`: `File`, `OpenOptions`, metadata/file types/permissions, `ReadDir`/`DirEntry`, directory operations, links, copy/rename/canonicalize, error mapping, and symlink-safe recursive removal |
 | [`os.md`](os.md) | `std::os`: Unix `RawFd`/`chmod`/`Metadata::mode`, Windows `RawHandle`, raw ownership rules, and platform differences |
-| [`process.md`](process.md) | `std::process`: `Command` stdio type states, typed input validation, `Child`/`DetachedChild`, cached and bounded waits, signals and tree termination, `Drop` cleanup, detach semantics, and the typed error model |
+| [`process.md`](process.md) | `std::process`: `Command` stdio type states, typed input validation, `Child`/`DetachedChild`, cached and bounded waits, signals and tree termination, `Output` and multiplexed capture with input, limits, and timeouts, `Drop` cleanup, detach semantics, platform differences, and the typed error model |
 | [`vec.md`](vec.md) | The growable `Vec<T, A = Global>`: construction (including `vec!`), capacity, mutation, views, iteration, drops, zero-sized elements, allocators, raw parts, and failure behavior |
 | [`string.md`](string.md) | The owned `String<A = Global>`: construction, UTF-8 validation and recovery, views, capacity, mutation, splitting, `Deref<Target = str>`, allocators, and failure behavior |
 
@@ -301,6 +301,7 @@ std::os::chmod
 std::process::Command
 std::process::Child
 std::process::DetachedChild
+std::process::Output
 std::process::ChildStdin
 std::process::ChildStdout
 std::process::ChildStderr

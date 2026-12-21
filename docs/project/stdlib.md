@@ -114,6 +114,14 @@ stdlib/
         │   ├── iteration.sl
         │   ├── remove.sl
         │   └── traits.sl
+        ├── process.sl
+        ├── process/
+        │   ├── child.sl
+        │   ├── command.sl
+        │   ├── error.sl
+        │   ├── output.sl
+        │   ├── status.sl
+        │   └── stdio.sl
         └── alloc/
             ├── allocator.sl
             ├── buffer.sl
@@ -163,7 +171,11 @@ insertion, lookup, removal, shared and exclusive iteration, the owning iterator,
 `Default`, `Clone`, and `Index`/`IndexMut` over a key view. `std::hashset`
 contains `HashSet<T, S = DefaultBuildHasher, A = Global>`: membership, `get`,
 `insert`, `replace`, `remove`, `take`, `retain`, shared and owning iteration, the
-set relationships, and the four set operations over a copied cursor. `std::alloc` contains the validated layout
+set relationships, and the four set operations over a copied cursor. `std::process` owns the process module: `Command` standard-stream type states,
+typed input validation, `Child`/`DetachedChild` and waits, signals and process
+tree cleanup, `Output` and the multiplexed capture engine with per-stream
+limits and monotonic deadlines, platform encoding, and the typed `ProcessError`
+model. `std::alloc` contains the validated layout
 and error types, the private runtime ABI declarations, the unsafe allocation
 wrappers, the `Allocator` backend contract with allocation, reallocation, and
 release, `Global`, `TestAllocator`, and `RawBuffer`. `std::boxed` contains the
@@ -172,7 +184,7 @@ constructors, safe views, extraction, raw-owner, and leak operations; it also
 implements the compiler-provided `Deref`/`DerefMut` protocols for `Box`, while
 `core::ptr` supplies their canonical checked-reference implementations. The module files are
 listed in `std/seal.toml` under
-`[package.api] expose = ["root", "prelude", "alloc", "boxed", "btreemap", "btreeset", "vec", "hashmap", "hashset"]`. Both manifests set
+`[package.api] expose = ["root", "prelude", "alloc", "boxed", "btreemap", "btreeset", "vec", "hashmap", "hashset", "process"]`. Both manifests set
 `stdlib = "none"` and `implicit-prelude = false` so the library never injects
 itself. Both package manifests also declare `edition = "2026"`. The language
 surface is documented in
@@ -185,7 +197,7 @@ format = 1
 language = "0.1"
 version = "0.1.0"
 packages = ["core", "std"]
-digest = "8778505a85ee49ee80258fd06d71780fc284a13e7e6202525fe0d3b23c251a8f"
+digest = "52d66ee249b3ce2c5a02ea1ea3f9cb0ad80bc465f1fb02e0ad2043c9b52c3fc9"
 
 [prelude]
 std = "std::prelude"
