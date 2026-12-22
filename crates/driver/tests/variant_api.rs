@@ -88,3 +88,41 @@ fn a_public_variant_alias_is_listed_with_its_enum_signature_and_target() {
     assert!(alias["fields"].is_null());
     assert!(alias["variants"].is_null());
 }
+
+#[test]
+fn variants_with_the_same_name_in_distinct_enums_do_not_collide() {
+    let snapshot = Snapshot::new(
+        "collision",
+        "public use root::Value::Unknown as ValueUnknown;\n\
+         public enum Value { Unknown(u32), Known(i32) }\n\
+         public enum Opcode { Unknown(u32), Known(i32) }\n\
+         func main() {}\n",
+    )
+    .write();
+
+    let items = snapshot["items"].as_array().expect("items");
+    let variant_items: Vec<&serde_json::Value> = items
+        .iter()
+        .filter(|item| item["kind"] == "variant")
+        .collect();
+    assert_eq!(
+        variant_items.len(),
+        1,
+        "only the alias is a standalone variant item: {items:#?}"
+    );
+    assert_eq!(variant_items[0]["name"], "ValueUnknown");
+    assert_eq!(variant_items[0]["canonical"], "root::Unknown");
+
+    let enums: Vec<&serde_json::Value> =
+        items.iter().filter(|item| item["kind"] == "enum").collect();
+    assert_eq!(enums.len(), 2, "both enums are present: {items:#?}");
+    for item in enums {
+        let variants: Vec<&str> = item["variants"]
+            .as_array()
+            .expect("variants")
+            .iter()
+            .map(|variant| variant["name"].as_str().expect("a variant name"))
+            .collect();
+        assert_eq!(variants, ["Known", "Unknown"]);
+    }
+}

@@ -63,7 +63,15 @@ pub(crate) fn write(
     }
     let mut items = Vec::new();
     for def in hir.public_items() {
-        if hir.definitions().get(*def).package != hir.primary_package() {
+        let data = hir.definitions().get(*def);
+        if data.package != hir.primary_package() {
+            continue;
+        }
+        // Enum variants belong to their enum's `variants` list. Only variant
+        // aliases become standalone items, and the alias loop below emits
+        // them. Emitting the canonical variants here would give two enums in
+        // the same module whose variants share a name duplicate API keys.
+        if data.kind == DefKind::Variant {
             continue;
         }
         if let Some(item) = item(session, hir, *def) {
