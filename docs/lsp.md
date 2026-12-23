@@ -68,7 +68,19 @@ pretends to be synchronized.
 
 Pull diagnostics are versioned with a result id. An unchanged report returns
 `Unchanged` for the same digest. Push and pull publication coalesce pending
-work and drop obsolete results.
+work and drop obsolete results. A pull-only client never runs the workspace
+header pass: opening a document does not start a background pass whose results
+would never be published.
+
+Each test or benchmark target has its own analysis view. The base view always
+stays materialized. At most one non-base view stays materialized at a time:
+the server evicts the least recently used idle target view before building a
+new one, and a later request rematerializes the view from the current VFS
+snapshot. This keeps memory bounded by one target instead of growing with the
+number of open test files. Releasing a view returns its freed memory to the
+operating system through the `mimalloc` global allocator used by `seal-lsp`.
+A pull-diagnostics request that must materialize a cold target view gets a
+20 s soft deadline; a request on a warm view keeps the 5 s budget.
 
 ## Budgets and truncation
 

@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use seal_ide_db::{Project, ProjectError};
 use seal_vfs::{FileId, Vfs, VfsChange};
@@ -49,6 +50,8 @@ pub struct AnalysisHost {
     generated_producers: Arc<HashMap<FileId, FileId>>,
     /// Immutable workspace file tables and symbol interner shared by views.
     shared: Arc<SharedInputs>,
+    /// Monotonic sequence for least-recently-used view retention.
+    use_clock: AtomicU64,
 }
 
 impl AnalysisHost {
@@ -67,6 +70,7 @@ impl AnalysisHost {
             revision: 0,
             generated_producers: Arc::new(HashMap::new()),
             shared,
+            use_clock: AtomicU64::new(0),
         }
     }
 
@@ -120,6 +124,8 @@ impl AnalysisHost {
     fn view_handle(&self, view: usize, body: Option<FileId>) -> SnapshotHandle {
         let index = view.min(self.slots.len().saturating_sub(1));
         let slot = Arc::clone(&self.slots[index]);
+        let sequence = self.use_clock.fetch_add(1, Ordering::Relaxed) + 1;
+        slot.touch(sequence);
         let stamp = AnalysisStamp {
             revision: self.revision,
             project_generation: self.project_generation,
@@ -173,6 +179,23 @@ impl AnalysisHost {
     /// Returns whether a view's database is currently materialized.
     pub fn view_loaded(&self, view: usize) -> bool {
         self.slots.get(view).is_some_and(|slot| slot.is_loaded())
+    }
+
+    /// Returns the loaded views ordered from least to most recently used.
+    ///
+    /// A request touches its target view when the host creates the snapshot
+    /// handle. The server uses this order to evict an idle target view when
+    /// too many views are materialized at the same time.
+    pub fn loaded_views_by_recency(&self) -> Vec<usize> {
+        let mut views: Vec<(u64, usize)> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.is_loaded())
+            .map(|(view, slot)| (slot.last_used(), view))
+            .collect();
+        views.sort_unstable_by_key(|(used, view)| (*used, *view));
+        views.into_iter().map(|(_, view)| view).collect()
     }
 
     /// Releases a view's database, keeping its model.

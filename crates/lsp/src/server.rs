@@ -81,6 +81,15 @@ const DIAGNOSTIC_DEBOUNCE: Duration = Duration::from_millis(250);
 const DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(2);
 /// How many diagnostics tasks may run at once during the initial sweep.
 const MAX_DIAGNOSTIC_TASKS: usize = 4;
+
+/// Maximum number of non-base analysis views kept materialized at once.
+///
+/// The base view always stays loaded. Each target view holds its own package
+/// header snapshot, so an unbounded set of open test files would multiply the
+/// workspace analysis by the number of targets. Evicting the least recently
+/// used idle target view bounds that memory; the next request rematerializes
+/// it from the current VFS snapshot.
+const MAX_LOADED_TARGET_VIEWS: usize = 1;
 /// The soft budget of one document-symbols request.
 const SYMBOL_DEADLINE: Duration = Duration::from_millis(500);
 /// The soft budget of one navigation request.
@@ -171,6 +180,10 @@ const SELECTION_DEADLINE: Duration = Duration::from_millis(500);
 const CODE_ACTION_DEADLINE: Duration = Duration::from_secs(2);
 /// The soft budget of a pull-diagnostics request.
 const PULL_DIAGNOSTIC_DEADLINE: Duration = Duration::from_secs(5);
+/// The soft budget of a pull-diagnostics request that must materialize a cold
+/// target view. Building the view analyzes the full package header closure, so
+/// a cold request gets a longer budget than a warm one.
+const PULL_DIAGNOSTIC_COLD_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Applies the test-only deadline scale read from the server environment.
 ///
@@ -1433,7 +1446,10 @@ impl Server {
         let _trace = TraceScope::new("event");
         match event {
             Event::Incoming(message) => self.dispatch(message),
-            Event::TaskFinished(outcome) => self.finish(*outcome),
+            Event::TaskFinished(outcome) => {
+                self.finish(*outcome);
+                self.enforce_view_budget();
+            }
             Event::CheckerStarted { generation, .. } => self.checker_started(generation),
             Event::CheckerFinished {
                 generation,
@@ -1816,7 +1832,7 @@ impl Server {
         attempts: u32,
         started: Instant,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
@@ -1887,7 +1903,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let view = handle.stamp().view;
         let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
@@ -2075,7 +2091,7 @@ impl Server {
         attempts: u32,
         started: Instant,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
@@ -2158,7 +2174,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
@@ -2929,7 +2945,7 @@ impl Server {
                     }
                     GateDecision::Retry => {
                         let token = CancellationToken::new()
-                            .with_deadline(feature_deadline(PULL_DIAGNOSTIC_DEADLINE));
+                            .with_deadline(self.pull_diagnostic_deadline(file));
                         self.in_flight
                             .insert(id.clone(), InFlight::new(file, token.clone()));
                         let version = self.host.vfs().overlay_version(file);
@@ -3326,7 +3342,7 @@ impl Server {
         started: Instant,
         previous: Option<semantic::PackedTokens>,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let stamp = self.handle_stamp(&handle, file);
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
@@ -3621,7 +3637,7 @@ impl Server {
             attempts,
             started,
         } = attempt;
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
@@ -3740,7 +3756,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let client = self.completion_client;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.handle_stamp(&handle, file);
@@ -3915,26 +3931,31 @@ impl Server {
 
     /// Spawns the analysis task of the current group of `file`.
     fn spawn_inlay_hints(&mut self, file: FileId) {
-        let Some(group) = self.inlay_groups.get(&file) else {
-            return;
+        let (retries, incomplete_retried, started, token, config, preloaded, waiters) = {
+            let Some(group) = self.inlay_groups.get(&file) else {
+                return;
+            };
+            let waiters: Vec<(RequestId, CancellationToken, LspRange)> = group
+                .waiters
+                .iter()
+                .map(|waiter| (waiter.id.clone(), waiter.token.clone(), waiter.range))
+                .collect();
+            (
+                group.retries,
+                group.incomplete_retried,
+                group.started,
+                group.token.clone(),
+                group.config,
+                group.preloaded.clone(),
+                waiters,
+            )
         };
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.handle_stamp(&handle, file);
-        let retries = group.retries;
-        let incomplete_retried = group.incomplete_retried;
-        let started = group.started;
-        let token = group.token.clone();
-        let config = group.config;
-        let preloaded = group.preloaded.clone();
-        let waiters: Vec<(RequestId, CancellationToken, LspRange)> = group
-            .waiters
-            .iter()
-            .map(|waiter| (waiter.id.clone(), waiter.token.clone(), waiter.range))
-            .collect();
         let events = self.events.clone();
         let task = Task::new(move || {
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| {
@@ -4200,8 +4221,7 @@ impl Server {
             let stamp = self.file_stamp(file);
             return self.respond_empty_pull(id, Some(&stamp), params.previous_result_id.as_deref());
         }
-        let token =
-            CancellationToken::new().with_deadline(feature_deadline(PULL_DIAGNOSTIC_DEADLINE));
+        let token = CancellationToken::new().with_deadline(self.pull_diagnostic_deadline(file));
         self.in_flight
             .insert(id.clone(), InFlight::new(file, token.clone()));
         self.spawn_document_diagnostic(
@@ -4335,7 +4355,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let encoding = self.encoding;
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
@@ -4401,7 +4421,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let fallback = self.line_index(file);
         let encoding = self.encoding;
@@ -4524,7 +4544,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let client = self.signature_client;
         let docs_cache = Arc::clone(&self.signature_docs);
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
@@ -4590,7 +4610,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.handle_stamp(&handle, file);
@@ -4642,7 +4662,7 @@ impl Server {
         token: CancellationToken,
         attempts: u32,
     ) {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let freshness = WorkerFreshness::capture(&self.freshness_epoch);
         let stamp = self.handle_stamp(&handle, file);
@@ -5444,7 +5464,7 @@ impl Server {
             }
         }
         if opened {
-            self.header_pass_due = Some(due);
+            self.schedule_header_pass(due);
         }
         self.refresh_project(&path);
         self.logger
@@ -5537,7 +5557,7 @@ impl Server {
                     self.schedule_file(changed.id, Some(version), true, due);
                 }
             }
-            self.header_pass_due = Some(due);
+            self.schedule_header_pass(due);
         } else {
             self.schedule_diagnostics(&change);
         }
@@ -6123,7 +6143,7 @@ impl Server {
                 Some(_) => {
                     let version = self.host.vfs().overlay_version(changed.id);
                     self.schedule_file(changed.id, version, version.is_some(), due);
-                    self.header_pass_due = Some(due);
+                    self.schedule_header_pass(due);
                 }
                 None => {
                     self.pending_diagnostics.remove(&changed.id);
@@ -6422,7 +6442,7 @@ impl Server {
                 Some(_) => {
                     let version = self.host.vfs().overlay_version(changed.id);
                     self.schedule_file(changed.id, version, version.is_some(), due);
-                    self.header_pass_due = Some(due);
+                    self.schedule_header_pass(due);
                 }
                 None => {
                     self.pending_diagnostics.remove(&changed.id);
@@ -6508,7 +6528,7 @@ impl Server {
 
     /// Spawns a diagnostics task and reports whether the pool accepted it.
     fn spawn_diagnostics(&mut self, file: FileId, version: Option<i32>, full: bool) -> bool {
-        let handle = self.host.snapshot_handle(file);
+        let handle = self.snapshot_handle(file);
         let vfs = Arc::clone(handle.vfs());
         let encoding = self.encoding;
         let max_per_file = self.config.diagnostics.max_per_file;
@@ -6743,9 +6763,25 @@ impl Server {
             .collect()
     }
 
+    /// Queues a header pass for push-diagnostics clients.
+    ///
+    /// Pull-diagnostics clients request a file's diagnostics directly; running
+    /// the workspace header pass for them would materialize every analysis
+    /// view for results that are never published.
+    fn schedule_header_pass(&mut self, due: Instant) {
+        if !self.config.diagnostics.enable || self.pull_diagnostics {
+            return;
+        }
+        self.header_pass_due = Some(due);
+    }
+
     /// Runs the header pass when its debounce elapsed.
     fn maybe_spawn_header_pass(&mut self) {
-        if !self.config.diagnostics.enable || !self.initialized || self.header_pass_running {
+        if !self.config.diagnostics.enable
+            || !self.initialized
+            || self.pull_diagnostics
+            || self.header_pass_running
+        {
             return;
         }
         if !self.header_pass_views.is_empty() {
@@ -6793,7 +6829,7 @@ impl Server {
             if files.is_empty() {
                 continue;
             }
-            let handle = self.host.snapshot_view_handle(view);
+            let handle = self.snapshot_view_handle(view);
             let stamp = handle.stamp();
             let generation = self.generation;
             let token =
@@ -6842,39 +6878,144 @@ impl Server {
     /// view is never released, and releasing is a no-op when the view is already
     /// idle.
     fn maybe_release_view(&mut self, view: usize) {
-        if view == 0 || self.header_pass_active == Some(view) {
+        self.release_view_when_idle(view, false);
+    }
+
+    /// Returns the pull-diagnostics budget for `file`: a cold target view gets
+    /// the longer materialization budget, a warm view the normal one.
+    fn pull_diagnostic_deadline(&self, file: FileId) -> Duration {
+        let view = self.host.view_of(file);
+        if self.host.view_loaded(view) {
+            feature_deadline(PULL_DIAGNOSTIC_DEADLINE)
+        } else {
+            feature_deadline(PULL_DIAGNOSTIC_COLD_DEADLINE)
+        }
+    }
+
+    /// Returns a snapshot handle for `file` after making room for its view.
+    fn snapshot_handle(&mut self, file: FileId) -> SnapshotHandle {
+        self.ensure_view_capacity(self.host.view_of(file));
+        self.host.snapshot_handle(file)
+    }
+
+    /// Returns a whole-view snapshot handle after making room for its view.
+    fn snapshot_view_handle(&mut self, view: usize) -> SnapshotHandle {
+        self.ensure_view_capacity(view);
+        self.host.snapshot_view_handle(view)
+    }
+
+    /// Evicts the least recently used idle target view before a new target view
+    /// materializes, so two large target views do not coexist needlessly.
+    fn ensure_view_capacity(&mut self, view: usize) {
+        if view == 0 || self.host.view_loaded(view) {
             return;
+        }
+        let target_loaded = (1..self.host.view_count())
+            .filter(|candidate| self.host.view_loaded(*candidate))
+            .count();
+        if target_loaded < MAX_LOADED_TARGET_VIEWS {
+            return;
+        }
+        for candidate in self.host.loaded_views_by_recency() {
+            if candidate == 0 || candidate == view {
+                continue;
+            }
+            if self.release_view_when_idle(candidate, true) {
+                return;
+            }
+        }
+    }
+
+    /// Releases an idle target view when more than the retention budget is loaded.
+    fn enforce_view_budget(&mut self) {
+        let limit = 1 + MAX_LOADED_TARGET_VIEWS;
+        let mut loaded = (0..self.host.view_count())
+            .filter(|view| self.host.view_loaded(*view))
+            .count();
+        if loaded <= limit {
+            return;
+        }
+        for view in self.host.loaded_views_by_recency() {
+            if loaded <= limit {
+                break;
+            }
+            if view == 0 || !self.host.view_loaded(view) {
+                continue;
+            }
+            if self.release_view_when_idle(view, true) {
+                loaded -= 1;
+            }
+        }
+    }
+
+    /// Releases one target view if no active work owns it.
+    ///
+    /// When `allow_open` is false, an open document routed to the view also
+    /// keeps it loaded. The budget path passes true because a released view is
+    /// rematerialized on demand from the current VFS snapshot; this bounds
+    /// memory when many test targets have open documents.
+    fn release_view_when_idle(&mut self, view: usize, allow_open: bool) -> bool {
+        if view == 0 || self.header_pass_active == Some(view) {
+            return false;
         }
         if self
             .header_pass_views
             .iter()
             .any(|(queued, _)| *queued == view)
         {
-            return;
+            return false;
         }
-        let files = self.host.files_of_view(view);
-        if files.iter().any(|file| self.open_files.contains(file)) {
-            return;
+        // Only files whose requests route to this view keep it loaded. A
+        // shared dependency file also appears in every target view's package
+        // list, but its requests use the view that owns the file; treating it
+        // as a member of every view would pin every target view forever.
+        if !allow_open
+            && self
+                .open_files
+                .iter()
+                .any(|file| self.host.view_of(*file) == view)
+        {
+            return false;
+        }
+        if self.sweep.as_ref().is_some_and(|queue| {
+            queue
+                .iter()
+                .any(|(file, _)| self.host.view_of(*file) == view)
+        }) {
+            return false;
         }
         if self
-            .sweep
-            .as_ref()
-            .is_some_and(|queue| queue.iter().any(|(file, _)| files.contains(file)))
+            .pending_diagnostics
+            .keys()
+            .chain(self.running_diagnostics.keys())
+            .any(|file| self.host.view_of(*file) == view)
         {
-            return;
+            return false;
         }
-        if files.iter().any(|file| {
-            self.pending_diagnostics.contains_key(file)
-                || self.running_diagnostics.contains_key(file)
-        }) {
-            return;
+        if self
+            .in_flight
+            .values()
+            .any(|entry| self.host.view_of(entry.file) == view)
+        {
+            return false;
         }
-        for file in &files {
-            self.cancel_file(*file);
+        if self
+            .inlay_groups
+            .keys()
+            .any(|file| self.host.view_of(*file) == view)
+        {
+            return false;
+        }
+        for file in self.host.files_of_view(view) {
+            if self.host.view_of(file) == view {
+                self.cancel_file(file);
+            }
         }
         if self.host.release_view(view) {
             self.views_released += 1;
+            return true;
         }
+        false
     }
 
     /// Stores a header snapshot without touching the frontend list.

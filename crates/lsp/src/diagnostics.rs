@@ -508,7 +508,7 @@ fn merge_related(
     if entries.is_empty() {
         return None;
     }
-    entries.sort_by(|left, right| related_key(left).cmp(&related_key(right)));
+    entries.sort_by_key(related_key);
     Some(entries)
 }
 
@@ -525,7 +525,7 @@ fn merge_tags(
     if tags.is_empty() {
         return None;
     }
-    tags.sort_by_key(|tag| tag_code(tag));
+    tags.sort_by_key(tag_code);
     Some(tags)
 }
 
@@ -551,7 +551,7 @@ fn merge_diagnostic(into: &mut LspDiagnostic, from: LspDiagnostic) {
 /// Sorts one diagnostic's related entries into their canonical order.
 fn sort_diagnostic(diagnostic: &mut LspDiagnostic) {
     if let Some(related) = diagnostic.related_information.as_mut() {
-        related.sort_by(|left, right| related_key(left).cmp(&related_key(right)));
+        related.sort_by_key(related_key);
     }
 }
 
@@ -560,7 +560,7 @@ pub(crate) fn sort_diagnostics(diagnostics: &mut [LspDiagnostic]) {
     for diagnostic in diagnostics.iter_mut() {
         sort_diagnostic(diagnostic);
     }
-    diagnostics.sort_by(|left, right| diagnostic_key(left).cmp(&diagnostic_key(right)));
+    diagnostics.sort_by_key(diagnostic_key);
 }
 
 /// Removes duplicate diagnostics and merges reports of the same error.

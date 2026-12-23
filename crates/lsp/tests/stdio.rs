@@ -34,6 +34,11 @@ impl Client {
             .arg("--log-level")
             .arg("off")
             .env("SEAL_LSP_TEST_DEADLINE_SCALE", "20")
+            // The suite runs many server processes in parallel on every CI
+            // core. A 1 s shutdown join can miss its deadline while threads
+            // wait for CPU even when every actor is already stopping. Explicit
+            // envs override this default for shutdown-failure tests.
+            .env("SEAL_LSP_TEST_JOIN_TIMEOUT_MS", "5000")
             .envs(envs.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -3737,6 +3742,190 @@ fn opening_and_closing_many_files_keeps_the_cache_bounded() {
     assert!(shutdown["result"].is_null());
     client.notify("exit", json!(null));
     assert_eq!(client.wait_exit(), Some(0));
+}
+
+#[test]
+fn pull_diagnostics_open_does_not_run_the_workspace_header_pass() {
+    let scratch = Scratch::new("pull-open-no-header-pass");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\n\
+         version = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    let lib_text = "public func answer() -> i32 { 42 }\n";
+    scratch.file("src/lib.sl", lib_text);
+    scratch.file(
+        "tests/check.sl",
+        "@test\nfunc check() {\n  let value: i32 = \"text\";\n}\n",
+    );
+    let lib_uri = file_uri(&scratch, "src/lib.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"diagnostic": {"dynamicRegistration": false}}
+        }),
+        json!({"diagnostics": {"initialSweep": false}}),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": lib_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": lib_text,
+            }
+        }),
+    );
+    thread::sleep(Duration::from_millis(500));
+
+    let status = client.request(2, "seal/status", json!({}));
+    assert_eq!(status["result"]["pullDiagnostics"], true, "{status}");
+    assert_eq!(
+        status["result"]["background"]["headerPassRunning"], false,
+        "{status}"
+    );
+    assert_eq!(status["result"]["views"]["installed"], 2, "{status}");
+    assert_eq!(status["result"]["views"]["loaded"], 1, "{status}");
+    assert_eq!(status["result"]["views"]["released"], 0, "{status}");
+    finish(&mut client, 3);
+}
+
+#[test]
+fn shared_open_document_does_not_pin_target_views_after_the_header_pass() {
+    let scratch = Scratch::new("shared-open-target-view");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\n\
+         version = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    let lib_text = "public func answer() -> i32 { 42 }\n";
+    scratch.file("src/lib.sl", lib_text);
+    scratch.file("tests/check.sl", "@test\nfunc check() {}\n");
+    let lib_uri = file_uri(&scratch, "src/lib.sl");
+
+    let mut client = Client::start();
+    client.initialize_with_options(
+        1,
+        &scratch.uri(),
+        json!({"diagnostics": {"initialSweep": false}}),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": lib_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": lib_text,
+            }
+        }),
+    );
+    thread::sleep(Duration::from_millis(400));
+    wait_for_sweep(&mut client);
+
+    let status = client.request(2, "seal/status", json!({}));
+    assert_eq!(status["result"]["views"]["installed"], 2, "{status}");
+    assert_eq!(status["result"]["views"]["loaded"], 1, "{status}");
+    assert!(
+        status["result"]["views"]["released"]
+            .as_u64()
+            .is_some_and(|released| released >= 1),
+        "{status}"
+    );
+    finish(&mut client, 3);
+}
+
+#[test]
+fn loaded_target_views_stay_within_the_retention_budget() {
+    let scratch = Scratch::new("target-view-budget");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\n\
+         version = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    let lib_text = "public func answer() -> i32 { 42 }\n";
+    scratch.file("src/lib.sl", lib_text);
+    let tests = [
+        ("tests/first.sl", "@test\nfunc first() {}\n"),
+        ("tests/second.sl", "@test\nfunc second() {}\n"),
+        ("tests/third.sl", "@test\nfunc third() {}\n"),
+    ];
+    for (path, text) in tests {
+        scratch.file(path, text);
+    }
+
+    let mut client = Client::start();
+    client.initialize_with_capabilities(
+        1,
+        &scratch.uri(),
+        json!({
+            "general": {"positionEncodings": ["utf-8"]},
+            "textDocument": {"diagnostic": {"dynamicRegistration": false}}
+        }),
+        json!({"diagnostics": {"initialSweep": false}}),
+    );
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    for (path, text) in tests {
+        let uri = file_uri(&scratch, path);
+        client.notify(
+            "textDocument/didOpen",
+            json!({
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "seal",
+                    "version": 1,
+                    "text": text,
+                }
+            }),
+        );
+    }
+
+    let mut id = 2;
+    for (path, _) in tests {
+        let uri = file_uri(&scratch, path);
+        let report = client.request(
+            id,
+            "textDocument/diagnostic",
+            json!({"textDocument": {"uri": uri}}),
+        );
+        id += 1;
+        assert_eq!(report["result"]["kind"], "full", "{report}");
+        assert_eq!(report["result"]["items"], json!([]), "{report}");
+    }
+
+    let status = client.request(id, "seal/status", json!({}));
+    id += 1;
+    assert_eq!(status["result"]["views"]["installed"], 4, "{status}");
+    assert_eq!(status["result"]["views"]["loaded"], 2, "{status}");
+    assert!(
+        status["result"]["views"]["released"]
+            .as_u64()
+            .is_some_and(|released| released >= 1),
+        "{status}"
+    );
+
+    let evicted = file_uri(&scratch, tests[0].0);
+    let report = client.request(
+        id,
+        "textDocument/diagnostic",
+        json!({"textDocument": {"uri": evicted}}),
+    );
+    id += 1;
+    assert_eq!(report["result"]["kind"], "full", "{report}");
+    assert_eq!(report["result"]["items"], json!([]), "{report}");
+    let status = client.request(id, "seal/status", json!({}));
+    assert_eq!(status["result"]["views"]["loaded"], 2, "{status}");
+    finish(&mut client, id + 1);
 }
 
 #[test]

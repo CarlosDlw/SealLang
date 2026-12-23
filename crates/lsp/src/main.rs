@@ -51,6 +51,13 @@ mod transport;
 
 use std::process::ExitCode;
 
+/// A view database frees hundreds of megabytes when a target view is evicted.
+/// The system allocator keeps those freed blocks in per-thread arenas, so RSS
+/// would stay high and each new target would grow the process further.
+/// MiMalloc returns freed segments to the operating system.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     let parsed = args::Args::parse(std::env::args_os().skip(1));
     let parsed = match parsed {

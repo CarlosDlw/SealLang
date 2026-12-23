@@ -38,6 +38,7 @@ pub(crate) struct ViewSlot {
     generation: AtomicU64,
     loaded: AtomicBool,
     release_pending: AtomicBool,
+    last_used: AtomicU64,
     pending: Mutex<VecDeque<PendingBatch>>,
     state: Mutex<ViewState>,
     generated: Mutex<BTreeSet<FileId>>,
@@ -57,6 +58,7 @@ impl ViewSlot {
             generation: AtomicU64::new(generation),
             loaded: AtomicBool::new(loaded),
             release_pending: AtomicBool::new(false),
+            last_used: AtomicU64::new(0),
             pending: Mutex::new(VecDeque::new()),
             state: Mutex::new(ViewState {
                 db,
@@ -83,6 +85,16 @@ impl ViewSlot {
     /// Returns whether the database is currently materialized.
     pub(crate) fn is_loaded(&self) -> bool {
         self.loaded.load(Ordering::Acquire)
+    }
+
+    /// Records that this slot was requested at the given use sequence.
+    pub(crate) fn touch(&self, sequence: u64) {
+        self.last_used.store(sequence, Ordering::Release);
+    }
+
+    /// Returns the last use sequence of this slot.
+    pub(crate) fn last_used(&self) -> u64 {
+        self.last_used.load(Ordering::Acquire)
     }
 
     /// Returns whether this slot produced the generated document `file`.
