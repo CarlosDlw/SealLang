@@ -97,6 +97,9 @@ fn build(root: &Root, jobs: usize, cache: bool) -> (Duration, usize) {
         &project,
         BuildOptions {
             jobs,
+            memory_budget_bytes: None,
+            macro_memory_bytes: None,
+            session_policy: Default::default(),
             use_cache: cache,
             sandbox: Sandbox::detect(),
             cache_root: None,

@@ -26,6 +26,22 @@ pub(crate) fn test(cli: &Cli, root: &std::path::Path, args: &TestArgs) -> ExitCo
     };
     let human = args.format == HarnessFormat::Human
         && cli.message_format == crate::cli::MessageFormat::Human;
+    let (budget, runner_jobs) = match crate::cli::resources::resolve_jobs(
+        cli,
+        args.jobs,
+        seal_resources::Role::TestChild,
+        "E8102",
+    ) {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
+    ui::verbose(
+        cli,
+        &format!(
+            "{}; running tests with {runner_jobs} job(s)",
+            budget.summary()
+        ),
+    );
     let executables = match harness::build(
         cli,
         &project,
@@ -96,7 +112,8 @@ pub(crate) fn test(cli: &Cli, root: &std::path::Path, args: &TestArgs) -> ExitCo
         }) as Arc<Progress>
     });
     let options = seal_test::Options {
-        jobs: args.jobs.unwrap_or_else(default_jobs),
+        jobs: runner_jobs,
+        memory_budget_bytes: Some(budget.memory_bytes()),
         fail_fast: !args.no_fail_fast,
         retries: args.retries,
         timeout: (args.timeout > 0).then(|| Duration::from_secs(args.timeout)),
@@ -104,9 +121,6 @@ pub(crate) fn test(cli: &Cli, root: &std::path::Path, args: &TestArgs) -> ExitCo
         directory: Some(project.root.clone()),
         progress,
     };
-    if options.jobs == 0 {
-        return ui::error("E8102", "`--jobs` must be at least one");
-    }
     let report = match seal_test::run(&scheduled, &options) {
         Ok(report) => report,
         Err(error) => return harness::test_error(error),
@@ -198,10 +212,4 @@ fn empty_report() -> Report {
         outcomes: Vec::new(),
         duration: Duration::ZERO,
     }
-}
-
-fn default_jobs() -> usize {
-    std::thread::available_parallelism()
-        .map(|value| value.get())
-        .unwrap_or(1)
 }

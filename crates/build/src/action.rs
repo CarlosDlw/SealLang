@@ -285,6 +285,12 @@ impl FrontendAction {
                     .to_string(),
             );
         }
+        arguments.push("--memory-budget".to_owned());
+        arguments.push(context.budget.memory_mib().max(1).to_string());
+        if let Some(bytes) = context.macro_memory_bytes {
+            arguments.push("--macro-memory".to_owned());
+            arguments.push((bytes / seal_resources::MIB).max(1).to_string());
+        }
         // The driver still shares process-wide LLVM state. Serializing the
         // frontend keeps concurrent links, generators, and probes meaningful
         // while codegen stays single-threaded until the split pipeline lands.
@@ -292,7 +298,7 @@ impl FrontendAction {
             let _guard = FRONTEND_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            seal_driver::run_from(arguments)
+            seal_driver::run_from_with_policy(arguments, context.session_policy)
         };
         if status != std::process::ExitCode::SUCCESS {
             let _ = fs::remove_dir_all(&work);

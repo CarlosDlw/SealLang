@@ -21,6 +21,8 @@ pub type Progress = dyn Fn(&Outcome) + Send + Sync;
 pub struct Options {
     /// Maximum tests running at once.
     pub jobs: usize,
+    /// Memory budget in bytes, or `None` to use the environment and detection.
+    pub memory_budget_bytes: Option<u64>,
     /// Whether a failure stops scheduling new tests.
     pub fail_fast: bool,
     /// Number of retries after a failed or timed-out attempt.
@@ -41,6 +43,7 @@ impl Default for Options {
             jobs: std::thread::available_parallelism()
                 .map(|value| value.get())
                 .unwrap_or(1),
+            memory_budget_bytes: None,
             fail_fast: true,
             retries: 0,
             timeout: Some(Duration::from_secs(60)),
@@ -59,6 +62,14 @@ pub fn run(scheduled: &[Scheduled], options: &Options) -> Result<Report, TestErr
     if options.timeout.is_some_and(|timeout| timeout.is_zero()) {
         return Err(TestError::option("`--timeout` must be at least one second"));
     }
+    let environment = std::env::var(seal_resources::MEMORY_BUDGET_ENV).ok();
+    let budget = seal_resources::ResourceBudget::resolve(
+        options.memory_budget_bytes,
+        environment.as_deref(),
+        seal_resources::Detected::detect(),
+    )
+    .map_err(|error| TestError::option(error.to_string()))?;
+    let jobs = budget.effective_jobs(options.jobs, seal_resources::Role::TestChild);
     let started = Instant::now();
     let next = AtomicUsize::new(0);
     let stopped = AtomicBool::new(false);
@@ -69,7 +80,7 @@ pub fn run(scheduled: &[Scheduled], options: &Options) -> Result<Report, TestErr
         .collect();
 
     std::thread::scope(|scope| {
-        for _ in 0..options.jobs.min(scheduled.len().max(1)) {
+        for _ in 0..jobs.min(scheduled.len().max(1)) {
             scope.spawn(|| {
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);

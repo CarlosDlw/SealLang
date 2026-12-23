@@ -87,7 +87,11 @@ pub(crate) fn run(cli: &Cli, root: &Path, args: &ConfigArgs) -> ExitCode {
         Ok(user) => user,
         Err(code) => return code,
     };
-    let entries = resolve(cli, &project, &user, args);
+    let budget = match crate::cli::resources::resolve_budget(cli) {
+        Ok(budget) => budget,
+        Err(code) => return code,
+    };
+    let entries = resolve(cli, &project, &user, args, &budget);
     let selected: Vec<&Entry> = match &args.key {
         Some(key) => {
             let found: Vec<&Entry> = entries.iter().filter(|entry| entry.key == key).collect();
@@ -139,17 +143,44 @@ pub(crate) fn run(cli: &Cli, root: &Path, args: &ConfigArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn resolve(cli: &Cli, project: &Project, user: &UserConfig, args: &ConfigArgs) -> Vec<Entry> {
+fn resolve(
+    cli: &Cli,
+    project: &Project,
+    user: &UserConfig,
+    args: &ConfigArgs,
+    budget: &seal_resources::ResourceBudget,
+) -> Vec<Entry> {
     let host = seal_target::host_triple().as_str().to_owned();
     let registry = project
         .registry
         .as_ref()
         .and_then(|value| value.url.clone());
     let project_offline = project.registry.as_ref().map(|value| value.offline);
-    let default_jobs = std::thread::available_parallelism()
-        .map(|value| value.get())
-        .unwrap_or(1)
-        .to_string();
+    let default_jobs = budget.cpus().to_string();
+    let jobs_entry = pick(
+        "jobs",
+        args.jobs.map(|jobs| jobs.to_string()),
+        env("SEAL_JOBS"),
+        None,
+        user.jobs.map(|jobs| jobs.to_string()),
+        Some(default_jobs),
+    );
+    let jobs_origin = jobs_entry.origin;
+    let effective_jobs = jobs_entry
+        .value
+        .as_deref()
+        .and_then(|value| value.parse::<usize>().ok())
+        .map_or_else(
+            || budget.effective_jobs(budget.cpus(), seal_resources::Role::Frontend),
+            |requested| budget.effective_jobs(requested, seal_resources::Role::Frontend),
+        );
+    let detected_memory = budget.detected().total_bytes.map_or_else(
+        || "unknown".to_owned(),
+        |bytes| (bytes / seal_resources::MIB).to_string(),
+    );
+    let macro_memory = cli
+        .macro_memory
+        .unwrap_or_else(|| budget.macro_default_bytes() / seal_resources::MIB);
     vec![
         pick(
             "target",
@@ -167,13 +198,32 @@ fn resolve(cli: &Cli, project: &Project, user: &UserConfig, args: &ConfigArgs) -
             user.profile.clone(),
             Some("dev".to_owned()),
         ),
+        jobs_entry,
+        Entry {
+            key: "jobs-effective",
+            value: Some(effective_jobs.to_string()),
+            origin: jobs_origin,
+        },
         pick(
-            "jobs",
-            args.jobs.map(|jobs| jobs.to_string()),
-            env("SEAL_JOBS"),
+            "memory-budget",
+            cli.memory_budget.map(|mib| mib.to_string()),
+            env(seal_resources::MEMORY_BUDGET_ENV),
             None,
-            user.jobs.map(|jobs| jobs.to_string()),
-            Some(default_jobs),
+            None,
+            Some(budget.memory_mib().to_string()),
+        ),
+        Entry {
+            key: "memory-detected",
+            value: Some(detected_memory),
+            origin: Origin::Default,
+        },
+        pick(
+            "macro-memory",
+            cli.macro_memory.map(|mib| mib.to_string()),
+            None,
+            None,
+            None,
+            Some(macro_memory.to_string()),
         ),
         pick(
             "offline",

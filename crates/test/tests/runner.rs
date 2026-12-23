@@ -57,6 +57,7 @@ impl Script {
 fn options(directory: &Path) -> Options {
     Options {
         jobs: 1,
+        memory_budget_bytes: None,
         fail_fast: true,
         retries: 0,
         timeout: Some(Duration::from_secs(5)),

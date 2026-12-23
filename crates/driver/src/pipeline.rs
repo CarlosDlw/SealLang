@@ -21,10 +21,10 @@ use seal_plan::CompilePlan;
 use seal_session::Session;
 use seal_target::host_triple;
 
-use crate::api;
 use crate::body_cache;
 use crate::cli::plan::resolve_entry;
 use crate::frontend::Lowered;
+use crate::{SessionPolicy, api};
 
 use crate::cli::{
     BuildArgs, CheckArgs, CompileArgs, EmitArg, ExpandArgs, LinkArgs, OutputArgs, RunArgs,
@@ -122,7 +122,7 @@ impl Request<'_> {
 }
 
 /// Compiles every input and writes the requested artifacts.
-pub(crate) fn build(args: &BuildArgs) -> Result<ExitCode, String> {
+pub(crate) fn build(args: &BuildArgs, policy: SessionPolicy) -> Result<ExitCode, String> {
     let request = if args.output.is_api() {
         Request::Api {
             path: args
@@ -142,7 +142,7 @@ pub(crate) fn build(args: &BuildArgs) -> Result<ExitCode, String> {
             cgu_count: args.cgu,
         }
     };
-    compile(&args.compile, request).map(Outcome::code)
+    compile(&args.compile, request, policy).map(Outcome::code)
 }
 
 /// Builds one input into a temporary executable and runs it.
@@ -150,7 +150,7 @@ pub(crate) fn build(args: &BuildArgs) -> Result<ExitCode, String> {
 /// The executable is removed when this function returns, whether compilation
 /// or execution succeeds or fails. Standard streams are inherited so the
 /// program behaves as it would when launched from a shell.
-pub(crate) fn run(args: &RunArgs) -> Result<ExitCode, String> {
+pub(crate) fn run(args: &RunArgs, policy: SessionPolicy) -> Result<ExitCode, String> {
     ensure_host_target(args)?;
     let temporary = TemporaryDirectory::new()?;
     let executable = temporary.executable();
@@ -181,7 +181,7 @@ pub(crate) fn run(args: &RunArgs) -> Result<ExitCode, String> {
         cgu_count: None,
     };
 
-    match compile(&compile_arguments, request)? {
+    match compile(&compile_arguments, request, policy)? {
         Outcome::Failed(code) => Ok(code),
         Outcome::Success => execute(&executable, &args.program_args),
     }
@@ -271,30 +271,68 @@ pub(crate) fn codegen(args: &crate::cli::CodegenArgs) -> Result<ExitCode, String
 }
 
 /// Analyzes every input without writing anything.
-pub(crate) fn check(args: &CheckArgs) -> Result<ExitCode, String> {
+pub(crate) fn check(args: &CheckArgs, policy: SessionPolicy) -> Result<ExitCode, String> {
     compile(
         &args.compile,
         Request::Check {
             check_codegen: args.check_codegen,
         },
+        policy,
     )
     .map(Outcome::code)
 }
 
 /// Prints the expansion records of every input without writing anything.
-pub(crate) fn expand(args: &ExpandArgs) -> Result<ExitCode, String> {
+pub(crate) fn expand(args: &ExpandArgs, policy: SessionPolicy) -> Result<ExitCode, String> {
     compile(
         &args.compile,
         Request::Expand {
             json: args.json,
             trace: args.trace,
         },
+        policy,
     )
     .map(Outcome::code)
 }
 
-/// Creates the session, compiles each input, and reports the final status.
-fn compile(arguments: &CompileArgs, request: Request<'_>) -> Result<Outcome, String> {
+/// Returns a stable identity for the unit a compilation request owns.
+///
+/// The identity names the planned package graph (or the input set) without
+/// volatile output paths, so a watch loop reusing one session for the same
+/// unit keeps its queries while a different unit never aliases it.
+pub(crate) fn compile_unit_key(arguments: &CompileArgs, plan: Option<&CompilePlan>) -> String {
+    if let Some(plan) = plan {
+        let mut normalized = plan.clone();
+        normalized.output = None;
+        let bytes = serde_json::to_vec(&normalized).unwrap_or_default();
+        format!(
+            "plan:{:032x}:{}",
+            seal_hash::stable_hash_of(&bytes).as_u128(),
+            plan.entry.as_deref().unwrap_or("")
+        )
+    } else {
+        let inputs: Vec<String> = arguments
+            .inputs
+            .iter()
+            .map(|input| input.display().to_string())
+            .collect();
+        format!(
+            "inputs:{}:{}:{}:{}:{}",
+            inputs.join(","),
+            arguments.plan,
+            arguments.no_stdlib,
+            arguments.core_only,
+            arguments.no_prelude
+        )
+    }
+}
+
+/// Creates or acquires the session, compiles each input, and reports the final status.
+fn compile(
+    arguments: &CompileArgs,
+    request: Request<'_>,
+    policy: SessionPolicy,
+) -> Result<Outcome, String> {
     validate_lints(arguments)?;
     let plan = match &arguments.plan_file {
         Some(path) => match CompilePlan::load(path) {
@@ -306,7 +344,7 @@ fn compile(arguments: &CompileArgs, request: Request<'_>) -> Result<Outcome, Str
         },
         None => None,
     };
-    let mut options = session_options(arguments, request.output());
+    let mut options = session_options(arguments, request.output())?;
     if let Some(plan) = &plan {
         options.target =
             seal_target::TargetTriple::parse(&plan.target).map_err(|error| error.to_string())?;
@@ -317,23 +355,41 @@ fn compile(arguments: &CompileArgs, request: Request<'_>) -> Result<Outcome, Str
             options.target_spec = Some(spec);
         }
     }
-    let session = crate::session_cache::acquire(&options)?;
-    let session = session
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let unit = compile_unit_key(arguments, plan.as_ref());
+    let owned = match policy {
+        SessionPolicy::Ephemeral => {
+            Some(Session::new(options.clone()).map_err(|error| error.to_string())?)
+        }
+        SessionPolicy::Persistent => None,
+    };
+    let shared = if owned.is_none() {
+        Some(crate::session_cache::acquire(&options, &unit)?)
+    } else {
+        None
+    };
+    let guard = shared.as_ref().map(|session| {
+        session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
+    let session: &Session = match (&owned, guard.as_ref()) {
+        (Some(session), _) => session,
+        (None, Some(guard)) => guard,
+        (None, None) => unreachable!("a compilation session is either owned or shared"),
+    };
     session.reset_for_request();
     // The guard belongs to the whole compilation, not to one input: a watchdog
     // that stopped the first file must also stop the second. It is dropped before
     // the report below, so the timer thread is joined and cannot emit anything
     // while the summary is written.
-    let watchdog = crate::watchdog::Watchdog::start(&session, options.macro_watchdog_secs)
+    let watchdog = crate::watchdog::Watchdog::start(session, options.macro_watchdog_secs)
         .map_err(|error| error.to_string())?;
     // One sink for the whole request: every input, package, and plan file of this
     // invocation adds to the same numbers, which is what a build report is about.
     let timings = crate::timings::MacroTimings::new(options.macro_timings);
     if let Some(plan) = plan {
         if !compile_plan_file(
-            &session,
+            session,
             request.clone(),
             plan,
             arguments.no_prelude,
@@ -342,13 +398,18 @@ fn compile(arguments: &CompileArgs, request: Request<'_>) -> Result<Outcome, Str
             return Ok(Outcome::Failed(ExitCode::from(1)));
         }
     } else if arguments.plan {
-        compile_package(&session, request.clone(), arguments, &timings);
+        compile_package(session, request.clone(), arguments, &timings);
     } else {
         for input in &arguments.inputs {
-            compile_input(&session, request.clone(), input, arguments, &timings);
+            compile_input(session, request.clone(), input, arguments, &timings);
         }
     }
     drop(watchdog);
+    if policy == SessionPolicy::Persistent
+        && session.source_generations() > crate::session_cache::MAX_SOURCE_GENERATIONS
+    {
+        crate::session_cache::release(&options, &unit);
+    }
 
     if let Some(error) = session.diag().emitter_error() {
         return Err(format!("failed to write diagnostics: {error}"));
@@ -1907,6 +1968,18 @@ mod tests {
         }
     }
 
+    fn serialize_sessions() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn persistent_session(arguments: &crate::cli::CompileArgs) -> Arc<std::sync::Mutex<Session>> {
+        let options = session_options(arguments, None).expect("the options resolve");
+        let unit = compile_unit_key(arguments, None);
+        crate::session_cache::acquire(&options, &unit).expect("the session exists")
+    }
+
     fn check(path: &Path, tag: &str) -> (crate::cli::CompileArgs, Outcome) {
         let cli = Cli::parse_from([
             "sealc".to_owned(),
@@ -1924,21 +1997,54 @@ mod tests {
             Request::Check {
                 check_codegen: false,
             },
+            SessionPolicy::Persistent,
         )
         .expect("the check runs");
         (args.compile, outcome)
     }
 
     #[test]
+    fn ephemeral_compiles_do_not_populate_the_persistent_cache() {
+        let _sessions = serialize_sessions();
+        let file = TempFile::new("ephemeral", "func main() -> i32 { 0 }\n");
+        let cli = Cli::parse_from([
+            "sealc".to_owned(),
+            "check".to_owned(),
+            file.0.display().to_string(),
+            "--remap-path-prefix".to_owned(),
+            "/seal-test-ephemeral-never-present=ephemeral".to_owned(),
+        ])
+        .expect("valid check arguments");
+        let crate::cli::CliCommand::Check(args) = cli.command else {
+            unreachable!("the command is check");
+        };
+        crate::session_cache::clear();
+        let outcome = compile(
+            &args.compile,
+            Request::Check {
+                check_codegen: false,
+            },
+            SessionPolicy::Ephemeral,
+        )
+        .expect("the check runs");
+        assert!(matches!(outcome, Outcome::Success));
+        assert_eq!(
+            crate::session_cache::stats().entries,
+            0,
+            "a one-shot compilation owns its session and drops it"
+        );
+    }
+
+    #[test]
     fn editing_one_body_reuses_the_other_bodies() {
+        let _sessions = serialize_sessions();
         let file = TempFile::new(
             "body-edit",
             "func first() -> i32 { 1 }\nfunc second() -> i32 { 2 }\n",
         );
         let (arguments, outcome) = check(&file.0, "body");
         assert!(matches!(outcome, Outcome::Success));
-        let options = session_options(&arguments, None);
-        let session = crate::session_cache::acquire(&options).expect("the session exists");
+        let session = persistent_session(&arguments);
         let session = session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1952,7 +2058,7 @@ mod tests {
         .expect("the edit is writable");
         let (_, outcome) = check(&file.0, "body");
         assert!(matches!(outcome, Outcome::Success));
-        let session = crate::session_cache::acquire(&options).expect("the session exists");
+        let session = persistent_session(&arguments);
         let session = session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1982,14 +2088,14 @@ mod tests {
 
     #[test]
     fn cached_body_diagnostics_are_replayed() {
+        let _sessions = serialize_sessions();
         let file = TempFile::new(
             "diagnostic-replay",
             "func first() -> i32 { 1 }\nfunc second() -> i32 { true }\n",
         );
         let (arguments, outcome) = check(&file.0, "replay");
         assert!(matches!(outcome, Outcome::Failed(_)));
-        let options = session_options(&arguments, None);
-        let session = crate::session_cache::acquire(&options).expect("the session exists");
+        let session = persistent_session(&arguments);
         let session = session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1998,7 +2104,7 @@ mod tests {
 
         let (_, outcome) = check(&file.0, "replay");
         assert!(matches!(outcome, Outcome::Failed(_)));
-        let session = crate::session_cache::acquire(&options).expect("the session exists");
+        let session = persistent_session(&arguments);
         let session = session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2011,14 +2117,14 @@ mod tests {
 
     #[test]
     fn editing_a_signature_invalidates_bodies_without_rechecking_the_file() {
+        let _sessions = serialize_sessions();
         let file = TempFile::new(
             "signature-edit",
             "func first(value: i32) -> i32 { value }\nfunc second() -> i32 { 2 }\n",
         );
         let (arguments, outcome) = check(&file.0, "signature");
         assert!(matches!(outcome, Outcome::Success));
-        let options = session_options(&arguments, None);
-        let session = crate::session_cache::acquire(&options).expect("the session exists");
+        let session = persistent_session(&arguments);
         let session = session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2032,7 +2138,7 @@ mod tests {
         .expect("the edit is writable");
         let (_, outcome) = check(&file.0, "signature");
         assert!(matches!(outcome, Outcome::Success));
-        let session = crate::session_cache::acquire(&options).expect("the session exists");
+        let session = persistent_session(&arguments);
         let session = session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2108,14 +2214,14 @@ mod tests {
             Request::Check {
                 check_codegen: false,
             },
+            SessionPolicy::Persistent,
         )
         .expect("the check runs");
         (args.compile, outcome)
     }
 
     fn measurement(arguments: &crate::cli::CompileArgs, outcome: Outcome) -> Measurement {
-        let options = session_options(arguments, None);
-        let session = crate::session_cache::acquire(&options).expect("the session exists");
+        let session = persistent_session(arguments);
         let session = session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2131,6 +2237,7 @@ mod tests {
 
     #[test]
     fn a_body_edit_keeps_macro_ids() {
+        let _sessions = serialize_sessions();
         let before = "macro twice -> expr { ($value:expr) => $value + $value }\n\
                       func first() -> i32 { twice!(1) }\n\
                       func second() -> i32 { 2 }\n";
@@ -2153,6 +2260,7 @@ mod tests {
 
     #[test]
     fn a_definition_edit_invalidates_its_callers() {
+        let _sessions = serialize_sessions();
         let before = "macro twice -> expr { ($value:expr) => $value + $value }\n\
                       func first() -> i32 { twice!(1) }\n\
                       func second() -> i32 { twice!(2) }\n";
@@ -2170,6 +2278,7 @@ mod tests {
 
     #[test]
     fn an_unused_definition_edit_reports_no_diagnostic() {
+        let _sessions = serialize_sessions();
         let before = "macro unused -> expr { ($value:expr) => $value + $value }\n\
                       func first() -> i32 { 1 }\n\
                       func second() -> i32 { 2 }\n";
@@ -2190,6 +2299,7 @@ mod tests {
 
     #[test]
     fn a_caller_edit_does_not_change_other_modules() {
+        let _sessions = serialize_sessions();
         let before = "func first() -> i32 { 2 }\n\
                       func second() -> i32 { 3 }\n\
                       func untouched() -> i32 { 4 }\n";
@@ -2211,6 +2321,7 @@ mod tests {
 
     #[test]
     fn a_cfg_flip_removes_and_adds_a_generated_item() {
+        let _sessions = serialize_sessions();
         let enabled = "macro emit -> item {\n  () => {\n    public func `generated`() -> i32 { 1 }\n  }\n}\n\n\
                        cfg(true) emit!();\n\nfunc main() -> i32 { generated() }\n";
         let disabled = enabled.replace("cfg(true)", "cfg(false)");
@@ -2233,6 +2344,7 @@ mod tests {
 
     #[test]
     fn a_generated_item_change_invalidates_its_module() {
+        let _sessions = serialize_sessions();
         let before = "macro emit -> item {\n  () => {\n    public func `generated`() -> i32 { 1 }\n  }\n}\n\n\
                       emit!();\n\nfunc main() -> i32 { generated() }\n";
         let after = before.replace(
@@ -2274,6 +2386,7 @@ mod tests {
 
     #[test]
     fn a_macro_import_edit_invalidates_the_file() {
+        let _sessions = serialize_sessions();
         let directory = TempDir::new("macro-import");
         directory.write(
             "util.sl",
@@ -2304,6 +2417,7 @@ mod tests {
                 Request::Check {
                     check_codegen: false,
                 },
+                SessionPolicy::Persistent,
             )
             .expect("the check runs");
             (args.compile, outcome)
@@ -2333,6 +2447,7 @@ mod tests {
 
     #[test]
     fn the_query_stamp_changes_exactly_once() {
+        let _sessions = serialize_sessions();
         let file = TempFile::new(
             "macro-stamp",
             "macro twice -> expr { ($value:expr) => $value + $value }\n\n\
@@ -2376,6 +2491,7 @@ mod tests {
 
     #[test]
     fn a_macro_call_edit_invalidates_the_file() {
+        let _sessions = serialize_sessions();
         let before = "macro twice -> expr { ($value:expr) => $value + $value }\n\n\
                       func main() -> i32 { twice!(1) }\n";
         let after = before.replace("twice!(1)", "twice!(true)");

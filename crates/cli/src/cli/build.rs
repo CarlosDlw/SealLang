@@ -27,11 +27,14 @@ pub(crate) struct Job {
 }
 
 pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> ExitCode {
+    let startup = std::time::Instant::now();
     let project = match crate::cli::load_for_selection(cli, root, &args.selection) {
         Ok(project) => project,
         Err(code) => return code,
     };
+    let load_elapsed = startup.elapsed();
     report_warnings(cli, &project);
+    let resolve_started = std::time::Instant::now();
     let mut jobs = match select_jobs(&project, &args.selection, Mode::Build) {
         Ok(jobs) => jobs,
         Err(code) => return code,
@@ -46,18 +49,30 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
         Ok(toolchain) => toolchain,
         Err(code) => return code,
     };
+    let resolve_elapsed = resolve_started.elapsed();
+    let lock_started = std::time::Instant::now();
     if let Err(code) = prepare_lockfile(cli, &project, &target, &args.selection) {
         return code;
     }
-    let jobs_parallel = match args.jobs {
-        Some(0) => {
-            return ui::error("E8045", "`--jobs` must be at least one");
-        }
-        Some(jobs) => jobs,
-        None => std::thread::available_parallelism()
-            .map(|value| value.get())
-            .unwrap_or(1),
+    let lock_elapsed = lock_started.elapsed();
+    let (budget, jobs_parallel) = match crate::cli::resources::resolve_jobs(
+        cli,
+        args.jobs,
+        seal_resources::Role::Frontend,
+        "E8045",
+    ) {
+        Ok(value) => value,
+        Err(code) => return code,
     };
+    ui::verbose(cli, &budget.summary());
+    ui::verbose(
+        cli,
+        &format!(
+            "effective jobs: {} (requested {})",
+            jobs_parallel,
+            args.jobs.unwrap_or_else(|| budget.cpus())
+        ),
+    );
     let progress = build_progress(cli, args.timings);
     let remote = match crate::cli::remote::options(cli) {
         Ok(remote) => remote,
@@ -65,6 +80,11 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
     };
     let options = BuildOptions {
         jobs: jobs_parallel,
+        memory_budget_bytes: Some(budget.memory_bytes()),
+        macro_memory_bytes: cli
+            .macro_memory
+            .map(|mib| mib.saturating_mul(seal_resources::MIB)),
+        session_policy: crate::cli::session::session_policy(),
         use_cache: !args.no_cache,
         sandbox: Sandbox::detect(),
         cache_root: None,
@@ -88,6 +108,16 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
             }
         })
         .collect();
+    ui::verbose(
+        cli,
+        &format!(
+            "startup: load {} ms, resolve {} ms, lockfile {} ms, total {} ms",
+            load_elapsed.as_millis(),
+            resolve_elapsed.as_millis(),
+            lock_elapsed.as_millis(),
+            startup.elapsed().as_millis()
+        ),
+    );
     ui::verbose(
         cli,
         &format!(
@@ -374,10 +404,15 @@ pub(crate) fn generator_files(
             options,
         });
     }
+    let (budget, generator_jobs) =
+        crate::cli::resources::resolve_jobs(cli, None, seal_resources::Role::Frontend, "E8045")?;
     let options = BuildOptions {
-        jobs: std::thread::available_parallelism()
-            .map(|value| value.get())
-            .unwrap_or(1),
+        jobs: generator_jobs,
+        memory_budget_bytes: Some(budget.memory_bytes()),
+        macro_memory_bytes: cli
+            .macro_memory
+            .map(|mib| mib.saturating_mul(seal_resources::MIB)),
+        session_policy: crate::cli::session::session_policy(),
         use_cache: true,
         sandbox: Sandbox::detect(),
         cache_root: None,
@@ -784,7 +819,8 @@ pub(crate) fn run_plan(
     }
     arguments.extend(extra.iter().cloned());
     ui::verbose(cli, &format!("running: {}", arguments.join(" ")));
-    let status = seal_driver::run_from(arguments);
+    let status =
+        seal_driver::run_from_with_policy(arguments, crate::cli::session::session_policy());
     let _ = std::fs::remove_file(&path);
     if status != ExitCode::SUCCESS {
         return Err(status);
@@ -830,6 +866,9 @@ pub(crate) fn compiler_arguments(cli: &Cli) -> Vec<String> {
     arguments.push(format!("--color={}", color_name(cli.color)));
     if let Some(mib) = cli.macro_memory {
         arguments.push(format!("--macro-memory={mib}"));
+    }
+    if let Some(mib) = cli.memory_budget {
+        arguments.push(format!("--memory-budget={mib}"));
     }
     if let Some(seconds) = cli.macro_watchdog {
         arguments.push(format!("--macro-watchdog={seconds}"));

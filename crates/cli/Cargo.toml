@@ -28,6 +28,7 @@ seal-plan.workspace = true
 seal-project.workspace = true
 seal-remote.workspace = true
 seal-registry.workspace = true
+seal-resources.workspace = true
 seal-sandbox.workspace = true
 seal-span.workspace = true
 seal-stdlib.workspace = true

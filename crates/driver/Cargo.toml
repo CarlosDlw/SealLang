@@ -38,6 +38,7 @@ seal-metadata.workspace = true
 seal-mono.workspace = true
 seal-parser.workspace = true
 seal-query.workspace = true
+seal-resources.workspace = true
 seal-error-codes.workspace = true
 seal-def.workspace = true
 seal-expand.workspace = true

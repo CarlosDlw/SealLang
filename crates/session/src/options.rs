@@ -174,6 +174,12 @@ pub struct Options {
     /// differ in it emit the same artifact. An editor sets [`MacroSpans::Expansion`]
     /// so generated code occupies a document of its own.
     pub macro_spans: MacroSpans,
+    /// Bytes the query database may retain, or `None` to follow the macro cap.
+    ///
+    /// Untracked: an evicted value is recomputed to the same fingerprint. The
+    /// driver sets this from the resolved resource budget so frontend and body
+    /// values are bounded by the same policy as the rest of the tool.
+    pub query_retained_bytes: Option<u64>,
 }
 
 /// Where the tokens a macro produced say they were written.
@@ -220,6 +226,7 @@ impl Default for Options {
             macro_cache: None,
             macro_cache_bytes: DEFAULT_MACRO_CACHE_BYTES,
             macro_spans: MacroSpans::default(),
+            query_retained_bytes: None,
         }
     }
 }
@@ -233,6 +240,14 @@ impl Options {
     /// so the number can never change a program's meaning.
     pub const fn macro_retained_bytes(&self) -> u64 {
         self.macro_memory_bytes / RETAINED_HEAP_FRACTION
+    }
+
+    /// Returns the bytes the query database may retain for this session.
+    pub const fn query_retained_bytes(&self) -> u64 {
+        match self.query_retained_bytes {
+            Some(bytes) => bytes,
+            None => self.macro_retained_bytes(),
+        }
     }
 
     /// Returns a fingerprint of every tracked option.

@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use seal_cas::{ActionCache, ActionRecord, Digest};
+use seal_driver::SessionPolicy;
 use seal_query::DiskCache;
+use seal_resources::ResourceBudget;
 use seal_sandbox::Sandbox;
 
 use crate::action::Action;
@@ -15,12 +17,23 @@ use crate::remote::{self, RemoteSession};
 use crate::{ActionTiming, ProgressEvent, ProgressFn};
 
 /// Cache, sandbox, and reporting state shared by every worker.
+/// Resource limits shared by the actions of one build.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ExecutionResources {
+    pub(crate) budget: ResourceBudget,
+    pub(crate) macro_memory_bytes: Option<u64>,
+    pub(crate) session_policy: SessionPolicy,
+}
+
 pub(crate) struct ActionContext {
     pub(crate) cache: ActionCache,
     pub(crate) query_cache: DiskCache,
     pub(crate) sandbox: Sandbox,
     pub(crate) temp_root: PathBuf,
     pub(crate) use_cache: bool,
+    pub(crate) budget: ResourceBudget,
+    pub(crate) macro_memory_bytes: Option<u64>,
+    pub(crate) session_policy: SessionPolicy,
     remote: Option<Arc<RemoteSession>>,
     progress: Option<Arc<ProgressFn>>,
     timings: Mutex<Vec<ActionTiming>>,
@@ -32,9 +45,15 @@ impl ActionContext {
         sandbox: Sandbox,
         temp_root: PathBuf,
         use_cache: bool,
+        resources: ExecutionResources,
         progress: Option<Arc<ProgressFn>>,
         remote: Option<Arc<RemoteSession>>,
     ) -> Self {
+        let ExecutionResources {
+            budget,
+            macro_memory_bytes,
+            session_policy,
+        } = resources;
         let query_cache = DiskCache::new(
             temp_root
                 .parent()
@@ -46,6 +65,9 @@ impl ActionContext {
             sandbox,
             temp_root,
             use_cache,
+            budget,
+            macro_memory_bytes,
+            session_policy,
             remote,
             progress,
             timings: Mutex::new(Vec::new()),

@@ -64,6 +64,11 @@ pub(crate) fn check_jobs_with(
     {
         return code;
     }
+    let budget = match crate::cli::resources::resolve_budget(cli) {
+        Ok(budget) => budget,
+        Err(code) => return code,
+    };
+    ui::verbose(cli, &budget.summary());
     for job in jobs {
         let target = project
             .package(job.package)

@@ -11,6 +11,7 @@ mod body_cache;
 mod cli;
 mod expand_json;
 mod frontend;
+mod memory;
 mod mono_cache;
 mod options;
 mod output;
@@ -46,8 +47,43 @@ use std::process::ExitCode;
 
 use seal_diagnostics::IcePanic;
 
+/// How long a compilation keeps its compiler session.
+///
+/// One-shot commands own an ephemeral session and drop it with the request.
+/// Only a watch loop or an embedder that keeps one unit alive asks for
+/// persistent reuse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionPolicy {
+    /// Create a fresh session for this compilation and drop it at the end.
+    #[default]
+    Ephemeral,
+    /// Reuse one bounded, unit-keyed session across compilations.
+    Persistent,
+}
+
+/// Drops every persistent compiler session from the process-wide cache.
+///
+/// Watch loops call this when their persistent scope ends so retained query
+/// values and source maps are released before the CLI exits or starts a new
+/// unrelated scope.
+pub fn clear_session_cache() {
+    crate::session_cache::clear();
+}
+
 /// Runs `sealc` with the given argv, including the program name.
+///
+/// This entry point is the one-shot form: every compilation owns an ephemeral
+/// session. Use [`run_from_with_policy`] to request persistent reuse.
 pub fn run_from<I, T>(argv: I) -> ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    run_from_with_policy(argv, SessionPolicy::Ephemeral)
+}
+
+/// Runs `sealc` with an explicit session lifetime policy.
+pub fn run_from_with_policy<I, T>(argv: I, policy: SessionPolicy) -> ExitCode
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
@@ -68,7 +104,7 @@ where
             };
         }
     };
-    match std::panic::catch_unwind(AssertUnwindSafe(|| run(&cli))) {
+    match std::panic::catch_unwind(AssertUnwindSafe(|| run(&cli, policy))) {
         Ok(Ok(code)) => code,
         Ok(Err(message)) => {
             eprintln!("error: {message}");
@@ -78,12 +114,12 @@ where
     }
 }
 
-fn run(cli: &cli::Cli) -> Result<ExitCode, String> {
+fn run(cli: &cli::Cli, policy: SessionPolicy) -> Result<ExitCode, String> {
     match &cli.command {
-        cli::CliCommand::Build(args) => pipeline::build(args),
-        cli::CliCommand::Run(args) => pipeline::run(args),
-        cli::CliCommand::Check(args) => pipeline::check(args),
-        cli::CliCommand::Expand(args) => pipeline::expand(args),
+        cli::CliCommand::Build(args) => pipeline::build(args, policy),
+        cli::CliCommand::Run(args) => pipeline::run(args, policy),
+        cli::CliCommand::Check(args) => pipeline::check(args, policy),
+        cli::CliCommand::Expand(args) => pipeline::expand(args, policy),
         cli::CliCommand::Codegen(args) => pipeline::codegen(args),
         cli::CliCommand::Explain(args) => actions::explain(&args.code),
         cli::CliCommand::EmitRuntime(args) => actions::emit_runtime(&args.path),

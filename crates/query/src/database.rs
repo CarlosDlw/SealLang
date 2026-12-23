@@ -292,6 +292,24 @@ impl QueryDb {
         self.lock().resident
     }
 
+    /// Returns the number of registered inputs.
+    pub fn input_count(&self) -> usize {
+        self.lock().inputs.len()
+    }
+
+    /// Returns the total bytes stored by registered inputs.
+    ///
+    /// Source text and other named byte inputs live here until the database is
+    /// dropped; a session reports this alongside resident query bytes so its
+    /// memory estimate covers both sides of the query layer.
+    pub fn input_payload_bytes(&self) -> u64 {
+        self.lock()
+            .inputs
+            .iter()
+            .map(|record| record.bytes.len() as u64)
+            .sum()
+    }
+
     /// Sets the bytes of weighted records the table may retain.
     ///
     /// Lowering the budget evicts the least-recently-used weighted records until

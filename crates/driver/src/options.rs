@@ -4,18 +4,49 @@
 //! only place that decides how a flag maps onto it.
 
 use seal_diagnostics::{DEFAULT_ERROR_LIMIT, KNOWN_LINTS, known_lint};
-use seal_session::{DEFAULT_MACRO_CACHE_BYTES, DEFAULT_MACRO_MEMORY_BYTES, OptLevel, Options};
+use seal_resources::ResourceBudget;
+use seal_session::{DEFAULT_MACRO_CACHE_BYTES, OptLevel, Options};
 use seal_target::host_triple;
 use seal_version::{Edition, LanguageVersion};
 
 use crate::cli::{CompileArgs, OutputArgs, TimingsArg};
 
+/// Resolves the resource budget from the flag, the environment, and detection.
+pub(crate) fn resource_budget(
+    resources: &crate::cli::resources::ResourceArgs,
+) -> Result<ResourceBudget, String> {
+    let environment = std::env::var(seal_resources::MEMORY_BUDGET_ENV).ok();
+    ResourceBudget::resolve(
+        resources.memory_budget_bytes(),
+        environment.as_deref(),
+        seal_resources::Detected::detect(),
+    )
+    .map_err(|error| error.to_string())
+}
+
 /// Builds the options every phase reads for this invocation.
 ///
 /// `output` is present only for commands that can write an artifact; checking
 /// has no optimization or debug-information choice and therefore keeps the
-/// compiler defaults.
-pub(crate) fn session_options(arguments: &CompileArgs, output: Option<&OutputArgs>) -> Options {
+/// compiler defaults. The memory budget is resolved from the flag,
+/// `SEAL_MEMORY_BUDGET`, and detected limits; invalid values are errors.
+pub(crate) fn session_options(
+    arguments: &CompileArgs,
+    output: Option<&OutputArgs>,
+) -> Result<Options, String> {
+    let budget = resource_budget(&arguments.resources)?;
+    Ok(session_options_with_budget(arguments, output, &budget))
+}
+
+/// Builds session options for an already resolved resource budget.
+pub(crate) fn session_options_with_budget(
+    arguments: &CompileArgs,
+    output: Option<&OutputArgs>,
+    budget: &ResourceBudget,
+) -> Options {
+    let macro_memory_bytes = budget.macro_effective_bytes(arguments.resources.macro_memory_bytes());
+    let macro_jobs =
+        budget.effective_macro_jobs(arguments.resources.macro_jobs(), macro_memory_bytes);
     Options {
         target: arguments.target.target.clone().unwrap_or_else(host_triple),
         opt_level: output.map_or(OptLevel::O0, |output| output.optimization.opt_level),
@@ -40,13 +71,11 @@ pub(crate) fn session_options(arguments: &CompileArgs, output: Option<&OutputArg
             .diagnostics
             .timings
             .is_some_and(|timings| timings == TimingsArg::Macros),
-        macro_memory_bytes: arguments
-            .resources
-            .macro_memory_bytes()
-            .unwrap_or(DEFAULT_MACRO_MEMORY_BYTES),
+        macro_memory_bytes,
         macro_watchdog_secs: arguments.resources.macro_watchdog_secs(),
-        macro_jobs: arguments.resources.macro_jobs(),
+        macro_jobs,
         macro_cache: arguments.resources.macro_cache(),
+        query_retained_bytes: Some(budget.query_retained_bytes()),
         macro_cache_bytes: arguments
             .resources
             .macro_cache_bytes()

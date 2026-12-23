@@ -94,31 +94,38 @@ pub(crate) fn specialize(
         ),
     );
     let dependencies_for_query = dependencies.clone();
-    let output = session.queries().query(key, dependencies_for_query, || {
-        let (specialized, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
-            seal_mono::specialize_with_evaluator(
-                hir,
-                dcx,
-                session.interner(),
-                body,
-                instance,
-                query.map(|query| query as &dyn seal_ty::ConstEvaluator),
-            )
-        });
-        let fingerprint = match query {
-            Some(query) => seal_hash::stable_hash_of(&(
-                base_fingerprint,
-                query.fingerprint(),
-                width,
-                target_fingerprint,
-            )),
-            None => seal_hash::stable_hash_of(&(base_fingerprint, width, target_fingerprint)),
-        };
-        Ok(QueryOutput::new(
-            Cached::new(specialized, diagnostics),
-            fingerprint,
-        ))
-    });
+    let output = session.queries().query_with_retained(
+        key,
+        dependencies_for_query,
+        |cached: &Cached<seal_mono::SpecializedBody>| {
+            crate::memory::specialized_body_bytes(&cached.value)
+        },
+        || {
+            let (specialized, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
+                seal_mono::specialize_with_evaluator(
+                    hir,
+                    dcx,
+                    session.interner(),
+                    body,
+                    instance,
+                    query.map(|query| query as &dyn seal_ty::ConstEvaluator),
+                )
+            });
+            let fingerprint = match query {
+                Some(query) => seal_hash::stable_hash_of(&(
+                    base_fingerprint,
+                    query.fingerprint(),
+                    width,
+                    target_fingerprint,
+                )),
+                None => seal_hash::stable_hash_of(&(base_fingerprint, width, target_fingerprint)),
+            };
+            Ok(QueryOutput::new(
+                Cached::new(specialized, diagnostics),
+                fingerprint,
+            ))
+        },
+    );
     match output {
         Ok(output) => {
             query_cache::replay(session, output.value());

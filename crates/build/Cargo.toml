@@ -15,6 +15,7 @@ seal-remote.workspace = true
 seal-metadata.workspace = true
 seal-plan.workspace = true
 seal-project.workspace = true
+seal-resources.workspace = true
 seal-sandbox.workspace = true
 seal-stdlib.workspace = true
 seal-target.workspace = true

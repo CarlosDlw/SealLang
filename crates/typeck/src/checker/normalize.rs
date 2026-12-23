@@ -32,7 +32,7 @@ impl Checker<'_> {
     /// again, so a closed length such as `[usize; { N }]` with a file-scope
     /// `const N` would keep its unevaluated form and reach layout and
     /// monomorphization as a symbolic length.
-    pub(super) fn normalize_aggregate_fields(&mut self) {
+    pub(crate) fn normalize_aggregate_fields(&mut self) {
         let definitions: Vec<seal_def::DefId> = self
             .hir
             .definitions()

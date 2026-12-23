@@ -41,8 +41,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use seal_cas::{ActionCache, ActionInput, ActionRecord, DEFAULT_CACHE_DIR, Digest};
+use seal_driver::SessionPolicy;
 use seal_manifest::TargetKind;
 use seal_project::{PlanOptions, Project, Target};
+use seal_resources::{ResourceBudget, Role};
 use seal_sandbox::Sandbox;
 
 pub use action::NativeResult;
@@ -155,6 +157,12 @@ pub struct ActionTiming {
 pub struct BuildOptions {
     /// Maximum actions running at once.
     pub jobs: usize,
+    /// Memory budget in bytes, or `None` to use the environment and detection.
+    pub memory_budget_bytes: Option<u64>,
+    /// Explicit macro memory cap in bytes, or `None` for the budget default.
+    pub macro_memory_bytes: Option<u64>,
+    /// Session lifetime policy for frontend actions.
+    pub session_policy: SessionPolicy,
     /// Whether to read and write the action cache.
     pub use_cache: bool,
     /// The sandbox backend.
@@ -175,6 +183,9 @@ impl Default for BuildOptions {
             jobs: std::thread::available_parallelism()
                 .map(|value| value.get())
                 .unwrap_or(1),
+            memory_budget_bytes: None,
+            macro_memory_bytes: None,
+            session_policy: SessionPolicy::Ephemeral,
             use_cache: true,
             sandbox: Sandbox::detect(),
             cache_root: None,
@@ -189,6 +200,9 @@ impl std::fmt::Debug for BuildOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BuildOptions")
             .field("jobs", &self.jobs)
+            .field("memory_budget_bytes", &self.memory_budget_bytes)
+            .field("macro_memory_bytes", &self.macro_memory_bytes)
+            .field("session_policy", &self.session_policy)
             .field("use_cache", &self.use_cache)
             .field("cache_root", &self.cache_root)
             .field("link_args", &self.link_args)
@@ -267,6 +281,13 @@ impl<'a> Builder<'a> {
     /// Builds every requested target.
     pub fn build(&self, jobs: &[JobRequest]) -> BuildResult<BuildReport> {
         let start = Instant::now();
+        let environment = std::env::var(seal_resources::MEMORY_BUDGET_ENV).ok();
+        let budget = ResourceBudget::resolve(
+            self.options.memory_budget_bytes,
+            environment.as_deref(),
+            seal_resources::Detected::detect(),
+        )
+        .map_err(|error| BuildError::new("E8045", format!("resource budget: {error}")))?;
         let cache_root = self
             .options
             .cache_root
@@ -305,6 +326,11 @@ impl<'a> Builder<'a> {
             self.options.sandbox.clone(),
             temp_root,
             self.options.use_cache,
+            crate::context::ExecutionResources {
+                budget,
+                macro_memory_bytes: self.options.macro_memory_bytes,
+                session_policy: self.options.session_policy,
+            },
             self.options.progress.clone(),
             remote,
         ));
@@ -359,6 +385,10 @@ impl<'a> Builder<'a> {
         format!("{}.{}", self.project.package(job.package).name, job.target)
     }
 
+    fn jobs_for(&self, context: &ActionContext, role: Role) -> usize {
+        context.budget.effective_jobs(self.options.jobs, role)
+    }
+
     fn plan_options(&self, job: &JobRequest) -> PlanOptions {
         let mut options = job.options.clone();
         options.mode = seal_plan::BuildMode::Build;
@@ -392,7 +422,7 @@ impl<'a> Builder<'a> {
             let key = graph.add(Action::Frontend(frontend), Vec::new())?;
             frontends.push((*job, key, count, settings));
         }
-        let records = graph.execute(context, self.options.jobs)?;
+        let records = graph.execute(context, self.jobs_for(context, Role::Frontend))?;
         let mut result = Vec::new();
         for (job, frontend_key, count, settings) in frontends {
             let target = self.target(job);
@@ -424,7 +454,8 @@ impl<'a> Builder<'a> {
                     },
                 ));
                 let key = link_graph.add(Action::Link(link), Vec::new())?;
-                let link_records = link_graph.execute(context, 1)?;
+                let link_records =
+                    link_graph.execute(context, self.jobs_for(context, Role::Link))?;
                 let record = link_records
                     .get(&key)
                     .ok_or_else(|| BuildError::action("the generator link produced no record"))?;
@@ -473,7 +504,7 @@ impl<'a> Builder<'a> {
             )?);
             let mut generate_graph = ActionGraph::new();
             let generate_key = generate_graph.add(Action::Generate(generate), Vec::new())?;
-            let generated = generate_graph.execute(context, 1)?;
+            let generated = generate_graph.execute(context, self.jobs_for(context, Role::Link))?;
             let record = generated
                 .get(&generate_key)
                 .ok_or_else(|| BuildError::action("the generator produced no record"))?;
@@ -553,7 +584,7 @@ impl<'a> Builder<'a> {
             let key = graph.add(Action::Frontend(frontend), Vec::new())?;
             frontends.push((*job, key, path, count, settings));
         }
-        let records = graph.execute(context, self.options.jobs)?;
+        let records = graph.execute(context, self.jobs_for(context, Role::Frontend))?;
 
         let mut codegen_graph = ActionGraph::new();
         let mut codegen_keys = Vec::new();
@@ -586,7 +617,8 @@ impl<'a> Builder<'a> {
             }
             codegen_keys.push((*job, *frontend_key, path.clone(), keys, _settings.clone()));
         }
-        let codegen_records = codegen_graph.execute(context, self.options.jobs)?;
+        let codegen_records =
+            codegen_graph.execute(context, self.jobs_for(context, Role::Codegen))?;
 
         let mut link_graph = ActionGraph::new();
         let mut links = Vec::new();
@@ -652,7 +684,7 @@ impl<'a> Builder<'a> {
             let key = link_graph.add(Action::Link(link), Vec::new())?;
             links.push((*job, key, path.clone()));
         }
-        let link_records = link_graph.execute(context, self.options.jobs)?;
+        let link_records = link_graph.execute(context, self.jobs_for(context, Role::Link))?;
         for (job, key, path) in links {
             let record = link_records
                 .get(&key)
@@ -701,7 +733,7 @@ impl<'a> Builder<'a> {
             ));
             keys.push(graph.add(Action::Codegen(action), Vec::new())?);
         }
-        let records = graph.execute(context, self.options.jobs)?;
+        let records = graph.execute(context, self.jobs_for(context, Role::Codegen))?;
         keys.iter()
             .map(|key| {
                 records
@@ -761,7 +793,7 @@ impl<'a> Builder<'a> {
             )?);
             keys.push(graph.add(Action::Native(action), Vec::new())?);
         }
-        let records = graph.execute(context, self.options.jobs)?;
+        let records = graph.execute(context, self.jobs_for(context, Role::Link))?;
         let mut results = Vec::new();
         for key in keys {
             let record = records

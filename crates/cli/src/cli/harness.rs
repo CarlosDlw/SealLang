@@ -79,13 +79,23 @@ pub(crate) fn build(
         .unwrap_or_else(|| seal_target::host_triple().as_str().to_owned());
     let toolchain = toolchain_version(project, &triple)?;
     prepare_lockfile(cli, project, &triple, selection)?;
-    let parallel = std::thread::available_parallelism()
-        .map(|value| value.get())
-        .unwrap_or(1);
+    let (budget, parallel) =
+        crate::cli::resources::resolve_jobs(cli, None, seal_resources::Role::Frontend, "E8102")?;
+    if cli.verbose {
+        ui::verbose(cli, &budget.summary());
+    }
     let progress = build_progress(cli, human);
     let remote = crate::cli::remote::options(cli)?;
+    let macro_memory = if cli.macro_memory.is_some() {
+        Some(crate::cli::resources::macro_memory_bytes(cli, &budget))
+    } else {
+        None
+    };
     let options = BuildOptions {
         jobs: parallel,
+        memory_budget_bytes: Some(budget.memory_bytes()),
+        macro_memory_bytes: macro_memory,
+        session_policy: crate::cli::session::session_policy(),
         use_cache: !no_cache,
         sandbox: Sandbox::detect(),
         cache_root: None,

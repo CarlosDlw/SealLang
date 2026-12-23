@@ -265,6 +265,55 @@ fn macro_memory_is_a_positive_mib_count() {
 }
 
 #[test]
+fn memory_budget_is_a_positive_mib_count() {
+    let error =
+        parse(&["check", "--memory-budget=0", "main.sl"]).expect_err("zero MiB is not a budget");
+    assert_eq!(error.kind(), ErrorKind::ValueValidation);
+    assert!(parse(&["check", "--memory-budget=-1", "main.sl"]).is_err());
+    assert!(parse(&["check", "--memory-budget=64x", "main.sl"]).is_err());
+    let args = check_args(&["check", "--memory-budget=128", "main.sl"]);
+    assert_eq!(args.compile.resources.memory_budget, Some(128));
+    assert_eq!(
+        args.compile.resources.memory_budget_bytes(),
+        Some(128 * seal_resources::MIB),
+        "the flag is a MiB count"
+    );
+    assert_eq!(
+        check_args(&["check", "main.sl"])
+            .compile
+            .resources
+            .memory_budget_bytes(),
+        None,
+        "an omitted flag lets the environment and detection decide"
+    );
+}
+
+#[test]
+fn session_options_apply_the_budget_to_macro_defaults() {
+    let args = check_args(&["check", "--memory-budget=2048", "main.sl"]);
+    let options =
+        crate::options::session_options(&args.compile, None).expect("the options resolve");
+    assert_eq!(options.macro_memory_bytes, 1024 * seal_resources::MIB);
+    assert!((1..=2).contains(&options.macro_jobs));
+    assert_eq!(
+        options.query_retained_bytes(),
+        512 * seal_resources::MIB,
+        "query retention is capped independently of the macro cap"
+    );
+
+    let explicit = check_args(&[
+        "check",
+        "--memory-budget=1024",
+        "--macro-memory=768",
+        "main.sl",
+    ]);
+    let options =
+        crate::options::session_options(&explicit.compile, None).expect("the options resolve");
+    assert_eq!(options.macro_memory_bytes, 768 * seal_resources::MIB);
+    assert_eq!(options.macro_jobs, 1, "one full macro cap fits in 1024 MiB");
+}
+
+#[test]
 fn macro_watchdog_is_a_positive_second_count() {
     let error = parse(&["check", "--macro-watchdog=0", "main.sl"])
         .expect_err("zero seconds would cancel before the build starts");
@@ -292,7 +341,8 @@ fn the_flags_are_forwarded_to_the_driver() {
         "--macro-watchdog=9",
         "main.sl",
     ]);
-    let options = crate::options::session_options(&args.compile, None);
+    let options =
+        crate::options::session_options(&args.compile, None).expect("the options resolve");
     assert_eq!(options.macro_memory_bytes, 64 * 1024 * 1024);
     assert_eq!(options.macro_watchdog_secs, Some(9));
 }

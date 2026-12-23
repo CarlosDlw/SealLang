@@ -48,6 +48,7 @@ seal-fs = { path = "crates/fs" }
 seal-profiling = { path = "crates/profiling" }
 seal-session = { path = "crates/session" }
 seal-query = { path = "crates/query" }
+seal-resources = { path = "crates/resources" }
 seal-test = { path = "crates/test" }
 seal-test-support = { path = "crates/test-support" }
 seal-plan = { path = "crates/plan" }

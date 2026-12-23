@@ -62,46 +62,51 @@ pub(crate) fn declarations(
         QueryKind::Signature,
         format!("declarations:{unit_key}:{width}"),
     );
-    let output = session.queries().query(key.clone(), [hir_dependency], || {
-        let ((results, const_fingerprint), diagnostics) =
-            query_cache::with_diagnostics(session, |dcx| {
-                let silent = DiagCtxt::new(
-                    Box::new(seal_diagnostics::SilentEmitter::new()),
-                    Arc::clone(session.source_map()),
-                );
-                let structural = seal_typeck::check_declarations_structural(
-                    hir,
-                    &silent,
-                    session.interner(),
-                    width,
-                );
-                let query = seal_const_query::ConstQuery::new(
-                    hir,
-                    dcx,
-                    session.interner(),
-                    width,
-                    &structural,
-                );
-                let results = seal_typeck::check_declarations_with_evaluator(
-                    hir,
-                    dcx,
-                    session.interner(),
-                    width,
-                    &query,
-                );
-                (results, query.fingerprint())
-            });
-        let fingerprint = stable_hash_of(&(
-            seal_typeck::declarations_fingerprint(&results),
-            const_fingerprint,
-            width,
-            session.options().target_fingerprint(),
-        ));
-        Ok(QueryOutput::new(
-            Cached::new(Arc::new(results), diagnostics),
-            fingerprint,
-        ))
-    });
+    let output = session.queries().query_with_retained(
+        key.clone(),
+        [hir_dependency],
+        |_| crate::memory::declarations_bytes(hir),
+        || {
+            let ((results, const_fingerprint), diagnostics) =
+                query_cache::with_diagnostics(session, |dcx| {
+                    let silent = DiagCtxt::new(
+                        Box::new(seal_diagnostics::SilentEmitter::new()),
+                        Arc::clone(session.source_map()),
+                    );
+                    let structural = seal_typeck::check_declarations_structural(
+                        hir,
+                        &silent,
+                        session.interner(),
+                        width,
+                    );
+                    let query = seal_const_query::ConstQuery::new(
+                        hir,
+                        dcx,
+                        session.interner(),
+                        width,
+                        &structural,
+                    );
+                    let results = seal_typeck::check_declarations_with_evaluator(
+                        hir,
+                        dcx,
+                        session.interner(),
+                        width,
+                        &query,
+                    );
+                    (results, query.fingerprint())
+                });
+            let fingerprint = stable_hash_of(&(
+                seal_typeck::declarations_fingerprint(&results),
+                const_fingerprint,
+                width,
+                session.options().target_fingerprint(),
+            ));
+            Ok(QueryOutput::new(
+                Cached::new(Arc::new(results), diagnostics),
+                fingerprint,
+            ))
+        },
+    );
     let output = match output {
         Ok(output) => output,
         Err(error) => {
@@ -110,6 +115,30 @@ pub(crate) fn declarations(
         }
     };
     query_cache::replay(session, output.value());
+    if !output.executed() {
+        // Reusing the declarations result skips its prepare pass, but HIR
+        // lowering rebuilt aggregate fields from syntax in the reused arena.
+        // Restore normalized fields before bodies, MIR, or mono read them.
+        let silent = DiagCtxt::new(
+            Box::new(seal_diagnostics::SilentEmitter::new()),
+            Arc::clone(session.source_map()),
+        );
+        let const_query = seal_const_query::ConstQuery::new(
+            hir,
+            &silent,
+            session.interner(),
+            width,
+            &output.value().value,
+        );
+        seal_typeck::normalize_aggregate_fields(
+            hir,
+            &silent,
+            session.interner(),
+            width,
+            &output.value().value,
+            &const_query,
+        );
+    }
     let dependency = match session.queries().query_dependency(&key) {
         Ok(dependency) => dependency,
         Err(error) => {
@@ -155,13 +184,14 @@ pub(crate) fn typeck_body(
         QueryKind::TypeckBody,
         format!("typeck-body:{}:{width}:{}", unit.unit_key, body.index()),
     );
-    let output = session.queries().query(
+    let output = session.queries().query_with_retained(
         key.clone(),
         [
             unit.hir_dependency.clone(),
             unit.declarations.dependency.clone(),
             body_dependency,
         ],
+        |_| crate::memory::typeck_body_bytes(unit.hir, body),
         || {
             let (results, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
                 seal_typeck::check_body_with_evaluator(
@@ -225,13 +255,14 @@ pub(crate) fn mir_body(
         QueryKind::MirBody,
         format!("mir-body:{}:{width}:{}", unit.unit_key, body.index()),
     );
-    let output = session.queries().query(
+    let output = session.queries().query_with_retained(
         key.clone(),
         [
             unit.hir_dependency.clone(),
             unit.declarations.dependency.clone(),
             typeck_dependency,
         ],
+        |_| crate::memory::mir_body_bytes(unit.hir, body),
         || {
             let lowered = seal_mir::lower_body_with_declarations(
                 unit.hir,

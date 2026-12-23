@@ -100,20 +100,28 @@ pub(crate) fn bench(cli: &Cli, root: &Path, args: &BenchArgs) -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let measurements = match measure(&scheduled, args) {
+    let measurements = match measure(cli, &scheduled, args) {
         Ok(measurements) => measurements,
         Err(code) => return code,
     };
     report(args, &measurements, human)
 }
 
-fn measure(scheduled: &[Scheduled], args: &BenchArgs) -> Result<Vec<Measurement>, ExitCode> {
-    let jobs = args.jobs.unwrap_or(1);
-    if jobs == 0 {
-        return Err(ui::error("E8102", "`--jobs` must be at least one"));
-    }
+fn measure(
+    cli: &Cli,
+    scheduled: &[Scheduled],
+    args: &BenchArgs,
+) -> Result<Vec<Measurement>, ExitCode> {
+    let requested = Some(args.jobs.unwrap_or(1));
+    let (budget, jobs) = crate::cli::resources::resolve_jobs(
+        cli,
+        requested,
+        seal_resources::Role::TestChild,
+        "E8102",
+    )?;
     let options = seal_test::Options {
         jobs,
+        memory_budget_bytes: Some(budget.memory_bytes()),
         fail_fast: true,
         retries: 0,
         timeout: (args.timeout > 0).then(|| Duration::from_secs(args.timeout)),

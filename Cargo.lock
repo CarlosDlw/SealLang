@@ -1866,6 +1866,7 @@ dependencies = [
  "seal-project",
  "seal-query",
  "seal-remote",
+ "seal-resources",
  "seal-sandbox",
  "seal-stdlib",
  "seal-target",
@@ -1915,6 +1916,7 @@ dependencies = [
  "seal-registry",
  "seal-remote",
  "seal-remote-server",
+ "seal-resources",
  "seal-sandbox",
  "seal-span",
  "seal-stdlib",
@@ -2073,6 +2075,7 @@ dependencies = [
  "seal-query",
  "seal-remote",
  "seal-remote-server",
+ "seal-resources",
  "seal-session",
  "seal-span",
  "seal-stdlib",
@@ -2577,6 +2580,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "seal-resources"
+version = "0.1.0"
+
+[[package]]
 name = "seal-sandbox"
 version = "0.1.0"
 
@@ -2676,6 +2683,7 @@ name = "seal-test"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "seal-resources",
  "serde",
  "serde_json",
 ]

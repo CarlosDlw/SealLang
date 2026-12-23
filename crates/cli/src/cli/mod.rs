@@ -32,10 +32,12 @@ mod publish;
 mod registry;
 pub(crate) mod remote;
 mod remove;
+pub(crate) mod resources;
 mod run;
 mod sbom;
 mod search;
 mod semver_check;
+pub(crate) mod session;
 mod snapshot;
 mod stdlib;
 mod target;
@@ -153,6 +155,19 @@ pub(crate) struct Cli {
         value_parser = parse_macro_memory
     )]
     pub(crate) macro_memory: Option<u64>,
+
+    /// Memory budget for the tool, in MiB.
+    ///
+    /// The budget bounds memory-heavy concurrency and the default macro memory
+    /// cap. `SEAL_MEMORY_BUDGET` is used when the flag is omitted; the flag
+    /// wins over the environment. Zero is rejected.
+    #[arg(
+        long = "memory-budget",
+        global = true,
+        value_name = "MIB",
+        value_parser = parse_macro_memory
+    )]
+    pub(crate) memory_budget: Option<u64>,
 
     /// Seconds before macro expansion is cancelled, or omitted for no guard.
     ///

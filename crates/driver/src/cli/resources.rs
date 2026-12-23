@@ -21,6 +21,19 @@ pub const MACRO_CACHE_DIR_ENV: &str = "SEAL_MACRO_CACHE_DIR";
 /// Physical limits of one compiler invocation.
 #[derive(Clone, Debug, Args)]
 pub(crate) struct ResourceArgs {
+    /// Memory budget for the compiler process, in MiB.
+    ///
+    /// The budget bounds memory-heavy concurrency and the default macro memory
+    /// cap. The environment variable `SEAL_MEMORY_BUDGET` is used when the
+    /// flag is omitted; the flag wins over the environment. Zero is rejected.
+    #[arg(
+        long = "memory-budget",
+        value_name = "MIB",
+        value_parser = parse_positive,
+        help_heading = "Resources"
+    )]
+    pub(crate) memory_budget: Option<usize>,
+
     /// Memory the compiler may use for macro expansion, in MiB.
     ///
     /// A chain that cannot fit alone is `E2335`, a tool guard: the same program
@@ -91,6 +104,12 @@ pub(crate) struct ResourceArgs {
 }
 
 impl ResourceArgs {
+    /// Returns the memory budget in bytes, or `None` when the flag was omitted.
+    pub(crate) fn memory_budget_bytes(&self) -> Option<u64> {
+        self.memory_budget
+            .map(|mib| (mib as u64).saturating_mul(seal_resources::MIB))
+    }
+
     /// Returns the physical cap in bytes, or `None` when the flag was omitted.
     ///
     /// The conversion saturates: a value large enough to overflow a byte count

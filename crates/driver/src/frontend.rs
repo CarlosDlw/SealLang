@@ -93,15 +93,20 @@ pub(crate) fn lex(session: &Session, file_id: FileId, file: &SourceFile) -> Opti
         }
     };
     let fingerprint = file.content_hash();
-    let output = session.queries().query(tokens_key(&source), [input], || {
-        let (lexed, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
-            seal_lexer::lex(file, dcx, session.interner())
-        });
-        Ok(QueryOutput::new(
-            Cached::new(Arc::new(lexed), diagnostics),
-            fingerprint,
-        ))
-    });
+    let output = session.queries().query_with_retained(
+        tokens_key(&source),
+        [input],
+        |cached: &Cached<Arc<Lexed>>| crate::memory::lexed_bytes(cached.value.as_ref()),
+        || {
+            let (lexed, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
+                seal_lexer::lex(file, dcx, session.interner())
+            });
+            Ok(QueryOutput::new(
+                Cached::new(Arc::new(lexed), diagnostics),
+                fingerprint,
+            ))
+        },
+    );
     match output {
         Ok(output) => {
             query_cache::replay(session, output.value());
@@ -136,9 +141,12 @@ pub(crate) fn parse(
         }
     };
     let fingerprint = file.content_hash();
-    let output = session
-        .queries()
-        .query(ast_key(&source), [input, token_query], || {
+    let source_bytes = file.text().len();
+    let output = session.queries().query_with_retained(
+        ast_key(&source),
+        [input, token_query],
+        |_: &Cached<Arc<Ast>>| crate::memory::ast_bytes(source_bytes),
+        || {
             let (ast, diagnostics) = query_cache::with_diagnostics(session, |dcx| {
                 seal_parser::parse(tokens, dcx, session.interner())
             });
@@ -146,7 +154,8 @@ pub(crate) fn parse(
                 Cached::new(Arc::new(ast), diagnostics),
                 fingerprint,
             ))
-        });
+        },
+    );
     match output {
         Ok(output) => {
             query_cache::replay(session, output.value());
@@ -221,26 +230,38 @@ where
     ),
 {
     let key = QueryKey::new(QueryKind::ModuleItems, name);
-    let output = session.queries().query(key.clone(), dependencies, || {
-        let (hir, macro_defs, diagnostics) = compute();
-        // The package's identity is its declarations plus the macros they compile
-        // to: editing a macro body changes what its callers expand to, and a
-        // comment inside one changes neither.
-        let fingerprint = stable_hash_of(&(
-            declaration_source_fingerprint(session, &hir),
-            macro_definition_fingerprints(&macro_defs),
-            expansion_query_fingerprints(&hir),
-            session.target().pointer_width(),
-            session.options().target_fingerprint(),
-        ));
-        Ok(QueryOutput::new(
-            Cached::new(
-                (Arc::new(Mutex::new(hir)), Arc::new(macro_defs)),
-                diagnostics,
-            ),
-            fingerprint,
-        ))
-    });
+    let output = session.queries().query_with_retained(
+        key.clone(),
+        dependencies,
+        |cached: &Cached<(Arc<Mutex<Hir>>, Arc<seal_supermacro::MacroTable>)>| {
+            let hir = cached
+                .value
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::memory::hir_bytes(&hir)
+        },
+        || {
+            let (hir, macro_defs, diagnostics) = compute();
+            // The package's identity is its declarations plus the macros they compile
+            // to: editing a macro body changes what its callers expand to, and a
+            // comment inside one changes neither.
+            let fingerprint = stable_hash_of(&(
+                declaration_source_fingerprint(session, &hir),
+                macro_definition_fingerprints(&macro_defs),
+                expansion_query_fingerprints(&hir),
+                session.target().pointer_width(),
+                session.options().target_fingerprint(),
+            ));
+            Ok(QueryOutput::new(
+                Cached::new(
+                    (Arc::new(Mutex::new(hir)), Arc::new(macro_defs)),
+                    diagnostics,
+                ),
+                fingerprint,
+            ))
+        },
+    );
     match output {
         Ok(output) => {
             query_cache::replay(session, output.value());

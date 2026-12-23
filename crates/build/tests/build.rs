@@ -49,6 +49,9 @@ impl Drop for Fixture {
 fn options(jobs: usize, cache: bool) -> BuildOptions {
     BuildOptions {
         jobs,
+        memory_budget_bytes: None,
+        macro_memory_bytes: None,
+        session_policy: Default::default(),
         use_cache: cache,
         sandbox: Sandbox::detect(),
         cache_root: None,

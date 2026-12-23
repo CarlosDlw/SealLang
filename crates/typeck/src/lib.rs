@@ -162,6 +162,34 @@ pub fn check_declarations(
         .run_declarations()
 }
 
+/// Normalizes every declared aggregate field against cached declarations.
+///
+/// A persistent session reuses the type arena while HIR lowering rebuilds
+/// aggregate fields from syntax. When the declarations query is reused from
+/// the cache its `prepare` pass does not run, so this restores evaluated array
+/// lengths and normalized field types before MIR or monomorphization reads
+/// them. Normalization reports nothing; the evaluator resolves closed
+/// expressions from the cached body and constant query.
+///
+pub fn normalize_aggregate_fields(
+    hir: &Hir,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    pointer_width: u8,
+    declarations: &TypeckResults,
+    evaluator: &dyn seal_ty::ConstEvaluator,
+) {
+    checker::Checker::for_body_with_evaluator(
+        hir,
+        dcx,
+        interner,
+        pointer_width,
+        declarations,
+        Some(evaluator),
+    )
+    .normalize_aggregate_fields();
+}
+
 /// Type-checks one non-closure body against previously built declarations.
 ///
 /// The returned table contains only body-local results. Merge it with

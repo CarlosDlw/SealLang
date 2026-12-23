@@ -75,7 +75,12 @@ before planning the consumer, so no command needs a separate generator step.
 
 A repeated build is a cache hit. Actions are keyed by their input digests,
 hashed environment, and command, so changing one source rebuilds exactly the
-targets that consume it. `-j/--jobs` bounds parallel actions, `--timings`
+targets that consume it. `-j/--jobs` bounds parallel actions, and the memory
+budget can lower the effective count: `--memory-budget <MIB>` or
+`SEAL_MEMORY_BUDGET` sets it, and without either the tool reserves a quarter
+of detected available memory (cgroup-aware, with a 256 MiB floor). An explicit
+`--jobs` above the budget is reduced with one warning; automatic values are
+reduced silently and reported by `seal config` and `--verbose`. `--timings`
 prints one line per action, and `--no-cache` bypasses reads and writes. The
 status of every action is printed (`Running`, `Cached`, or a corrupt-entry
 warning) unless `--quiet` or `--message-format=json` suppresses human output.
@@ -430,7 +435,8 @@ flags, not by the test name. `--partition
 INDEX/TOTAL` (and `hash:INDEX/TOTAL`) selects one CI shard. `--retries`
 reruns failures, `--timeout` kills a test and its process group, and `--stress`
 repeats every selected test. Fail-fast is the default; `--no-fail-fast` reports
-every result. Tests run with `-j/--jobs` in parallel.
+every result. Tests run with `-j/--jobs` in parallel; the memory budget bounds
+the effective worker count the same way it bounds build actions.
 
 `--format human` prints a colored line per test and a summary. `--format json`
 writes one JSON object per result plus a final `summary` event as NDJSON, and
@@ -499,13 +505,16 @@ $ seal lint --deny warnings
 
 `config` resolves each key through one fixed order: command line, environment,
 project manifest, user configuration, then the built-in default. The keys are
-`target`, `profile`, `jobs`, `offline`, `registry.url`, `cache.dir`, `color`,
-`message-format`, `remote.url`, `remote.execution`, `remote.require`,
+`target`, `profile`, `jobs`, `jobs-effective`, `memory-budget`,
+`memory-detected`, `macro-memory`, `offline`, `registry.url`, `cache.dir`,
+`color`, `message-format`, `remote.url`, `remote.execution`, `remote.require`,
 `remote.instance`, `remote.timeout`, `remote.retries`, `remote.ca-cert`, and
 `remote.tls-domain`; `SEAL_TARGET`, `SEAL_PROFILE`, `SEAL_JOBS`,
-`SEAL_OFFLINE`, `SEAL_REGISTRY_URL`, `SEAL_CACHE_DIR`, `SEAL_COLOR`,
-`SEAL_MESSAGE_FORMAT`, and the corresponding `SEAL_REMOTE_*` variables supply
-the environment layer. The bearer token is read only from `SEAL_REMOTE_TOKEN`
+`SEAL_MEMORY_BUDGET`, `SEAL_OFFLINE`, `SEAL_REGISTRY_URL`, `SEAL_CACHE_DIR`,
+`SEAL_COLOR`, `SEAL_MESSAGE_FORMAT`, and the corresponding `SEAL_REMOTE_*`
+variables supply the environment layer. `macro-memory` defaults to half the
+memory budget, clamped to 256 MiB through 4 GiB and never above the budget,
+unless `--macro-memory` overrides it. The bearer token is read only from `SEAL_REMOTE_TOKEN`
 and is never part of resolved configuration output. The user file is
 `$SEAL_CONFIG`, or `$XDG_CONFIG_HOME/seal/config.toml`, or
 `~/.config/seal/config.toml`. `--origin` prints the winning layer, `--json`

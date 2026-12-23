@@ -31,6 +31,7 @@ struct Stamp {
 type Snapshot = BTreeMap<PathBuf, Stamp>;
 
 pub(crate) fn watch(cli: &Cli, root: &Path, args: &WatchArgs) -> ExitCode {
+    let _persistent = crate::cli::session::persistent_scope();
     let root = match root.canonicalize() {
         Ok(root) => root,
         Err(error) => {

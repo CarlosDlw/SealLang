@@ -1001,16 +1001,18 @@ language rule:
 | Heap | Owner | Bound | Failure |
 |------|-------|-------|---------|
 | logical | the chain | `budget(heap_bytes)`: 256 MiB default, 1 GiB ceiling | `E2322` |
-| physical | the compiler process | `--macro-memory`: 4 GiB default | `E2335` |
-| retained | the expansion memo | one eighth of the physical cap: 512 MiB default | eviction, never a diagnostic |
+| physical | the compiler process | `--macro-memory`: half the memory budget, 256 MiB..4 GiB | `E2335` |
+| retained | the expansion memo and query cache | half the memory budget, capped at 512 MiB | eviction, never a diagnostic |
 
 The logical heap is the arena's high-water mark plus the retained output tokens
-of the chain, so allocating and releasing memory does not accumulate. The
-physical heap is a tool guard, not a language budget: `E2335` says the same
+of the chain, so allocating and releasing memory does not accumulate. The physical heap is a tool guard, not a language budget: `E2335` says the same
 program is accepted where the compiler may use more memory, and its note names
-`--macro-memory`. The retained heap is a cache policy: the least-recently-used
-weighted expansion is evicted under pressure, and a later request recomputes the
-same tokens, contexts, diagnostics, and fingerprint.
+`--macro-memory`. When the flag is omitted, the physical cap follows the
+resolved `--memory-budget`/`SEAL_MEMORY_BUDGET`/detected budget; explicit
+`--macro-memory` pins it for reproducible runs. The retained heap is a cache
+policy: the least-recently-used weighted expansion or query result is evicted
+under pressure, and a later request recomputes the same tokens, contexts,
+diagnostics, and fingerprint.
 
 `--macro-watchdog=<SECONDS>` starts a timer for the whole compilation. On
 expiry it requests cooperative cancellation; the running chain stops at its next

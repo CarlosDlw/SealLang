@@ -152,7 +152,7 @@ impl Session {
         // request of this session shares one memo, so the policy belongs to the
         // session and not to a compilation.
         let queries = QueryDb::new();
-        queries.set_retained_budget(options.macro_retained_bytes());
+        queries.set_retained_budget(options.query_retained_bytes());
 
         Ok(Self {
             options,
@@ -202,6 +202,32 @@ impl Session {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(unit.to_owned(), context.clone());
+    }
+
+    /// Returns how many per-unit type arenas this session retains.
+    pub fn type_arena_count(&self) -> usize {
+        self.type_arenas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// Returns an estimate of the memory this session keeps alive.
+    ///
+    /// The estimate counts registered source bytes, input bytes, and weighted
+    /// query bytes. It is a policy input for persistent session bounds, not an
+    /// allocation measurement: type arenas and unweighted query values are
+    /// covered by the entry-count and drop rules instead.
+    pub fn estimated_bytes(&self) -> u64 {
+        let sources: u64 = self
+            .source_map
+            .files()
+            .iter()
+            .map(|(_, file)| u64::from(file.len()))
+            .sum();
+        sources
+            .saturating_add(self.queries.input_payload_bytes())
+            .saturating_add(self.queries.resident_bytes())
     }
 
     /// Returns the target specification.
@@ -746,5 +772,93 @@ mod tests {
             diagnostics[0].code().map(|code| code.as_str()),
             Some("E0003")
         );
+    }
+
+    #[test]
+    fn dropping_a_session_releases_its_queries() {
+        let (session, _) = session();
+        let payload = Arc::new(7_u32);
+        let strong = Arc::downgrade(&payload);
+        let input = session
+            .queries()
+            .set_input(seal_query::InputKind::Source, "drop-test", b"x")
+            .expect("input registers");
+        let dependency = session
+            .queries()
+            .input_dependency(input)
+            .expect("input dependency");
+        let key = seal_query::QueryKey::new(seal_query::QueryKind::Tokens, "drop-test");
+        session
+            .queries()
+            .query_with_retained(
+                key,
+                [dependency],
+                |_| 64,
+                || {
+                    Ok(seal_query::QueryOutput::new(
+                        Arc::clone(&payload),
+                        seal_hash::stable_hash_of(&"drop-test"),
+                    ))
+                },
+            )
+            .expect("query stores");
+        assert_eq!(session.queries().len(), 1);
+        assert_eq!(session.queries().resident_bytes(), 64);
+        drop(payload);
+        drop(session);
+        assert_eq!(
+            strong.strong_count(),
+            0,
+            "the session drop must release query values"
+        );
+    }
+
+    #[test]
+    fn type_arenas_are_owned_per_unit_and_removed_on_take() {
+        let (session, _) = session();
+        assert_eq!(session.type_arena_count(), 0);
+        let first = session.take_type_arena("unit-a");
+        let first_pointer = usize::from(first.pointer_width());
+        session.store_type_arena("unit-a", &first);
+        assert_eq!(session.type_arena_count(), 1);
+        let taken = session.take_type_arena("unit-a");
+        assert_eq!(usize::from(taken.pointer_width()), first_pointer);
+        assert_eq!(session.type_arena_count(), 0);
+        session.store_type_arena("unit-b", &taken);
+        drop(session);
+    }
+
+    #[test]
+    fn estimated_bytes_counts_sources_and_retained_queries() {
+        let (session, _) = session();
+        assert_eq!(session.estimated_bytes(), 0);
+        session
+            .add_file(FileName::virtual_name("estimate"), "abcd".to_owned())
+            .expect("file registers");
+        let input = session
+            .queries()
+            .set_input(seal_query::InputKind::Source, "estimate", b"abcd")
+            .expect("input registers");
+        let dependency = session
+            .queries()
+            .input_dependency(input)
+            .expect("input dependency");
+        let key = seal_query::QueryKey::new(seal_query::QueryKind::Tokens, "estimate");
+        session
+            .queries()
+            .query_with_retained(
+                key,
+                [dependency],
+                |_| 100,
+                || {
+                    Ok(seal_query::QueryOutput::new(
+                        1_u32,
+                        seal_hash::stable_hash_of(&"estimate"),
+                    ))
+                },
+            )
+            .expect("query stores");
+        assert_eq!(session.queries().input_payload_bytes(), 4);
+        assert_eq!(session.estimated_bytes(), 4 + 4 + 100);
     }
 }
