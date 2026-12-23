@@ -214,6 +214,17 @@ source of truth for compilation, tests, documentation, and publishing.
 - `seal test` discovers unit, integration, and benchmark targets and supports
   filters, sharding, retries, timeouts, stress runs, JSON, and JUnit. `seal bench`
   reports wall time and compares baselines.
+- Automatic `tests/*.sl` and `benches/*.sl` targets carry `auto` origin and
+  compile by default into one grouped harness target per package named `tests`
+  or `benches`, with one frontend/codegen/link chain and one executable; explicit
+  targets are never grouped. Each integration file remains its own package with
+  its own visibility and `cfg` configuration. Integration entry names now carry
+  the file-stem prefix (`<stem>::<module path>::<function>`); substring filters
+  are unchanged and `--exact` uses the qualified name. Compile-plan schema
+  version 4 adds `PlanPackage.harness`, versions 2 and 3 load without a label,
+  and `seal metadata` reports `auto` and `group` target fields. An automatic
+  file stem that collides with an existing target or the reserved group names
+  is `E8003` instead of being skipped.
 - `seal doc`, `seal api`, and `seal semver-check` share one public-API snapshot.
   `seal metadata` is the versioned editor/CI model; `seal doctor` reports the
   toolchain, target, linker, sandbox, registry, manifest, cache, lockfile, and

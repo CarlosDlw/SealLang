@@ -44,6 +44,7 @@ pub(crate) fn affected(cli: &Cli, root: &Path, args: &AffectedArgs) -> ExitCode 
         .map(|target| Job {
             package: target.package,
             target: target.target.clone(),
+            group: false,
         })
         .collect();
     let mut selection = Selection::default_for_command();

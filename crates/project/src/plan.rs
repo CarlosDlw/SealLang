@@ -44,6 +44,8 @@ pub struct PlanOptions {
     pub source_date_epoch: Option<u64>,
     /// The toolchain version that will compile the plan.
     pub toolchain: String,
+    /// Whether `target` names the synthetic grouped harness execution target.
+    pub group: bool,
 }
 
 impl Default for PlanOptions {
@@ -64,6 +66,7 @@ impl Default for PlanOptions {
             reproducible: true,
             source_date_epoch: None,
             toolchain: env!("CARGO_PKG_VERSION").to_owned(),
+            group: false,
         }
     }
 }
@@ -75,12 +78,20 @@ pub(crate) fn compile_plan(
     options: &PlanOptions,
 ) -> ProjectResult<CompilePlan> {
     let package = project.package(package_index);
-    let target = package.target(target_name).ok_or_else(|| {
-        ProjectError::target(format!(
-            "the package `{}` has no target `{target_name}`",
-            package.name
-        ))
-    })?;
+    let target = project
+        .execution_target(
+            package_index,
+            target_name,
+            options.group,
+            Some(&options.target),
+        )
+        .ok_or_else(|| {
+            ProjectError::target(format!(
+                "the package `{}` has no target `{target_name}`",
+                package.name
+            ))
+        })?;
+    let target = &target;
     let profile_name = if options.profile_explicit {
         options.profile.clone()
     } else {
@@ -188,13 +199,25 @@ pub(crate) fn compile_plan(
     // library's package, which is what gives it access to internals.
     let integration =
         matches!(target.kind, TargetKind::Test | TargetKind::Bench) && target.reuse.is_none();
-    let mut primary = graph.primary;
-    let mut packages = Vec::with_capacity(graph.instances.len() + integration as usize);
+    let harness_targets: Vec<Target> = if target.group {
+        package
+            .auto_integration_targets(target.kind, Some(&options.target))
+            .into_iter()
+            .cloned()
+            .collect()
+    } else if integration {
+        vec![target.clone()]
+    } else {
+        Vec::new()
+    };
+    let graph_primary = graph.primary;
+    let mut primary = graph_primary;
+    let mut packages = Vec::with_capacity(graph.instances.len() + harness_targets.len());
     for (position, instance) in graph.instances.iter().enumerate() {
         let package = project.package(instance.package);
         let source_target = if instance.package == package_index {
             if integration {
-                package.library().or(Some(target))
+                package.library().or_else(|| harness_targets.first())
             } else {
                 Some(target)
             }
@@ -287,13 +310,44 @@ pub(crate) fn compile_plan(
                     .map(|(key, value)| (key.clone(), value.value().to_owned()))
                     .collect(),
             },
+            harness: None,
         });
     }
 
     if integration {
-        // The primary package used the library target above. Add the test
-        // package after every dependency, with the library as its only edge.
+        let test_stdlib = modes[graph_primary];
+        let test_prelude = match &loaded_stdlib {
+            Some(loaded) => {
+                let manifest = package.manifest.package.as_ref().ok_or_else(|| {
+                    ProjectError::manifest(format!(
+                        "the package `{}` has no `[package]` table",
+                        package.name
+                    ))
+                })?;
+                crate::stdlib::prelude(&loaded.library, manifest, test_stdlib, options.no_prelude)?
+            }
+            None => None,
+        };
+        let mut test_cfg = packages[graph_primary].cfg.clone();
+        test_cfg.test =
+            target.kind == TargetKind::Test || options.cfgs.iter().any(|value| value == "test");
+        test_cfg.bench =
+            target.kind == TargetKind::Bench || options.cfgs.iter().any(|value| value == "bench");
+        let plan_files = |harness: &Target| -> Vec<seal_plan::PlanFile> {
+            harness
+                .files
+                .iter()
+                .map(|path| seal_plan::PlanFile {
+                    path: path.clone(),
+                    primary: *path == harness.primary,
+                })
+                .collect()
+        };
+
         if let Some(library) = package.library() {
+            // The primary package used the library target above. Reset its
+            // configuration so tests in the library dependency are off unless
+            // the command line forced them, then add one package per harness.
             let library_files: Vec<seal_plan::PlanFile> = library
                 .files
                 .iter()
@@ -302,68 +356,85 @@ pub(crate) fn compile_plan(
                     primary: *path == library.primary,
                 })
                 .collect();
-            let mut primary_cfg = packages[primary].cfg.clone();
+            let mut primary_cfg = packages[graph_primary].cfg.clone();
             primary_cfg.test = options.cfgs.iter().any(|value| value == "test");
             primary_cfg.bench = options.cfgs.iter().any(|value| value == "bench");
-            packages[primary].files = library_files;
-            packages[primary].cfg = primary_cfg;
-
-            let mut test_cfg = packages[primary].cfg.clone();
-            test_cfg.test =
-                target.kind == TargetKind::Test || options.cfgs.iter().any(|value| value == "test");
-            test_cfg.bench = target.kind == TargetKind::Bench
-                || options.cfgs.iter().any(|value| value == "bench");
-            let files = target
-                .files
-                .iter()
-                .map(|path| seal_plan::PlanFile {
-                    path: path.clone(),
-                    primary: *path == target.primary,
-                })
-                .collect();
+            packages[graph_primary].files = library_files;
+            packages[graph_primary].cfg = primary_cfg;
+            test_cfg.features = packages[graph_primary].cfg.features.clone();
             let alias = package_alias(&package.name);
-            let test_stdlib = modes[primary];
-            let test_prelude = match &loaded_stdlib {
-                Some(loaded) => {
-                    let manifest = package.manifest.package.as_ref().ok_or_else(|| {
-                        ProjectError::manifest(format!(
-                            "the package `{}` has no `[package]` table",
-                            package.name
-                        ))
-                    })?;
-                    crate::stdlib::prelude(
-                        &loaded.library,
-                        manifest,
-                        test_stdlib,
-                        options.no_prelude,
-                    )?
+            for (offset, harness) in harness_targets.iter().enumerate() {
+                let label = harness_label(harness)?;
+                let index = packages.len();
+                packages.push(seal_plan::PlanPackage {
+                    name: package.name.clone(),
+                    version: package.version.clone(),
+                    edition: package.edition.to_string(),
+                    instance: test_instance_hash(
+                        package,
+                        &test_cfg.features,
+                        &cfg,
+                        &profile,
+                        &label,
+                    ),
+                    root: package.root.clone(),
+                    files: plan_files(harness),
+                    exposed: vec!["root".to_owned()],
+                    dependencies: vec![seal_plan::PlanDependency {
+                        alias: alias.clone(),
+                        package: graph_primary,
+                    }],
+                    cfg: test_cfg.clone(),
+                    prelude: test_prelude.clone(),
+                    stdlib: test_stdlib,
+                    harness: Some(label),
+                });
+                if offset == 0 {
+                    primary = index;
                 }
-                None => None,
-            };
-            let index = packages.len();
-            packages.push(seal_plan::PlanPackage {
-                name: package.name.clone(),
-                version: package.version.clone(),
-                edition: package.edition.to_string(),
-                instance: test_instance_hash(
-                    package,
-                    &test_cfg.features,
-                    &cfg,
-                    &profile,
-                    &target.name,
-                ),
-                root: package.root.clone(),
-                files,
-                exposed: vec!["root".to_owned()],
-                dependencies: vec![seal_plan::PlanDependency {
-                    alias,
-                    package: primary,
-                }],
-                cfg: test_cfg,
-                prelude: test_prelude,
-                stdlib: test_stdlib,
-            });
-            primary = index;
+            }
+        } else {
+            // A binary package has no library to depend on. The primary
+            // package becomes the first harness package and keeps the
+            // package's own dependency edges; the remaining harnesses copy
+            // those edges instead of depending on each other.
+            let first = harness_targets.first().ok_or_else(|| {
+                ProjectError::target(format!(
+                    "the target `{}` has no harness source",
+                    target.name
+                ))
+            })?;
+            let label = harness_label(first)?;
+            packages[graph_primary].exposed = vec!["root".to_owned()];
+            packages[graph_primary].cfg = test_cfg.clone();
+            packages[graph_primary].instance =
+                test_instance_hash(package, &test_cfg.features, &cfg, &profile, &label);
+            packages[graph_primary].harness = Some(label);
+            let external_dependencies = packages[graph_primary].dependencies.clone();
+            primary = graph_primary;
+            for harness in harness_targets.iter().skip(1) {
+                let label = harness_label(harness)?;
+                packages.push(seal_plan::PlanPackage {
+                    name: package.name.clone(),
+                    version: package.version.clone(),
+                    edition: package.edition.to_string(),
+                    instance: test_instance_hash(
+                        package,
+                        &test_cfg.features,
+                        &cfg,
+                        &profile,
+                        &label,
+                    ),
+                    root: package.root.clone(),
+                    files: plan_files(harness),
+                    exposed: vec!["root".to_owned()],
+                    dependencies: external_dependencies.clone(),
+                    cfg: test_cfg.clone(),
+                    prelude: test_prelude.clone(),
+                    stdlib: test_stdlib,
+                    harness: Some(label),
+                });
+            }
         }
     }
 
@@ -433,6 +504,24 @@ fn source_date_epoch(options: &PlanOptions) -> ProjectResult<u64> {
     }
 }
 
+/// Returns the harness label of a test or benchmark target: the UTF-8 file
+/// stem of its primary source.
+fn harness_label(target: &Target) -> ProjectResult<String> {
+    target
+        .primary
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| {
+            ProjectError::target(format!(
+                "the target `{}` has a primary source `{}` without a UTF-8 file stem",
+                target.name,
+                target.primary.display()
+            ))
+        })
+}
+
 fn default_output(project: &Project, target: &Target, profile: &str) -> PathBuf {
     if let Some(path) = &target.output {
         return project.root.join(path);
@@ -465,17 +554,17 @@ fn test_instance_hash(
     features: &[String],
     cfg: &CfgEnvironment,
     profile: &PlanProfile,
-    target: &str,
+    label: &str,
 ) -> u32 {
     let mut hasher = Sha256::new();
-    hasher.update(b"seal-test-package-v2\0");
+    hasher.update(b"seal-test-package-v3\0");
     hasher.update(package.name.as_bytes());
     hasher.update(b"\0");
     hasher.update(package.version.as_bytes());
     hasher.update(b"\0");
     hasher.update(package.edition.to_string().as_bytes());
     hasher.update(b"\0");
-    hasher.update(target.as_bytes());
+    hasher.update(label.as_bytes());
     hasher.update(b"\0");
     for feature in features {
         hasher.update(feature.as_bytes());

@@ -88,6 +88,8 @@ struct TargetInfoEntry {
     generator_outputs: Vec<String>,
     generated: Vec<String>,
     native: Vec<String>,
+    auto: bool,
+    group: bool,
 }
 
 pub(crate) fn metadata(cli: &Cli, root: &Path, args: &MetadataArgs) -> ExitCode {
@@ -153,7 +155,7 @@ pub(crate) fn report_json(project: &Project, no_deps: bool) -> Result<String, St
         },
         packages: packages
             .into_iter()
-            .map(|package| package_info(package, project, !no_deps))
+            .map(|package| package_info(package, project, !no_deps, triple.as_str()))
             .collect(),
         instances: project.lockfile.instances.clone(),
     };
@@ -161,7 +163,14 @@ pub(crate) fn report_json(project: &Project, no_deps: bool) -> Result<String, St
         .map_err(|error| format!("cannot serialize metadata: {error}"))
 }
 
-fn package_info(package: &Package, project: &Project, include_dependencies: bool) -> PackageInfo {
+fn package_info(
+    package: &Package,
+    project: &Project,
+    include_dependencies: bool,
+    triple: &str,
+) -> PackageInfo {
+    let mut targets: Vec<TargetInfoEntry> = package.targets.iter().map(target_info).collect();
+    targets.extend(package.group_targets(Some(triple)).iter().map(target_info));
     let mut features: Vec<String> = package
         .manifest
         .package
@@ -200,7 +209,7 @@ fn package_info(package: &Package, project: &Project, include_dependencies: bool
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect(),
-        targets: package.targets.iter().map(target_info).collect(),
+        targets,
         modules: modules(package),
         files: package
             .files
@@ -261,6 +270,8 @@ fn target_info(target: &Target) -> TargetInfoEntry {
         generator_outputs: target.generator_outputs.clone(),
         generated: target.generated.clone(),
         native: target.native.clone(),
+        auto: target.auto,
+        group: target.group,
     }
 }
 

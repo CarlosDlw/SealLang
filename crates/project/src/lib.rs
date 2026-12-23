@@ -81,6 +81,12 @@ pub struct Target {
     pub generated: Vec<String>,
     /// Native aliases linked into this target.
     pub native: Vec<String>,
+    /// Whether the target was discovered from the package layout rather than
+    /// declared in the manifest.
+    pub auto: bool,
+    /// Whether the target is the synthetic grouped harness that combines the
+    /// package's auto integration files of one kind.
+    pub group: bool,
 }
 
 impl Target {
@@ -223,6 +229,88 @@ impl Package {
     /// Returns a target by name.
     pub fn target(&self, name: &str) -> Option<&Target> {
         self.targets.iter().find(|target| target.name == name)
+    }
+
+    /// Returns the auto-discovered integration targets of one kind that are
+    /// active for `triple`, in declaration order.
+    ///
+    /// Explicit targets are never part of a group: only targets that discovery
+    /// created for `tests/*.sl` or `benches/*.sl` carry `auto` and no `reuse`.
+    pub fn auto_integration_targets(&self, kind: TargetKind, triple: Option<&str>) -> Vec<&Target> {
+        self.targets
+            .iter()
+            .filter(|target| {
+                target.auto
+                    && !target.group
+                    && target.kind == kind
+                    && target.reuse.is_none()
+                    && triple.is_none_or(|triple| target.is_active_for(triple))
+            })
+            .collect()
+    }
+
+    /// Returns the synthetic grouped harness target for `kind`, when the
+    /// package has at least one active auto integration target of that kind.
+    ///
+    /// The group has no entry function and no output override. Its files are
+    /// the union of its members in declaration order; each member is still
+    /// planned as its own package so visibility and configuration stay intact.
+    pub fn group_target(&self, kind: TargetKind, triple: Option<&str>) -> Option<Target> {
+        let name = crate::group_name(kind)?;
+        let members = self.auto_integration_targets(kind, triple);
+        let first = members.first()?;
+        let mut files = Vec::new();
+        let mut required_features = Vec::new();
+        for member in &members {
+            for file in &member.files {
+                if !files.contains(file) {
+                    files.push(file.clone());
+                }
+            }
+            for feature in &member.required_features {
+                if !required_features.contains(feature) {
+                    required_features.push(feature.clone());
+                }
+            }
+        }
+        Some(Target {
+            name: name.to_owned(),
+            kind,
+            entry: None,
+            files,
+            primary: first.primary.clone(),
+            output: None,
+            profile: None,
+            reuse: None,
+            runtime: None,
+            panic: None,
+            linker: None,
+            sysroot: None,
+            linker_script: None,
+            link_args: Vec::new(),
+            required_features,
+            when: None,
+            generator_inputs: Vec::new(),
+            generator_outputs: Vec::new(),
+            generated: Vec::new(),
+            native: Vec::new(),
+            auto: true,
+            group: true,
+        })
+    }
+
+    /// Returns the grouped harness target named `name`, when one exists.
+    pub fn group_target_named(&self, name: &str, triple: Option<&str>) -> Option<Target> {
+        let kind = crate::group_kind(name)?;
+        self.group_target(kind, triple)
+    }
+
+    /// Returns every grouped harness target of the package for `triple`.
+    pub fn group_targets(&self, triple: Option<&str>) -> Vec<Target> {
+        [TargetKind::Test, TargetKind::Bench]
+            .into_iter()
+            .filter_map(|kind| self.group_target(kind, triple))
+            .collect()
     }
 }
 
@@ -453,6 +541,28 @@ impl Project {
         Ok(specs)
     }
 
+    /// Returns a target or the synthetic grouped harness named by `name`.
+    ///
+    /// With `group` set, `name` must name a grouped execution target. Otherwise
+    /// an explicit or auto target wins, and a grouped target is the fallback
+    /// when no target has that name.
+    pub fn execution_target(
+        &self,
+        package: usize,
+        name: &str,
+        group: bool,
+        triple: Option<&str>,
+    ) -> Option<Target> {
+        let package = self.packages.get(package)?;
+        if group {
+            return package.group_target_named(name, triple);
+        }
+        package
+            .target(name)
+            .cloned()
+            .or_else(|| package.group_target_named(name, triple))
+    }
+
     /// Returns the path of the TOML specification for `triple`.
     pub fn target_spec_path(&self, triple: &str) -> PathBuf {
         self.root
@@ -497,6 +607,24 @@ impl Project {
 /// Returns the persistent expansion cache directory for a project root.
 pub fn expansion_cache_dir(root: &Path) -> PathBuf {
     root.join("seal").join("cache").join("expand")
+}
+
+/// Returns the execution target name of the grouped harness for `kind`.
+pub fn group_name(kind: TargetKind) -> Option<&'static str> {
+    match kind {
+        TargetKind::Test => Some("tests"),
+        TargetKind::Bench => Some("benches"),
+        _ => None,
+    }
+}
+
+/// Returns the harness kind named by a grouped execution target.
+pub fn group_kind(name: &str) -> Option<TargetKind> {
+    match name {
+        "tests" => Some(TargetKind::Test),
+        "benches" => Some(TargetKind::Bench),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

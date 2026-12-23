@@ -25,6 +25,8 @@ pub(crate) struct Job {
     pub(crate) package: usize,
     /// The target name.
     pub(crate) target: String,
+    /// Whether the target is the synthetic grouped harness execution target.
+    pub(crate) group: bool,
 }
 
 pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> ExitCode {
@@ -99,10 +101,9 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
         .iter()
         .map(|job| {
             let target = project
-                .package(job.package)
-                .target(&job.target)
+                .execution_target(job.package, &job.target, job.group, None)
                 .expect("selection returns existing targets");
-            let mut options = plan_options(&args.selection, BuildMode::Build, target);
+            let mut options = plan_options(&args.selection, BuildMode::Build, &target);
             options.toolchain = toolchain.clone();
             JobRequest {
                 package: job.package,
@@ -362,11 +363,15 @@ pub(crate) fn expand_generators(project: &Project, jobs: &mut Vec<Job>) {
     while index < jobs.len() {
         let package = jobs[index].package;
         let target = jobs[index].target.clone();
-        let generators = project
-            .package(package)
-            .target(&target)
-            .map(|target| target.generated.clone())
-            .unwrap_or_default();
+        let generators = if jobs[index].group {
+            Vec::new()
+        } else {
+            project
+                .package(package)
+                .target(&target)
+                .map(|target| target.generated.clone())
+                .unwrap_or_default()
+        };
         for name in generators {
             if project.package(package).target(&name).is_some()
                 && !jobs
@@ -376,6 +381,7 @@ pub(crate) fn expand_generators(project: &Project, jobs: &mut Vec<Job>) {
                 jobs.push(Job {
                     package,
                     target: name,
+                    group: false,
                 });
             }
         }
@@ -392,12 +398,9 @@ pub(crate) fn generator_files(
     cli: &Cli,
     project: &Project,
     package: usize,
-    target_name: &str,
+    target: &seal_project::Target,
     selection: &Selection,
 ) -> Result<Vec<PathBuf>, ExitCode> {
-    let Some(target) = project.package(package).target(target_name) else {
-        return Ok(Vec::new());
-    };
     if target.generated.is_empty() {
         return Ok(Vec::new());
     }
@@ -406,7 +409,10 @@ pub(crate) fn generator_files(
         let Some(generator) = project.package(package).target(name) else {
             return Err(ui::error(
                 "E8005",
-                &format!("the target `{target_name}` declares the missing generator `{name}`"),
+                &format!(
+                    "the target `{}` declares the missing generator `{name}`",
+                    target.name
+                ),
             ));
         };
         if generator.kind != TargetKind::Generator {
@@ -462,14 +468,36 @@ pub(crate) fn select_jobs(
 ) -> Result<Vec<Job>, ExitCode> {
     let packages = select_packages_for_mode(project, selection, mode)?;
     let mut jobs = Vec::new();
+    let triple = selection
+        .target_triple
+        .clone()
+        .unwrap_or_else(|| host_triple().as_str().to_owned());
     if !selection.targets.is_empty() {
         for name in &selection.targets {
             let mut found = false;
             for package in &packages {
-                if project.package(*package).target(name).is_some() {
+                let package_ref = project.package(*package);
+                let selected = if matches!(mode, Mode::Test | Mode::Bench) {
+                    let kind = match mode {
+                        Mode::Test => TargetKind::Test,
+                        Mode::Bench => TargetKind::Bench,
+                        _ => unreachable!("mode is a harness mode"),
+                    };
+                    if seal_project::group_name(kind) == Some(name.as_str()) {
+                        package_ref
+                            .group_target(kind, Some(&triple))
+                            .or_else(|| package_ref.target(name).cloned())
+                    } else {
+                        package_ref.target(name).cloned()
+                    }
+                } else {
+                    project.execution_target(*package, name, false, Some(&triple))
+                };
+                if let Some(target) = selected {
                     jobs.push(Job {
                         package: *package,
                         target: name.clone(),
+                        group: target.group,
                     });
                     found = true;
                 }
@@ -483,13 +511,45 @@ pub(crate) fn select_jobs(
         }
         return Ok(jobs);
     }
-    let triple = selection
-        .target_triple
-        .clone()
-        .unwrap_or_else(|| host_triple().as_str().to_owned());
+    let grouped_kind = |kind: TargetKind| -> bool {
+        match mode {
+            Mode::Test => kind == TargetKind::Test,
+            Mode::Bench => kind == TargetKind::Bench,
+            Mode::Build | Mode::Check if selection.all_targets => {
+                matches!(kind, TargetKind::Test | TargetKind::Bench)
+            }
+            _ => false,
+        }
+    };
     for package in packages {
-        for target in &project.package(package).targets {
+        let package_ref = project.package(package);
+        let mut emitted_test_group = false;
+        let mut emitted_bench_group = false;
+        for target in &package_ref.targets {
             if !target.is_active_for(&triple) {
+                continue;
+            }
+            let auto_integration = target.auto
+                && !target.group
+                && target.reuse.is_none()
+                && matches!(target.kind, TargetKind::Test | TargetKind::Bench);
+            if auto_integration && grouped_kind(target.kind) {
+                let emitted = if target.kind == TargetKind::Test {
+                    &mut emitted_test_group
+                } else {
+                    &mut emitted_bench_group
+                };
+                if !*emitted {
+                    let Some(group) = package_ref.group_target(target.kind, Some(&triple)) else {
+                        continue;
+                    };
+                    jobs.push(Job {
+                        package,
+                        target: group.name,
+                        group: true,
+                    });
+                    *emitted = true;
+                }
                 continue;
             }
             let include = if selection.all_targets && !matches!(mode, Mode::Test | Mode::Bench) {
@@ -512,6 +572,7 @@ pub(crate) fn select_jobs(
                 jobs.push(Job {
                     package,
                     target: target.name.clone(),
+                    group: false,
                 });
             }
         }
@@ -689,6 +750,7 @@ pub(crate) fn plan_options(
         reproducible: true,
         source_date_epoch: None,
         toolchain: seal_toolchain::EMBEDDED_VERSION.to_owned(),
+        group: target.group,
     }
 }
 
@@ -788,6 +850,7 @@ fn lock_options(project: &Project, target: &str, selection: &Selection) -> PlanO
         reproducible: true,
         source_date_epoch: None,
         toolchain: seal_toolchain::EMBEDDED_VERSION.to_owned(),
+        group: false,
     }
 }
 

@@ -10,10 +10,11 @@ use crate::{PlanError, PlanResult};
 
 /// The plan schema version understood by this compiler.
 ///
-/// Version 3 adds the per-package edition. Version 2 plans are upgraded to the
-/// current edition in memory; version 1 plans are read as `stdlib = "none"`
-/// with no prelude.
-pub const FORMAT_VERSION: u32 = 3;
+/// Version 4 adds the optional per-package harness label. Version 3 plans are
+/// read with no harness label; version 2 plans are upgraded to the current
+/// edition in memory; version 1 plans are read as `stdlib = "none"` with no
+/// prelude.
+pub const FORMAT_VERSION: u32 = 4;
 
 /// What the compiler should produce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +151,10 @@ pub struct PlanPackage {
     /// The standard-library mode injected into this package.
     #[serde(default)]
     pub stdlib: PlanStdlibMode,
+    /// The harness label that prefixes test and benchmark names, when the
+    /// package is an integration harness rather than a library or unit target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 impl PlanPackage {
@@ -449,6 +454,7 @@ impl CompilePlan {
         }
 
         let mut names = std::collections::BTreeSet::new();
+        let mut harnesses = std::collections::BTreeSet::new();
         let mut files: std::collections::BTreeMap<PathBuf, (String, u32)> =
             std::collections::BTreeMap::new();
         for (index, package) in self.packages.iter().enumerate() {
@@ -462,6 +468,23 @@ impl CompilePlan {
                     "package `{}` instance {} appears twice in the plan",
                     package.name, package.instance
                 )));
+            }
+            if let Some(harness) = &package.harness {
+                if harness.is_empty()
+                    || harness.trim() != harness
+                    || harness.contains("::")
+                    || harness.chars().any(char::is_control)
+                {
+                    return Err(PlanError::invalid(format!(
+                        "package `{}` names the invalid harness label `{harness}`",
+                        package.name
+                    )));
+                }
+                if !harnesses.insert(harness.clone()) {
+                    return Err(PlanError::invalid(format!(
+                        "the harness label `{harness}` appears more than once in the plan"
+                    )));
+                }
             }
             if package.files.is_empty() {
                 return Err(PlanError::invalid(format!(
@@ -616,6 +639,7 @@ mod tests {
                 cfg: CfgOptions::default(),
                 prelude: None,
                 stdlib: PlanStdlibMode::None,
+                harness: None,
             }],
             primary: 0,
             stdlib: None,
@@ -631,6 +655,27 @@ mod tests {
         let mut plan = plan();
         plan.version = FORMAT_VERSION + 1;
         assert_eq!(plan.validate().unwrap_err().code(), "E8001");
+    }
+
+    #[test]
+    fn harness_labels_must_be_nonempty_well_formed_and_unique() {
+        let mut plan = plan();
+        plan.packages[0].harness = Some(String::new());
+        assert!(plan.validate().is_err());
+        plan.packages[0].harness = Some("foundation::nested".to_owned());
+        assert!(plan.validate().is_err());
+        plan.packages[0].harness = Some(" foundation".to_owned());
+        assert!(plan.validate().is_err());
+        plan.packages[0].harness = Some("foundation".to_owned());
+        plan.validate().expect("a valid harness label");
+
+        let mut other = plan.packages[0].clone();
+        other.instance = 1;
+        other.files[0].path = PathBuf::from("/demo/tests/other.sl");
+        plan.packages.push(other);
+        assert!(plan.validate().is_err());
+        plan.packages[1].harness = Some("other".to_owned());
+        plan.validate().expect("distinct harness labels");
     }
 
     #[test]

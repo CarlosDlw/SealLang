@@ -355,7 +355,17 @@ pub fn entry_names(
 }
 
 /// Returns the entries for `kind`, validating their signature.
+///
+/// A plan with harness-labelled packages collects entries from every labelled
+/// package and prefixes each name with that package's label. Unit plans carry
+/// no labels and keep collecting from the primary package with module-qualified
+/// names. Definition order is package order followed by source order, so the
+/// list is deterministic.
 fn entries(hir: &Hir, interner: &Interner, kind: HarnessKind) -> Result<Vec<Entry>, CodegenError> {
+    let labelled = hir
+        .packages()
+        .iter()
+        .any(|package| package.harness.is_some());
     let mut entries = Vec::new();
     for (definition, data) in hir.definitions().iter_enumerated() {
         let selected = match kind {
@@ -365,9 +375,18 @@ fn entries(hir: &Hir, interner: &Interner, kind: HarnessKind) -> Result<Vec<Entr
         if !selected || data.kind != DefKind::Function || data.parent.is_some() {
             continue;
         }
-        if data.package != hir.primary_package() {
-            continue;
-        }
+        let label = if labelled {
+            let package = hir.package(data.package);
+            let Some(label) = package.harness else {
+                continue;
+            };
+            Some(interner.resolve(label))
+        } else {
+            if data.package != hir.primary_package() {
+                continue;
+            }
+            None
+        };
         validate_signature(hir, interner, definition, kind)?;
         let module = hir.module(data.module);
         let mut segments: Vec<&str> = module
@@ -377,8 +396,12 @@ fn entries(hir: &Hir, interner: &Interner, kind: HarnessKind) -> Result<Vec<Entr
             .map(|segment| interner.resolve(*segment))
             .collect();
         segments.push(interner.resolve(data.name));
+        let qualified = segments.join("::");
         entries.push(Entry {
-            name: segments.join("::"),
+            name: match label {
+                Some(label) => format!("{label}::{qualified}"),
+                None => qualified,
+            },
             instance: Instance::new(definition, hir.ty_ctxt().empty_substs()),
         });
     }

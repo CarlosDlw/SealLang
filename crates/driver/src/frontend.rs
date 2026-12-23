@@ -291,8 +291,8 @@ where
 /// The frontend query cache is keyed by the target and this identity, so every
 /// plan fact that can change the lowered tree, its diagnostics, or its type
 /// facts must participate: package names, editions, instances, files, exposed
-/// API, dependency edges, prelude source, standard-library flag, and the full
-/// `cfg` environment (including `cfg(test)`, `cfg(bench)`, features, and
+/// API, dependency edges, prelude source, standard-library flag, harness label,
+/// and the full `cfg` environment (including `cfg(test)`, `cfg(bench)`, features, and
 /// declared environment values). Two targets of one project can share package
 /// names, entry, and source paths while differing only in configuration; they
 /// must never share a cached HIR or body.
@@ -308,6 +308,13 @@ pub(crate) fn package_plan_key(session: &Session, plan: &PackagePlan) -> Fingerp
         hasher.write_str(session.interner().resolve(package.name));
         hasher.write_u16(package.edition.year());
         hasher.write_u32(package.instance.index());
+        match package.harness {
+            Some(label) => {
+                hasher.write_u8(1);
+                hasher.write_str(session.interner().resolve(label));
+            }
+            None => hasher.write_u8(0),
+        }
         hasher.write_usize(package.files.len());
         for file in &package.files {
             let name = session

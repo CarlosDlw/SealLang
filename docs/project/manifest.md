@@ -115,6 +115,16 @@ recovered. This keeps a package that declares only a test target from losing
 the library that test reuses. Declare the base explicitly when its name, entry,
 profile, or sources must differ from the convention.
 
+Without `[targets]`, automatic test and benchmark targets are inferred from
+`tests/*.sl` and `benches/*.sl` and carry `auto` origin. They remain one package
+per file in the project model, but by default compile into one grouped harness
+execution target per package named `tests` (or `benches`), with outputs
+`seal/target/<profile>/tests` or `benches`. Explicit targets in `[targets]`
+never carry `auto` and are never grouped. Inferred file stems must be unique and
+must not be `tests` or `benches`; a collision is `E8003` instead of a silently
+dropped test. `seal metadata` lists inferred targets and group targets with
+`auto` and `group` fields.
+
 `target.when` accepts a typed `cfg` table (`os`, `arch`, `env`,
 `pointer-width`, `any`, `all`, `not`). An inactive target stays in the project
 model but is skipped for a build whose triple does not match.
@@ -148,7 +158,8 @@ specification is `E8060`. The built-in defaults match the triple when no file
 exists.
 
 `seal build` selects `lib`, `bin`, `staticlib`, and `cdylib` targets by
-default. `--all-targets` adds tests, benches, and examples. A library target
+default. `--all-targets` adds tests, benches, and examples, grouping automatic
+integration files into `tests`/`benches` as described above. A library target
 (`lib`, `staticlib`, or `cdylib`) cannot name an `entry`. `staticlib` writes
 `lib<name>.a` or `lib<name>.lib`; `cdylib` writes `lib<name>.so`, `lib<name>.dylib`, or
 `<name>.dll`; both expose only `export "c"` functions.

@@ -409,6 +409,7 @@ impl Fixture {
                     .find(|(target, _)| *target == index)
                     .map(|(_, source)| source.clone()),
                 stdlib: self.stdlib_packages.contains(&index),
+                harness: None,
             });
         }
 

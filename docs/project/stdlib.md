@@ -262,14 +262,15 @@ $ sealc check --no-prelude main.sl    # std without implicit names
 `--plan-file` uses the modes recorded in the plan and ignores `--core-only` and
 `--no-stdlib`.
 
-## plan v3
+## plan v4
 
-`CompilePlan` version 3 carries the standard-library identity and the edition
-of every package:
+`CompilePlan` version 4 carries the standard-library identity, the edition of
+every package, and the optional harness label of an integration harness
+package:
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "stdlib": {
     "language": "0.1",
     "version": "0.1.0",
@@ -290,7 +291,8 @@ The plan contains no absolute standard-library path and no sources. The driver
 loads the local installation, verifies language, version, and digest, and only
 then injects the packages. A user package's prelude may name another user
 package (`"package": 0`) or a standard-library package (`"stdlib": "std"`).
-Version 2 plans have no per-package edition; the driver upgrades every package
+Version 3 plans have no harness labels and load as single-package harnesses;
+version 2 plans have no per-package edition; the driver upgrades every package
 to `Edition::CURRENT` in memory. Version 1 plans are read as `stdlib = "none"`
 with no prelude, preserving the behaviour they were written for.
 

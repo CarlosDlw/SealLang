@@ -57,6 +57,7 @@ fn plan(source: &Path, entry: &str, output: Option<PathBuf>) -> CompilePlan {
             cfg: seal_plan::CfgOptions::default(),
             prelude: None,
             stdlib: seal_plan::PlanStdlibMode::None,
+            harness: None,
         }],
         primary: 0,
         stdlib: None,

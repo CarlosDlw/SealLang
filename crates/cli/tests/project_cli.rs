@@ -1261,3 +1261,86 @@ fn paths_with_spaces_and_unicode_work() {
     let build = output(seal().arg("build").arg("--project").arg(&root));
     assert_success(&build);
 }
+
+#[test]
+fn explicit_integration_targets_are_not_grouped() {
+    let fixture = fixture("explicit-target");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[project]\nname = \"explicit-target\"\n\n\
+         [package]\nname = \"explicit\"\nversion = \"0.1.0\"\n\n\
+         [targets.foundation]\nkind = \"test\"\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "public func value() -> i32 { 1 }\n",
+    );
+    write(
+        &fixture.root.join("tests/foundation.sl"),
+        "use explicit::value;\n\
+         test func explicit_entry() { assert_eq!(value(), 1); }\n",
+    );
+    write(
+        &fixture.root.join("tests/other.sl"),
+        "test func other_entry() { assert_eq!(1, 1); }\n",
+    );
+
+    let listed = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--list"),
+    );
+    assert_success(&listed);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    let names: Vec<&str> = stdout.lines().collect();
+    assert!(names.contains(&"foundation::explicit_entry"), "{stdout}");
+    assert!(!stdout.contains("other_entry"), "{stdout}");
+
+    let run = output(seal().arg("test").arg("--project").arg(&fixture.root));
+    assert_success(&run);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("PASS foundation::explicit_entry"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("other_entry"), "{stdout}");
+
+    let build = output(
+        seal()
+            .arg("build")
+            .arg("--all-targets")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&build);
+    let artifacts = fixture.root.join("seal/target/dev");
+    assert!(artifacts.join("foundation").is_file());
+    assert!(!artifacts.join("tests").exists());
+
+    let metadata = output(
+        seal()
+            .arg("metadata")
+            .arg("--json")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&metadata);
+    let value: serde_json::Value = serde_json::from_slice(&metadata.stdout).expect("metadata JSON");
+    let targets = value["packages"][0]["targets"]
+        .as_array()
+        .expect("targets array");
+    let foundation = targets
+        .iter()
+        .find(|target| target["name"] == "foundation")
+        .expect("explicit target");
+    assert_eq!(foundation["auto"], false);
+    assert_eq!(foundation["group"], false);
+    assert!(
+        targets
+            .iter()
+            .all(|target| target["name"] != "tests" && target["group"] == false),
+        "explicit targets must not create a group: {targets:?}"
+    );
+}

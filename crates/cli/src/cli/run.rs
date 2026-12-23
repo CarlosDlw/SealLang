@@ -48,6 +48,7 @@ pub(crate) fn run(cli: &Cli, root: &std::path::Path, args: &RunArgs) -> ExitCode
         vec![crate::cli::build::Job {
             package,
             target: name.clone(),
+            group: false,
         }]
     } else {
         match select_jobs(&project, &args.selection, Mode::Run) {
@@ -63,8 +64,7 @@ pub(crate) fn run(cli: &Cli, root: &std::path::Path, args: &RunArgs) -> ExitCode
     }
     let job = &jobs[0];
     let target = project
-        .package(job.package)
-        .target(&job.target)
+        .execution_target(job.package, &job.target, job.group, None)
         .expect("selection returns existing targets");
     if !target.is_runnable() {
         return ui::error(
@@ -87,15 +87,9 @@ pub(crate) fn run(cli: &Cli, root: &std::path::Path, args: &RunArgs) -> ExitCode
     if let Err(code) = prepare_lockfile(cli, &project, &triple, &args.selection) {
         return code;
     }
-    let mut options = plan_options(&args.selection, BuildMode::Build, target);
+    let mut options = plan_options(&args.selection, BuildMode::Build, &target);
     options.toolchain = toolchain;
-    match crate::cli::build::generator_files(
-        cli,
-        &project,
-        job.package,
-        &job.target,
-        &args.selection,
-    ) {
+    match crate::cli::build::generator_files(cli, &project, job.package, &target, &args.selection) {
         Ok(files) => options.extra_files = files,
         Err(code) => return code,
     }

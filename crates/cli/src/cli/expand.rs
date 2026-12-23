@@ -45,8 +45,7 @@ fn expand_job(
     trace: bool,
 ) -> Result<(), ExitCode> {
     let target = project
-        .package(job.package)
-        .target(&job.target)
+        .execution_target(job.package, &job.target, job.group, None)
         .ok_or_else(|| {
             ui::error(
                 "E8091",
@@ -62,7 +61,7 @@ fn expand_job(
         "seal-expand-{}-{sequence}.plan.json",
         std::process::id()
     ));
-    let options = plan_options(selection, BuildMode::Check, target);
+    let options = plan_options(selection, BuildMode::Check, &target);
     let plan = project
         .compile_plan(job.package, &job.target, &options)
         .map_err(|error| ui::error(error.code(), error.message()))?;

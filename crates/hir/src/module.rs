@@ -166,6 +166,9 @@ pub struct PackageData {
     pub cfg: crate::CfgEnvironment,
     /// Whether this package is part of the standard library.
     pub stdlib: bool,
+    /// The harness label that prefixes this package's test and benchmark
+    /// entries, when the package is an integration harness.
+    pub harness: Option<Symbol>,
 }
 
 /// One source file in a package plan.
@@ -208,6 +211,7 @@ impl PackagePlan {
                 cfg: crate::CfgEnvironment::default(),
                 prelude: None,
                 stdlib: false,
+                harness: None,
             }],
             primary: PackageId::from_usize(0),
         }
@@ -243,6 +247,9 @@ pub struct PackagePlanEntry {
     /// the standard library may declare host operations, which is why the fact has
     /// to travel with the package rather than be guessed from its name.
     pub stdlib: bool,
+    /// The harness label that prefixes this package's test and benchmark
+    /// entries, when the package is an integration harness.
+    pub harness: Option<Symbol>,
 }
 
 /// The plan-provided source of a package prelude.
@@ -836,6 +843,7 @@ impl ModuleGraph {
                 dependencies: Vec::new(),
                 cfg: entry.cfg.clone(),
                 stdlib: entry.stdlib,
+                harness: entry.harness,
             });
 
             for file in &entry.files {

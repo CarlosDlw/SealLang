@@ -609,7 +609,7 @@ fn all_targets_accepts_imports_used_by_test_bodies() {
     assert_success(&tested);
     let stdout = String::from_utf8_lossy(&tested.stdout);
     assert!(stdout.contains("PASS uses_helper"), "{stdout}");
-    assert!(stdout.contains("PASS uses_value"), "{stdout}");
+    assert!(stdout.contains("PASS integration::uses_value"), "{stdout}");
     let stderr = String::from_utf8_lossy(&tested.stderr);
     assert!(
         !stderr.contains("unused_import") && !stderr.contains("never used"),
@@ -824,4 +824,502 @@ fn doctor_reports_the_extended_checks_and_rejects_unknown_lints() {
     for key in ["sandbox", "registry", "manifest", "stdlib", "disk"] {
         assert!(report.get(key).is_some(), "missing {key}: {report}");
     }
+}
+
+fn grouped_fixture(name: &str) -> Fixture {
+    let fixture = fixture(name);
+    write(
+        &fixture.root.join("seal.toml"),
+        r#"[package]
+name = "grouped"
+version = "0.1.0"
+"#,
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        r#"public func double(value: i32) -> i32 { value * 2 }
+
+func hidden() -> i32 { 7 }
+
+test func unit_passes() { assert_eq!(hidden(), 7); }
+"#,
+    );
+    write(
+        &fixture.root.join("tests/foundation.sl"),
+        r#"use grouped::double;
+
+macro declare_generated -> item {
+  () => {
+    @test func generated_entry() { assert_eq!(double(1), 2); }
+  }
+}
+
+declare_generated!();
+
+@test
+func shared_name() { assert_eq!(double(2), 4); }
+
+test func foundation_only() { assert_eq!(double(3), 6); }
+"#,
+    );
+    write(
+        &fixture.root.join("tests/runtime.sl"),
+        r#"module runtime_cases;
+
+use grouped::double;
+
+test func shared_name() { assert_eq!(double(4), 8); }
+
+@test func attribute_entry() { assert_eq!(double(5), 10); }
+"#,
+    );
+    fixture
+}
+
+#[test]
+fn grouped_integration_tests_share_one_harness_and_keep_file_prefixes() {
+    let fixture = grouped_fixture("grouped-harness");
+    let listed = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--list"),
+    );
+    assert_success(&listed);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    let names: Vec<&str> = stdout.lines().collect();
+    for expected in [
+        "unit_passes",
+        "foundation::generated_entry",
+        "foundation::shared_name",
+        "foundation::foundation_only",
+        "runtime::runtime_cases::shared_name",
+        "runtime::runtime_cases::attribute_entry",
+    ] {
+        assert!(names.contains(&expected), "missing {expected}: {stdout}");
+    }
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| **name == "foundation::shared_name")
+            .count(),
+        1
+    );
+
+    let run = output(seal().arg("test").arg("--project").arg(&fixture.root));
+    assert_success(&run);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        stdout.matches("frontend grouped.tests").count(),
+        1,
+        "{stdout}"
+    );
+    assert!(!stdout.contains("grouped.foundation"), "{stdout}");
+    assert!(!stdout.contains("grouped.runtime"), "{stdout}");
+    assert!(stdout.contains("frontend grouped.unit"), "{stdout}");
+    for expected in [
+        "PASS unit_passes",
+        "PASS foundation::generated_entry",
+        "PASS foundation::shared_name",
+        "PASS foundation::foundation_only",
+        "PASS runtime::runtime_cases::shared_name",
+        "PASS runtime::runtime_cases::attribute_entry",
+    ] {
+        assert!(stdout.contains(expected), "missing {expected}: {stdout}");
+    }
+    assert!(stdout.contains("6 passed"), "{stdout}");
+
+    let exact = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--filter")
+            .arg("foundation::shared_name")
+            .arg("--exact"),
+    );
+    assert_success(&exact);
+    let stdout = String::from_utf8_lossy(&exact.stdout);
+    assert!(stdout.contains("PASS foundation::shared_name"), "{stdout}");
+    assert!(!stdout.contains("runtime::"), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+
+    let skipped = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--filter")
+            .arg("shared_name")
+            .arg("--skip")
+            .arg("foundation::"),
+    );
+    assert_success(&skipped);
+    let stdout = String::from_utf8_lossy(&skipped.stdout);
+    assert!(
+        stdout.contains("PASS runtime::runtime_cases::shared_name"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("PASS foundation::"), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+
+    let json = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--filter")
+            .arg("shared_name")
+            .arg("--format")
+            .arg("json"),
+    );
+    assert_success(&json);
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&json.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("NDJSON line"))
+        .collect();
+    assert_eq!(events.len(), 3);
+    for event in &events[..2] {
+        assert_eq!(event["package"], "grouped");
+        assert_eq!(event["target"], "tests");
+        assert_eq!(event["status"], "passed");
+    }
+
+    let selected = output(
+        seal()
+            .arg("test")
+            .arg("foundation")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&selected);
+    let stdout = String::from_utf8_lossy(&selected.stdout);
+    assert!(stdout.contains("PASS foundation::shared_name"), "{stdout}");
+    assert!(
+        stdout.contains("PASS foundation::foundation_only"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("PASS foundation::generated_entry"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("runtime::"), "{stdout}");
+    assert!(!stdout.contains("PASS unit_passes"), "{stdout}");
+    assert!(stdout.contains("3 passed"), "{stdout}");
+
+    let artifacts = fixture.root.join("seal/target/dev");
+    let _ = std::fs::remove_file(artifacts.join("foundation"));
+    let _ = std::fs::remove_file(artifacts.join("runtime"));
+    let build = output(
+        seal()
+            .arg("build")
+            .arg("--all-targets")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&build);
+    assert!(
+        artifacts.join("tests").is_file(),
+        "the grouped harness is built"
+    );
+    assert!(!artifacts.join("foundation").exists());
+    assert!(!artifacts.join("runtime").exists());
+
+    let explicit_build = output(
+        seal()
+            .arg("build")
+            .arg("foundation")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&explicit_build);
+    assert!(artifacts.join("foundation").is_file());
+
+    let check = output(
+        seal()
+            .arg("check")
+            .arg("--all-targets")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&check);
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(stdout.contains("Checking grouped tests"), "{stdout}");
+    assert!(!stdout.contains("Checking grouped foundation"), "{stdout}");
+
+    let completion = output(
+        seal()
+            .env("COMPLETE", "zsh")
+            .env("_CLAP_COMPLETE_INDEX", "2")
+            .args(["--", "seal", "test", ""])
+            .current_dir(&fixture.root),
+    );
+    assert_success(&completion);
+    let stdout = String::from_utf8_lossy(&completion.stdout);
+    assert!(stdout.lines().any(|line| line == "tests"), "{stdout}");
+
+    let metadata = output(
+        seal()
+            .arg("metadata")
+            .arg("--json")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&metadata);
+    let value: serde_json::Value = serde_json::from_slice(&metadata.stdout).expect("metadata JSON");
+    let targets = value["packages"][0]["targets"]
+        .as_array()
+        .expect("targets array");
+    let group = targets
+        .iter()
+        .find(|target| target["name"] == "tests")
+        .expect("grouped execution target");
+    assert_eq!(group["kind"], "test");
+    assert_eq!(group["auto"], true);
+    assert_eq!(group["group"], true);
+    assert_eq!(group["files"].as_array().map(Vec::len), Some(2));
+    let auto = targets
+        .iter()
+        .find(|target| target["name"] == "foundation")
+        .expect("auto integration target");
+    assert_eq!(auto["auto"], true);
+    assert_eq!(auto["group"], false);
+}
+
+#[test]
+fn grouped_integration_harnesses_enforce_privacy_and_cfg() {
+    let privacy = fixture("grouped-privacy");
+    write(
+        &privacy.root.join("seal.toml"),
+        "[package]\nname = \"privacy\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &privacy.root.join("src/lib.sl"),
+        "public func value() -> i32 { 1 }\n\
+         func hidden() -> i32 { 2 }\n\
+         test func unit_sees_private() { assert_eq!(hidden(), 2); }\n",
+    );
+    write(
+        &privacy.root.join("tests/ok.sl"),
+        "use privacy::value;\n\
+         test func integration_ok() { assert_eq!(value(), 1); }\n",
+    );
+    let unit = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&privacy.root)
+            .arg("--filter")
+            .arg("unit_sees_private"),
+    );
+    assert_success(&unit);
+    let integration = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&privacy.root)
+            .arg("--filter")
+            .arg("integration_ok"),
+    );
+    assert_success(&integration);
+    let stdout = String::from_utf8_lossy(&integration.stdout);
+    assert!(stdout.contains("PASS ok::integration_ok"), "{stdout}");
+
+    write(
+        &privacy.root.join("tests/private_access.sl"),
+        "use privacy::hidden;\n\
+         test func cannot_see_private() { assert_eq!(hidden(), 2); }\n",
+    );
+    let broken = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&privacy.root)
+            .arg("--filter")
+            .arg("integration_ok"),
+    );
+    assert_eq!(broken.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&broken.stderr);
+    assert!(stderr.contains("E2072"), "{stderr}");
+    assert!(
+        stderr.contains("hidden") && stderr.contains("private"),
+        "{stderr}"
+    );
+
+    let cfg = fixture("grouped-cfg");
+    write(
+        &cfg.root.join("seal.toml"),
+        "[package]\nname = \"cfgdemo\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &cfg.root.join("src/lib.sl"),
+        "public func value() -> i32 { 1 }\n\
+         cfg(test) public func only_unit() -> i32 { 2 }\n\
+         test func unit_sees_cfg_test() { assert_eq!(only_unit(), 2); }\n",
+    );
+    write(
+        &cfg.root.join("tests/ok.sl"),
+        "use cfgdemo::value;\n\
+         cfg(test) func integration_helper() -> i32 { 2 }\n\
+         test func integration_cfg_test() { assert_eq!(value(), 1); assert_eq!(integration_helper(), 2); }\n",
+    );
+    let unit_cfg = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&cfg.root)
+            .arg("--filter")
+            .arg("unit_sees_cfg_test"),
+    );
+    assert_success(&unit_cfg);
+    let integration_cfg = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&cfg.root)
+            .arg("--filter")
+            .arg("integration_cfg_test"),
+    );
+    assert_success(&integration_cfg);
+    let stdout = String::from_utf8_lossy(&integration_cfg.stdout);
+    assert!(stdout.contains("PASS ok::integration_cfg_test"), "{stdout}");
+    write(
+        &cfg.root.join("tests/cfg_access.sl"),
+        "use cfgdemo::only_unit;\n\
+         test func bad_cfg_access() { assert_eq!(only_unit(), 2); }\n",
+    );
+    let cfg_broken = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&cfg.root)
+            .arg("--filter")
+            .arg("integration_cfg_test"),
+    );
+    assert_eq!(cfg_broken.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&cfg_broken.stderr);
+    assert!(stderr.contains("tests/cfg_access.sl"), "{stderr}");
+    assert!(stderr.contains("only_unit"), "{stderr}");
+}
+
+#[test]
+fn grouped_plan_reports_diagnostics_from_every_file() {
+    let fixture = fixture("grouped-diagnostics");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[package]\nname = \"diagdemo\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "public func value() -> i32 { 1 }\n",
+    );
+    write(
+        &fixture.root.join("tests/first.sl"),
+        "test func broken() { missing_first(); }\n",
+    );
+    write(
+        &fixture.root.join("tests/second.sl"),
+        "test func also_broken() { missing_second(); }\n",
+    );
+    let broken = output(seal().arg("test").arg("--project").arg(&fixture.root));
+    assert_eq!(broken.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&broken.stderr);
+    assert!(stderr.contains("tests/first.sl"), "{stderr}");
+    assert!(stderr.contains("tests/second.sl"), "{stderr}");
+    assert!(stderr.contains("missing_first"), "{stderr}");
+    assert!(stderr.contains("missing_second"), "{stderr}");
+}
+
+#[test]
+fn grouped_benchmarks_share_one_harness_and_keep_file_prefixes() {
+    let fixture = fixture("grouped-benches");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[package]\nname = \"benched\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "public func value() -> i32 { 1 }\n",
+    );
+    write(
+        &fixture.root.join("benches/one.sl"),
+        "bench func alpha() { assert_eq!(1, 1); }\n",
+    );
+    write(
+        &fixture.root.join("benches/two.sl"),
+        "bench func beta() { assert_eq!(2, 2); }\n",
+    );
+    let listed = output(
+        seal()
+            .arg("bench")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--list"),
+    );
+    assert_success(&listed);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    let names: Vec<&str> = stdout.lines().collect();
+    assert!(names.contains(&"one::alpha"), "{stdout}");
+    assert!(names.contains(&"two::beta"), "{stdout}");
+
+    let bench = output(
+        seal()
+            .arg("bench")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--iterations")
+            .arg("1")
+            .arg("--samples")
+            .arg("1"),
+    );
+    assert_success(&bench);
+    let stdout = String::from_utf8_lossy(&bench.stdout);
+    assert!(stdout.contains("one::alpha"), "{stdout}");
+    assert!(stdout.contains("two::beta"), "{stdout}");
+    assert!(stdout.contains("ns/iter"), "{stdout}");
+
+    let build = output(
+        seal()
+            .arg("build")
+            .arg("--all-targets")
+            .arg("--project")
+            .arg(&fixture.root),
+    );
+    assert_success(&build);
+    let artifacts = fixture.root.join("seal/target/dev");
+    assert!(artifacts.join("benches").is_file());
+    assert!(!artifacts.join("one").exists());
+    assert!(!artifacts.join("two").exists());
+}
+
+#[test]
+fn an_empty_group_reports_no_tests_without_starting_a_list_process() {
+    let fixture = fixture("grouped-empty");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[package]\nname = \"emptygroup\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "public func value() -> i32 { 1 }\n",
+    );
+    write(
+        &fixture.root.join("tests/empty.sl"),
+        "use emptygroup::value;\n\
+         @cfg(false)\n\
+         test func disabled_entry() { assert_eq!(value(), 1); }\n",
+    );
+    let empty = output(
+        seal()
+            .arg("test")
+            .arg("--project")
+            .arg(&fixture.root)
+            .arg("--verbose"),
+    );
+    assert_success(&empty);
+    let stdout = String::from_utf8_lossy(&empty.stdout);
+    let stderr = String::from_utf8_lossy(&empty.stderr);
+    assert!(stdout.contains("no tests to run"), "{stdout}");
+    assert!(stderr.contains("0 `--list` process(es)"), "{stderr}");
 }

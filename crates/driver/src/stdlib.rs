@@ -190,6 +190,7 @@ pub(crate) fn load(
             // These entries are the standard library the toolchain ships, which
             // is the only place a host operation may be declared.
             stdlib: true,
+            harness: None,
         });
     }
 

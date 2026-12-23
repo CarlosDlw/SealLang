@@ -284,6 +284,15 @@ normalized to underscores, so `lib-tests` is imported as `lib_tests`. Inside an
 integration test, `root` means the test package's own root (the target that
 contains the test file and its `include` helpers), not the library root.
 
+Integration harness entry names are qualified with the file stem before the
+module path and function: `<stem>::<module path>::<function>` (for example
+`foundation::integration_uses_the_public_api`, or
+`runtime::suite::helper` when the file declares `module suite;`). This prefix is
+the same whether the file runs in the default grouped harness named `tests` or
+an explicit target, so `--exact` names do not depend on the selection mode.
+Substring `--filter` matches continue to work; unit test names stay
+`module::name` or `name`.
+
 Importing a private item from an integration test is an ordinary visibility
 error (`E2070`/`E2072`); the test cannot bypass the package boundary. This is
 the contract to rely on when checking that a library is usable from outside.
@@ -309,8 +318,20 @@ usual targets:
 The automatic unit target is named `unit`, except when the package itself is
 named `unit`; then it is named `unit-tests`. Each `tests/<stem>.sl` becomes a
 test target named `<stem>`, and each `benches/<stem>.sl` becomes a benchmark
-target named `<stem>`. A file whose stem collides with an existing target is
-skipped.
+target named `<stem>`. A file whose stem collides with an existing target or the
+reserved group names `tests`/`benches` is rejected with `E8003` instead of being
+silently skipped; rename the file or declare targets explicitly.
+
+Inferred test and benchmark targets carry `auto` origin. Their files remain
+separate packages with their own visibility and `cfg(test)`/`cfg(bench)`
+configuration, but by default all automatic integration files of one package
+compile into one grouped harness execution target named `tests` (or `benches`).
+The group produces `seal/target/<profile>/tests` or `benches`, while an explicit
+positional target such as `seal test foundation` builds only that file's target
+with the same file-stem-qualified entry names. Explicit manifest targets have
+no `auto` origin and are never grouped, even when they target a file under
+`tests/` or `benches/`. `seal metadata` lists both the inferred targets and the
+synthetic group targets (`auto: true`, `group: true`).
 
 A unit target is created only for a library package. A binary has no library
 target to merge, so its unit-style tests should live in `tests/*.sl` or in an
@@ -473,8 +494,10 @@ configuration.
 Every test or benchmark target whose files are not already part of a package's
 base target adds its own analysis view. An integration test therefore sees only
 the public API of the library, and a helper shared through `include` by two
-targets is compiled once per view, exactly as `seal test` compiles each target.
-The view that owns a file decides which configuration answers a request for it.
+targets is compiled once per view. `seal test` groups automatic integration
+files into one harness without merging their packages, so the editor's per-file
+views keep the same package boundaries and configurations; the view that owns a
+file decides which configuration answers a request for it.
 
 The base view is a test view, not a dual-configuration editor: code under
 `cfg(not(test))` is not analyzed, and `assert` is accepted everywhere in a

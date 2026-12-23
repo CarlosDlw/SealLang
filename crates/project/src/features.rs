@@ -119,12 +119,7 @@ pub(crate) fn resolve(
     } else {
         requested.extend(options.features.iter().cloned());
     }
-    requested.extend(
-        package_manifest
-            .target(&target.name)
-            .map(|target| target.required_features.clone())
-            .unwrap_or_default(),
-    );
+    requested.extend(target.required_features.iter().cloned());
     let primary = builder.visit(package, requested, false)?;
     let features = &builder.instances[primary].features;
     for required in &target.required_features {

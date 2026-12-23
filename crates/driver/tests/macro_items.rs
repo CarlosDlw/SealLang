@@ -210,6 +210,7 @@ fn two_packages_use_one_item_macro() {
                 cfg: seal_plan::CfgOptions::default(),
                 prelude: None,
                 stdlib: seal_plan::PlanStdlibMode::None,
+                harness: None,
             },
             PlanPackage {
                 name: "beta".to_owned(),
@@ -229,6 +230,7 @@ fn two_packages_use_one_item_macro() {
                 cfg: seal_plan::CfgOptions::default(),
                 prelude: None,
                 stdlib: seal_plan::PlanStdlibMode::None,
+                harness: None,
             },
         ],
         primary: 1,

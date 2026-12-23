@@ -555,6 +555,7 @@ fn package_plan(
                 cfg: CfgEnvironment::default(),
                 prelude: None,
                 stdlib: false,
+                harness: None,
             },
             PackagePlanEntry {
                 name: primary_name,
@@ -572,6 +573,7 @@ fn package_plan(
                 cfg: CfgEnvironment::default(),
                 prelude: None,
                 stdlib: false,
+                harness: None,
             },
         ],
         primary: PackageId::from_usize(1),

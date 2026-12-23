@@ -554,6 +554,7 @@ fn compile_input(
         cfg: seal_hir::CfgEnvironment::default(),
         prelude: injection.prelude,
         stdlib: false,
+        harness: None,
     };
     let mut packages = injection.entries;
     packages.push(user);
@@ -1088,6 +1089,10 @@ fn compile_plan_file(
             cfg,
             prelude,
             stdlib: false,
+            harness: package
+                .harness
+                .as_deref()
+                .map(|label| session.interner().intern(label)),
         });
     }
     let stdlib_key = plan

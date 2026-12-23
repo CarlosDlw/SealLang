@@ -284,6 +284,7 @@ impl Project {
                     module: module_path(&prelude.module, interner),
                 }),
                 stdlib: package.stdlib,
+                harness: None,
             })
             .collect();
         PackagePlan {

@@ -124,6 +124,8 @@ fn infer_base(root: &Path, package_name: &str, files: &[PathBuf]) -> ProjectResu
             generator_outputs: Vec::new(),
             generated: Vec::new(),
             native: Vec::new(),
+            auto: true,
+            group: false,
         };
         return Ok(Some(target));
     }
@@ -151,6 +153,8 @@ fn infer_base(root: &Path, package_name: &str, files: &[PathBuf]) -> ProjectResu
             generator_outputs: Vec::new(),
             generated: Vec::new(),
             native: Vec::new(),
+            auto: true,
+            group: false,
         };
         return Ok(Some(target));
     }
@@ -196,15 +200,27 @@ fn automatic_tests(root: &Path, base: Target) -> ProjectResult<Vec<Target>> {
             generator_outputs: Vec::new(),
             generated: Vec::new(),
             native: Vec::new(),
+            auto: true,
+            group: false,
         });
     }
     for (directory, kind) in [("tests", TargetKind::Test), ("benches", TargetKind::Bench)] {
+        let group = crate::group_name(kind).unwrap_or(directory);
         for file in source_files_in(&root.join(directory))? {
             let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
+            if stem == group {
+                return Err(ProjectError::target(format!(
+                    "the auto-discovered integration file `{}` uses the reserved harness group name `{group}`; rename the file or declare targets explicitly in `seal.toml`",
+                    file.display()
+                )));
+            }
             if targets.iter().any(|target| target.name == stem) {
-                continue;
+                return Err(ProjectError::target(format!(
+                    "the auto-discovered integration file `{}` uses the target name `{stem}`, which is already taken; rename the file or declare targets explicitly in `seal.toml`",
+                    file.display()
+                )));
             }
             targets.push(Target {
                 name: stem.to_owned(),
@@ -227,6 +243,8 @@ fn automatic_tests(root: &Path, base: Target) -> ProjectResult<Vec<Target>> {
                 generator_outputs: Vec::new(),
                 generated: Vec::new(),
                 native: Vec::new(),
+                auto: true,
+                group: false,
             });
         }
     }
@@ -420,6 +438,8 @@ fn build_one(
         generator_outputs: declaration.outputs.clone(),
         generated: declaration.generated.clone(),
         native: declaration.native.clone(),
+        auto: false,
+        group: false,
     })
 }
 

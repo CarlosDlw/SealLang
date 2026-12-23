@@ -111,13 +111,11 @@ pub(crate) fn check_jobs_with(
     let mut requests = Vec::with_capacity(jobs.len());
     for job in jobs {
         let target = project
-            .package(job.package)
-            .target(&job.target)
+            .execution_target(job.package, &job.target, job.group, None)
             .expect("selection returns existing targets");
-        let mut options = crate::cli::build::plan_options(selection, BuildMode::Check, target);
+        let mut options = crate::cli::build::plan_options(selection, BuildMode::Check, &target);
         options.toolchain = toolchain.clone();
-        match crate::cli::build::generator_files(cli, project, job.package, &job.target, selection)
-        {
+        match crate::cli::build::generator_files(cli, project, job.package, &target, selection) {
             Ok(files) => options.extra_files = files,
             Err(code) => return code,
         }

@@ -424,12 +424,20 @@ impl<'a> Builder<'a> {
         let mut entries = Vec::with_capacity(requests.len());
         for request in requests {
             let package = self.project.package(request.package);
-            let target = package.target(&request.target).ok_or_else(|| {
-                BuildError::action(format!(
-                    "the check target `{}` does not exist in package `{}`",
-                    request.target, package.name
-                ))
-            })?;
+            let target = self
+                .project
+                .execution_target(
+                    request.package,
+                    &request.target,
+                    request.options.group,
+                    Some(&request.options.target),
+                )
+                .ok_or_else(|| {
+                    BuildError::action(format!(
+                        "the check target `{}` does not exist in package `{}`",
+                        request.target, package.name
+                    ))
+                })?;
             let mut options = request.options.clone();
             options.mode = seal_plan::BuildMode::Check;
             options.output = None;
@@ -588,10 +596,14 @@ impl<'a> Builder<'a> {
         arguments
     }
 
-    fn target(&self, job: &JobRequest) -> &Target {
+    fn target(&self, job: &JobRequest) -> Target {
         self.project
-            .package(job.package)
-            .target(&job.target)
+            .execution_target(
+                job.package,
+                &job.target,
+                job.options.group,
+                Some(&job.options.target),
+            )
             .expect("the CLI selects existing targets")
     }
 
@@ -662,7 +674,7 @@ impl<'a> Builder<'a> {
         let mut result = Vec::new();
         for (job, frontend_key, count, settings) in frontends {
             let target = self.target(job);
-            let path = target_output(self.project, target);
+            let path = target_output(self.project, &target);
             let link_key = {
                 let frontend = records.get(&frontend_key).ok_or_else(|| {
                     BuildError::action(format!("the frontend `{}` produced no record", job.target))
@@ -805,7 +817,7 @@ impl<'a> Builder<'a> {
             let path = plan
                 .output
                 .clone()
-                .unwrap_or_else(|| target_output(self.project, target));
+                .unwrap_or_else(|| target_output(self.project, &target));
             let count = if target.is_executable() {
                 plan.profile.codegen_units.max(1)
             } else {

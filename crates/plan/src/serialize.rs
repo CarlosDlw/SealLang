@@ -24,11 +24,10 @@ impl CompilePlan {
 
     /// Parses and validates a plan from JSON text.
     ///
-    /// Version 1 plans are migrated in place: they gain the current schema
-    /// number, every package keeps `stdlib = "none"`, and the plan names no
-    /// standard library. Version 2 plans gain the current edition for every
-    /// package. Both preserve the behavior of plans written before the field
-    /// existed.
+    /// Older plans are migrated in place: they gain the current schema
+    /// number, every package carries an edition, and version 1 plans keep
+    /// `stdlib = "none"` and name no standard library. Version 3 plans gain
+    /// no harness label, which preserves their single-package behavior.
     pub fn from_json(text: &str) -> PlanResult<Self> {
         let mut value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
             PlanError::schema(format!("the compile plan is not valid JSON: {error}"))
@@ -37,7 +36,7 @@ impl CompilePlan {
             .get("version")
             .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| PlanError::schema("the compile plan has no integer `version` field"))?;
-        if version <= 2 {
+        if version < u64::from(crate::FORMAT_VERSION) {
             value["version"] = serde_json::Value::from(crate::FORMAT_VERSION);
             if let Some(packages) = value
                 .get_mut("packages")
@@ -134,6 +133,7 @@ mod tests {
                 cfg: CfgOptions::default(),
                 prelude: None,
                 stdlib: crate::PlanStdlibMode::None,
+                harness: None,
             }],
             primary: 0,
             stdlib: None,
@@ -265,5 +265,34 @@ mod tests {
         let error =
             CompilePlan::from_json("{\"version\": 1}").expect_err("an incomplete plan is rejected");
         assert_eq!(error.code(), "E8001");
+    }
+
+    #[test]
+    fn a_version_three_plan_migrates_without_a_harness_label() {
+        let text = "{\"version\":3,\"target\":\"x86_64-unknown-linux-gnu\",\"profile\":{},\"mode\":\"check\",\"packages\":[{\"name\":\"demo\",\"version\":\"0.1.0\",\"edition\":\"2026\",\"instance\":0,\"root\":\"/demo\",\"files\":[{\"path\":\"/demo/src/main.sl\",\"primary\":true}]}],\"primary\":0}";
+        let plan = CompilePlan::from_json(text).expect("the version three plan loads");
+        assert_eq!(plan.version, FORMAT_VERSION);
+        assert!(plan.packages[0].harness.is_none());
+        let serialized = plan.to_json().expect("the migrated plan serializes");
+        assert!(!serialized.contains("harness"));
+    }
+
+    #[test]
+    fn a_version_four_plan_round_trips_harness_labels() {
+        let mut plan = plan();
+        plan.packages[0].harness = Some("foundation".to_owned());
+        let mut other = plan.packages[0].clone();
+        other.name = "other".to_owned();
+        other.instance = 1;
+        other.files[0].path = PathBuf::from("/demo/tests/other.sl");
+        other.harness = Some("other".to_owned());
+        plan.packages.push(other);
+        plan.primary = 0;
+        let text = plan.to_json().expect("the plan serializes");
+        assert!(text.contains("\"harness\": \"foundation\""));
+        let parsed = CompilePlan::from_json(&text).expect("the plan parses");
+        assert_eq!(parsed, plan);
+        assert_eq!(parsed.packages[0].harness.as_deref(), Some("foundation"));
+        assert_eq!(parsed.packages[1].harness.as_deref(), Some("other"));
     }
 }

@@ -128,6 +128,7 @@ impl StdFixture {
                 // The fixture's `core` and `std` are the standard library the
                 // test runs, which is what lets them declare host operations.
                 stdlib: true,
+                harness: None,
             });
         }
 
@@ -168,6 +169,7 @@ impl StdFixture {
             ],
             cfg: CfgEnvironment::default(),
             prelude,
+            harness: None,
         });
 
         let plan = PackagePlan {

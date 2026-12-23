@@ -69,7 +69,9 @@ root package or `default-members` is ambiguous (`E8005`); select with `-p` or
 package, and `--exclude <PACKAGE>` removes one by package name. Dependencies of
 a selected package are still compiled inside its plan, so `-p app` builds the
 library chain `app` consumes. `--all-targets` adds tests, benches, and
-examples. A positional target name selects one target.
+examples, and groups automatic integration files into the `tests` and
+`benches` execution targets. A positional target name selects one target; a
+positional `tests` or `benches` selects the grouped harness when one exists.
 
 See [`workspaces.md`](workspaces.md) for the package/target decision guide and
 worked multi-app layouts.
@@ -437,17 +439,41 @@ span and the optional message. A package without a `[targets]` table
 automatically gets a `unit` target that reuses the library (`reuse = "lib"`,
 with access to private items), one target per `tests/*.sl` integration file, and
 one per `benches/*.sl` file. Integration targets depend on the library and see
-only its public API. A binary-only package has no library to reuse, so it gets
-no automatic `unit` target and `@test` functions in `src/main.sl` are not
-discovered: put them in `tests/*.sl` or declare a `kind = "test"` target over
-that source. Without a test target, `seal test` reports `E8100`.
+only its public API. Inferred targets carry `auto` origin; explicit manifest
+targets do not, and they are never grouped. A binary-only package has no
+library to reuse, so it gets no automatic `unit` target and `@test` functions
+in `src/main.sl` are not discovered: put them in `tests/*.sl` or declare a
+`kind = "test"` target over that source. Without a test target, `seal test`
+reports `E8100`. An automatic integration file whose stem collides with an
+existing target or the reserved group names `tests`/`benches` is rejected with
+`E8003` instead of being skipped.
+
+Each automatic integration file remains a separate package with its own
+visibility and `cfg(test)`/`cfg(bench)` configuration, and receives a harness
+label equal to its file stem. By default, all automatic integration test files
+of one package are compiled into one grouped harness execution target named
+`tests` (and benchmark files into `benches`): one frontend, codegen, and link
+chain produces one executable per group, at
+`seal/target/<profile>/tests` or `seal/target/<profile>/benches`. `seal test`
+without a positional target builds the `unit` target, when present, plus one
+integration group per package. `seal test foundation` still builds only that
+file's target, with the same qualified names; `seal build --all-targets` and
+`seal check --all-targets` group automatic integration files the same way,
+while libraries, binaries, unit targets, and explicit targets stay separate.
+The grouped execution target is also listed by `seal test tests` / `seal bench
+benches` when it exists.
+
+Test entry names in an integration harness are qualified as `<stem>::<module
+path>::<function>` (for example `foundation::runtime_llvm_version`); unit test
+names stay `module::name` (or `name` in the package root), as before. `--filter`
+keeps names containing the text, so substring filters written for the old bare
+integration name continue to match; `--exact` requires the whole qualified
+name. `--skip` removes matching names. Reports and JUnit classnames use the
+package and the `tests`/`benches` group target.
 
 `test` builds every selected test target and runs each test in its own process,
-so a panic, signal, or timeout cannot take down the runner. `--filter` keeps
-tests whose printed name (`module::name`, or just `name` in the package root)
-contains the text and `--exact` requires a whole-name match; `--skip` removes
-matches. The package and target are selected with the normal target/package
-flags, not by the test name. `--partition
+so a panic, signal, or timeout cannot take down the runner. The package and
+target are selected with the normal target/package flags, not by the test name. `--partition
 INDEX/TOTAL` (and `hash:INDEX/TOTAL`) selects one CI shard. `--retries`
 reruns failures, `--timeout` kills a test and its process group, and `--stress`
 repeats every selected test. Fail-fast is the default; `--no-fail-fast` reports
@@ -487,9 +513,12 @@ $ seal doctor --json --fix
 `metadata` prints versioned, deterministic JSON containing the workspace
 (`name`, `root`, members, default members, lockfile state), target triple,
 packages, each package's edition and source, descriptive fields, targets
-(including required features, generators, generated targets, and native
-aliases), the module index, files, features, dependency edges with resolved
-names and versions, and concrete package instances. It is enough for an editor or CI job to list, select, and
+(including required features, generators, generated targets, native aliases,
+`auto` origin, and whether the entry is a `group` execution target), the module
+index, files, features, dependency edges with resolved names and versions, and
+concrete package instances. Inferred automatic targets and the synthetic
+`tests`/`benches` group targets are both listed, so an editor can show the
+project model while the group target describes the default harness job. It is enough for an editor or CI job to list, select, and
 navigate the workspace without running code generation. `--no-deps` keeps only
 the default package.
 
@@ -653,9 +682,10 @@ A plan names the target, profile, packages in dependency order, source files,
 each package's edition, exposed modules, dependency aliases, cfg values, the
 entry function, and the artifact path. Invalid JSON or an unknown schema is
 `E8001`; a graph that violates the plan invariants is `E8010`. Neither can
-panic the driver. Plan version 3 carries the edition; version 2 plans are
-upgraded to edition `2026` in memory, and version 1 plans keep
-`stdlib = "none"`. The historical `sealc build file.sl` path is unchanged;
+panic the driver. Plan version 4 adds the optional per-package `harness` label
+used by grouped and explicit integration harnesses; version 3 plans load with
+no label, version 2 plans are upgraded to edition `2026` in memory, and
+version 1 plans keep `stdlib = "none"`. The historical `sealc build file.sl` path is unchanged;
 there, `--edition YEAR` selects the edition, and `--language-version
 MAJOR.MINOR` selects the language version.
 

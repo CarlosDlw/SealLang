@@ -39,7 +39,14 @@ pub(crate) fn targets(current: &OsStr) -> Vec<CompletionCandidate> {
             .packages
             .iter()
             .filter(|package| matches!(package.source, PackageSource::Path))
-            .flat_map(|package| package.targets.iter().map(|target| target.name.clone())),
+            .flat_map(|package| {
+                let targets = package.targets.iter().map(|target| target.name.clone());
+                let groups = package
+                    .group_targets(None)
+                    .into_iter()
+                    .map(|target| target.name);
+                targets.chain(groups)
+            }),
     )
 }
 

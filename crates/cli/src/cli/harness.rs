@@ -114,10 +114,10 @@ pub(crate) fn build(
     let mut requests = Vec::with_capacity(jobs.len());
     for job in jobs {
         let target = target(project, job);
-        let mut options = plan_options(selection, BuildMode::Build, target);
+        let mut options = plan_options(selection, BuildMode::Build, &target);
         options.toolchain = toolchain.clone();
         options.extra_files =
-            crate::cli::build::generator_files(cli, project, job.package, &job.target, selection)?;
+            crate::cli::build::generator_files(cli, project, job.package, &target, selection)?;
         requests.push(JobRequest {
             package: job.package,
             target: job.target.clone(),
@@ -196,10 +196,9 @@ pub(crate) fn test_error(error: TestError) -> ExitCode {
     ui::error(error.code(), &error.to_string())
 }
 
-fn target<'a>(project: &'a Project, job: &Job) -> &'a Target {
+fn target(project: &Project, job: &Job) -> Target {
     project
-        .package(job.package)
-        .target(&job.target)
+        .execution_target(job.package, &job.target, job.group, None)
         .expect("selection returns existing targets")
 }
 
