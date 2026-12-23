@@ -53,7 +53,27 @@ pub(crate) fn lint(cli: &Cli, root: &std::path::Path, args: &LintArgs) -> ExitCo
             extra.push(lint.clone());
         }
     }
-    let code = check_jobs_with(cli, &project, &jobs, &args.selection, &extra, !args.json);
+    if let Some(limit) = args.max_errors {
+        extra.push("--max-errors".to_owned());
+        extra.push(limit.to_string());
+    }
+    for prefix in &args.remap_path_prefix {
+        extra.push("--remap-path-prefix".to_owned());
+        extra.push(prefix.clone());
+    }
+    if args.time_passes {
+        extra.push("--time-passes".to_owned());
+    }
+    let code = check_jobs_with(
+        cli,
+        &project,
+        &jobs,
+        &args.selection,
+        &extra,
+        args.jobs,
+        args.no_cache,
+        !args.json,
+    );
     let denied = code != ExitCode::SUCCESS;
     if args.json {
         let value = serde_json::json!({

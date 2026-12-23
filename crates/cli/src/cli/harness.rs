@@ -99,7 +99,7 @@ pub(crate) fn build(
     };
     let options = BuildOptions {
         jobs: parallel,
-        memory_budget_bytes: Some(budget.memory_bytes()),
+        memory_budget_bytes: budget.requested_bytes(),
         macro_memory_bytes: macro_memory,
         session_policy: crate::cli::session::session_policy(),
         use_cache: !no_cache,
@@ -108,6 +108,8 @@ pub(crate) fn build(
         link_args: Vec::new(),
         progress,
         remote,
+        diagnostic_color: crate::cli::build::diagnostic_color(cli.color),
+        macro_watchdog_secs: cli.macro_watchdog,
     };
     let mut requests = Vec::with_capacity(jobs.len());
     for job in jobs {
@@ -125,6 +127,7 @@ pub(crate) fn build(
     let report = Builder::new(project, options)
         .build(&requests)
         .map_err(|error| ui::error(error.code(), error.message()))?;
+    crate::cli::build::replay_diagnostics(&report.diagnostics);
     let mut outputs: BTreeMap<(String, String), BuiltHarness> = BTreeMap::new();
     for output in &report.outputs {
         outputs.insert(

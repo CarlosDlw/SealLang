@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -80,7 +81,7 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
     };
     let options = BuildOptions {
         jobs: jobs_parallel,
-        memory_budget_bytes: Some(budget.memory_bytes()),
+        memory_budget_bytes: budget.requested_bytes(),
         macro_memory_bytes: cli
             .macro_memory
             .map(|mib| mib.saturating_mul(seal_resources::MIB)),
@@ -91,6 +92,8 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
         link_args: args.link_args.iter().map(OsString::from).collect(),
         progress,
         remote,
+        diagnostic_color: diagnostic_color(cli.color),
+        macro_watchdog_secs: cli.macro_watchdog,
     };
     let requests: Vec<JobRequest> = jobs
         .iter()
@@ -136,6 +139,7 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
         Ok(report) => report,
         Err(error) => return ui::error(error.code(), error.message()),
     };
+    replay_diagnostics(&report.diagnostics);
     for output in &report.outputs {
         ui::status(cli, &format!("{} {}", output.package, output.target));
         ui::detail(cli, &output.path.display().to_string());
@@ -191,6 +195,21 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
         return code;
     }
     ExitCode::SUCCESS
+}
+
+/// Replays frontend diagnostics in the builder's deterministic order.
+///
+/// The bytes were captured with their output format and color already
+/// resolved, so a cached action prints exactly the same text as a fresh one.
+pub(crate) fn replay_diagnostics(diagnostics: &[seal_build::DiagnosticOutput]) {
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    for output in diagnostics {
+        let _ = stdout.write_all(&output.stdout);
+        let _ = stderr.write_all(&output.stderr);
+    }
+    let _ = stdout.flush();
+    let _ = stderr.flush();
 }
 
 fn build_progress(cli: &Cli, timings: bool) -> Option<Arc<seal_build::ProgressFn>> {
@@ -408,7 +427,7 @@ pub(crate) fn generator_files(
         crate::cli::resources::resolve_jobs(cli, None, seal_resources::Role::Frontend, "E8045")?;
     let options = BuildOptions {
         jobs: generator_jobs,
-        memory_budget_bytes: Some(budget.memory_bytes()),
+        memory_budget_bytes: budget.requested_bytes(),
         macro_memory_bytes: cli
             .macro_memory
             .map(|mib| mib.saturating_mul(seal_resources::MIB)),
@@ -419,6 +438,8 @@ pub(crate) fn generator_files(
         link_args: Vec::new(),
         progress: build_progress(cli, false),
         remote: None,
+        diagnostic_color: diagnostic_color(cli.color),
+        macro_watchdog_secs: cli.macro_watchdog,
     };
     let report = Builder::new(project, options)
         .build(&requests)
@@ -881,6 +902,14 @@ fn color_name(color: crate::cli::ColorChoice) -> &'static str {
         crate::cli::ColorChoice::Auto => "auto",
         crate::cli::ColorChoice::Always => "always",
         crate::cli::ColorChoice::Never => "never",
+    }
+}
+
+pub(crate) fn diagnostic_color(color: crate::cli::ColorChoice) -> seal_diagnostics::ColorChoice {
+    match color {
+        crate::cli::ColorChoice::Auto => seal_diagnostics::ColorChoice::Auto,
+        crate::cli::ColorChoice::Always => seal_diagnostics::ColorChoice::Always,
+        crate::cli::ColorChoice::Never => seal_diagnostics::ColorChoice::Never,
     }
 }
 

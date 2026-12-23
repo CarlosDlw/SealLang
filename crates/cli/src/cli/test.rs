@@ -123,7 +123,7 @@ pub(crate) fn test(cli: &Cli, root: &std::path::Path, args: &TestArgs) -> ExitCo
     });
     let options = seal_test::Options {
         jobs: runner_jobs,
-        memory_budget_bytes: Some(budget.memory_bytes()),
+        memory_budget_bytes: budget.requested_bytes(),
         fail_fast: !args.no_fail_fast,
         retries: args.retries,
         timeout: (args.timeout > 0).then(|| Duration::from_secs(args.timeout)),

@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 seal-cas.workspace = true
 seal-codegen.workspace = true
+seal-diagnostics.workspace = true
 seal-driver.workspace = true
 seal-manifest.workspace = true
 seal-query.workspace = true

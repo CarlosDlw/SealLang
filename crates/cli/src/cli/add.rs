@@ -101,6 +101,11 @@ fn run_registry(cli: &Cli, root: &Path, args: &AddArgs, spec_text: &str) -> Exit
         &CheckArgs {
             selection: Selection::default_for_command(),
             check_codegen: false,
+            jobs: None,
+            no_cache: false,
+            time_passes: false,
+            max_errors: None,
+            remap_path_prefix: Vec::new(),
         },
     );
     if code != ExitCode::SUCCESS {
@@ -286,6 +291,11 @@ fn run_github(cli: &Cli, root: &Path, args: &AddArgs, repo: &str) -> ExitCode {
         &CheckArgs {
             selection: Selection::default_for_command(),
             check_codegen: false,
+            jobs: None,
+            no_cache: false,
+            time_passes: false,
+            max_errors: None,
+            remap_path_prefix: Vec::new(),
         },
     );
     if code != ExitCode::SUCCESS {

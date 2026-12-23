@@ -26,6 +26,7 @@
 #![warn(missing_docs)]
 
 mod action;
+mod check;
 mod context;
 mod error;
 mod graph;
@@ -36,6 +37,7 @@ mod tasks;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,9 +54,10 @@ pub use error::{BuildError, BuildResult};
 pub use tasks::{TaskOutcome, TaskReport, TaskRequest, TaskRunner};
 
 use action::{
-    Action, CodegenAction, FrontendAction, GenerateAction, LinkAction, LinkActionSpec, LinkKind,
-    LinkSettings, NativeAction, slash_path,
+    Action, CodegenAction, FrontendAction, FrontendSettings, GenerateAction, LinkAction,
+    LinkActionSpec, LinkKind, LinkSettings, NativeAction, slash_path,
 };
+use check::CheckAction;
 use context::ActionContext;
 use graph::ActionGraph;
 
@@ -67,6 +70,20 @@ pub struct JobRequest {
     pub target: String,
     /// Feature, profile, and target selection.
     pub options: PlanOptions,
+}
+
+/// One target selected for a cached check.
+#[derive(Clone, Debug)]
+pub struct CheckRequest {
+    /// The package index.
+    pub package: usize,
+    /// The target name.
+    pub target: String,
+    /// Feature, profile, and target selection.
+    pub options: PlanOptions,
+    /// Driver options after the compile plan that affect diagnostics or
+    /// acceptance. Resource and macro-cache options are managed by the builder.
+    pub arguments: Vec<String>,
 }
 
 /// One progress event emitted while actions run.
@@ -175,6 +192,10 @@ pub struct BuildOptions {
     pub progress: Option<Arc<ProgressFn>>,
     /// Optional remote cache and execution endpoint.
     pub remote: Option<seal_remote::RemoteConfig>,
+    /// Diagnostic color policy for captured frontend output.
+    pub diagnostic_color: seal_diagnostics::ColorChoice,
+    /// Explicit macro watchdog timeout in seconds, or `None` to use the driver default.
+    pub macro_watchdog_secs: Option<u64>,
 }
 
 impl Default for BuildOptions {
@@ -192,6 +213,8 @@ impl Default for BuildOptions {
             link_args: Vec::new(),
             progress: None,
             remote: None,
+            diagnostic_color: seal_diagnostics::ColorChoice::Auto,
+            macro_watchdog_secs: None,
         }
     }
 }
@@ -207,6 +230,8 @@ impl std::fmt::Debug for BuildOptions {
             .field("cache_root", &self.cache_root)
             .field("link_args", &self.link_args)
             .field("remote", &self.remote)
+            .field("diagnostic_color", &self.diagnostic_color)
+            .field("macro_watchdog_secs", &self.macro_watchdog_secs)
             .finish_non_exhaustive()
     }
 }
@@ -241,6 +266,61 @@ pub struct GeneratedOutput {
     pub files: Vec<PathBuf>,
 }
 
+/// Diagnostics captured by one frontend action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticOutput {
+    /// The package name.
+    pub package: String,
+    /// The target name.
+    pub target: String,
+    /// Standard output bytes produced by the frontend.
+    pub stdout: Vec<u8>,
+    /// Standard error bytes produced by the frontend.
+    pub stderr: Vec<u8>,
+}
+
+/// The result of one cached check target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedTarget {
+    /// The package name.
+    pub package: String,
+    /// The target name.
+    pub target: String,
+    /// Driver exit code.
+    pub exit_code: u8,
+    /// Captured standard output bytes.
+    pub stdout: Vec<u8>,
+    /// Captured standard error bytes.
+    pub stderr: Vec<u8>,
+    /// Whether the action was served from the cache.
+    pub cached: bool,
+    /// The action content key.
+    pub key: String,
+}
+
+/// The complete result of a check request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckReport {
+    /// One entry per selected target, in request order.
+    pub targets: Vec<CheckedTarget>,
+    /// Every action timing, sorted by kind and label.
+    pub timings: Vec<ActionTiming>,
+    /// Wall-clock duration.
+    pub duration: Duration,
+}
+
+impl CheckReport {
+    /// Returns the number of cache hits.
+    pub fn hits(&self) -> usize {
+        self.timings.iter().filter(|timing| timing.cached).count()
+    }
+
+    /// Returns the number of actions that ran.
+    pub fn misses(&self) -> usize {
+        self.timings.iter().filter(|timing| !timing.cached).count()
+    }
+}
+
 /// The complete result of a build.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BuildReport {
@@ -250,6 +330,8 @@ pub struct BuildReport {
     /// target. Consumers add these to the compile plan of the target that
     /// declares `generated`.
     pub generated: Vec<GeneratedOutput>,
+    /// Captured frontend diagnostics in deterministic target order.
+    pub diagnostics: Vec<DiagnosticOutput>,
     /// Every action timing, sorted by kind and label.
     pub timings: Vec<ActionTiming>,
     /// Native dependencies resolved during the build.
@@ -285,64 +367,13 @@ impl<'a> Builder<'a> {
     /// Builds every requested target.
     pub fn build(&self, jobs: &[JobRequest]) -> BuildResult<BuildReport> {
         let start = Instant::now();
-        let environment = std::env::var(seal_resources::MEMORY_BUDGET_ENV).ok();
-        let budget = ResourceBudget::resolve(
-            self.options.memory_budget_bytes,
-            environment.as_deref(),
-            seal_resources::Detected::detect(),
-        )
-        .map_err(|error| BuildError::new("E8045", format!("resource budget: {error}")))?;
-        let cache_root = self
-            .options
-            .cache_root
-            .clone()
-            .unwrap_or_else(|| self.project.root.join(DEFAULT_CACHE_DIR));
-        let cache = ActionCache::open(&cache_root)?;
-        let temp_root = cache_root.join("tmp");
-        fs::create_dir_all(&temp_root).map_err(|error| {
-            BuildError::cache(format!("cannot create `{}`: {error}", temp_root.display()))
-        })?;
-        let remote = match self.options.remote.clone() {
-            Some(config) => {
-                let require_remote = config.require_remote;
-                let token = config.token.clone();
-                match remote::RemoteSession::open(config, cache.cas().clone()) {
-                    Ok(session) => Some(session),
-                    Err(error) if require_remote => {
-                        return Err(BuildError::new(
-                            error.code(),
-                            redacted_remote_message(token.as_ref(), &error),
-                        ));
-                    }
-                    Err(error) => {
-                        emit_remote_unavailable(
-                            &self.options.progress,
-                            &redacted_remote_message(token.as_ref(), &error),
-                        );
-                        None
-                    }
-                }
-            }
-            None => None,
-        };
-        let context = Arc::new(ActionContext::new(
-            cache,
-            self.options.sandbox.clone(),
-            temp_root,
-            self.options.use_cache,
-            crate::context::ExecutionResources {
-                budget,
-                macro_memory_bytes: self.options.macro_memory_bytes,
-                session_policy: self.options.session_policy,
-            },
-            self.options.progress.clone(),
-            remote,
-        ));
+        let context = self.action_context(true)?;
 
         let (generators, regular): (Vec<&JobRequest>, Vec<&JobRequest>) = jobs
             .iter()
             .partition(|job| self.target(job).kind == TargetKind::Generator);
-        let generated = self.build_generators(&context, &generators)?;
+        let mut diagnostics = Vec::new();
+        let generated = self.build_generators(&context, &generators, &mut diagnostics)?;
         let native = self.resolve_native(&context, &regular)?;
         let generated_by_job: BTreeMap<(usize, String), Vec<PathBuf>> = generated
             .iter()
@@ -368,14 +399,193 @@ impl<'a> Builder<'a> {
         });
         let mut outputs: Vec<BuiltTarget> =
             generated.into_iter().map(|entry| entry.built).collect();
-        outputs.extend(self.build_regular(&context, &regular, &generated_by_job, &native)?);
+        outputs.extend(self.build_regular(
+            &context,
+            &regular,
+            &generated_by_job,
+            &native,
+            &mut diagnostics,
+        )?);
         Ok(BuildReport {
             outputs,
             generated: generated_outputs,
+            diagnostics,
             timings: context.timings(),
             native,
             duration: start.elapsed(),
         })
+    }
+
+    /// Checks every requested target, replaying captured driver output.
+    pub fn check(&self, requests: &[CheckRequest]) -> BuildResult<CheckReport> {
+        let start = Instant::now();
+        let context = self.action_context(false)?;
+        let mut graph = ActionGraph::new();
+        let mut entries = Vec::with_capacity(requests.len());
+        for request in requests {
+            let package = self.project.package(request.package);
+            let target = package.target(&request.target).ok_or_else(|| {
+                BuildError::action(format!(
+                    "the check target `{}` does not exist in package `{}`",
+                    request.target, package.name
+                ))
+            })?;
+            let mut options = request.options.clone();
+            options.mode = seal_plan::BuildMode::Check;
+            options.output = None;
+            let plan = self
+                .project
+                .compile_plan(request.package, &request.target, &options)?;
+            let arguments = self.check_arguments(&context, &request.arguments);
+            let action = Arc::new(CheckAction::new(
+                format!("{}.{}", package.name, target.name),
+                plan,
+                &self.project.root,
+                &context.temp_root,
+                arguments,
+            )?);
+            let key = graph.add(Action::Check(action), Vec::new())?;
+            entries.push((request, package.name.clone(), key));
+        }
+        let records = graph.execute(&context, self.jobs_for(&context, Role::Check))?;
+        let mut targets = Vec::with_capacity(entries.len());
+        for (request, package, key) in entries {
+            let record = records.get(&key).ok_or_else(|| {
+                BuildError::action(format!("the check `{}` produced no record", request.target))
+            })?;
+            let status = output_bytes(&context, record, "exit-code")?;
+            let exit_code = status.first().copied().ok_or_else(|| {
+                BuildError::action(format!(
+                    "the check `{}` produced no exit code",
+                    request.target
+                ))
+            })?;
+            targets.push(CheckedTarget {
+                package,
+                target: request.target.clone(),
+                exit_code,
+                stdout: output_bytes(&context, record, "stdout")?,
+                stderr: output_bytes(&context, record, "stderr")?,
+                cached: context.was_cached(key),
+                key: key.to_hex(),
+            });
+        }
+        Ok(CheckReport {
+            targets,
+            timings: context.timings(),
+            duration: start.elapsed(),
+        })
+    }
+
+    fn action_context(&self, include_remote: bool) -> BuildResult<Arc<ActionContext>> {
+        let environment = std::env::var(seal_resources::MEMORY_BUDGET_ENV).ok();
+        let budget = ResourceBudget::resolve(
+            self.options.memory_budget_bytes,
+            environment.as_deref(),
+            seal_resources::Detected::detect(),
+        )
+        .map_err(|error| BuildError::new("E8045", format!("resource budget: {error}")))?;
+        let cache_root = self
+            .options
+            .cache_root
+            .clone()
+            .unwrap_or_else(|| self.project.root.join(DEFAULT_CACHE_DIR));
+        let cache = ActionCache::open(&cache_root)?;
+        let temp_root = cache_root.join("tmp");
+        fs::create_dir_all(&temp_root).map_err(|error| {
+            BuildError::cache(format!("cannot create `{}`: {error}", temp_root.display()))
+        })?;
+        let remote = if include_remote {
+            match self.options.remote.clone() {
+                Some(config) => {
+                    let require_remote = config.require_remote;
+                    let token = config.token.clone();
+                    match remote::RemoteSession::open(config, cache.cas().clone()) {
+                        Ok(session) => Some(session),
+                        Err(error) if require_remote => {
+                            return Err(BuildError::new(
+                                error.code(),
+                                redacted_remote_message(token.as_ref(), &error),
+                            ));
+                        }
+                        Err(error) => {
+                            emit_remote_unavailable(
+                                &self.options.progress,
+                                &redacted_remote_message(token.as_ref(), &error),
+                            );
+                            None
+                        }
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        Ok(Arc::new(ActionContext::new(
+            cache,
+            self.options.sandbox.clone(),
+            temp_root,
+            self.options.use_cache,
+            crate::context::ExecutionResources {
+                budget,
+                macro_memory_bytes: self.options.macro_memory_bytes,
+                session_policy: self.options.session_policy,
+            },
+            self.options.progress.clone(),
+            remote,
+        )))
+    }
+
+    fn frontend_settings(&self, context: &ActionContext) -> FrontendSettings {
+        let color = seal_diagnostics::should_use_color(
+            self.options.diagnostic_color,
+            std::io::stderr().is_terminal(),
+            |key| std::env::var(key).ok(),
+        );
+        FrontendSettings {
+            color: if color { "always" } else { "never" },
+            memory_budget_mib: context
+                .budget
+                .requested_bytes()
+                .map(|bytes| (bytes / seal_resources::MIB).max(1)),
+            macro_memory_mib: context
+                .macro_memory_bytes
+                .map(|bytes| (bytes / seal_resources::MIB).max(1)),
+            macro_watchdog_secs: self.options.macro_watchdog_secs,
+        }
+    }
+
+    fn check_arguments(&self, context: &ActionContext, base: &[String]) -> Vec<String> {
+        let mut arguments = base.to_vec();
+        if !arguments
+            .iter()
+            .any(|value| value.starts_with("--memory-budget"))
+            && let Some(bytes) = context.budget.requested_bytes()
+        {
+            arguments.push(format!(
+                "--memory-budget={}",
+                (bytes / seal_resources::MIB).max(1)
+            ));
+        }
+        if !arguments
+            .iter()
+            .any(|value| value.starts_with("--macro-memory"))
+            && let Some(bytes) = context.macro_memory_bytes
+        {
+            arguments.push(format!(
+                "--macro-memory={}",
+                (bytes / seal_resources::MIB).max(1)
+            ));
+        }
+        if !arguments
+            .iter()
+            .any(|value| value.starts_with("--macro-watchdog"))
+            && let Some(seconds) = self.options.macro_watchdog_secs
+        {
+            arguments.push(format!("--macro-watchdog={seconds}"));
+        }
+        arguments
     }
 
     fn target(&self, job: &JobRequest) -> &Target {
@@ -387,6 +597,20 @@ impl<'a> Builder<'a> {
 
     fn label(&self, job: &JobRequest) -> String {
         format!("{}.{}", self.project.package(job.package).name, job.target)
+    }
+
+    fn diagnostic_output(
+        &self,
+        job: &JobRequest,
+        context: &ActionContext,
+        record: &ActionRecord,
+    ) -> BuildResult<DiagnosticOutput> {
+        Ok(DiagnosticOutput {
+            package: self.project.package(job.package).name.clone(),
+            target: job.target.clone(),
+            stdout: output_bytes(context, record, "stdout")?,
+            stderr: output_bytes(context, record, "stderr")?,
+        })
     }
 
     fn jobs_for(&self, context: &ActionContext, role: Role) -> usize {
@@ -403,6 +627,7 @@ impl<'a> Builder<'a> {
         &self,
         context: &Arc<ActionContext>,
         generators: &[&JobRequest],
+        diagnostics: &mut Vec<DiagnosticOutput>,
     ) -> BuildResult<Vec<GeneratorOutput>> {
         if generators.is_empty() {
             return Ok(Vec::new());
@@ -422,11 +647,18 @@ impl<'a> Builder<'a> {
                 count,
                 &self.project.root,
                 &context.temp_root,
+                self.frontend_settings(context),
             )?);
             let key = graph.add(Action::Frontend(frontend), Vec::new())?;
             frontends.push((*job, key, count, settings));
         }
         let records = graph.execute(context, self.jobs_for(context, Role::Frontend))?;
+        for (job, key, _, _) in &frontends {
+            let record = records.get(key).ok_or_else(|| {
+                BuildError::action(format!("the frontend `{}` produced no record", job.target))
+            })?;
+            diagnostics.push(self.diagnostic_output(job, context, record)?);
+        }
         let mut result = Vec::new();
         for (job, frontend_key, count, settings) in frontends {
             let target = self.target(job);
@@ -548,6 +780,7 @@ impl<'a> Builder<'a> {
         jobs: &[&JobRequest],
         generated: &BTreeMap<(usize, String), Vec<PathBuf>>,
         native: &[NativeResult],
+        diagnostics: &mut Vec<DiagnosticOutput>,
     ) -> BuildResult<Vec<BuiltTarget>> {
         if jobs.is_empty() {
             return Ok(Vec::new());
@@ -585,11 +818,18 @@ impl<'a> Builder<'a> {
                 count,
                 &self.project.root,
                 &context.temp_root,
+                self.frontend_settings(context),
             )?);
             let key = graph.add(Action::Frontend(frontend), Vec::new())?;
             frontends.push((*job, key, path, count, settings));
         }
         let records = graph.execute(context, self.jobs_for(context, Role::Frontend))?;
+        for (job, key, _, _, _) in &frontends {
+            let record = records.get(key).ok_or_else(|| {
+                BuildError::action(format!("the frontend `{}` produced no record", job.target))
+            })?;
+            diagnostics.push(self.diagnostic_output(job, context, record)?);
+        }
 
         let mut codegen_graph = ActionGraph::new();
         let mut codegen_keys = Vec::new();
@@ -934,6 +1174,17 @@ fn mono_units(context: &ActionContext, mono: Digest) -> BuildResult<MonoUnits> {
             .map(|bytes| Digest::of_bytes(bytes))
             .collect(),
     })
+}
+
+fn output_bytes(
+    context: &ActionContext,
+    record: &ActionRecord,
+    name: &str,
+) -> BuildResult<Vec<u8>> {
+    match record.output(name) {
+        Some(output) => Ok(context.cache.cas().get(output.digest)?),
+        None => Ok(Vec::new()),
+    }
 }
 
 fn built_target(

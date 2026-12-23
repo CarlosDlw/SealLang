@@ -95,6 +95,16 @@ impl DiagCtxt {
         }
     }
 
+    /// Replaces the diagnostic emitter for the next request.
+    ///
+    /// The persistent-session driver sets the emitter before each request so
+    /// captured output and process output share the same diagnostic pipeline.
+    pub fn set_emitter(&self, emitter: Box<dyn Emitter>) {
+        let mut inner = self.lock();
+        inner.emitter = emitter;
+        inner.emitter_error = None;
+    }
+
     /// Sets the number of errors after which emission stops.
     pub fn set_error_limit(&self, limit: usize) {
         self.lock().error_limit = limit.max(1);

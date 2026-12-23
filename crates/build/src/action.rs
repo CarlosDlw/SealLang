@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,22 +24,41 @@ use seal_target::{PanicStrategy, RuntimePolicy};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
+use crate::check::CheckAction;
 use crate::context::ActionContext;
 use crate::error::{BuildError, BuildResult};
 
-/// Format version of build actions whose cached outputs carry link metadata.
-const ACTION_FORMAT_VERSION: &str = "2";
+/// Format version of build actions whose cached outputs carry link metadata
+/// and captured diagnostics.
+const ACTION_FORMAT_VERSION: &str = "3";
 
-fn action_environment() -> BTreeMap<String, Digest> {
-    BTreeMap::from([(
-        "seal.build.format".to_owned(),
-        Digest::of_bytes(ACTION_FORMAT_VERSION.as_bytes()),
-    )])
+pub(crate) fn action_environment() -> BTreeMap<String, Digest> {
+    BTreeMap::from([
+        (
+            "seal.build.format".to_owned(),
+            Digest::of_bytes(ACTION_FORMAT_VERSION.as_bytes()),
+        ),
+        (
+            "seal.compiler".to_owned(),
+            Digest::of_bytes(env!("CARGO_PKG_VERSION").as_bytes()),
+        ),
+    ])
+}
+
+pub(crate) fn compiler_environment(plan: &CompilePlan) -> BTreeMap<String, Digest> {
+    let mut environment = action_environment();
+    environment.insert(
+        "seal.toolchain".to_owned(),
+        Digest::of_bytes(plan.metadata.toolchain.as_bytes()),
+    );
+    environment
 }
 
 /// One node of the action graph.
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
+    /// Analyze one target without writing an artifact or link.
+    Check(Arc<CheckAction>),
     /// Analyze one target and write its `.sealmono` artifact.
     Frontend(Arc<FrontendAction>),
     /// Turn one `.sealmono` unit into one native object.
@@ -55,6 +75,7 @@ impl Action {
     /// Returns the record kind.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
+            Self::Check(_) => "check",
             Self::Frontend(_) => "frontend",
             Self::Codegen(_) => "codegen-cgu",
             Self::Link(_) => "link",
@@ -66,6 +87,7 @@ impl Action {
     /// Returns the human-readable label.
     pub(crate) fn label(&self) -> &str {
         match self {
+            Self::Check(action) => &action.label,
             Self::Frontend(action) => &action.label,
             Self::Codegen(action) => &action.label,
             Self::Link(action) => &action.label,
@@ -77,6 +99,7 @@ impl Action {
     /// Returns the input files of this action.
     pub(crate) fn inputs(&self) -> &[ActionInput] {
         match self {
+            Self::Check(action) => &action.inputs,
             Self::Frontend(action) => &action.inputs,
             Self::Codegen(action) => &action.inputs,
             Self::Link(action) => &action.inputs,
@@ -88,6 +111,7 @@ impl Action {
     /// Returns the hashed environment of this action.
     pub(crate) fn environment(&self) -> BTreeMap<String, Digest> {
         match self {
+            Self::Check(action) => action.environment(),
             Self::Frontend(action) => action.environment(),
             Self::Codegen(action) => action.environment(),
             Self::Link(action) => action.environment(),
@@ -99,6 +123,7 @@ impl Action {
     /// Returns the display command used for cache explanation.
     pub(crate) fn command(&self) -> Vec<String> {
         match self {
+            Self::Check(action) => action.command(),
             Self::Frontend(action) => action.command(),
             Self::Codegen(action) => action.command(),
             Self::Link(action) => action.command(),
@@ -109,6 +134,7 @@ impl Action {
 
     pub(crate) fn execute(&self, context: &ActionContext) -> BuildResult<ActionRecord> {
         match self {
+            Self::Check(action) => action.execute(context),
             Self::Frontend(action) => action.execute(context),
             Self::Codegen(action) => action.execute(context),
             Self::Link(action) => action.execute(context),
@@ -121,10 +147,68 @@ impl Action {
     /// actions whose outputs are discovered at execution time.
     pub(crate) fn output_names(&self) -> Vec<String> {
         match self {
-            Self::Frontend(_) => vec!["mono".to_owned(), "link-metadata".to_owned()],
+            Self::Check(_) => vec![
+                "exit-code".to_owned(),
+                "stdout".to_owned(),
+                "stderr".to_owned(),
+            ],
+            Self::Frontend(_) => vec![
+                "mono".to_owned(),
+                "link-metadata".to_owned(),
+                "stdout".to_owned(),
+                "stderr".to_owned(),
+            ],
             Self::Codegen(_) => vec!["object".to_owned()],
             Self::Link(action) => vec![action.kind.output_name().to_owned()],
             Self::Generate(_) | Self::Native(_) => Vec::new(),
+        }
+    }
+
+    /// Returns whether this action participates in the action cache.
+    pub(crate) fn uses_cache(&self) -> bool {
+        match self {
+            Self::Check(action) => action.uses_cache(),
+            _ => true,
+        }
+    }
+
+    /// Returns whether `record` is valid for this action.
+    pub(crate) fn validate_record(&self, record: &ActionRecord) -> Result<(), String> {
+        if record.kind != self.kind() {
+            return Err(format!(
+                "expected a `{}` record, found `{}`",
+                self.kind(),
+                record.kind
+            ));
+        }
+        for name in self.output_names() {
+            if record.output(&name).is_none() {
+                return Err(format!("missing output `{name}`"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns whether a freshly executed record is deterministic and usable by
+    /// later invocations.
+    pub(crate) fn cacheable(
+        &self,
+        context: &ActionContext,
+        record: &ActionRecord,
+    ) -> BuildResult<bool> {
+        match self {
+            Self::Check(_) => {
+                let Some(output) = record.output("exit-code") else {
+                    return Ok(false);
+                };
+                let bytes = context.cache.cas().get(output.digest)?;
+                if !matches!(bytes.as_slice(), [0] | [1]) {
+                    return Ok(false);
+                }
+                Ok(!record_contains_resource_guard(context, record)?)
+            }
+            Self::Frontend(_) => Ok(!record_contains_resource_guard(context, record)?),
+            _ => Ok(true),
         }
     }
 
@@ -142,6 +226,42 @@ impl Action {
     }
 }
 
+/// Returns whether a record carries the environment-dependent macro resource
+/// guard (`E2335`). Such outcomes must never enter the cache because a later
+/// invocation with more memory accepts the same program.
+fn record_contains_resource_guard(
+    context: &ActionContext,
+    record: &ActionRecord,
+) -> BuildResult<bool> {
+    for name in ["stdout", "stderr"] {
+        let Some(output) = record.output(name) else {
+            continue;
+        };
+        let bytes = context.cache.cas().get(output.digest)?;
+        if mentions_resource_guard(&bytes) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn mentions_resource_guard(bytes: &[u8]) -> bool {
+    bytes.windows(5).any(|window| window == b"E2335")
+}
+
+/// Diagnostic and resource options that belong to the frontend action key.
+///
+/// The memory budget is included only when it was explicitly requested. An
+/// automatically detected budget changes with machine load and is a scheduling
+/// policy, so it cannot be part of a stable cache identity.
+#[derive(Clone, Debug)]
+pub(crate) struct FrontendSettings {
+    pub(crate) color: &'static str,
+    pub(crate) memory_budget_mib: Option<u64>,
+    pub(crate) macro_memory_mib: Option<u64>,
+    pub(crate) macro_watchdog_secs: Option<u64>,
+}
+
 /// The `frontend` action: one compile plan to one object and link metadata.
 #[derive(Clone, Debug)]
 pub(crate) struct FrontendAction {
@@ -153,6 +273,53 @@ pub(crate) struct FrontendAction {
     inputs: Vec<ActionInput>,
     stdlib_root: Option<PathBuf>,
     temp_root: PathBuf,
+    pub(crate) settings: FrontendSettings,
+}
+
+/// Inputs and identity shared by frontend and check actions.
+pub(crate) struct PlanInputs {
+    pub(crate) content_digest: Digest,
+    pub(crate) inputs: Vec<ActionInput>,
+    pub(crate) stdlib_root: Option<PathBuf>,
+}
+
+/// Hashes a compile plan without its volatile output path.
+pub(crate) fn normalized_plan_digest(plan: &CompilePlan) -> BuildResult<Digest> {
+    let mut key_plan = plan.clone();
+    key_plan.output = None;
+    let plan_bytes = serde_json::to_vec(&key_plan)
+        .map_err(|error| BuildError::action(format!("cannot encode the compile plan: {error}")))?;
+    Ok(Digest::of_bytes(&plan_bytes))
+}
+
+/// Hashes a plan without its output path, every source file, and the standard
+/// library files.
+pub(crate) fn plan_inputs(plan: &CompilePlan, project_root: &Path) -> BuildResult<PlanInputs> {
+    let plan_digest = normalized_plan_digest(plan)?;
+    let mut inputs = vec![ActionInput {
+        path: "plan".to_owned(),
+        digest: plan_digest,
+    }];
+    for package in &plan.packages {
+        for file in &package.files {
+            let name = relative_name(&file.path, project_root);
+            inputs.push(ActionInput::from_file(name, &file.path)?);
+        }
+    }
+    let stdlib_root = standard_library_inputs(plan, &mut inputs)?;
+    let mut identity = plan_digest.to_hex();
+    for input in inputs.iter().skip(1) {
+        identity.push(':');
+        identity.push_str(&input.path);
+        identity.push(':');
+        identity.push_str(&input.digest.to_hex());
+    }
+    let content_digest = Digest::of_bytes(identity.as_bytes());
+    Ok(PlanInputs {
+        content_digest,
+        inputs,
+        stdlib_root,
+    })
 }
 
 impl FrontendAction {
@@ -163,34 +330,15 @@ impl FrontendAction {
         cgu_count: u32,
         project_root: &Path,
         temp_root: &Path,
+        settings: FrontendSettings,
     ) -> BuildResult<Self> {
         plan.mode = BuildMode::Build;
         plan.profile.codegen_units = cgu_count.max(1);
-        let mut key_plan = plan.clone();
-        key_plan.output = None;
-        let plan_bytes = serde_json::to_vec(&key_plan).map_err(|error| {
-            BuildError::action(format!("cannot encode the compile plan: {error}"))
-        })?;
-        let plan_digest = Digest::of_bytes(&plan_bytes);
-        let mut inputs = vec![ActionInput {
-            path: "plan".to_owned(),
-            digest: plan_digest,
-        }];
-        for package in &plan.packages {
-            for file in &package.files {
-                let name = relative_name(&file.path, project_root);
-                inputs.push(ActionInput::from_file(name, &file.path)?);
-            }
-        }
-        let stdlib_root = standard_library_inputs(&plan, &mut inputs)?;
-        let mut identity = plan_digest.to_hex();
-        for input in inputs.iter().skip(1) {
-            identity.push(':');
-            identity.push_str(&input.path);
-            identity.push(':');
-            identity.push_str(&input.digest.to_hex());
-        }
-        let content_digest = Digest::of_bytes(identity.as_bytes());
+        let PlanInputs {
+            content_digest,
+            inputs,
+            stdlib_root,
+        } = plan_inputs(&plan, project_root)?;
         Ok(Self {
             label: label.into(),
             plan,
@@ -200,22 +348,47 @@ impl FrontendAction {
             inputs,
             stdlib_root,
             temp_root: temp_root.to_path_buf(),
+            settings,
         })
     }
 
     fn environment(&self) -> BTreeMap<String, Digest> {
-        action_environment()
+        compiler_environment(&self.plan)
     }
 
     fn command(&self) -> Vec<String> {
-        vec![
+        let mut command = vec![
             "sealc".to_owned(),
             "build".to_owned(),
             "--emit=mono".to_owned(),
             format!("--target={}", self.plan.target),
             format!("--cgu={}", self.cgu_count),
-            self.label.clone(),
-        ]
+            format!("--color={}", self.settings.color),
+        ];
+        if let Some(mib) = self.settings.memory_budget_mib {
+            command.push(format!("--memory-budget={}", mib.max(1)));
+        }
+        if let Some(mib) = self.settings.macro_memory_mib {
+            command.push(format!("--macro-memory={}", mib.max(1)));
+        }
+        if let Some(seconds) = self.settings.macro_watchdog_secs {
+            command.push(format!("--macro-watchdog={seconds}"));
+        }
+        command.push(self.label.clone());
+        command
+    }
+
+    fn payload_identity(&self) -> String {
+        format!(
+            "frontend:{}:{}:{}:{}:{}:{}:{}",
+            self.content_digest.to_hex(),
+            self.plan.metadata.toolchain,
+            self.settings.color,
+            self.settings.memory_budget_mib.unwrap_or(0),
+            self.settings.macro_memory_mib.unwrap_or(0),
+            self.settings.macro_watchdog_secs.unwrap_or(0),
+            env!("CARGO_PKG_VERSION"),
+        )
     }
 
     fn execute(&self, context: &ActionContext) -> BuildResult<ActionRecord> {
@@ -232,11 +405,9 @@ impl FrontendAction {
         let metadata = work.join("link.json");
         let plan_path = work.join("plan.json");
         // Source contents are inputs, not part of the plan JSON. Keying only by
-        // the plan would serve a stale artifact after a source edit.
-        let query_key = QueryKey::new(
-            QueryKind::CodegenCgu,
-            format!("frontend:{}", self.content_digest.to_hex()),
-        );
+        // the plan would serve a stale artifact after a source edit. Diagnostics
+        // depend on the presentation options too, so they share the same key.
+        let query_key = QueryKey::new(QueryKind::CodegenCgu, self.payload_identity());
         if context.use_cache
             && let Some(payload) = load_frontend_payload(&context.query_cache, &query_key)
         {
@@ -248,6 +419,8 @@ impl FrontendAction {
             })?;
             let mono_digest = context.cache.cas().put_file(&mono)?;
             let metadata_digest = context.cache.cas().put_bytes(&payload.metadata)?;
+            let stdout_digest = context.cache.cas().put_bytes(&payload.stdout)?;
+            let stderr_digest = context.cache.cas().put_bytes(&payload.stderr)?;
             let _ = fs::remove_dir_all(&work);
             return Ok(ActionRecord::new(
                 "frontend",
@@ -255,6 +428,8 @@ impl FrontendAction {
                 vec![
                     ActionOutput::data("mono", mono_digest),
                     ActionOutput::data("link-metadata", metadata_digest),
+                    ActionOutput::data("stdout", stdout_digest),
+                    ActionOutput::data("stderr", stderr_digest),
                 ],
             )
             .with_command(self.command()));
@@ -275,7 +450,17 @@ impl FrontendAction {
             format!("{}=.", self.project_root.display()),
             "--link-metadata".to_owned(),
             metadata.display().to_string(),
+            format!("--color={}", self.settings.color),
         ];
+        if let Some(mib) = self.settings.memory_budget_mib {
+            arguments.push(format!("--memory-budget={}", mib.max(1)));
+        }
+        if let Some(mib) = self.settings.macro_memory_mib {
+            arguments.push(format!("--macro-memory={}", mib.max(1)));
+        }
+        if let Some(seconds) = self.settings.macro_watchdog_secs {
+            arguments.push(format!("--macro-watchdog={seconds}"));
+        }
         if let Some(root) = &self.stdlib_root {
             arguments.push("--remap-path-prefix".to_owned());
             arguments.push(format!("{}=<stdlib>", root.display()));
@@ -295,22 +480,20 @@ impl FrontendAction {
                     .to_string(),
             );
         }
-        arguments.push("--memory-budget".to_owned());
-        arguments.push(context.budget.memory_mib().max(1).to_string());
-        if let Some(bytes) = context.macro_memory_bytes {
-            arguments.push("--macro-memory".to_owned());
-            arguments.push((bytes / seal_resources::MIB).max(1).to_string());
-        }
         // The driver still shares process-wide LLVM state. Serializing the
         // frontend keeps concurrent links, generators, and probes meaningful
         // while codegen stays single-threaded until the split pipeline lands.
-        let status = {
+        let captured = {
             let _guard = FRONTEND_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            seal_driver::run_from_with_policy(arguments, context.session_policy)
+            seal_driver::run_captured_with_policy(arguments, context.session_policy)
         };
-        if status != std::process::ExitCode::SUCCESS {
+        if !captured.success() {
+            let _ = io::stdout().write_all(&captured.stdout);
+            let _ = io::stderr().write_all(&captured.stderr);
+            let _ = io::stdout().flush();
+            let _ = io::stderr().flush();
             let _ = fs::remove_dir_all(&work);
             return Err(BuildError::action(format!(
                 "the frontend action `{}` failed",
@@ -328,9 +511,13 @@ impl FrontendAction {
                 &query_key,
                 &mono_bytes,
                 &metadata_bytes,
+                &captured.stdout,
+                &captured.stderr,
             );
         }
         let metadata_digest = context.cache.cas().put_bytes(&metadata_bytes)?;
+        let stdout_digest = context.cache.cas().put_bytes(&captured.stdout)?;
+        let stderr_digest = context.cache.cas().put_bytes(&captured.stderr)?;
         let _ = fs::remove_dir_all(&work);
         Ok(ActionRecord::new(
             "frontend",
@@ -338,6 +525,8 @@ impl FrontendAction {
             vec![
                 ActionOutput::data("mono", mono_digest),
                 ActionOutput::data("link-metadata", metadata_digest),
+                ActionOutput::data("stdout", stdout_digest),
+                ActionOutput::data("stderr", stderr_digest),
             ],
         )
         .with_command(self.command()))
@@ -346,34 +535,59 @@ impl FrontendAction {
 
 static FRONTEND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+const FRONTEND_PAYLOAD_MAGIC: &[u8; 8] = b"sealfp03";
+
 /// Payload reused when the action cache lost a record but the query cache kept
-/// the frontend bytes. The format is a length-prefixed pair so a corrupt or
-/// truncated record is a miss, never a partial artifact.
+/// the frontend bytes. The format is magic-tagged and length-prefixed for each
+/// chunk so a corrupt, truncated, or older record is a miss, never a partial
+/// artifact.
 struct FrontendPayload {
     mono: Vec<u8>,
     metadata: Vec<u8>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn read_payload_chunk(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = bytes.split_first_chunk::<8>()?;
+    let length = u64::from_le_bytes(*length);
+    let length = usize::try_from(length).ok()?;
+    let (chunk, rest) = rest.split_at_checked(length)?;
+    Some((chunk, rest))
 }
 
 fn load_frontend_payload(cache: &DiskCache, key: &QueryKey) -> Option<FrontendPayload> {
     let bytes = cache.load(key).ok()??;
-    let (length, rest) = bytes.split_first_chunk::<8>()?;
-    let length = u64::from_le_bytes(*length);
-    let length = usize::try_from(length).ok()?;
-    let (mono, metadata) = rest.split_at_checked(length)?;
-    if mono.is_empty() {
+    let rest = bytes.strip_prefix(FRONTEND_PAYLOAD_MAGIC)?;
+    let (mono, rest) = read_payload_chunk(rest)?;
+    let (metadata, rest) = read_payload_chunk(rest)?;
+    let (stdout, rest) = read_payload_chunk(rest)?;
+    let (stderr, rest) = read_payload_chunk(rest)?;
+    if mono.is_empty() || !rest.is_empty() {
         return None;
     }
     Some(FrontendPayload {
         mono: mono.to_vec(),
         metadata: metadata.to_vec(),
+        stdout: stdout.to_vec(),
+        stderr: stderr.to_vec(),
     })
 }
 
-fn store_frontend_payload(cache: &DiskCache, key: &QueryKey, mono: &[u8], metadata: &[u8]) {
-    let mut payload = Vec::with_capacity(8 + mono.len() + metadata.len());
-    payload.extend_from_slice(&(mono.len() as u64).to_le_bytes());
-    payload.extend_from_slice(mono);
-    payload.extend_from_slice(metadata);
+fn store_frontend_payload(
+    cache: &DiskCache,
+    key: &QueryKey,
+    mono: &[u8],
+    metadata: &[u8],
+    stdout: &[u8],
+    stderr: &[u8],
+) {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(FRONTEND_PAYLOAD_MAGIC);
+    for chunk in [mono, metadata, stdout, stderr] {
+        payload.extend_from_slice(&(chunk.len() as u64).to_le_bytes());
+        payload.extend_from_slice(chunk);
+    }
     // The action cache is authoritative. A query-cache write failure only gives
     // up a future fast path, so it must not fail a successful build.
     let _ = cache.store(key, &payload);
@@ -1312,7 +1526,44 @@ pub(crate) fn slash_path(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_pkg_config;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use seal_project::{PlanOptions, Project};
+
+    use super::{
+        compiler_environment, mentions_resource_guard, normalized_plan_digest, parse_pkg_config,
+        plan_inputs,
+    };
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempProject(std::path::PathBuf);
+
+    impl TempProject {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "seal-action-key-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("src")).expect("fixture root");
+            std::fs::write(
+                root.join("seal.toml"),
+                "[package]\nname = \"keydemo\"\nversion = \"0.1.0\"\n",
+            )
+            .expect("manifest");
+            std::fs::write(root.join("src/main.sl"), "func main() -> i32 {\n  0\n}\n")
+                .expect("source");
+            Self(root)
+        }
+    }
+
+    impl Drop for TempProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn pkg_config_flags_are_partitioned() {
@@ -1326,5 +1577,66 @@ mod tests {
     #[test]
     fn an_unsupported_pkg_config_flag_is_rejected() {
         assert!(parse_pkg_config("-DFOO").is_err());
+    }
+
+    #[test]
+    fn resource_guard_diagnostics_are_recognized() {
+        assert!(mentions_resource_guard(
+            b"error[E2335]: the macro chain needs more memory\n"
+        ));
+        assert!(!mentions_resource_guard(b"warning[deprecated]: old\n"));
+    }
+
+    #[test]
+    fn plan_inputs_track_plan_identity_stdlib_files_and_source_content() {
+        let fixture = TempProject::new();
+        let project = Project::load(&fixture.0).expect("project loads");
+        let plan = project
+            .compile_plan(0, "keydemo", &PlanOptions::default())
+            .expect("plan builds");
+        let base = plan_inputs(&plan, &fixture.0).expect("plan inputs");
+        assert!(
+            base.inputs
+                .iter()
+                .any(|input| input.path.starts_with("<stdlib>/")),
+            "the standard library files are inputs"
+        );
+        assert!(
+            base.inputs.iter().any(|input| input.path == "src/main.sl"),
+            "source files are inputs"
+        );
+
+        let mut stdlib = plan.clone();
+        stdlib
+            .stdlib
+            .as_mut()
+            .expect("stdlib identity")
+            .digest
+            .push_str("-changed");
+        assert_ne!(
+            normalized_plan_digest(&plan).expect("base digest"),
+            normalized_plan_digest(&stdlib).expect("stdlib digest"),
+            "the stdlib identity is part of the plan digest"
+        );
+
+        let mut toolchain = plan.clone();
+        toolchain.metadata.toolchain = "9.9.9".to_owned();
+        assert_ne!(
+            compiler_environment(&plan),
+            compiler_environment(&toolchain),
+            "the toolchain version is part of the action environment"
+        );
+        assert!(compiler_environment(&plan).contains_key("seal.compiler"));
+
+        std::fs::write(
+            fixture.0.join("src/main.sl"),
+            "func main() -> i32 {\n  1\n}\n",
+        )
+        .expect("source edit");
+        let edited = plan_inputs(&plan, &fixture.0).expect("edited plan inputs");
+        assert_ne!(
+            base.content_digest, edited.content_digest,
+            "source content is part of the content digest"
+        );
     }
 }

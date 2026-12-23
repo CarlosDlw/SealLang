@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, ExitStatus};
+use std::process::{Command, ExitStatus};
 use std::sync::Arc;
 
 use seal_codegen::{CodegenInput, CodegenOptions, Emit, EntryExit};
@@ -32,6 +32,7 @@ use crate::cli::{
 use crate::options::{session_options, validate_lints};
 use crate::output::artifact_path;
 use crate::report;
+use crate::streams::RunStreams;
 use crate::temp::TemporaryDirectory;
 
 /// What the selected command asks the pipeline to do.
@@ -80,14 +81,14 @@ enum Outcome {
     /// All inputs compiled successfully.
     Success,
     /// Compilation reported errors and produced no usable artifact.
-    Failed(ExitCode),
+    Failed(u8),
 }
 
 impl Outcome {
     /// Returns the process status a build or check should report.
-    fn code(self) -> ExitCode {
+    fn code(self) -> u8 {
         match self {
-            Self::Success => ExitCode::SUCCESS,
+            Self::Success => 0,
             Self::Failed(code) => code,
         }
     }
@@ -122,7 +123,11 @@ impl Request<'_> {
 }
 
 /// Compiles every input and writes the requested artifacts.
-pub(crate) fn build(args: &BuildArgs, policy: SessionPolicy) -> Result<ExitCode, String> {
+pub(crate) fn build(
+    args: &BuildArgs,
+    policy: SessionPolicy,
+    streams: &RunStreams,
+) -> Result<u8, String> {
     let request = if args.output.is_api() {
         Request::Api {
             path: args
@@ -142,7 +147,7 @@ pub(crate) fn build(args: &BuildArgs, policy: SessionPolicy) -> Result<ExitCode,
             cgu_count: args.cgu,
         }
     };
-    compile(&args.compile, request, policy).map(Outcome::code)
+    compile(&args.compile, request, policy, streams).map(Outcome::code)
 }
 
 /// Builds one input into a temporary executable and runs it.
@@ -150,7 +155,11 @@ pub(crate) fn build(args: &BuildArgs, policy: SessionPolicy) -> Result<ExitCode,
 /// The executable is removed when this function returns, whether compilation
 /// or execution succeeds or fails. Standard streams are inherited so the
 /// program behaves as it would when launched from a shell.
-pub(crate) fn run(args: &RunArgs, policy: SessionPolicy) -> Result<ExitCode, String> {
+pub(crate) fn run(
+    args: &RunArgs,
+    policy: SessionPolicy,
+    streams: &RunStreams,
+) -> Result<u8, String> {
     ensure_host_target(args)?;
     let temporary = TemporaryDirectory::new()?;
     let executable = temporary.executable();
@@ -181,7 +190,7 @@ pub(crate) fn run(args: &RunArgs, policy: SessionPolicy) -> Result<ExitCode, Str
         cgu_count: None,
     };
 
-    match compile(&compile_arguments, request, policy)? {
+    match compile(&compile_arguments, request, policy, streams)? {
         Outcome::Failed(code) => Ok(code),
         Outcome::Success => execute(&executable, &args.program_args),
     }
@@ -203,7 +212,7 @@ fn ensure_host_target(args: &RunArgs) -> Result<(), String> {
 }
 
 /// Executes the built program and maps its termination status to `sealc`'s.
-fn execute(executable: &Path, arguments: &[OsString]) -> Result<ExitCode, String> {
+fn execute(executable: &Path, arguments: &[OsString]) -> Result<u8, String> {
     let status = Command::new(executable)
         .args(arguments)
         .status()
@@ -213,46 +222,46 @@ fn execute(executable: &Path, arguments: &[OsString]) -> Result<ExitCode, String
 
 /// Converts the child status into the status `sealc` returns to its caller.
 #[cfg(unix)]
-fn program_exit_code(status: ExitStatus) -> Result<ExitCode, String> {
+fn program_exit_code(status: ExitStatus) -> Result<u8, String> {
     use std::os::unix::process::ExitStatusExt;
 
     if let Some(code) = status.code() {
-        return Ok(ExitCode::from(code as u8));
+        return Ok(code as u8);
     }
     if let Some(signal) = status.signal() {
         // Shells report a signal-terminated child as 128 + the signal number.
-        return Ok(ExitCode::from((128 + signal) as u8));
+        return Ok((128 + signal) as u8);
     }
     Err("the program terminated without an exit status".to_owned())
 }
 
 /// Converts the child status into the status `sealc` returns to its caller.
 #[cfg(not(unix))]
-fn program_exit_code(status: ExitStatus) -> Result<ExitCode, String> {
+fn program_exit_code(status: ExitStatus) -> Result<u8, String> {
     status
         .code()
-        .map(|code| ExitCode::from(code as u8))
+        .map(|code| code as u8)
         .ok_or_else(|| "the program terminated without an exit status".to_owned())
 }
 
 /// Generates one object from a `.sealmono` unit without lowering again.
-pub(crate) fn codegen(args: &crate::cli::CodegenArgs) -> Result<ExitCode, String> {
+pub(crate) fn codegen(args: &crate::cli::CodegenArgs, streams: &RunStreams) -> Result<u8, String> {
     let archive = match read_archive_file(&args.mono) {
         Ok(archive) => archive,
         Err(error) => {
-            eprintln!("error: {error}");
-            return Ok(ExitCode::from(1));
+            streams.err_line(format_args!("error: {error}"));
+            return Ok(1);
         }
     };
     let manifest = archive.manifest();
     let Some(bitcode) = archive.module(args.cgu) else {
-        eprintln!(
+        streams.err_line(format_args!(
             "error: E8070: `{}` has no code generation unit {}; it declares {}",
             args.mono.display(),
             args.cgu,
             manifest.cgu_count()
-        );
-        return Ok(ExitCode::from(1));
+        ));
+        return Ok(1);
     };
     let output = args
         .output
@@ -264,26 +273,35 @@ pub(crate) fn codegen(args: &crate::cli::CodegenArgs) -> Result<ExitCode, String
         &manifest.target,
         manifest.profile.opt_level,
     ) {
-        eprintln!("error: {error}");
-        return Ok(ExitCode::from(1));
+        streams.err_line(format_args!("error: {error}"));
+        return Ok(1);
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(0)
 }
 
 /// Analyzes every input without writing anything.
-pub(crate) fn check(args: &CheckArgs, policy: SessionPolicy) -> Result<ExitCode, String> {
+pub(crate) fn check(
+    args: &CheckArgs,
+    policy: SessionPolicy,
+    streams: &RunStreams,
+) -> Result<u8, String> {
     compile(
         &args.compile,
         Request::Check {
             check_codegen: args.check_codegen,
         },
         policy,
+        streams,
     )
     .map(Outcome::code)
 }
 
 /// Prints the expansion records of every input without writing anything.
-pub(crate) fn expand(args: &ExpandArgs, policy: SessionPolicy) -> Result<ExitCode, String> {
+pub(crate) fn expand(
+    args: &ExpandArgs,
+    policy: SessionPolicy,
+    streams: &RunStreams,
+) -> Result<u8, String> {
     compile(
         &args.compile,
         Request::Expand {
@@ -291,6 +309,7 @@ pub(crate) fn expand(args: &ExpandArgs, policy: SessionPolicy) -> Result<ExitCod
             trace: args.trace,
         },
         policy,
+        streams,
     )
     .map(Outcome::code)
 }
@@ -332,14 +351,15 @@ fn compile(
     arguments: &CompileArgs,
     request: Request<'_>,
     policy: SessionPolicy,
+    streams: &RunStreams,
 ) -> Result<Outcome, String> {
     validate_lints(arguments)?;
     let plan = match &arguments.plan_file {
         Some(path) => match CompilePlan::load(path) {
             Ok(plan) => Some(plan),
             Err(error) => {
-                eprintln!("error: {error}");
-                return Ok(Outcome::Failed(ExitCode::from(1)));
+                streams.err_line(format_args!("error: {error}"));
+                return Ok(Outcome::Failed(1));
             }
         },
         None => None,
@@ -378,6 +398,7 @@ fn compile(
         (None, None) => unreachable!("a compilation session is either owned or shared"),
     };
     session.reset_for_request();
+    session.set_emitter(streams.emitter(&options));
     // The guard belongs to the whole compilation, not to one input: a watchdog
     // that stopped the first file must also stop the second. It is dropped before
     // the report below, so the timer thread is joined and cannot emit anything
@@ -394,14 +415,22 @@ fn compile(
             plan,
             arguments.no_prelude,
             &timings,
+            streams,
         ) {
-            return Ok(Outcome::Failed(ExitCode::from(1)));
+            return Ok(Outcome::Failed(1));
         }
     } else if arguments.plan {
-        compile_package(session, request.clone(), arguments, &timings);
+        compile_package(session, request.clone(), arguments, &timings, streams);
     } else {
         for input in &arguments.inputs {
-            compile_input(session, request.clone(), input, arguments, &timings);
+            compile_input(
+                session,
+                request.clone(),
+                input,
+                arguments,
+                &timings,
+                streams,
+            );
         }
     }
     drop(watchdog);
@@ -415,10 +444,10 @@ fn compile(
         return Err(format!("failed to write diagnostics: {error}"));
     }
     if arguments.diagnostics.time_passes {
-        eprint!("{}", session.profiler().report());
+        streams.err(format_args!("{}", session.profiler().report()));
     }
     if timings.is_enabled() {
-        eprint!("{}", timings.snapshot().report());
+        streams.err(format_args!("{}", timings.snapshot().report()));
     }
     if session.abort_if_errors().is_err() {
         let files = if arguments.plan_file.is_some() {
@@ -427,25 +456,25 @@ fn compile(
             arguments.inputs.len()
         };
         let errors = session.diag().error_count();
-        eprintln!(
+        streams.err_line(format_args!(
             "error: could not {} {} input {} due to {} previous {}",
             request.action(),
             files,
             plural(files, "file", "files"),
             errors,
             plural(errors, "error", "errors"),
-        );
-        return Ok(Outcome::Failed(ExitCode::from(1)));
+        ));
+        return Ok(Outcome::Failed(1));
     }
     if arguments.diagnostics.deny_warnings {
         let warnings = session.diag().warning_count();
         if warnings > 0 {
-            eprintln!(
+            streams.err_line(format_args!(
                 "error: {} {} denied by `--deny-warnings`",
                 warnings,
                 plural(warnings, "warning", "warnings")
-            );
-            return Ok(Outcome::Failed(ExitCode::from(1)));
+            ));
+            return Ok(Outcome::Failed(1));
         }
     }
     Ok(Outcome::Success)
@@ -463,6 +492,7 @@ fn compile_input(
     input: &Path,
     arguments: &CompileArgs,
     timings: &crate::timings::MacroTimings,
+    streams: &RunStreams,
 ) {
     let identity = input.display().to_string();
     let Ok(file_id) = session.load_file_persistent(input, &identity) else {
@@ -507,7 +537,7 @@ fn compile_input(
     let injection = match inject_single(session, stdlib_mode(arguments), arguments.no_prelude) {
         Ok(injection) => injection,
         Err(message) => {
-            eprintln!("error: {message}");
+            streams.err_line(format_args!("error: {message}"));
             return;
         }
     };
@@ -580,6 +610,7 @@ fn compile_input(
         },
         expansion,
         timings,
+        streams,
     );
 }
 
@@ -589,6 +620,7 @@ fn compile_package(
     request: Request<'_>,
     arguments: &CompileArgs,
     timings: &crate::timings::MacroTimings,
+    streams: &RunStreams,
 ) {
     let errors = session.diag().error_count();
     let mut loaded: Vec<(seal_span::FileId, seal_ast::Ast)> =
@@ -652,7 +684,7 @@ fn compile_package(
     let injection = match inject_single(session, stdlib_mode(arguments), arguments.no_prelude) {
         Ok(injection) => injection,
         Err(message) => {
-            eprintln!("error: {message}");
+            streams.err_line(format_args!("error: {message}"));
             return;
         }
     };
@@ -725,6 +757,7 @@ fn compile_package(
         },
         expansion,
         timings,
+        streams,
     );
 }
 
@@ -815,6 +848,7 @@ fn compile_plan_file(
     plan: CompilePlan,
     no_prelude: bool,
     timings: &crate::timings::MacroTimings,
+    streams: &RunStreams,
 ) -> bool {
     let errors = session.diag().error_count();
     let mut needed = std::collections::BTreeSet::new();
@@ -830,15 +864,15 @@ fn compile_plan_file(
         None
     } else {
         let Some(info) = &plan.stdlib else {
-            eprintln!(
+            streams.err_line(format_args!(
                 "error: E8141: the plan requires standard-library packages but names no standard-library identity"
-            );
+            ));
             return false;
         };
         let stdlib = match seal_stdlib::Stdlib::load() {
             Ok(stdlib) => stdlib,
             Err(error) => {
-                eprintln!("error: {error}");
+                streams.err_line(format_args!("error: {error}"));
                 return false;
             }
         };
@@ -846,7 +880,7 @@ fn compile_plan_file(
             || stdlib.version() != info.version
             || stdlib.digest() != info.digest
         {
-            eprintln!(
+            streams.err_line(format_args!(
                 "error: E8141: the plan requires standard library {} {}, digest {}, but the installed standard library is {} {}, digest {}",
                 info.language,
                 info.version,
@@ -854,14 +888,14 @@ fn compile_plan_file(
                 stdlib.language(),
                 stdlib.version(),
                 stdlib.digest()
-            );
+            ));
             return false;
         }
         let cfg = stdlib_cfg(&plan.packages[plan.primary]);
         match crate::stdlib::load(session, &stdlib, &needed, cfg, plan.packages.len()) {
             Ok(injected) => Some(injected),
             Err(message) => {
-                eprintln!("error: {message}");
+                streams.err_line(format_args!("error: {message}"));
                 return false;
             }
         }
@@ -926,7 +960,9 @@ fn compile_plan_file(
         }
     }
     let Some((primary_file, primary_input)) = primary else {
-        eprintln!("error: the compile plan has no primary source file");
+        streams.err_line(format_args!(
+            "error: the compile plan has no primary source file"
+        ));
         return false;
     };
 
@@ -939,10 +975,10 @@ fn compile_plan_file(
         let mut files = Vec::with_capacity(package.files.len());
         for file in &package.files {
             let Some(id) = file_ids.get(&(index, file.path.clone())) else {
-                eprintln!(
+                streams.err_line(format_args!(
                     "error: the compile plan names the unloaded file `{}`",
                     file.path.display()
-                );
+                ));
                 return false;
             };
             files.push(seal_hir::PackagePlanFile {
@@ -953,10 +989,10 @@ fn compile_plan_file(
         let mut exposed = Vec::with_capacity(package.exposed.len());
         for value in &package.exposed {
             let Some(module) = module_path(session, value) else {
-                eprintln!(
+                streams.err_line(format_args!(
                     "error: the package `{}` exposes the empty module path `{value}`",
                     package.name
-                );
+                ));
                 return false;
             };
             exposed.push(module);
@@ -972,16 +1008,16 @@ fn compile_plan_file(
         }
         for &(alias, name) in implicit_stdlib_dependencies(package.stdlib) {
             if !aliases.insert(alias.to_owned()) {
-                eprintln!(
+                streams.err_line(format_args!(
                     "error: E8136: the package `{}` already uses the reserved dependency alias `{alias}`",
                     package.name
-                );
+                ));
                 return false;
             }
             let Some(id) = indexes.get(name) else {
-                eprintln!(
+                streams.err_line(format_args!(
                     "error: E8141: the plan selects the `{name}` standard library, which is not injected"
-                );
+                ));
                 return false;
             };
             hir_dependencies.push(seal_hir::PackagePlanDependency {
@@ -1009,10 +1045,10 @@ fn compile_plan_file(
             None
         } else if let Some(source) = &package.prelude {
             let Some(module) = module_path(session, &source.module) else {
-                eprintln!(
+                streams.err_line(format_args!(
                     "error: the prelude of package `{}` has an empty module path",
                     package.name
-                );
+                ));
                 return false;
             };
             let package_id = match (&source.package, &source.stdlib) {
@@ -1020,18 +1056,18 @@ fn compile_plan_file(
                 (None, Some(name)) => match indexes.get(name) {
                     Some(index) => PackageId::from_usize(*index),
                     None => {
-                        eprintln!(
+                        streams.err_line(format_args!(
                             "error: E8141: the prelude of package `{}` names the standard-library package `{name}`, which is not injected",
                             package.name
-                        );
+                        ));
                         return false;
                     }
                 },
                 _ => {
-                    eprintln!(
+                    streams.err_line(format_args!(
                         "error: E8141: the prelude of package `{}` must name exactly one package",
                         package.name
-                    );
+                    ));
                     return false;
                 }
             };
@@ -1114,6 +1150,7 @@ fn compile_plan_file(
         },
         expansion,
         timings,
+        streams,
     );
     true
 }
@@ -1243,6 +1280,7 @@ fn print_expansions(
     macro_defs: &seal_supermacro::MacroTable,
     trace: bool,
     target: &crate::expand_json::Target,
+    streams: &RunStreams,
 ) {
     use std::fmt::Write as _;
 
@@ -1368,7 +1406,7 @@ fn print_expansions(
             let _ = writeln!(output, "  parent: {location}: {name}!");
         }
     }
-    print!("{output}");
+    streams.out(format_args!("{output}"));
 }
 
 /// Collapses the printer's layout into one line, keeping token separation.
@@ -1388,6 +1426,7 @@ fn compile_hir(
     planned: HirRequest<'_>,
     expansion: Option<crate::expand_json::Baseline>,
     timings: &crate::timings::MacroTimings,
+    streams: &RunStreams,
 ) {
     let HirRequest {
         input,
@@ -1411,13 +1450,13 @@ fn compile_hir(
             // golden written without the flag stays byte-identical, and a
             // document that carries clock readings is never a cache input.
             let timings = timings.is_enabled().then(|| timings.snapshot());
-            print!(
+            streams.out(format_args!(
                 "{}",
                 crate::expand_json::expand_json(session, hir, baseline, &target, timings)
-            );
+            ));
         } else {
             let target = crate::expand_json::Target::of(hir);
-            print_expansions(session, hir, macro_defs, *trace, &target);
+            print_expansions(session, hir, macro_defs, *trace, &target, streams);
         }
         return;
     }
@@ -2034,6 +2073,7 @@ mod tests {
                 check_codegen: false,
             },
             SessionPolicy::Persistent,
+            &RunStreams::process(),
         )
         .expect("the check runs");
         (args.compile, outcome)
@@ -2061,6 +2101,7 @@ mod tests {
                 check_codegen: false,
             },
             SessionPolicy::Ephemeral,
+            &RunStreams::process(),
         )
         .expect("the check runs");
         assert!(matches!(outcome, Outcome::Success));
@@ -2251,6 +2292,7 @@ mod tests {
                 check_codegen: false,
             },
             SessionPolicy::Persistent,
+            &RunStreams::process(),
         )
         .expect("the check runs");
         (args.compile, outcome)
@@ -2454,6 +2496,7 @@ mod tests {
                     check_codegen: false,
                 },
                 SessionPolicy::Persistent,
+                &RunStreams::process(),
             )
             .expect("the check runs");
             (args.compile, outcome)

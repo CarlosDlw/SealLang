@@ -5,6 +5,7 @@ has a content key; a repeated build with the same key reads the recorded result
 from the local cache instead of running the command again.
 
 ```
+check       compile plan + inputs + diagnostic options -> exit code, stdout, stderr
 frontend    one compile plan -> .sealmono (per-CGU LLVM bitcode) + link metadata
 codegen-cgu one bitcode unit -> one native object
 link        objects + runtime + native libraries -> executable, staticlib, or cdylib
@@ -133,7 +134,23 @@ Environment values are never stored as plaintext, in the record, in logs, or in
 command, and every output digest.
 
 The frontend key includes the normalized compile plan: target, profile, package
-instances, cfg values, entry, and every source file digest. A `codegen-cgu` key
+instances, cfg values, entry, and every source file digest, plus the
+diagnostic presentation settings and captured stdout/stderr outputs. Cached
+frontend hits replay warnings instead of dropping them.
+
+The `check` key includes the normalized compile plan without its output path,
+every source and standard-library input digest, the compiler and toolchain
+identity, and every diagnostic or acceptance option: lints, deny-warnings,
+max-errors, error format, color, remap prefixes, `--check-codegen`, and
+`--time-passes`. `--time-passes` and `--timings` bypass cache reads and writes,
+as does `--no-cache`. Deterministic exit `0` and `1` results are stored as
+exit-code/stdout/stderr outputs; exit `101`, panics, and environment-dependent
+`E2335` macro memory refusals are never cached. An explicit memory budget is
+keyed, while the automatically detected budget is a scheduling policy and is
+excluded so machine load changes do not invalidate check keys. Action record
+format version 3 carries captured diagnostics and invalidates earlier records.
+
+A `codegen-cgu` key
 uses the digest of its own split unit and a digest of the target/entry/profile,
 not the whole archive, so unrelated units keep their cache entries while a
 changed optimization level invalidates all of them. The link key includes every
@@ -174,6 +191,9 @@ $ seal verify-repro       # build two copies and compare every artifact
 `cache verify` reports corrupt paths and exits `1`; the next build discards and
 rebuilds them. `cache prune` removes records older than `--older-than` seconds
 and least-recently-used objects until the store fits `--max-size` bytes.
+`seal check`, `seal lint`, and `seal affected --run` replay check records
+without writing under `seal/target/`; `seal check --check-codegen` has a
+distinct key.
 
 The number of jobs never changes the bytes of an artifact: independent actions
 run in parallel, but each action's output is a pure function of its key.

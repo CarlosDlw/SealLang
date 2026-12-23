@@ -170,6 +170,15 @@ impl Session {
         })
     }
 
+    /// Replaces the diagnostic emitter before a new request.
+    ///
+    /// Persistent sessions keep their state across requests; the emitter is
+    /// request-scoped so a captured invocation and a direct invocation each
+    /// write to their own streams.
+    pub fn set_emitter(&self, emitter: Box<dyn Emitter>) {
+        self.diag.set_emitter(emitter);
+    }
+
     /// Returns the options.
     #[inline]
     pub fn options(&self) -> &Options {

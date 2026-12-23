@@ -12,7 +12,7 @@ use seal_resources::ResourceBudget;
 use seal_sandbox::Sandbox;
 
 use crate::action::Action;
-use crate::error::BuildResult;
+use crate::error::{BuildError, BuildResult};
 use crate::remote::{self, RemoteSession};
 use crate::{ActionTiming, ProgressEvent, ProgressFn};
 
@@ -76,18 +76,30 @@ impl ActionContext {
 
     /// Runs one action, consulting local and remote caches first.
     pub(crate) fn run(&self, key: Digest, action: &Action) -> BuildResult<ActionRecord> {
-        if self.use_cache {
+        let caching = self.use_cache && action.uses_cache();
+        if caching {
             match self.cache.lookup(key) {
-                Ok(Some(record)) => {
-                    self.emit(ProgressEvent::Cached {
-                        kind: action.kind().to_owned(),
-                        label: action.label().to_owned(),
-                        key: key.to_hex(),
-                        command: action.command(),
-                    });
-                    self.record(action, key, 0, true, false);
-                    return Ok(record);
-                }
+                Ok(Some(record)) => match action.validate_record(&record) {
+                    Ok(()) => {
+                        self.emit(ProgressEvent::Cached {
+                            kind: action.kind().to_owned(),
+                            label: action.label().to_owned(),
+                            key: key.to_hex(),
+                            command: action.command(),
+                        });
+                        self.record(action, key, 0, true, false);
+                        return Ok(record);
+                    }
+                    Err(reason) => {
+                        let _ = self.cache.remove(key);
+                        self.emit(ProgressEvent::CacheCorrupt {
+                            kind: action.kind().to_owned(),
+                            label: action.label().to_owned(),
+                            key: key.to_hex(),
+                            reason,
+                        });
+                    }
+                },
                 Ok(None) => {}
                 Err(error) => {
                     let _ = self.cache.remove(key);
@@ -106,12 +118,15 @@ impl ActionContext {
             .as_ref()
             .filter(|session| session.available())
             .map(|_| remote::cache_action(action, key));
-        if self.use_cache
+        if caching
             && let (Some(session), Some(descriptor)) = (&self.remote, &descriptor)
             && session.available()
         {
             match session.lookup(descriptor) {
                 Ok(Some(record)) => {
+                    action
+                        .validate_record(&record)
+                        .map_err(BuildError::action)?;
                     self.cache.store(key, &record)?;
                     self.emit(ProgressEvent::RemoteHit {
                         kind: action.kind().to_owned(),
@@ -178,10 +193,11 @@ impl ActionContext {
         let start = Instant::now();
         let record = action.execute(self)?;
         let millis = elapsed_millis(start);
-        if self.use_cache {
+        let cacheable = caching && action.cacheable(self, &record)?;
+        if cacheable {
             self.cache.store(key, &record)?;
         }
-        if self.use_cache
+        if cacheable
             && let (Some(session), Some(descriptor)) = (&self.remote, &descriptor)
             && session.available()
             && let Err(failure) = session.store(descriptor, &record)

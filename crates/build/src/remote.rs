@@ -116,7 +116,7 @@ fn record_from_result(
     result: RemoteExecutionResult,
     local: &Cas,
 ) -> Result<ActionRecord, RemoteError> {
-    let mut outputs = Vec::with_capacity(result.files.len());
+    let mut outputs = Vec::with_capacity(result.files.len() + 2);
     for file in result.files {
         let digest = local.put_bytes(&file.bytes)?;
         outputs.push(ActionOutput {
@@ -124,6 +124,16 @@ fn record_from_result(
             digest,
             mode: if file.executable { 0o755 } else { 0o644 },
         });
+    }
+    if matches!(action, Action::Frontend(_)) {
+        outputs.push(ActionOutput::data(
+            "stdout",
+            local.put_bytes(&result.stdout)?,
+        ));
+        outputs.push(ActionOutput::data(
+            "stderr",
+            local.put_bytes(&result.stderr)?,
+        ));
     }
     let mut record = ActionRecord::new(action.kind(), action.inputs().to_vec(), outputs)
         .with_command(action.command());

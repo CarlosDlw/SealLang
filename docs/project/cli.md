@@ -47,6 +47,20 @@ writes them under `seal/target/<profile>/`. `check` runs the same analysis and w
 `check --check-codegen` additionally emits LLVM code into a temporary object,
 reports the code generation diagnostics, and removes the object before exiting;
 nothing is linked and no project artifact is written.
+
+`check`, `lint`, and `affected --run` share the cached `check` action. A cache
+hit replays the recorded stdout, stderr, and exit status byte for byte,
+including warnings, JSON output, color, remapped paths, `--max-errors`, and
+denied-warning errors. Deterministic exit `0` and `1` outcomes are cached;
+internal errors (`101`), panics, and the environment-dependent macro memory
+guard (`E2335`) are never cached. `-j/--jobs` runs selected checks in parallel
+inside the memory budget and replays them in selection order; `--no-cache`
+bypasses cache reads and writes; `--time-passes` bypasses the cache so timings
+stay truthful; `--max-errors` and `--remap-path-prefix` are forwarded to the
+compiler and keyed. `--check-codegen` uses its own key. Checking writes only to
+the cache, never under `seal/target/`. The automatic memory budget is a
+scheduling policy and is excluded from the key; an explicit `--memory-budget`
+or `SEAL_MEMORY_BUDGET` is keyed.
 `-p` selects one package. Without it, every declared `default-members` is
 selected; if there is no `default-members`, the root package is selected when
 the root manifest has `[package]`. A workspace with several packages and no
@@ -84,6 +98,8 @@ reduced silently and reported by `seal config` and `--verbose`. `--timings`
 prints one line per action, and `--no-cache` bypasses reads and writes. The
 status of every action is printed (`Running`, `Cached`, or a corrupt-entry
 warning) unless `--quiet` or `--message-format=json` suppresses human output.
+Cached frontend hits replay the captured compiler diagnostics, so warnings on
+unchanged sources are not dropped. Check records use action format version 3.
 See [builds.md](builds.md) for the action graph, cache layout, sandbox,
 generators, native dependencies, and tasks.
 
@@ -567,7 +583,9 @@ driver's `--deny-lint`, and `warnings` to `--deny-warnings`; `--allow` maps to
 allow individual lints instead. Unknown names are `E8112`, and naming the same
 lint on both sides is rejected. `--json` prints
 `{status, denied_lints, allowed_lints}`. Test-only lints are checked by
-`seal test`, which compiles the `cfg(test)` bodies.
+`seal test`, which compiles the `cfg(test)` bodies. `lint` accepts `--jobs/-j`,
+`--no-cache`, `--time-passes`, `--max-errors`, and `--remap-path-prefix` with
+the same cache and replay behavior as `check`.
 
 `sealc` accepts the same names directly through repeatable `--allow-lint` and
 `--deny-lint` flags. Unknown names are a usage error (exit `2`) before any

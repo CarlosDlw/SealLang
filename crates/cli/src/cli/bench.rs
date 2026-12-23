@@ -131,7 +131,7 @@ fn measure(
     )?;
     let options = seal_test::Options {
         jobs,
-        memory_budget_bytes: Some(budget.memory_bytes()),
+        memory_budget_bytes: budget.requested_bytes(),
         fail_fast: true,
         retries: 0,
         timeout: (args.timeout > 0).then(|| Duration::from_secs(args.timeout)),

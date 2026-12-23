@@ -1859,6 +1859,7 @@ dependencies = [
  "globset",
  "seal-cas",
  "seal-codegen",
+ "seal-diagnostics",
  "seal-driver",
  "seal-manifest",
  "seal-metadata",

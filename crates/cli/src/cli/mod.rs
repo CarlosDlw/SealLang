@@ -536,6 +536,26 @@ pub(crate) struct CheckArgs {
     /// Nothing is linked and no project artifact is written.
     #[arg(long = "check-codegen")]
     pub(crate) check_codegen: bool,
+
+    /// Number of checks to run in parallel.
+    #[arg(short = 'j', long, value_name = "N")]
+    pub(crate) jobs: Option<usize>,
+
+    /// Bypass the check cache for this run.
+    #[arg(long)]
+    pub(crate) no_cache: bool,
+
+    /// Print how long each compiler phase took; bypasses the check cache.
+    #[arg(long = "time-passes")]
+    pub(crate) time_passes: bool,
+
+    /// Stop emitting after this many errors.
+    #[arg(long, value_name = "N", value_parser = parse_positive)]
+    pub(crate) max_errors: Option<usize>,
+
+    /// Rewrite a prefix in diagnostic paths; repeatable.
+    #[arg(long = "remap-path-prefix", value_name = "FROM=TO")]
+    pub(crate) remap_path_prefix: Vec<String>,
 }
 
 /// `seal expand`.
@@ -855,6 +875,26 @@ pub(crate) struct LintArgs {
     /// Print a JSON report.
     #[arg(long)]
     pub(crate) json: bool,
+
+    /// Number of checks to run in parallel.
+    #[arg(short = 'j', long, value_name = "N")]
+    pub(crate) jobs: Option<usize>,
+
+    /// Bypass the check cache for this run.
+    #[arg(long)]
+    pub(crate) no_cache: bool,
+
+    /// Print how long each compiler phase took; bypasses the check cache.
+    #[arg(long = "time-passes")]
+    pub(crate) time_passes: bool,
+
+    /// Stop emitting after this many errors.
+    #[arg(long, value_name = "N", value_parser = parse_positive)]
+    pub(crate) max_errors: Option<usize>,
+
+    /// Rewrite a prefix in diagnostic paths; repeatable.
+    #[arg(long = "remap-path-prefix", value_name = "FROM=TO")]
+    pub(crate) remap_path_prefix: Vec<String>,
 }
 
 /// Options shared by `tree` and `why`.
@@ -1638,6 +1678,16 @@ pub(crate) struct DoctorArgs {
 
 /// The clap command tree used by the parser and the completion engine.
 /// Parses a positive MiB count for `--macro-memory`.
+fn parse_positive(value: &str) -> Result<usize, String> {
+    let parsed: usize = value
+        .parse()
+        .map_err(|_| format!("expected a positive integer, found `{value}`"))?;
+    if parsed == 0 {
+        return Err(format!("expected a positive integer, found `{value}`"));
+    }
+    Ok(parsed)
+}
+
 fn parse_macro_memory(value: &str) -> Result<u64, String> {
     match value.parse::<u64>() {
         Ok(mib) if mib > 0 => Ok(mib),

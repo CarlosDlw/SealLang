@@ -179,6 +179,13 @@ source of truth for compilation, tests, documentation, and publishing.
 - Pinned toolchains and target specifications are checksum-verified. A
   `runtime = "none"` target links `_start` without the Seal runtime and traps on
   panic; cross targets use the declared linker and sysroot or fail as `E8062`.
+- `seal check`, `seal lint`, and `seal affected --run` use cached `check`
+  actions with byte-identical stdout/stderr/exit replay, including warnings,
+  JSON, color, remap, and max-errors; deterministic exit 0/1 results are cached
+  and environment guards are not. Parallel checks honor the memory budget and
+  replay in selection order; check writes no target artifacts. Cached frontend
+  hits replay compiler warnings, and action record format version 3 invalidates
+  earlier records.
 - Incremental queries, persistent sessions, and `seal watch` reuse only values
   whose inputs and fingerprints are unchanged.
 

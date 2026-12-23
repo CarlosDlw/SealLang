@@ -106,6 +106,8 @@ fn build(root: &Root, jobs: usize, cache: bool) -> (Duration, usize) {
             link_args: Vec::new(),
             progress: None,
             remote: None,
+            diagnostic_color: seal_diagnostics::ColorChoice::Never,
+            macro_watchdog_secs: None,
         },
     );
     let report = builder

@@ -62,16 +62,27 @@ fn frontend_spec(action: &FrontendAction) -> BuildResult<Option<RemoteExecutionR
         path: "plan.json".to_owned(),
         bytes: plan.into_bytes(),
     });
+    let mut arguments = vec![
+        "sealc".to_owned(),
+        "build".to_owned(),
+        "--plan-file".to_owned(),
+        "plan.json".to_owned(),
+        "--emit=mono".to_owned(),
+        "--link-metadata".to_owned(),
+        "link.json".to_owned(),
+        format!("--color={}", action.settings.color),
+    ];
+    if let Some(mib) = action.settings.memory_budget_mib {
+        arguments.push(format!("--memory-budget={}", mib.max(1)));
+    }
+    if let Some(mib) = action.settings.macro_memory_mib {
+        arguments.push(format!("--macro-memory={}", mib.max(1)));
+    }
+    if let Some(seconds) = action.settings.macro_watchdog_secs {
+        arguments.push(format!("--macro-watchdog={seconds}"));
+    }
     Ok(Some(RemoteExecutionRequest {
-        arguments: vec![
-            "sealc".to_owned(),
-            "build".to_owned(),
-            "--plan-file".to_owned(),
-            "plan.json".to_owned(),
-            "--emit=mono".to_owned(),
-            "--link-metadata".to_owned(),
-            "link.json".to_owned(),
-        ],
+        arguments,
         environment: Vec::new(),
         inputs,
         outputs: vec![

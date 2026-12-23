@@ -58,6 +58,8 @@ fn options(jobs: usize, cache: bool) -> BuildOptions {
         link_args: Vec::new(),
         progress: None,
         remote: None,
+        diagnostic_color: seal_diagnostics::ColorChoice::Auto,
+        macro_watchdog_secs: None,
     }
 }
 
@@ -699,4 +701,112 @@ fn tasks_run_in_order_and_honor_fail_fast() {
         .expect("the task runs");
     assert_eq!(report.outcomes.len(), 3);
     assert_eq!(report.failed, 1);
+}
+
+fn action_record_count(root: &Path) -> usize {
+    fn walk(directory: &Path) -> usize {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return 0;
+        };
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path)
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+                {
+                    1
+                } else {
+                    0
+                }
+            })
+            .sum()
+    }
+    walk(&root.join("seal/cache/actions"))
+}
+
+#[test]
+fn cached_build_replays_frontend_warnings_and_query_payload_diagnostics() {
+    let fixture = Fixture::new(
+        "seal-build-warning-replay",
+        &[
+            (
+                "seal.toml",
+                "[package]\nname = \"warningdemo\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "src/main.sl",
+                "deprecated(since: \"0.2.0\", replacement: \"new_api\")\n\
+                 func old_api() {}\n\n\
+                 func main() -> i32 {\n  old_api();\n  0\n}\n",
+            ),
+        ],
+    );
+    let project = fixture.project();
+    let builder = Builder::new(&project, options(1, true));
+    let first = builder
+        .build(&[job("warningdemo")])
+        .expect("the first build succeeds");
+    assert_eq!(first.diagnostics.len(), 1);
+    let stderr = String::from_utf8_lossy(&first.diagnostics[0].stderr);
+    assert!(stderr.contains("warning[deprecated]"), "{stderr}");
+
+    let cached = builder
+        .build(&[job("warningdemo")])
+        .expect("the cached build succeeds");
+    assert_eq!(
+        cached.diagnostics, first.diagnostics,
+        "a cached frontend replays the captured warning bytes"
+    );
+
+    std::fs::remove_dir_all(fixture.path("seal/cache/actions")).expect("remove action records");
+    let rebuilt = builder
+        .build(&[job("warningdemo")])
+        .expect("the query-payload rebuild succeeds");
+    assert_eq!(
+        rebuilt.diagnostics, first.diagnostics,
+        "the query payload carries diagnostics into the rebuilt record"
+    );
+}
+
+#[test]
+fn failed_builds_do_not_populate_the_action_cache() {
+    let fixture = Fixture::new(
+        "seal-build-failed-cache",
+        &[
+            (
+                "seal.toml",
+                "[package]\nname = \"faildemo\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "src/main.sl",
+                "func main() -> i32 {\n  let value: i32 = true;\n  value\n}\n",
+            ),
+        ],
+    );
+    let project = fixture.project();
+    let builder = Builder::new(&project, options(1, true));
+    assert!(
+        builder.build(&[job("faildemo")]).is_err(),
+        "the broken source must fail the build"
+    );
+    assert_eq!(
+        action_record_count(&fixture.root),
+        0,
+        "a failed frontend stores no action record"
+    );
+
+    std::fs::write(
+        fixture.path("src/main.sl"),
+        "func main() -> i32 {\n  0\n}\n",
+    )
+    .expect("fix the source");
+    let report = builder
+        .build(&[job("faildemo")])
+        .expect("the fixed build succeeds");
+    assert_eq!(report.outputs.len(), 1);
+    assert!(action_record_count(&fixture.root) >= 1);
 }

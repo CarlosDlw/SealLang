@@ -85,6 +85,11 @@ pub(crate) fn run(cli: &Cli, root: &Path, args: &RemoveArgs) -> ExitCode {
         &CheckArgs {
             selection: Selection::default_for_command(),
             check_codegen: false,
+            jobs: None,
+            no_cache: false,
+            time_passes: false,
+            max_errors: None,
+            remap_path_prefix: Vec::new(),
         },
     );
     if code != ExitCode::SUCCESS {

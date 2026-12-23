@@ -147,6 +147,11 @@ fn run_action(cli: &Cli, root: &Path, args: &WatchArgs) -> ExitCode {
             let check = CheckArgs {
                 selection: args.selection.clone(),
                 check_codegen: false,
+                jobs: None,
+                no_cache: false,
+                time_passes: false,
+                max_errors: None,
+                remap_path_prefix: Vec::new(),
             };
             crate::cli::check::check(cli, root, &check)
         }
