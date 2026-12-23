@@ -33,6 +33,8 @@ pub struct Executable {
     pub path: PathBuf,
     /// Whether it runs tests or benchmarks.
     pub kind: Kind,
+    /// Raw build test-index JSON for this artifact, when available.
+    pub test_index: Option<Vec<u8>>,
 }
 
 /// One discovered test or benchmark.

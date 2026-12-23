@@ -71,10 +71,20 @@ pub(crate) fn bench(cli: &Cli, root: &Path, args: &BenchArgs) -> ExitCode {
         Ok(executables) => executables,
         Err(code) => return code,
     };
-    let tests = match seal_test::discover(&executables) {
-        Ok(tests) => tests,
+    let discovery = match seal_test::discover_report(&executables) {
+        Ok(discovery) => discovery,
         Err(error) => return harness::test_error(error),
     };
+    ui::verbose(
+        cli,
+        &format!(
+            "discovered {} benchmark(s): {} from metadata, {} `--list` process(es)",
+            discovery.tests.len(),
+            discovery.metadata_harnesses,
+            discovery.list_invocations
+        ),
+    );
+    let tests = discovery.tests;
     let partition = match args.partition.as_deref().map(harness::parse_partition) {
         None => None,
         Some(Ok(partition)) => Some(partition),

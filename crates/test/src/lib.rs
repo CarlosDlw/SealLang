@@ -19,7 +19,7 @@ mod process;
 mod report;
 mod runner;
 
-pub use discover::discover;
+pub use discover::{DiscoveryReport, MAX_LIST_BYTES, discover, discover_report};
 pub use error::TestError;
 pub use filter::{Partition, Scheduled, Selection};
 pub use model::{Executable, Kind, Outcome, Report, Status, Test};

@@ -1714,11 +1714,7 @@ fn compile_hir(
             search_paths: Vec::new(),
             link_args: Vec::new(),
             entry,
-            harness: match plan_kind {
-                Some("test") => Some(seal_codegen::HarnessKind::Test),
-                Some("bench") => Some(seal_codegen::HarnessKind::Bench),
-                _ => None,
-            },
+            harness: harness_kind(plan_kind),
             cgu_count: profile.map_or(1, |profile| profile.codegen_units),
         };
         let codegen_input = CodegenInput {
@@ -1852,7 +1848,7 @@ fn compile_hir(
         return;
     }
     if let Some(path) = link_metadata
-        && let Err(error) = write_link_metadata(session, hir, path)
+        && let Err(error) = write_link_metadata(session, hir, path, harness_kind(plan_kind))
     {
         session.diag().bug(error);
     }
@@ -1909,21 +1905,61 @@ fn entry_is_resolvable(hir: &seal_hir::Hir, definition: DefId) -> bool {
             .is_some_and(|body| body.params.is_empty())
 }
 
-/// Writes the libraries named by `link` directives for a later link action.
+/// Returns the harness kind named by a plan target kind, when it is one.
+fn harness_kind(plan_kind: Option<&str>) -> Option<seal_codegen::HarnessKind> {
+    match plan_kind {
+        Some("test") => Some(seal_codegen::HarnessKind::Test),
+        Some("bench") => Some(seal_codegen::HarnessKind::Bench),
+        _ => None,
+    }
+}
+
+/// The harness entry list written into link metadata.
+#[derive(serde::Serialize)]
+struct HarnessMetadata {
+    kind: String,
+    entries: Vec<String>,
+}
+
+/// Writes the libraries named by `link` directives and the harness entries
+/// for a later link action.
 #[derive(serde::Serialize)]
 struct LinkMetadata {
     version: u32,
     libraries: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    harness: Option<HarnessMetadata>,
 }
 
-fn write_link_metadata(session: &Session, hir: &seal_hir::Hir, path: &Path) -> Result<(), String> {
+fn write_link_metadata(
+    session: &Session,
+    hir: &seal_hir::Hir,
+    path: &Path,
+    harness: Option<seal_codegen::HarnessKind>,
+) -> Result<(), String> {
+    let harness = match harness {
+        Some(kind) => {
+            let kind_name = match kind {
+                seal_codegen::HarnessKind::Test => "test",
+                seal_codegen::HarnessKind::Bench => "bench",
+            };
+            let entries = seal_codegen::harness_entry_names(hir, session.interner(), kind)
+                .map_err(|error| format!("cannot collect harness metadata: {error}"))?;
+            Some(HarnessMetadata {
+                kind: kind_name.to_owned(),
+                entries,
+            })
+        }
+        None => None,
+    };
     let metadata = LinkMetadata {
-        version: 1,
+        version: 2,
         libraries: hir
             .link_directives()
             .iter()
             .map(|directive| session.interner().resolve(directive.name).to_owned())
             .collect(),
+        harness,
     };
     let text = serde_json::to_string_pretty(&metadata)
         .map_err(|error| format!("cannot serialize link metadata: {error}"))?;

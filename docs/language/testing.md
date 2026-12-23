@@ -376,10 +376,15 @@ must differ from the convention.
 
 ## 7. Running tests
 
-`seal test` builds every selected test target and asks each harness for its
-entry list. Every test then runs in a separate process, so a panic, an abort, a
-signal, or a timeout cannot stop the other tests. The test process receives only
-its own entry name:
+`seal test` builds every selected test target. The compiler writes the ordered
+harness entry list into build metadata together with the artifact digest, so
+discovery normally needs no harness process: `seal test` validates the metadata
+against the built executable and falls back to `test-harness --list` only when
+metadata is absent, corrupt, or belongs to another artifact. The fallback list
+is bounded; output above 64 MiB fails with `E8101` instead of losing names. Every
+test then runs in a separate process, so a panic, an abort, a signal, or a
+timeout cannot stop the other tests. The test process receives only its own
+entry name:
 
 ```text
 test-harness --list
@@ -402,12 +407,15 @@ so CI shards do not move when the test list changes order. `--stress N`
 schedules each selected entry N times; each repetition is a separate process
 and its report label carries `#1`, `#2`, and so on.
 
-Execution is parallel by default. `--jobs` bounds it. Failures stop new tests
-from being scheduled unless `--no-fail-fast` is given; tests already running
-finish and are still reported. `--retries N` gives a failed or timed-out test N
-extra attempts, and `--timeout` applies to each attempt. A timed-out test is
-killed together with its process group, so a helper process cannot keep the
-harness alive.
+Execution is parallel by default. `--jobs` bounds it, and the memory budget can
+lower the effective worker count. Output capture keeps at most 64 KiB of each
+stream for a failure message and drains the rest while counting bytes, so
+noisy tests stay bounded; failure messages keep the same prefix and truncation
+marker. Failures stop new tests from being scheduled unless `--no-fail-fast` is
+given; tests already running finish and are still reported. `--retries N` gives
+a failed or timed-out test N extra attempts, and `--timeout` applies to each
+attempt. A timed-out test is killed together with its process group, so a
+helper process cannot keep the harness alive.
 
 The command exits `0` when every selected test passed or was skipped, and `1`
 when any test failed, timed out, or could not be executed. A missing test target

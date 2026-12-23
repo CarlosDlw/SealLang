@@ -107,6 +107,7 @@ mod tests;
 pub use backend::{Artifact, CodegenInput, emit};
 pub use entry::EntryExit;
 pub use error::{CodegenError, EntryPointError};
+pub use harness::entry_names as harness_entry_names;
 pub use mono::emit_object_from_bitcode;
 pub use object::{ObjectArchive, ObjectLink, archive_objects, link_objects};
 pub use options::{CodegenOptions, Emit, HarnessKind};

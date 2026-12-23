@@ -224,6 +224,10 @@ pub struct BuiltTarget {
     pub key: String,
     /// Whether the final action was a cache hit.
     pub cached: bool,
+    /// The test or benchmark index JSON bound to this artifact, when the
+    /// target is a harness. Consumers validate it against the artifact digest
+    /// and fall back to the harness protocol when it is absent or stale.
+    pub test_index: Option<Vec<u8>>,
 }
 
 /// The files one generator target materialized during a build.
@@ -531,6 +535,7 @@ impl<'a> Builder<'a> {
                     path,
                     key: link_key.to_hex(),
                     cached: context.was_cached(link_key),
+                    test_index: None,
                 },
             });
         }
@@ -642,7 +647,7 @@ impl<'a> Builder<'a> {
                     path,
                     &format!("target `{}`", job.target),
                 )?;
-                outputs.push(built_target(self.project, job, path, *first, context));
+                outputs.push(built_target(self.project, job, path, *first, context, None));
                 continue;
             }
             let objects = keys
@@ -700,7 +705,18 @@ impl<'a> Builder<'a> {
                 &path,
                 &format!("target `{}`", job.target),
             )?;
-            outputs.push(built_target(self.project, job, &path, key, context));
+            let test_index = record
+                .output("test-index")
+                .map(|output| context.cache.cas().get(output.digest))
+                .transpose()?;
+            outputs.push(built_target(
+                self.project,
+                job,
+                &path,
+                key,
+                context,
+                test_index,
+            ));
         }
         Ok(outputs)
     }
@@ -926,6 +942,7 @@ fn built_target(
     path: &Path,
     key: Digest,
     context: &ActionContext,
+    test_index: Option<Vec<u8>>,
 ) -> BuiltTarget {
     BuiltTarget {
         package: project.package(job.package).name.clone(),
@@ -933,6 +950,7 @@ fn built_target(
         path: path.to_path_buf(),
         key: key.to_hex(),
         cached: context.was_cached(key),
+        test_index,
     }
 }
 

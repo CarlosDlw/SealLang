@@ -441,13 +441,21 @@ the effective worker count the same way it bounds build actions.
 `--format human` prints a colored line per test and a summary. `--format json`
 writes one JSON object per result plus a final `summary` event as NDJSON, and
 `--format junit` writes JUnit XML (default `seal/target/test-junit.xml`, or
-`-o/--output`). A failing test makes the command exit `1`; `--list` prints the
-selected names and exits without running anything.
+`-o/--output`). A failing test makes the command exit `1`. `--list` prints the
+selected names and exits without running anything; it still builds or reuses
+the selected harnesses, then reads the compiler's build metadata instead of
+starting a `--list` process. The metadata is validated against the artifact
+digest; absent, corrupt, or foreign metadata falls back to a bounded `--list`
+process. `--verbose` reports how many harnesses used metadata and how many
+`--list` processes started. A fallback `--list` output above 64 MiB fails with
+`E8101` instead of truncating names. Test output capture keeps at most 64 KiB
+per stream for failure messages and drains the rest while counting it, so a
+noisy test cannot grow runner memory without bound.
 
-`bench` uses the same discovery and filters, runs each benchmark body
-`--iterations` times per process, and reports the fastest and mean wall time per
-iteration across `--samples` processes. It makes no statistical claim beyond
-that measurement. `--save` writes a stable JSON baseline; `--baseline` compares
+`bench` uses the same metadata-first discovery and filters, runs each benchmark
+body `--iterations` times per process, and reports the fastest and mean wall
+time per iteration across `--samples` processes. It makes no statistical claim
+beyond that measurement. `--save` writes a stable JSON baseline; `--baseline` compares
 against one and exits `1` when a benchmark is slower by more than `--threshold`
 percent. `--json` prints the measurements and regressions as one JSON object.
 

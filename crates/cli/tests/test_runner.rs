@@ -761,6 +761,52 @@ fn lint_maps_deprecated_to_the_individual_lint_flags() {
 }
 
 #[test]
+fn warm_list_uses_build_metadata_without_starting_list_processes() {
+    let fixture = fixture("warm-list");
+    write(
+        &fixture.root.join("seal.toml"),
+        "[project]\nname = \"listmeta\"\n\n[package]\nname = \"listmeta\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &fixture.root.join("src/lib.sl"),
+        "public func value() -> i32 { 1 }\n\
+         \n\
+         test func first_test() { assert(value() == 1); }\n\
+         \n\
+         test func second_test() { assert_eq(value(), 1); }\n",
+    );
+    for run in ["cold", "warm"] {
+        let listed = output(
+            seal()
+                .arg("test")
+                .arg("--project")
+                .arg(&fixture.root)
+                .arg("--list")
+                .arg("--verbose"),
+        );
+        assert_success(&listed);
+        let stdout = String::from_utf8_lossy(&listed.stdout);
+        let lines: Vec<_> = stdout.lines().collect();
+        assert_eq!(
+            &lines[lines.len().saturating_sub(2)..],
+            ["first_test", "second_test"],
+            "{run}: {stdout}"
+        );
+        let stderr = String::from_utf8_lossy(&listed.stderr);
+        assert!(
+            stderr.contains("discovered 2 test(s): 1 from metadata, 0 `--list` process(es)"),
+            "{run}: {stderr}"
+        );
+    }
+    let harness = output(Command::new(fixture.root.join("seal/target/dev/unit")).arg("--list"));
+    assert_success(&harness);
+    assert_eq!(
+        String::from_utf8_lossy(&harness.stdout),
+        "first_test\nsecond_test\n"
+    );
+}
+
+#[test]
 fn doctor_reports_the_extended_checks_and_rejects_unknown_lints() {
     let fixture = runner_fixture("doctor");
     let doctor = output(

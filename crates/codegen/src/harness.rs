@@ -339,6 +339,21 @@ fn atoi<'ctx>(
     }
 }
 
+/// Returns the ordered entry names printed by `--list` for `kind`.
+///
+/// This is the same enumeration the generated harness dispatches to, so build
+/// metadata and the executable cannot disagree about names or order.
+pub fn entry_names(
+    hir: &Hir,
+    interner: &Interner,
+    kind: HarnessKind,
+) -> Result<Vec<String>, CodegenError> {
+    Ok(entries(hir, interner, kind)?
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect())
+}
+
 /// Returns the entries for `kind`, validating their signature.
 fn entries(hir: &Hir, interner: &Interner, kind: HarnessKind) -> Result<Vec<Entry>, CodegenError> {
     let mut entries = Vec::new();

@@ -2683,6 +2683,7 @@ name = "seal-test"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "seal-cas",
  "seal-resources",
  "serde",
  "serde_json",

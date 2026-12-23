@@ -26,6 +26,16 @@ use walkdir::WalkDir;
 use crate::context::ActionContext;
 use crate::error::{BuildError, BuildResult};
 
+/// Format version of build actions whose cached outputs carry link metadata.
+const ACTION_FORMAT_VERSION: &str = "2";
+
+fn action_environment() -> BTreeMap<String, Digest> {
+    BTreeMap::from([(
+        "seal.build.format".to_owned(),
+        Digest::of_bytes(ACTION_FORMAT_VERSION.as_bytes()),
+    )])
+}
+
 /// One node of the action graph.
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -194,7 +204,7 @@ impl FrontendAction {
     }
 
     fn environment(&self) -> BTreeMap<String, Digest> {
-        BTreeMap::new()
+        action_environment()
     }
 
     fn command(&self) -> Vec<String> {
@@ -647,7 +657,7 @@ impl LinkAction {
     }
 
     fn environment(&self) -> BTreeMap<String, Digest> {
-        BTreeMap::new()
+        action_environment()
     }
 
     fn command(&self) -> Vec<String> {
@@ -691,9 +701,12 @@ impl LinkAction {
             BuildError::action(format!("cannot create `{}`: {error}", work.display()))
         })?;
         let output = work.join("artifact");
-        let metadata = context.cache.cas().get(self.metadata)?;
-        let libraries = read_source_libraries(&metadata)?;
-        let mut libraries = libraries;
+        let metadata_bytes = context.cache.cas().get(self.metadata)?;
+        let LinkMetadata {
+            mut libraries,
+            harness,
+            ..
+        } = parse_link_metadata(&metadata_bytes)?;
         let mut search_paths = Vec::new();
         let mut link_args = Vec::new();
         for native in &self.native {
@@ -751,30 +764,80 @@ impl LinkAction {
         }
         let digest = context.cache.cas().put_file(&output)?;
         let _ = fs::remove_dir_all(&work);
+        let mut outputs = Vec::new();
         let artifact = if self.kind == LinkKind::Executable {
             ActionOutput::executable(self.kind.output_name(), digest)
         } else {
             ActionOutput::data(self.kind.output_name(), digest)
         };
-        Ok(
-            ActionRecord::new("link", self.inputs.clone(), vec![artifact])
-                .with_command(self.command()),
-        )
+        outputs.push(artifact);
+        if self.kind == LinkKind::Executable
+            && let Some(harness) = harness
+        {
+            if !matches!(harness.kind.as_str(), "test" | "bench") {
+                return Err(BuildError::action(format!(
+                    "invalid harness kind `{}` in link metadata",
+                    harness.kind
+                )));
+            }
+            let index = TestIndexMetadata {
+                version: 1,
+                artifact: digest.to_hex(),
+                kind: harness.kind,
+                entries: harness.entries,
+            };
+            let bytes = serde_json::to_vec(&index).map_err(|error| {
+                BuildError::action(format!("cannot encode test index: {error}"))
+            })?;
+            let index_digest = context.cache.cas().put_bytes(&bytes)?;
+            outputs.push(ActionOutput::data("test-index", index_digest));
+        }
+        Ok(ActionRecord::new("link", self.inputs.clone(), outputs).with_command(self.command()))
     }
 }
 
-fn read_source_libraries(bytes: &[u8]) -> BuildResult<Vec<String>> {
-    #[derive(Deserialize)]
-    struct Metadata {
-        #[serde(default)]
-        libraries: Vec<String>,
-    }
+#[derive(Deserialize)]
+struct LinkMetadata {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    libraries: Vec<String>,
+    #[serde(default)]
+    harness: Option<LinkHarness>,
+}
+
+#[derive(Deserialize)]
+struct LinkHarness {
+    kind: String,
+    #[serde(default)]
+    entries: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct TestIndexMetadata {
+    version: u32,
+    artifact: String,
+    kind: String,
+    entries: Vec<String>,
+}
+
+fn parse_link_metadata(bytes: &[u8]) -> BuildResult<LinkMetadata> {
     if bytes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(LinkMetadata {
+            version: 1,
+            libraries: Vec::new(),
+            harness: None,
+        });
     }
-    let metadata: Metadata = serde_json::from_slice(bytes)
+    let metadata: LinkMetadata = serde_json::from_slice(bytes)
         .map_err(|error| BuildError::action(format!("invalid link metadata: {error}")))?;
-    Ok(metadata.libraries)
+    if !(1..=2).contains(&metadata.version) {
+        return Err(BuildError::action(format!(
+            "unsupported link metadata version {}; expected 1 or 2",
+            metadata.version
+        )));
+    }
+    Ok(metadata)
 }
 
 /// The `generate` action: one generator executable and its declared outputs.

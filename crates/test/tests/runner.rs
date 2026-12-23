@@ -133,6 +133,32 @@ fn fail_fast_marks_the_remaining_tests_skipped() {
 }
 
 #[test]
+fn a_passing_noisy_test_keeps_no_output() {
+    let script = Script::new("noisy-pass", "yes noise | head -c 200000; exit 0");
+    let report = seal_test::run(
+        &[script.scheduled("noisy-pass")],
+        &options(&script.directory),
+    )
+    .expect("runner");
+    assert_eq!(report.outcomes[0].status, Status::Passed);
+    assert!(report.outcomes[0].message.is_empty());
+}
+
+#[test]
+fn a_failing_noisy_test_has_a_bounded_truncated_message() {
+    let script = Script::new("noisy-fail", "yes noise | head -c 70000; exit 1");
+    let report = seal_test::run(
+        &[script.scheduled("noisy-fail")],
+        &options(&script.directory),
+    )
+    .expect("runner");
+    let outcome = &report.outcomes[0];
+    assert_eq!(outcome.status, Status::Failed);
+    assert!(outcome.message.contains("output truncated"));
+    assert!(outcome.message.len() <= 64 * 1024 + 64);
+}
+
+#[test]
 fn no_fail_fast_runs_every_test() {
     let script = Script::new("fail", "exit 1");
     let scheduled = [script.scheduled("first"), script.scheduled("second")];

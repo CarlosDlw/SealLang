@@ -149,7 +149,11 @@ fn attempt(scheduled: &Scheduled, options: &Options, attempts: u32) -> Outcome {
         command.current_dir(directory);
     }
     let started = Instant::now();
-    let captured = process::run(command, options.timeout);
+    let captured = process::run(
+        command,
+        options.timeout,
+        process::CapturePolicy::per_stream(OUTPUT_LIMIT),
+    );
     let duration = started.elapsed();
     let mut outcome = Outcome {
         name: scheduled.label.clone(),
@@ -187,7 +191,7 @@ fn attempt(scheduled: &Scheduled, options: &Options, attempts: u32) -> Outcome {
                 outcome.status = Status::Passed;
             } else {
                 outcome.status = Status::Failed;
-                outcome.message = failure_message(&captured.stdout, &captured.stderr);
+                outcome.message = failure_message(&captured.stdout.bytes, &captured.stderr.bytes);
                 if outcome.message.is_empty() {
                     outcome.message = match (outcome.exit_code, outcome.signal) {
                         (Some(code), _) => format!("exited with status {code}"),
@@ -239,5 +243,45 @@ fn skipped(scheduled: &Scheduled, message: &str) -> Outcome {
         message: message.to_owned(),
         exit_code: None,
         signal: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OUTPUT_LIMIT, failure_message};
+
+    #[test]
+    fn failure_message_keeps_the_old_prefix_and_marker() {
+        let below = vec![b'a'; OUTPUT_LIMIT - 1];
+        assert_eq!(failure_message(&[], &below), "a".repeat(OUTPUT_LIMIT - 1));
+        let at = vec![b'a'; OUTPUT_LIMIT];
+        assert_eq!(failure_message(&[], &at), "a".repeat(OUTPUT_LIMIT));
+        let mut above = vec![b'a'; OUTPUT_LIMIT + 1];
+        above[OUTPUT_LIMIT] = b'b';
+        assert_eq!(
+            failure_message(&[], &above),
+            format!("{}… (output truncated)", "a".repeat(OUTPUT_LIMIT))
+        );
+    }
+
+    #[test]
+    fn failure_message_truncates_on_a_multibyte_boundary() {
+        let mut stream = vec![b'a'; OUTPUT_LIMIT - 1];
+        stream.extend_from_slice("é".as_bytes());
+        assert_eq!(
+            failure_message(&stream, &[]),
+            format!("{}… (output truncated)", "a".repeat(OUTPUT_LIMIT - 1))
+        );
+    }
+
+    #[test]
+    fn failure_message_marks_both_truncated_streams() {
+        let stderr = vec![b'e'; OUTPUT_LIMIT + 1];
+        let stdout = vec![b'o'; OUTPUT_LIMIT + 1];
+        let message = failure_message(&stdout, &stderr);
+        assert_eq!(message.matches("… (output truncated)").count(), 2);
+        let mut parts = message.split('\n');
+        assert!(parts.next().is_some_and(|part| part.starts_with('e')));
+        assert!(parts.next().is_some_and(|part| part.starts_with('o')));
     }
 }

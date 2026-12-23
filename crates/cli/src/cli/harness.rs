@@ -54,6 +54,12 @@ impl Harness {
     }
 }
 
+/// One materialized harness and its optional build index.
+struct BuiltHarness {
+    path: std::path::PathBuf,
+    test_index: Option<Vec<u8>>,
+}
+
 /// Builds every selected harness, reusing the action cache unless `no_cache`.
 pub(crate) fn build(
     cli: &Cli,
@@ -119,17 +125,20 @@ pub(crate) fn build(
     let report = Builder::new(project, options)
         .build(&requests)
         .map_err(|error| ui::error(error.code(), error.message()))?;
-    let mut outputs: BTreeMap<(String, String), std::path::PathBuf> = BTreeMap::new();
+    let mut outputs: BTreeMap<(String, String), BuiltHarness> = BTreeMap::new();
     for output in &report.outputs {
         outputs.insert(
             (output.package.clone(), output.target.clone()),
-            output.path.clone(),
+            BuiltHarness {
+                path: output.path.clone(),
+                test_index: output.test_index.clone(),
+            },
         );
     }
     let mut executables = Vec::with_capacity(jobs.len());
     for job in jobs {
         let package = &project.package(job.package).name;
-        let path = outputs
+        let BuiltHarness { path, test_index } = outputs
             .remove(&(package.clone(), job.target.clone()))
             .ok_or_else(|| {
                 ui::error(
@@ -154,6 +163,7 @@ pub(crate) fn build(
             target: job.target.clone(),
             path,
             kind: harness.kind(),
+            test_index,
         });
     }
     Ok(executables)

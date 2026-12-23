@@ -630,7 +630,7 @@ pub(crate) struct TestArgs {
     #[arg(short = 'j', long, value_name = "N")]
     pub(crate) jobs: Option<usize>,
 
-    /// Print the selected tests without running them.
+    /// Print the selected tests from build metadata without running them.
     #[arg(long)]
     pub(crate) list: bool,
 
@@ -692,7 +692,7 @@ pub(crate) struct BenchArgs {
     #[arg(short = 'j', long, value_name = "N")]
     pub(crate) jobs: Option<usize>,
 
-    /// Print the selected benchmarks without running them.
+    /// Print the selected benchmarks from build metadata without running them.
     #[arg(long)]
     pub(crate) list: bool,
 
