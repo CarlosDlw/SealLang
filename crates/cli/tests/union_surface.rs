@@ -214,18 +214,16 @@ fn seal_doc_preserves_the_union_kind_and_does_not_invent_variants() {
 #[test]
 fn the_union_html_page_has_fields_and_no_variant_section() {
     let fixture = fixture("doc-html");
-    let directory = fixture.root.join("target/doc");
     let documentation = output(
         seal()
             .arg("doc")
             .arg("--project")
             .arg(&fixture.root)
             .arg("-p")
-            .arg("union-surface")
-            .arg("-o")
-            .arg(&directory),
+            .arg("union-surface"),
     );
     assert_success(&documentation);
+    let directory = fixture.root.join("seal/target/doc");
     let page = std::fs::read_to_string(directory.join("shapes.html")).expect("the module page");
     assert!(page.contains("<span class=\"kind\">union</span>"), "{page}");
     assert!(page.contains("<h3>Fields</h3>"), "{page}");

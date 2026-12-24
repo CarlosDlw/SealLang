@@ -252,6 +252,11 @@ source of truth for compilation, tests, documentation, and publishing.
   drop-glue limits apply per package root budget, so grouping valid integration
   files cannot make their combined instances exceed the single-package limit.
 - `seal doc`, `seal api`, and `seal semver-check` share one public-API snapshot.
+  `seal doc` writes HTML to `seal/target/doc` by default and generates a
+  self-contained site with a sidebar, grouped item sections, breadcrumbs,
+  offline search, light/dark themes, responsive navigation, permalinks, copy
+  buttons, fenced-code Markdown, and safe Seal syntax highlighting for doc
+  comments and signatures; a manifest removes stale module pages.
   `seal metadata` is the versioned editor/CI model; `seal doctor` reports the
   toolchain, target, linker, sandbox, registry, manifest, cache, lockfile, and
   disk state, including cache bytes against the configured budget.

@@ -1585,7 +1585,12 @@ pub(crate) struct DocArgs {
     pub(crate) package: Option<String>,
 
     /// Output directory for HTML.
-    #[arg(short = 'o', long, value_name = "DIR", default_value = "target/doc")]
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "DIR",
+        default_value = "seal/target/doc"
+    )]
     pub(crate) output: PathBuf,
 
     /// Output format.

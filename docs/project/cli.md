@@ -409,7 +409,7 @@ the module wiring no longer checks, every change is rolled back.
 
 ```console
 $ seal doc -p app
-$ seal doc -p app --format json -o target/doc
+$ seal doc -p app --format json -o seal/target/doc
 $ seal doc -p app --open
 $ seal doc -p app --serve --address 127.0.0.1:8000
 $ seal api -p app --json
@@ -419,13 +419,25 @@ $ seal semver-check baseline-api.json -p app --json
 
 `doc` renders outer `///` docs on items and fields, `/** ... */` docs, inner
 `//!` module docs, signatures, `cfg` conditions, layouts, and trait/inherent
-implementations. HTML goes below `target/doc` by default with one page per
-module and links between them; `--format json` writes `index.json`. Private
-items never appear because the renderer consumes the public API snapshot.
-`--open` launches the platform browser and `--serve` starts a read-only static
-server. A trait's associated types and associated constants are rendered under
-the trait, in declaration order, with the constant's type, whether it has a
-default (`default` badge), its documentation, and its deprecation.
+implementations. HTML goes below `seal/target/doc` by default with one page per
+module and links between them; `--format json` writes `index.json` at the same
+root. Private items never appear because the renderer consumes the public API
+snapshot. `--open` launches the platform browser and `--serve` starts a
+read-only static server; the server returns HTML, JSON, CSS, and JavaScript
+with their content types. A trait's associated types and associated constants
+are rendered under the trait, in declaration order, with the constant's type,
+whether it has a default (`default` badge), its documentation, and its
+deprecation.
+
+The HTML site includes a per-page sidebar, breadcrumbs, grouped item sections,
+an offline client-side search index, a light/dark theme toggle, responsive
+navigation, permalinks, and copy buttons. Doc comments support headings,
+paragraphs, ordered and unordered lists, blockquotes, horizontal rules, and
+fenced code blocks; Seal blocks and item signatures receive deterministic
+syntax highlighting, and every block is escaped before markup is applied. The
+static output is self-contained under the output directory (`index.html`,
+module pages, and `assets/`), so it can be hosted outside the project. A
+generated manifest removes stale module pages on the next run.
 
 `api` prints the same versioned snapshot the registry hashes: modules, public
 items, signatures, fields, variants, `cfg`, docs, deprecation metadata,

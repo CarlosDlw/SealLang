@@ -88,8 +88,19 @@ fn documentation_contains_docs_cfg_and_layout() {
     assert!(json.contains("\"size\": 4"));
     let html = seal_doc::render_html(&documentation);
     assert!(html.contains("The root module."));
-    assert!(html.contains("The x coordinate."));
     assert!(html.contains("root.html"));
+    let directory = std::env::temp_dir().join(format!("seal-cli-doc-test-{}", std::process::id()));
+    let paths = seal_doc::write_html(&documentation, &directory).expect("HTML files");
+    let root = paths
+        .iter()
+        .find(|path| path.ends_with("root.html"))
+        .expect("the root page");
+    let page = std::fs::read_to_string(root).expect("the root page is readable");
+    assert!(page.contains("The x coordinate."), "{page}");
+    assert!(directory.join("assets/style.css").is_file());
+    assert!(directory.join("assets/app.js").is_file());
+    assert!(directory.join("assets/search-index.js").is_file());
+    std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
 }
 
 #[test]
@@ -119,11 +130,23 @@ fn documentation_preserves_the_union_kind() {
 
     let html = seal_doc::render_html(&documentation);
     assert!(
-        html.contains("<a href=\"root.html#Value\">Value</a> <span class=\"kind\">union</span>"),
+        html.contains("<a href=\"root.html#Value\">Value</a>"),
         "{html}"
     );
-    assert!(html.contains("The integer interpretation."), "{html}");
+    assert!(html.contains("<span class=\"kind\">union</span>"), "{html}");
+    assert!(html.contains("id=\"doc-search\""), "{html}");
+    assert!(html.contains("assets/style.css"), "{html}");
     assert!(!html.contains("Variants"), "{html}");
+    let directory = std::env::temp_dir().join(format!("seal-cli-union-doc-{}", std::process::id()));
+    let paths = seal_doc::write_html(&documentation, &directory).expect("HTML files");
+    let root = paths
+        .iter()
+        .find(|path| path.ends_with("root.html"))
+        .expect("the root page");
+    let page = std::fs::read_to_string(root).expect("the root page is readable");
+    assert!(page.contains("The integer interpretation."), "{page}");
+    assert!(!page.contains("Variants"), "{page}");
+    std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
 }
 
 #[test]

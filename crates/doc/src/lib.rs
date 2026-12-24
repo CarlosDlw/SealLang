@@ -7,10 +7,15 @@
 
 #![warn(missing_docs)]
 
+mod assets;
 mod error;
+mod highlight;
 mod html;
 mod json;
+mod markdown;
+mod search;
 mod server;
+mod util;
 
 pub use error::{DocError, DocResult};
 pub use html::{render as render_html, write as write_html};
@@ -520,24 +525,49 @@ mod tests {
             .expect("the root page");
         let root = std::fs::read_to_string(root).expect("the root page is readable");
         assert!(
-            root.contains(
-                "<pre class=\"signature generics\"><code>Point&lt;T = i32&gt;</code></pre>"
-            )
+            root.contains("<pre class=\"signature generics\">"),
+            "{root}"
         );
-        assert!(root.contains(
-            "<pre class=\"signature generics\"><code>Add&lt;Rhs = Self&gt;</code></pre>"
-        ));
-        assert!(root.contains(
-            "<pre class=\"signature generics\"><code>Buffer&lt;const N: usize = 4, T&gt;</code></pre>"
-        ));
+        assert!(
+            root.contains("<span class=\"tok-type\">Point</span>"),
+            "{root}"
+        );
+        assert!(
+            root.contains(
+                "&lt;<span class=\"tok-type\">T</span> = <span class=\"tok-type\">i32</span>&gt;"
+            ),
+            "{root}"
+        );
+        assert!(
+            root.contains("<span class=\"tok-type\">Add</span>"),
+            "{root}"
+        );
+        assert!(
+            root.contains(
+                "&lt;<span class=\"tok-type\">Rhs</span> = <span class=\"tok-type\">Self</span>&gt;"
+            ),
+            "{root}"
+        );
+        assert!(
+            root.contains("<span class=\"tok-type\">Buffer</span>"),
+            "{root}"
+        );
+        assert!(root.contains("<span class=\"tok-keyword\">const</span> <span class=\"tok-type\">N</span>: <span class=\"tok-type\">usize</span> = <span class=\"tok-number\">4</span>, <span class=\"tok-type\">T</span>"), "{root}");
         let app = paths
             .iter()
             .find(|path| path.ends_with("app.html"))
             .expect("the app page");
         let app = std::fs::read_to_string(app).expect("the app page is readable");
-        assert!(app.contains(
-            "<pre class=\"signature generics\"><code>Alias&lt;T = bool&gt;</code></pre>"
-        ));
+        assert!(
+            app.contains("<span class=\"tok-type\">Alias</span>"),
+            "{app}"
+        );
+        assert!(
+            app.contains(
+                "&lt;<span class=\"tok-type\">T</span> = <span class=\"tok-type\">bool</span>&gt;"
+            ),
+            "{app}"
+        );
         std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
     }
 
@@ -588,8 +618,9 @@ mod tests {
             root.contains("Associated types: <code>Item = i32</code>, <code>Target = i32</code>"),
             "{root}"
         );
+        assert!(root.contains("trait <code>Container</code>"), "{root}");
         assert!(
-            root.contains("<li>trait <code>Container</code>: <code>first</code>"),
+            root.contains("<ul class=\"impl-methods\"><li><code>first</code></li></ul>"),
             "{root}"
         );
         std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
@@ -686,7 +717,11 @@ mod tests {
             .find(|path| path.ends_with("root.html"))
             .expect("the root page");
         let root = std::fs::read_to_string(root).expect("the root page is readable");
-        assert!(root.contains("<h2>Plain <span class=\"kind\">trait</span></h2>"));
+        assert!(
+            root.contains(
+                "<span class=\"item-name\">Plain</span> <span class=\"kind\">trait</span>"
+            )
+        );
         assert!(!root.contains("Associated types"), "{root}");
         let json = render_json(&documentation).expect("JSON");
         assert!(!json.contains("associated_types"), "{json}");
@@ -780,7 +815,7 @@ mod tests {
             .find(|path| path.ends_with("app.html"))
             .expect("the app page is written");
         let html = std::fs::read_to_string(app).expect("the app page is readable");
-        assert!(html.contains("<pre class=\"signature\"><code>Option::Some</code></pre>"));
+        assert!(html.contains("<pre class=\"signature\"><code class=\"language-seal\"><span class=\"tok-type\">Option</span>::<span class=\"tok-type\">Some</span></code></pre>"), "{html}");
         assert!(html.contains("The present value."));
         assert!(html.contains("Deprecated since <code>0.2.0</code>"));
         assert!(html.contains("use the qualified spelling"));
@@ -820,18 +855,30 @@ mod tests {
             .expect("the app module page is written");
         let html = std::fs::read_to_string(app).expect("the app page is readable");
         assert!(html.contains("<span class=\"kind\">type-alias</span>"));
-        assert!(html.contains("<pre class=\"signature\"><code>= i32</code></pre>"));
+        assert!(html.contains("<pre class=\"signature\"><code class=\"language-seal\">= <span class=\"tok-type\">i32</span></code></pre>"), "{html}");
         std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
     }
 
     #[test]
     fn html_contains_docs_cfg_and_links() {
-        let html = render_html(&Documentation::from_snapshot(&snapshot()));
-        assert!(html.contains("A point."));
-        assert!(html.contains("The x coordinate."));
+        let documentation = Documentation::from_snapshot(&snapshot());
+        let html = render_html(&documentation);
         assert!(html.contains("target.os"));
         assert!(html.contains("href=\"app.html\""));
         assert!(!html.contains("private"));
+        let directory = std::env::temp_dir().join(format!("seal-doc-index-{}", std::process::id()));
+        let paths = write_html(&documentation, &directory).expect("HTML files");
+        let root = paths
+            .iter()
+            .find(|path| path.ends_with("root.html"))
+            .expect("the root page");
+        let root = std::fs::read_to_string(root).expect("the root page is readable");
+        assert!(root.contains("A point."), "{root}");
+        assert!(root.contains("The x coordinate."), "{root}");
+        assert!(directory.join("assets/style.css").is_file());
+        assert!(directory.join("assets/app.js").is_file());
+        assert!(directory.join("assets/search-index.js").is_file());
+        std::fs::remove_dir_all(&directory).expect("the temporary documentation is removed");
     }
 
     fn macro_snapshot() -> ApiSnapshot {
@@ -900,7 +947,9 @@ mod tests {
     fn a_macro_page_shows_kind_and_rules() {
         let html = macro_module_html();
         assert!(
-            html.contains("<h2>pick <span class=\"kind\">macro</span></h2>"),
+            html.contains(
+                "<span class=\"item-name\">pick</span> <span class=\"kind\">macro</span>"
+            ),
             "the page names the macro and its kind: {html}"
         );
         assert!(

@@ -93,16 +93,18 @@ fn handle(root: &Path, stream: &mut std::net::TcpStream) -> std::io::Result<()> 
         _ => return respond(stream, 404, "Not Found", "text/plain", "not found"),
     };
     match std::fs::read(&path) {
-        Ok(bytes) => {
-            let content_type = match path.extension().and_then(|value| value.to_str()) {
-                Some("html") => "text/html; charset=utf-8",
-                Some("json") => "application/json",
-                Some("css") => "text/css",
-                _ => "application/octet-stream",
-            };
-            respond_bytes(stream, 200, "OK", content_type, &bytes)
-        }
+        Ok(bytes) => respond_bytes(stream, 200, "OK", content_type(&path), &bytes),
         Err(_) => respond(stream, 404, "Not Found", "text/plain", "not found"),
+    }
+}
+
+fn content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|value| value.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("json") => "application/json",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        _ => "application/octet-stream",
     }
 }
 
@@ -183,5 +185,26 @@ mod tests {
     #[test]
     fn percent_encoding_is_decoded_without_allowing_traversal() {
         assert_eq!(percent_decode("app%20util.html"), "app util.html");
+    }
+
+    #[test]
+    fn static_assets_get_explicit_content_types() {
+        assert_eq!(
+            content_type(Path::new("index.html")),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(content_type(Path::new("index.json")), "application/json");
+        assert_eq!(
+            content_type(Path::new("style.css")),
+            "text/css; charset=utf-8"
+        );
+        assert_eq!(
+            content_type(Path::new("app.js")),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type(Path::new("data.bin")),
+            "application/octet-stream"
+        );
     }
 }

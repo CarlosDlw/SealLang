@@ -161,18 +161,22 @@ fn doc_and_api_include_docs_layout_and_cfg() {
             .arg("--project")
             .arg(&fixture.root)
             .arg("-p")
-            .arg("alpha")
-            .arg("-o")
-            .arg(fixture.root.join("target/doc")),
+            .arg("alpha"),
     );
     assert_success(&result);
-    let index =
-        std::fs::read_to_string(fixture.root.join("target/doc/index.html")).expect("index exists");
+    let docs = fixture.root.join("seal/target/doc");
+    assert!(!fixture.root.join("target/doc").exists());
+    let index = std::fs::read_to_string(docs.join("index.html")).expect("index exists");
     assert!(index.contains("Alpha helpers."));
-    assert!(index.contains("A point."));
-    assert!(index.contains("The x coordinate."));
+    assert!(index.contains("Point"));
     assert!(!index.contains("Internal state."));
     assert!(!index.contains("hidden"));
+    let root_page = std::fs::read_to_string(docs.join("root.html")).expect("root page exists");
+    assert!(root_page.contains("A point."));
+    assert!(root_page.contains("The x coordinate."));
+    assert!(docs.join("assets/style.css").is_file());
+    assert!(docs.join("assets/app.js").is_file());
+    assert!(docs.join("assets/search-index.js").is_file());
 
     let api = output(
         seal()

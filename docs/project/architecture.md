@@ -158,10 +158,12 @@ Parse-time doc comments are stored as spans in `seal-ast`; HIR records the same
 spans on definitions, fields, variants, and modules. The driver extracts text
 and builds the API snapshot, including generic parameter names and defaults
 from HIR, layout from `seal-layout`, and impls from HIR. `seal-doc` converts
-that snapshot to HTML or JSON. A doc comment can never
-inject HTML: the renderer escapes text before applying its small Markdown
-subset. `seal semver-check` classifies the same snapshot, so documentation,
-registry metadata, and compatibility checks describe one public surface.
+that snapshot to JSON or to a self-contained HTML site with shared assets,
+client-side search, grouped item pages, and deterministic Markdown plus Seal
+syntax highlighting. A doc comment can never inject HTML: the renderer escapes
+text before applying its Markdown subset and token markup. `seal semver-check`
+classifies the same snapshot, so documentation, registry metadata, and
+compatibility checks describe one public surface.
 
 `seal test` discovers `@test` (including the legacy `test func` alias) and
 `@bench` (including `bench func`) entries in unit, integration, and benchmark

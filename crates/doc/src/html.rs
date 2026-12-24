@@ -1,135 +1,399 @@
-//! HTML rendering for `seal doc`.
+//! HTML site rendering for `seal doc`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Component, Path};
 
+use crate::assets::{APP_JS, STYLE};
+use crate::highlight::code_block;
+use crate::markdown;
+use crate::search;
+use crate::util::escape;
 use crate::{DeprecationDoc, DocError, DocResult, Documentation, FieldDoc, ItemDoc, ModuleDoc};
 
+const MANIFEST: &str = ".seal-doc-manifest";
+const KIND_ORDER: &[&str] = &[
+    "function",
+    "method",
+    "struct",
+    "enum",
+    "union",
+    "trait",
+    "type-alias",
+    "const",
+    "static",
+    "macro",
+];
+
 /// Renders the complete documentation set and writes it below `directory`.
+///
+/// The returned paths are the HTML pages. The shared stylesheet, client script,
+/// search index, and manifest are written beside them below `assets/`.
 pub fn write(documentation: &Documentation, directory: &Path) -> DocResult<Vec<String>> {
     std::fs::create_dir_all(directory).map_err(|error| DocError::Io {
         path: directory.display().to_string(),
         message: error.to_string(),
     })?;
-    let index = directory.join("index.html");
-    write_file(&index, &render(documentation))?;
-    let mut written = vec![index.display().to_string()];
+    let assets = directory.join("assets");
+    std::fs::create_dir_all(&assets).map_err(|error| DocError::Io {
+        path: assets.display().to_string(),
+        message: error.to_string(),
+    })?;
     let files = module_files(documentation);
+    let mut pages = Vec::new();
+    let mut generated = Vec::new();
+
+    let index_path = directory.join("index.html");
+    write_file(&index_path, &site_index(documentation, &files))?;
+    pages.push(index_path.display().to_string());
+    generated.push("index.html".to_owned());
+
     for module in &documentation.modules {
         let file = files
             .get(module.path.as_str())
             .expect("every module has a file name");
-        let path = directory.join(format!("{file}.html"));
-        write_file(&path, &render_module(documentation, module))?;
-        written.push(path.display().to_string());
+        let name = format!("{file}.html");
+        let path = directory.join(&name);
+        write_file(&path, &site_module(documentation, module, &files))?;
+        pages.push(path.display().to_string());
+        generated.push(name);
     }
-    Ok(written)
+
+    let style_name = "assets/style.css";
+    write_file(&directory.join(style_name), STYLE)?;
+    generated.push(style_name.to_owned());
+    let app_name = "assets/app.js";
+    write_file(&directory.join(app_name), APP_JS)?;
+    generated.push(app_name.to_owned());
+    let search_name = "assets/search-index.js";
+    let search_js = search::render(documentation, &files)?;
+    write_file(&directory.join(search_name), &search_js)?;
+    generated.push(search_name.to_owned());
+
+    let manifest_path = directory.join(MANIFEST);
+    remove_stale_files(directory, &manifest_path, &generated)?;
+    generated.sort();
+    let mut manifest = generated.join("\n");
+    manifest.push('\n');
+    write_file(&manifest_path, &manifest)?;
+    Ok(pages)
 }
 
-/// Renders the index page.
+/// Renders the index page as a standalone HTML string.
 pub fn render(documentation: &Documentation) -> String {
-    let mut body = String::new();
-    let _ = writeln!(
-        body,
-        "<h1>{} {}</h1>",
-        escape(&documentation.package),
-        escape(&documentation.package_version)
-    );
-    let _ = writeln!(
-        body,
-        "<p class=\"meta\">Target: <code>{}</code></p>",
-        escape(&documentation.target)
-    );
-    body.push_str("<h2>Modules</h2><ul class=\"modules\">");
     let files = module_files(documentation);
+    site_index(documentation, &files)
+}
+
+fn site_index(documentation: &Documentation, files: &BTreeMap<&str, String>) -> String {
+    let item_count: usize = documentation
+        .modules
+        .iter()
+        .map(|module| module.items.len())
+        .sum();
+    let mut body = String::new();
+    let _ = write!(
+        body,
+        "<section class=\"hero\"><p class=\"eyebrow\">Package documentation</p>\
+         <h1>{} <span class=\"version\">{}</span></h1>\
+         <div class=\"hero-meta\"><span>Target</span><code>{}</code></div>\
+         <div class=\"stats-grid\">\
+         <div class=\"stat\"><span class=\"stat-value\">{}</span><span class=\"stat-label\">module(s)</span></div>\
+         <div class=\"stat\"><span class=\"stat-value\">{}</span><span class=\"stat-label\">public item(s)</span></div>\
+         </div></section>",
+        escape(&documentation.package),
+        escape(&documentation.package_version),
+        escape(&documentation.target),
+        documentation.modules.len(),
+        item_count
+    );
+    let _ = writeln!(
+        body,
+        "<section aria-labelledby=\"modules-heading\"><div class=\"section-heading\">\
+         <h2 id=\"modules-heading\">Modules</h2><span class=\"count\">{}</span></div>\
+         <div class=\"module-grid\">",
+        documentation.modules.len()
+    );
     for module in &documentation.modules {
         let file = files
             .get(module.path.as_str())
             .expect("every module has a file name");
         let _ = write!(
             body,
-            "<li><a href=\"{file}.html\"><code>{}</code></a>",
+            "<article class=\"module-card\" id=\"module-{}\">\
+             <div class=\"module-card-header\"><h3><a href=\"{file}.html\"><code>{}</code></a></h3>\
+             <div class=\"item-badges\">",
+            anchor(&module.path),
             escape(&module.path)
         );
         if !module.exposed {
-            body.push_str(" <span class=\"badge\">internal</span>");
+            body.push_str("<span class=\"badge internal\">internal</span>");
         }
+        let _ = write!(
+            body,
+            "<span class=\"pill\">{} item(s)</span></div></div>",
+            module.items.len()
+        );
         if let Some(docs) = &module.docs {
-            let _ = write!(body, "<p>{}</p>", markdown(docs));
+            let _ = write!(body, "<div class=\"docs\">{}</div>", markdown::render(docs));
         }
-        body.push_str("</li>");
+        if !module.items.is_empty() {
+            body.push_str("<ul class=\"index-items\">");
+            for item in &module.items {
+                let _ = write!(
+                    body,
+                    "<li class=\"index-item\"><a href=\"{file}.html#{}\">{}</a>\
+                     <span class=\"kind\">{}</span>",
+                    anchor(&item.name),
+                    escape(&item.name),
+                    escape(&item.kind)
+                );
+                if let Some(cfg) = &item.cfg {
+                    let _ = write!(
+                        body,
+                        " <span class=\"badge\"><code>cfg({})</code></span>",
+                        escape(cfg)
+                    );
+                }
+                if let Some(deprecation) = &item.deprecated {
+                    let _ = write!(
+                        body,
+                        " <span class=\"badge deprecated\">deprecated since <code>{}</code></span>",
+                        escape(&deprecation.since)
+                    );
+                }
+                body.push_str("</li>");
+            }
+            body.push_str("</ul>");
+        }
+        body.push_str("</article>");
     }
-    body.push_str("</ul>");
+    body.push_str("</div></section>");
+    site_page(
+        documentation,
+        files,
+        &format!(
+            "{} {}",
+            documentation.package, documentation.package_version
+        ),
+        None,
+        None,
+        &body,
+    )
+}
+
+fn site_module(
+    documentation: &Documentation,
+    module: &ModuleDoc,
+    files: &BTreeMap<&str, String>,
+) -> String {
+    let mut body = String::new();
+    let _ = write!(
+        body,
+        "<nav class=\"breadcrumb\" aria-label=\"Breadcrumb\"><a href=\"index.html\">{}</a>\
+         <span class=\"crumb-sep\">/</span><span>{}</span></nav>\
+         <header class=\"page-header\"><p class=\"eyebrow\">Module</p>\
+         <h1><code>{}</code></h1>\
+         <div class=\"item-badges\"><span class=\"pill\">{} item(s)</span>",
+        escape(&documentation.package),
+        escape(&module.path),
+        escape(&module.path),
+        module.items.len()
+    );
+    if !module.exposed {
+        body.push_str("<span class=\"badge internal\">internal</span>");
+    }
+    body.push_str("</div>");
+    if let Some(docs) = &module.docs {
+        let _ = write!(body, "<div class=\"docs\">{}</div>", markdown::render(docs));
+    }
+    body.push_str("</header>");
+
+    let mut item_names = BTreeSet::new();
+    for item in &module.items {
+        item_names.insert(item.name.as_str());
+    }
+    let groups = group_items(module);
+    if groups.is_empty() {
+        body.push_str("<p class=\"empty-state\">This module exposes no documented items.</p>");
+    } else {
+        for (kind, items) in groups {
+            let kind_slug = anchor(kind);
+            let _ = write!(
+                body,
+                "<section class=\"kind-group\" id=\"kind-{kind_slug}\" aria-labelledby=\"kind-title-{kind_slug}\">\
+                 <div class=\"group-heading\"><h2 id=\"kind-title-{kind_slug}\">{}</h2>\
+                 <span class=\"count\">{}</span></div>",
+                escape(&kind_label(kind)),
+                items.len()
+            );
+            for item in items {
+                render_item(&mut body, item, &item_names);
+            }
+            body.push_str("</section>");
+        }
+    }
+    site_page(
+        documentation,
+        files,
+        &format!("{} - {}", documentation.package, module.path),
+        Some(&module.path),
+        Some(module),
+        &body,
+    )
+}
+
+fn site_page(
+    documentation: &Documentation,
+    files: &BTreeMap<&str, String>,
+    title: &str,
+    active_module: Option<&str>,
+    module: Option<&ModuleDoc>,
+    body: &str,
+) -> String {
+    let sidebar = sidebar(documentation, files, active_module, module);
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <meta name=\"color-scheme\" content=\"light dark\">\n\
+         <title>{}</title>\n<link rel=\"stylesheet\" href=\"assets/style.css\">\n\
+         <script src=\"assets/search-index.js\" defer></script>\n\
+         <script src=\"assets/app.js\" defer></script>\n</head>\n<body>\n\
+         <a class=\"skip-link\" href=\"#main\">Skip to content</a>\n\
+         <header class=\"site-header\">\n\
+         <button class=\"icon-button nav-toggle\" id=\"nav-toggle\" type=\"button\" \
+         aria-label=\"Toggle navigation\" aria-controls=\"sidebar\" aria-expanded=\"false\">☰</button>\n\
+         <a class=\"brand\" href=\"index.html\"><span class=\"brand-mark\">§</span>\
+         <span class=\"brand-name\">{}</span></a>\n\
+         <div class=\"header-meta\"><span class=\"pill\">v{}</span><span class=\"pill\">{}</span></div>\n\
+         <div class=\"search\" role=\"search\"><input id=\"doc-search\" type=\"search\" \
+         placeholder=\"Search items…\" aria-label=\"Search documentation\" \
+         aria-controls=\"search-results\" aria-expanded=\"false\" autocomplete=\"off\">\
+         <kbd>/</kbd><div id=\"search-results\" class=\"search-results\" role=\"region\" \
+         aria-label=\"Search results\"></div></div>\n\
+         <button class=\"icon-button theme-toggle\" id=\"theme-toggle\" type=\"button\" \
+         aria-label=\"Toggle color theme\">◐</button>\n</header>\n\
+         <div class=\"site-body\">\n<aside class=\"sidebar\" id=\"sidebar\">\n{}</aside>\n\
+         <div class=\"sidebar-backdrop\" id=\"sidebar-backdrop\"></div>\n\
+         <main id=\"main\" class=\"content\" tabindex=\"-1\">\n{}\n\
+         <footer class=\"site-footer\"><span>{} {}</span> · <span>{}</span></footer>\n\
+         </main>\n</div>\n</body>\n</html>\n",
+        escape(title),
+        escape(&documentation.package),
+        escape(&documentation.package_version),
+        escape(&documentation.target),
+        sidebar,
+        body,
+        escape(&documentation.package),
+        escape(&documentation.package_version),
+        escape(&documentation.target),
+    )
+}
+
+fn sidebar(
+    documentation: &Documentation,
+    files: &BTreeMap<&str, String>,
+    active_module: Option<&str>,
+    module: Option<&ModuleDoc>,
+) -> String {
+    let mut output = String::from(
+        "<nav class=\"sidebar-nav\" aria-label=\"Documentation\">\
+         <a class=\"nav-link nav-home",
+    );
+    if active_module.is_none() {
+        output.push_str(" is-active");
+    }
+    output.push_str(
+        "\" href=\"index.html\">Overview</a><div class=\"nav-section\">\
+         <div class=\"nav-heading\">Modules</div><ul class=\"sidebar-list\">",
+    );
     for module in &documentation.modules {
         let file = files
             .get(module.path.as_str())
             .expect("every module has a file name");
-        let _ = writeln!(
-            body,
-            "<h2 id=\"{}\"><a href=\"{file}.html\"><code>{}</code></a></h2>",
-            anchor(&module.path),
+        let active = active_module == Some(module.path.as_str());
+        let _ = write!(
+            output,
+            "<li><a class=\"nav-link{}\" href=\"{file}.html\"><code>{}</code></a></li>",
+            if active { " is-active" } else { "" },
             escape(&module.path)
         );
-        if let Some(docs) = &module.docs {
-            let _ = writeln!(body, "<div class=\"docs\">{}</div>", markdown(docs));
-        }
-        body.push_str("<ul class=\"items\">");
-        for item in &module.items {
-            let _ = write!(
-                body,
-                "<li><a href=\"{file}.html#{}\">{}</a> <span class=\"kind\">{}</span>",
-                anchor(&item.name),
-                escape(&item.name),
-                escape(&item.kind)
-            );
-            if let Some(cfg) = &item.cfg {
-                let _ = write!(body, " <span class=\"cfg\">cfg({})</span>", escape(cfg));
-            }
-            if let Some(deprecation) = &item.deprecated {
-                let _ = write!(
-                    body,
-                    " <span class=\"badge deprecated\">deprecated since <code>{}</code></span>",
-                    escape(&deprecation.since)
-                );
-            }
-            if let Some(docs) = &item.docs {
-                let summary = docs.lines().next().unwrap_or_default();
-                let _ = write!(body, "<p>{}</p>", markdown(summary));
-            }
-            for field in &item.fields {
-                if let Some(docs) = &field.docs {
-                    let _ = write!(body, "<p>{}</p>", markdown(docs));
-                }
-            }
-            body.push_str("</li>");
-        }
-        body.push_str("</ul>");
     }
-    page(&documentation.package, &body)
+    output.push_str("</ul></div>");
+    if let Some(module) = module {
+        let groups = group_items(module);
+        if !groups.is_empty() {
+            output.push_str(
+                "<div class=\"nav-section\"><div class=\"nav-heading\">In this module</div>",
+            );
+            for (kind, items) in groups {
+                let _ = write!(
+                    output,
+                    "<div class=\"sidebar-subhead\">{}</div><ul class=\"sidebar-list\">",
+                    escape(&kind_label(kind))
+                );
+                for item in items {
+                    let _ = write!(
+                        output,
+                        "<li><a class=\"nav-link\" href=\"#{}\">{}</a></li>",
+                        anchor(&item.name),
+                        escape(&item.name)
+                    );
+                }
+                output.push_str("</ul>");
+            }
+            output.push_str("</div>");
+        }
+    }
+    output.push_str("</nav>");
+    output
 }
 
-/// Renders one module page.
-fn render_module(documentation: &Documentation, module: &ModuleDoc) -> String {
-    let mut body = String::new();
-    let _ = writeln!(
-        body,
-        "<p><a href=\"index.html\">{} {}</a> / <code>{}</code></p>",
-        escape(&documentation.package),
-        escape(&documentation.package_version),
-        escape(&module.path)
-    );
-    let _ = writeln!(body, "<h1><code>{}</code></h1>", escape(&module.path));
-    if let Some(docs) = &module.docs {
-        let _ = writeln!(body, "<div class=\"docs\">{}</div>", markdown(docs));
-    }
+fn group_items(module: &ModuleDoc) -> Vec<(&str, Vec<&ItemDoc>)> {
+    let mut groups: BTreeMap<&str, Vec<&ItemDoc>> = BTreeMap::new();
     for item in &module.items {
-        render_item(&mut body, item);
+        groups.entry(item.kind.as_str()).or_default().push(item);
     }
-    page(
-        &format!("{} - {}", documentation.package, module.path),
-        &body,
-    )
+    let mut groups: Vec<(&str, Vec<&ItemDoc>)> = groups.into_iter().collect();
+    groups.sort_by(|(left, _), (right, _)| {
+        kind_rank(left)
+            .cmp(&kind_rank(right))
+            .then_with(|| left.cmp(right))
+    });
+    for (_, items) in &mut groups {
+        items.sort_by(|left, right| left.name.cmp(&right.name));
+    }
+    groups
+}
+
+fn kind_rank(kind: &str) -> usize {
+    KIND_ORDER
+        .iter()
+        .position(|candidate| *candidate == kind)
+        .unwrap_or(KIND_ORDER.len())
+}
+
+fn kind_label(kind: &str) -> String {
+    match kind {
+        "function" => "Functions".to_owned(),
+        "method" => "Methods".to_owned(),
+        "struct" => "Structs".to_owned(),
+        "enum" => "Enums".to_owned(),
+        "union" => "Unions".to_owned(),
+        "trait" => "Traits".to_owned(),
+        "type-alias" => "Type aliases".to_owned(),
+        "const" => "Constants".to_owned(),
+        "static" => "Statics".to_owned(),
+        "macro" => "Macros".to_owned(),
+        other => {
+            let mut label = other.replace('-', " ");
+            if let Some(first) = label.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            label.push('s');
+            label
+        }
+    }
 }
 
 fn render_generics(body: &mut String, item: &ItemDoc) {
@@ -158,39 +422,42 @@ fn render_generics(body: &mut String, item: &ItemDoc) {
         }
     }
     text.push('>');
-    let _ = writeln!(
-        body,
-        "<pre class=\"signature generics\"><code>{}</code></pre>",
-        escape(&text)
-    );
+    let _ = writeln!(body, "{}", code_block("seal", &text, "signature generics"));
 }
 
-fn render_item(body: &mut String, item: &ItemDoc) {
+fn render_item(body: &mut String, item: &ItemDoc, item_names: &BTreeSet<&str>) {
+    let id = anchor(&item.name);
     let _ = writeln!(
         body,
-        "<section class=\"item\" id=\"{}\">",
-        anchor(&item.name)
-    );
-    let _ = writeln!(
-        body,
-        "<h2>{} <span class=\"kind\">{}</span></h2>",
+        "<article class=\"item\" id=\"{id}\">\
+         <div class=\"item-header\"><h3><span class=\"item-name\">{}</span> \
+         <span class=\"kind\">{}</span></h3>\
+         <a class=\"permalink\" href=\"#{id}\" aria-label=\"Permalink to {}\" title=\"Permalink\">#</a></div>",
         escape(&item.name),
-        escape(&item.kind)
+        escape(&item.kind),
+        escape(&item.name)
     );
+    let mut badges = String::new();
     if let Some(cfg) = &item.cfg {
-        let _ = writeln!(
-            body,
-            "<p class=\"cfg\">Available under <code>cfg({})</code></p>",
+        let _ = write!(
+            badges,
+            "<span class=\"badge cfg\">cfg({})</span>",
             escape(cfg)
         );
     }
+    if let Some(layout) = item.layout {
+        let _ = write!(
+            badges,
+            "<span class=\"badge\">{} B · align {}</span>",
+            layout.size, layout.align
+        );
+    }
+    if !badges.is_empty() {
+        let _ = writeln!(body, "<div class=\"item-badges\">{badges}</div>");
+    }
     render_generics(body, item);
     if let Some(signature) = &item.signature {
-        let _ = writeln!(
-            body,
-            "<pre class=\"signature\"><code>{}</code></pre>",
-            escape(signature)
-        );
+        let _ = writeln!(body, "{}", code_block("seal", signature, "signature"));
     }
     if item.kind == "macro" {
         let visibility = if item.visibility.is_empty() {
@@ -201,12 +468,14 @@ fn render_item(body: &mut String, item: &ItemDoc) {
         let output = item.macro_output.as_deref().unwrap_or("unknown");
         let _ = writeln!(
             body,
-            "<p class=\"macro\">{} macro producing <code>{}</code></p>",
+            "<p class=\"doc-meta macro\">{} macro producing <code>{}</code></p>",
             escape(visibility),
             escape(output)
         );
         if !item.macro_rules.is_empty() {
-            body.push_str("<h3>Rules</h3><ol class=\"macro-rules\">");
+            body.push_str(
+                "<section class=\"member-section\"><h3>Rules</h3><ol class=\"macro-rules\">",
+            );
             for rule in &item.macro_rules {
                 let _ = write!(
                     body,
@@ -215,11 +484,11 @@ fn render_item(body: &mut String, item: &ItemDoc) {
                     escape(&rule.template_fingerprint)
                 );
             }
-            body.push_str("</ol>");
+            body.push_str("</ol></section>");
         }
     }
     if let Some(docs) = &item.docs {
-        let _ = writeln!(body, "<div class=\"docs\">{}</div>", markdown(docs));
+        let _ = writeln!(body, "<div class=\"docs\">{}</div>", markdown::render(docs));
     }
     if let Some(deprecation) = &item.deprecated {
         render_deprecation(body, deprecation);
@@ -227,12 +496,15 @@ fn render_item(body: &mut String, item: &ItemDoc) {
     if let Some(layout) = item.layout {
         let _ = writeln!(
             body,
-            "<p class=\"layout\">Layout: {} byte(s), align {}</p>",
+            "<p class=\"doc-meta layout\">Layout: {} byte(s), align {}</p>",
             layout.size, layout.align
         );
     }
     if !item.associated_types.is_empty() {
-        body.push_str("<h3>Associated types</h3><ul class=\"associated-types\">");
+        body.push_str(
+            "<section class=\"member-section\"><h3>Associated types</h3>\
+             <ul class=\"member-list associated-types\">",
+        );
         for assoc_type in &item.associated_types {
             let _ = write!(body, "<li><code>{}</code>", escape(&assoc_type.name));
             if !assoc_type.bounds.is_empty() {
@@ -244,10 +516,13 @@ fn render_item(body: &mut String, item: &ItemDoc) {
             }
             body.push_str("</li>");
         }
-        body.push_str("</ul>");
+        body.push_str("</ul></section>");
     }
     if !item.associated_consts.is_empty() {
-        body.push_str("<h3>Associated constants</h3><ul class=\"associated-consts\">");
+        body.push_str(
+            "<section class=\"member-section\"><h3>Associated constants</h3>\
+             <ul class=\"member-list associated-consts\">",
+        );
         for assoc_const in &item.associated_consts {
             let _ = write!(
                 body,
@@ -266,14 +541,17 @@ fn render_item(body: &mut String, item: &ItemDoc) {
                 );
             }
             if let Some(docs) = &assoc_const.docs {
-                let _ = write!(body, "<div class=\"docs\">{}</div>", markdown(docs));
+                let _ = write!(body, "<div class=\"docs\">{}</div>", markdown::render(docs));
             }
             body.push_str("</li>");
         }
-        body.push_str("</ul>");
+        body.push_str("</ul></section>");
     }
     if !item.fields.is_empty() {
-        body.push_str("<h3>Fields</h3><ul class=\"fields\">");
+        body.push_str(
+            "<section class=\"member-section\"><h3>Fields</h3>\
+             <ul class=\"member-list fields\">",
+        );
         for field in &item.fields {
             let name = field.name.as_deref().unwrap_or("#");
             let _ = write!(
@@ -284,14 +562,17 @@ fn render_item(body: &mut String, item: &ItemDoc) {
             );
             render_field_deprecation(body, field);
             if let Some(docs) = &field.docs {
-                let _ = write!(body, "<div class=\"docs\">{}</div>", markdown(docs));
+                let _ = write!(body, "<div class=\"docs\">{}</div>", markdown::render(docs));
             }
             body.push_str("</li>");
         }
-        body.push_str("</ul>");
+        body.push_str("</ul></section>");
     }
     if !item.variants.is_empty() {
-        body.push_str("<h3>Variants</h3><ul class=\"variants\">");
+        body.push_str(
+            "<section class=\"member-section\"><h3>Variants</h3>\
+             <ul class=\"member-list variants\">",
+        );
         for variant in &item.variants {
             let _ = write!(body, "<li><code>{}</code>", escape(&variant.name));
             if let Some(deprecation) = &variant.deprecated {
@@ -302,10 +583,10 @@ fn render_item(body: &mut String, item: &ItemDoc) {
                 );
             }
             if let Some(docs) = &variant.docs {
-                let _ = write!(body, "<div class=\"docs\">{}</div>", markdown(docs));
+                let _ = write!(body, "<div class=\"docs\">{}</div>", markdown::render(docs));
             }
             if !variant.fields.is_empty() {
-                body.push_str("<ul>");
+                body.push_str("<ul class=\"member-list\">");
                 for field in &variant.fields {
                     let name = field.name.as_deref().unwrap_or("#");
                     let _ = write!(
@@ -316,7 +597,8 @@ fn render_item(body: &mut String, item: &ItemDoc) {
                     );
                     render_field_deprecation(body, field);
                     if let Some(docs) = &field.docs {
-                        let _ = write!(body, "<div class=\"docs\">{}</div>", markdown(docs));
+                        let _ =
+                            write!(body, "<div class=\"docs\">{}</div>", markdown::render(docs));
                     }
                     body.push_str("</li>");
                 }
@@ -324,29 +606,40 @@ fn render_item(body: &mut String, item: &ItemDoc) {
             }
             body.push_str("</li>");
         }
-        body.push_str("</ul>");
+        body.push_str("</ul></section>");
     }
     if !item.implementations.is_empty() {
-        body.push_str("<h3>Implementations</h3><ul class=\"impls\">");
+        body.push_str(
+            "<section class=\"member-section\"><h3>Implementations</h3>\
+             <ul class=\"impl-list\">",
+        );
         for implementation in &item.implementations {
             let target = implementation
                 .trait_name
                 .as_deref()
                 .map(|name| format!("trait <code>{}</code>", escape(name)))
                 .unwrap_or_else(|| "inherent".to_owned());
-            let _ = write!(body, "<li>{target}: ");
-            body.push_str(
-                &implementation
-                    .methods
-                    .iter()
-                    .map(|method| format!("<code>{}</code>", escape(method)))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
+            let _ = write!(body, "<li><div class=\"impl-header\">{target}</div>");
+            if !implementation.methods.is_empty() {
+                body.push_str("<ul class=\"impl-methods\">");
+                for method in &implementation.methods {
+                    if item_names.contains(method.as_str()) {
+                        let _ = write!(
+                            body,
+                            "<li><a href=\"#{}\"><code>{}</code></a></li>",
+                            anchor(method),
+                            escape(method)
+                        );
+                    } else {
+                        let _ = write!(body, "<li><code>{}</code></li>", escape(method));
+                    }
+                }
+                body.push_str("</ul>");
+            }
             if !implementation.associated_types.is_empty() {
                 let _ = write!(
                     body,
-                    "<div class=\"associated-types\">Associated types: {}</div>",
+                    "<div class=\"doc-meta\">Associated types: {}</div>",
                     implementation
                         .associated_types
                         .iter()
@@ -357,16 +650,16 @@ fn render_item(body: &mut String, item: &ItemDoc) {
             }
             body.push_str("</li>");
         }
-        body.push_str("</ul>");
+        body.push_str("</ul></section>");
     }
-    body.push_str("</section>");
+    body.push_str("</article>");
 }
 
 /// Renders the full deprecation notice of an item.
 fn render_deprecation(body: &mut String, deprecation: &DeprecationDoc) {
     let _ = write!(
         body,
-        "<p class=\"deprecated\">Deprecated since <code>{}</code>",
+        "<div class=\"notice deprecated\"><p class=\"deprecated\">Deprecated since <code>{}</code>",
         escape(&deprecation.since)
     );
     if let Some(note) = &deprecation.note {
@@ -375,7 +668,7 @@ fn render_deprecation(body: &mut String, deprecation: &DeprecationDoc) {
     if let Some(replacement) = &deprecation.replacement {
         let _ = write!(body, ". Use <code>{}</code> instead", escape(replacement));
     }
-    body.push_str(".</p>");
+    body.push_str(".</p></div>");
 }
 
 /// Renders the compact deprecation badge attached to a field.
@@ -389,56 +682,54 @@ fn render_field_deprecation(body: &mut String, field: &FieldDoc) {
     }
 }
 
-/// Returns whether a doc-comment link uses a relative path or a known safe
-/// scheme. A package cannot turn documentation into a script URL.
-fn safe_link(target: &str) -> bool {
-    if target.is_empty() {
-        return false;
-    }
-    let lower = target.to_ascii_lowercase();
-    let Some((scheme, _)) = lower.split_once(':') else {
-        return true;
-    };
-    matches!(scheme, "http" | "https" | "mailto")
-}
-
-fn page(title: &str, body: &str) -> String {
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n{}\n</body>\n</html>\n",
-        escape(title),
-        body
-    )
-}
-
-const STYLE: &str = "body{font-family:system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#1f2933}code,pre{font-family:ui-monospace,monospace;background:#f3f4f6;border-radius:.2rem;padding:.1rem .25rem}pre{padding:.75rem;overflow:auto}.meta,.cfg,.layout{color:#52606d}.deprecated{color:#9a3412}.badge.deprecated{background:#ffedd5}.kind{font-size:.8rem;color:#7b8794;font-weight:normal}.item{border-top:1px solid #e4e7eb;margin-top:2rem}.badge{font-size:.7rem;background:#e4e7eb;border-radius:.2rem;padding:.1rem .3rem}a{color:#1d4ed8}";
-
 fn write_file(path: &Path, contents: &str) -> DocResult<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| DocError::Io {
+            path: parent.display().to_string(),
+            message: error.to_string(),
+        })?;
+    }
     std::fs::write(path, contents).map_err(|error| DocError::Io {
         path: path.display().to_string(),
         message: error.to_string(),
     })
 }
 
-/// Returns the escaped HTML text.
-fn escape(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => output.push_str("&amp;"),
-            '<' => output.push_str("&lt;"),
-            '>' => output.push_str("&gt;"),
-            '"' => output.push_str("&quot;"),
-            '\'' => output.push_str("&#39;"),
-            other => output.push(other),
+fn remove_stale_files(directory: &Path, manifest: &Path, generated: &[String]) -> DocResult<()> {
+    let Ok(old) = std::fs::read_to_string(manifest) else {
+        return Ok(());
+    };
+    let current: BTreeSet<&str> = generated.iter().map(String::as_str).collect();
+    for relative in old.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if current.contains(relative) || !safe_relative(relative) {
+            continue;
+        }
+        let path = directory.join(relative);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(DocError::Io {
+                    path: path.display().to_string(),
+                    message: error.to_string(),
+                });
+            }
         }
     }
-    output
+    Ok(())
+}
+
+fn safe_relative(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    Path::new(path)
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
 }
 
 /// Returns one unique file stem per module, preserving sorted module order.
-fn module_files(documentation: &Documentation) -> BTreeMap<&str, String> {
+pub(crate) fn module_files(documentation: &Documentation) -> BTreeMap<&str, String> {
     let mut used = BTreeSet::new();
     let mut files = BTreeMap::new();
     for module in &documentation.modules {
@@ -471,7 +762,7 @@ fn module_file(module: &ModuleDoc) -> String {
 }
 
 /// Returns an HTML anchor for a name.
-fn anchor(name: &str) -> String {
+pub(crate) fn anchor(name: &str) -> String {
     let mut output = String::new();
     for character in name.chars() {
         if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
@@ -483,118 +774,9 @@ fn anchor(name: &str) -> String {
     output
 }
 
-/// Renders a small, safe Markdown subset used by doc comments.
-///
-/// Supported syntax: paragraphs, inline `code`, **bold**, and `[text](target)`
-/// links. Everything else is escaped, so a doc comment can never inject HTML.
-fn markdown(text: &str) -> String {
-    let mut output = String::new();
-    for (index, paragraph) in text.split("\n\n").enumerate() {
-        if index > 0 {
-            output.push_str("</p><p>");
-        }
-        let escaped = escape(paragraph.trim());
-        output.push_str(&inline(&escaped));
-    }
-    format!("<p>{output}</p>")
-}
-
-fn inline(text: &str) -> String {
-    let characters: Vec<char> = text.chars().collect();
-    let mut output = String::new();
-    let mut index = 0;
-    while index < characters.len() {
-        let character = characters[index];
-        if character == '`' {
-            let mut end = index + 1;
-            while end < characters.len() && characters[end] != '`' {
-                end += 1;
-            }
-            if end < characters.len() {
-                let code: String = characters[index + 1..end].iter().collect();
-                let _ = write!(output, "<code>{code}</code>");
-                index = end + 1;
-                continue;
-            }
-        } else if character == '*' && index + 1 < characters.len() && characters[index + 1] == '*' {
-            let mut end = index + 2;
-            while end + 1 < characters.len()
-                && !(characters[end] == '*' && characters[end + 1] == '*')
-            {
-                end += 1;
-            }
-            if end + 1 < characters.len() {
-                let bold: String = characters[index + 2..end].iter().collect();
-                let _ = write!(output, "<strong>{bold}</strong>");
-                index = end + 2;
-                continue;
-            }
-        } else if character == '[' {
-            if let Some(end) = characters[index + 1..]
-                .iter()
-                .position(|item| *item == ']')
-                .map(|position| index + 1 + position)
-            {
-                if end + 1 < characters.len() && characters[end + 1] == '(' {
-                    let mut close = end + 2;
-                    let mut depth = 1;
-                    while close < characters.len() {
-                        match characters[close] {
-                            '(' => depth += 1,
-                            ')' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        close += 1;
-                    }
-                    if close < characters.len() {
-                        let label: String = characters[index + 1..end].iter().collect();
-                        let target: String = characters[end + 2..close].iter().collect();
-                        if safe_link(&target) {
-                            let _ = write!(output, "<a href=\"{}\">{label}</a>", escape(&target));
-                        } else {
-                            let _ = write!(output, "[{label}]({target})");
-                        }
-                        index = close + 1;
-                        continue;
-                    }
-                }
-            }
-        }
-        output.push(character);
-        index += 1;
-    }
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn markdown_escapes_html_and_renders_code() {
-        assert_eq!(
-            markdown("A `<Point>` with **care**."),
-            "<p>A <code>&lt;Point&gt;</code> with <strong>care</strong>.</p>"
-        );
-    }
-
-    #[test]
-    fn script_links_are_not_rendered_as_anchors() {
-        assert_eq!(
-            markdown("[x](javascript:alert(1))"),
-            "<p>[x](javascript:alert(1))</p>"
-        );
-        assert_eq!(
-            markdown("[x](data:text/html,<script>alert(1)</script>)"),
-            "<p>[x](data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;)</p>"
-        );
-        assert!(markdown("[home](https://example.com)").contains("href=\"https://example.com\""));
-    }
 
     #[test]
     fn module_files_are_safe_stems() {
@@ -605,6 +787,59 @@ mod tests {
             items: Vec::new(),
         };
         assert_eq!(module_file(&module), "app__util");
+    }
+
+    #[test]
+    fn stale_module_pages_are_removed_and_unrelated_files_stay() {
+        let directory = std::env::temp_dir().join(format!(
+            "seal-doc-stale-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.subsec_nanos())
+                .unwrap_or_default()
+        ));
+        let keep = directory.join("keep.txt");
+        std::fs::create_dir_all(&directory).expect("temporary directory");
+        std::fs::write(&keep, "user file").expect("user file");
+        let first = Documentation {
+            version: 1,
+            package: "demo".to_owned(),
+            package_version: "1.0.0".to_owned(),
+            target: "x86_64-unknown-linux".to_owned(),
+            modules: ["root", "old"]
+                .into_iter()
+                .map(|path| ModuleDoc {
+                    path: path.to_owned(),
+                    exposed: true,
+                    docs: None,
+                    items: Vec::new(),
+                })
+                .collect(),
+        };
+        write(&first, &directory).expect("first write");
+        assert!(directory.join("old.html").is_file());
+        let kept: Vec<ModuleDoc> = first.modules.iter().take(1).cloned().collect();
+        let second = Documentation {
+            modules: kept,
+            ..first
+        };
+        write(&second, &directory).expect("second write");
+        assert!(!directory.join("old.html").exists());
+        assert!(directory.join("root.html").is_file());
+        assert_eq!(
+            std::fs::read_to_string(&keep).expect("user file"),
+            "user file"
+        );
+        std::fs::remove_dir_all(&directory).expect("cleanup");
+    }
+
+    #[test]
+    fn unsafe_manifest_paths_are_ignored() {
+        assert!(safe_relative("root.html"));
+        assert!(safe_relative("assets/style.css"));
+        assert!(!safe_relative("../outside.html"));
+        assert!(!safe_relative("/etc/passwd"));
     }
 
     #[test]
