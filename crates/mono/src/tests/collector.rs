@@ -472,6 +472,31 @@ fn the_instance_limit_is_enforced_before_allocation() {
 }
 
 #[test]
+fn grouped_packages_keep_independent_instance_budgets() {
+    let fixture = Fixture::packages(&[
+        (
+            "a.sl",
+            "func helper<T>(value: T) -> T { value } \
+             func a() { helper(0); helper(true); }",
+        ),
+        (
+            "b.sl",
+            "func helper<T>(value: T) -> T { value } \
+             func b() { helper(1u8); helper('x'); }",
+        ),
+    ]);
+    let (_hir, _mir, program) = fixture.lower_with(Limits {
+        depth: 64,
+        instances: 4,
+        vtables: 4096,
+        glues: 4096,
+        glue_depth: 64,
+    });
+    fixture.assert_clean();
+    assert_eq!(program.instances().len(), 6);
+}
+
+#[test]
 fn discovery_order_and_ids_are_stable_across_collections() {
     let source = "func helper<T>(value: T) -> T { value }\
                   func main() { helper(1); helper(true); }";

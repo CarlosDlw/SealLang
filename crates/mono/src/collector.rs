@@ -3,6 +3,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use seal_const_eval::{AllocId, AllocSource, ConstProgram, ConstValue};
+use seal_def::PackageId;
 use seal_diagnostics::DiagCtxt;
 use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
@@ -28,13 +29,17 @@ use crate::{Collected, MonoMir, MonoProgram};
 /// Maximum call-chain depth while discovering instances.
 pub const MAX_DEPTH: usize = 64;
 
-/// Maximum number of distinct instances one program may collect.
+/// Maximum number of distinct instances one package's roots may collect.
+///
+/// A grouped harness program compiles several packages together. Each package
+/// keeps its own budget, matching separate compilation, so grouping valid test
+/// files cannot make their combined instances exceed one limit.
 pub const MAX_INSTANCES: usize = 4096;
 
-/// Maximum number of distinct vtables one program may collect.
+/// Maximum number of distinct vtables one package's roots may collect.
 pub const MAX_VTABLES: usize = 4096;
 
-/// Maximum number of distinct drop glue functions one program may collect.
+/// Maximum number of distinct drop glue functions one package's roots may collect.
 pub const MAX_GLUES: usize = 4096;
 
 /// Maximum nesting depth of one drop glue shape.
@@ -84,6 +89,8 @@ struct Pending {
     depth: usize,
     /// Every step that reached this instance, with the call span of each step.
     chain: Vec<(Instance, Span)>,
+    /// The package whose roots first reached this instance.
+    package: PackageId,
 }
 
 /// Everything one collection reads besides the specializer.
@@ -247,6 +254,10 @@ fn run_collection(
         rejected_vtables: HashSet::new(),
         glues: IndexVec::new(),
         glue_ids: FxHashMap::default(),
+        current_package: hir.primary_package(),
+        package_instances: FxHashMap::default(),
+        package_vtables: FxHashMap::default(),
+        package_glues: FxHashMap::default(),
     };
     collector.seed_roots();
     collector.seed_extra_roots();
@@ -288,6 +299,14 @@ struct Collector<'a> {
     rejected_vtables: HashSet<VtableKey>,
     glues: IndexVec<DropGlueId, DropGlueEntry>,
     glue_ids: FxHashMap<TyId, DropGlueId>,
+    /// The package whose roots own the instance being processed.
+    current_package: PackageId,
+    /// Function and constant instances charged to each package's root budget.
+    package_instances: FxHashMap<PackageId, usize>,
+    /// Vtables charged to each package's root budget.
+    package_vtables: FxHashMap<PackageId, usize>,
+    /// Drop glues charged to each package's root budget.
+    package_glues: FxHashMap<PackageId, usize>,
 }
 
 impl Collector<'_> {
@@ -324,7 +343,8 @@ impl Collector<'_> {
             }
             let instance = Instance::new(owner, self.hir.ty_ctxt().empty_substs());
             let span = self.hir.definitions().get(owner).span;
-            self.enqueue(instance, 0, vec![(instance, span)], span);
+            let package = self.hir.package_of_def(owner);
+            self.enqueue(instance, 0, vec![(instance, span)], span, package);
         }
     }
 
@@ -335,9 +355,10 @@ impl Collector<'_> {
     /// site. [`Collector::enqueue`] deduplicates, so a root that a body already
     /// reached adds nothing.
     fn seed_extra_roots(&mut self) {
+        let package = self.hir.primary_package();
         for instance in self.roots {
             let span = self.hir.definitions().get(instance.def).span;
-            self.enqueue(*instance, 0, vec![(*instance, span)], span);
+            self.enqueue(*instance, 0, vec![(*instance, span)], span, package);
         }
     }
 
@@ -348,11 +369,12 @@ impl Collector<'_> {
         depth: usize,
         chain: Vec<(Instance, Span)>,
         span: Span,
+        package: PackageId,
     ) {
         if self.ids.contains_key(&instance) {
             return;
         }
-        if self.ids.len() >= self.limits.instances {
+        if self.package_instance_count(package) >= self.limits.instances {
             self.report_limit(
                 codes::E7004,
                 span,
@@ -393,6 +415,7 @@ impl Collector<'_> {
         }
         let id = InstanceId::from_usize(self.ids.len());
         self.ids.insert(instance, id);
+        self.charge_instance(package);
         self.items.push(MonoItem::Function(instance));
         self.bodies.push(None);
         self.queue.push_back(Pending {
@@ -400,11 +423,37 @@ impl Collector<'_> {
             instance,
             depth,
             chain,
+            package,
         });
+    }
+
+    fn package_instance_count(&self, package: PackageId) -> usize {
+        self.package_instances.get(&package).copied().unwrap_or(0)
+    }
+
+    fn charge_instance(&mut self, package: PackageId) {
+        *self.package_instances.entry(package).or_insert(0) += 1;
+    }
+
+    fn package_vtable_count(&self, package: PackageId) -> usize {
+        self.package_vtables.get(&package).copied().unwrap_or(0)
+    }
+
+    fn charge_vtable(&mut self, package: PackageId) {
+        *self.package_vtables.entry(package).or_insert(0) += 1;
+    }
+
+    fn package_glue_count(&self, package: PackageId) -> usize {
+        self.package_glues.get(&package).copied().unwrap_or(0)
+    }
+
+    fn charge_glue(&mut self, package: PackageId) {
+        *self.package_glues.entry(package).or_insert(0) += 1;
     }
 
     /// Specializes one body and enqueues its callees in statement order.
     fn process(&mut self, pending: Pending) {
+        self.current_package = pending.package;
         let Some(body) = self.mir.body_of(pending.instance.def) else {
             return;
         };
@@ -420,7 +469,13 @@ impl Collector<'_> {
                 BodyEvent::Call(child) | BodyEvent::Closure(child) => {
                     let mut chain = pending.chain.clone();
                     chain.push((child.instance, child.span));
-                    self.enqueue(child.instance, pending.depth + 1, chain, child.span);
+                    self.enqueue(
+                        child.instance,
+                        pending.depth + 1,
+                        chain,
+                        child.span,
+                        self.current_package,
+                    );
                 }
                 BodyEvent::Vtable { key, span } => {
                     self.collect_vtable(key, span, pending.depth + 1, &pending.chain, false)
@@ -445,7 +500,7 @@ impl Collector<'_> {
         if self.vtable_ids.contains_key(&key) || self.rejected_vtables.contains(&key) {
             return;
         }
-        if self.vtables.len() >= self.limits.vtables {
+        if self.package_vtable_count(self.current_package) >= self.limits.vtables {
             self.dcx
                 .error(
                     MonoError::VtableLimit {
@@ -484,11 +539,12 @@ impl Collector<'_> {
         let id = VtableId::from_usize(self.vtables.len());
         self.vtables.push(table);
         self.vtable_ids.insert(key, id);
+        self.charge_vtable(self.current_package);
         self.request_vtable_glue(key.concrete, 0, chain, span);
         for entry in entries {
             let mut chain = chain.to_vec();
             chain.push((entry, span));
-            self.enqueue(entry, depth, chain, span);
+            self.enqueue(entry, depth, chain, span, self.current_package);
         }
     }
 
@@ -553,7 +609,7 @@ impl Collector<'_> {
             self.report_limit(codes::E7008, span, &message, chain);
             return;
         }
-        if self.glues.len() >= self.limits.glues {
+        if self.package_glue_count(self.current_package) >= self.limits.glues {
             let message = format!(
                 "the drop glue limit of {} was reached while building the glue for `{}`",
                 self.limits.glues,
@@ -567,11 +623,12 @@ impl Collector<'_> {
         let id = DropGlueId::from_usize(self.glues.len());
         self.glue_ids.insert(ty, id);
         self.glues.push(DropGlueEntry { ty, glue });
+        self.charge_glue(self.current_package);
         self.items.push(MonoItem::DropGlue(id));
         if let Some(destructor) = destructor {
             let mut chain = chain.to_vec();
             chain.push((destructor, span));
-            self.enqueue(destructor, depth + 1, chain, span);
+            self.enqueue(destructor, depth + 1, chain, span, self.current_package);
         }
         match children {
             crate::GlueChildren::None => {}
@@ -746,7 +803,7 @@ impl Collector<'_> {
                 // call site names it.
                 if self.hir.body_of(instance.def).is_some() {
                     let chain = vec![(*instance, span)];
-                    self.enqueue(*instance, 0, chain, span);
+                    self.enqueue(*instance, 0, chain, span, self.current_package);
                 }
             }
             Operand::Constant(_) => {}
@@ -807,7 +864,7 @@ impl Collector<'_> {
             return;
         }
         let limit = self.limits.instances;
-        if self.ids.len() + self.const_instances.len() >= limit {
+        if self.package_instance_count(self.current_package) >= limit {
             let message = format!(
                 "monomorphization instance limit of {limit} reached while instantiating `{}`",
                 self.instance_name(instance)
@@ -816,6 +873,7 @@ impl Collector<'_> {
             return;
         }
         self.const_instances.push(instance);
+        self.charge_instance(self.current_package);
     }
 
     fn scan_place(&mut self, place: &Place, span: Span) {

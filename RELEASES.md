@@ -248,7 +248,9 @@ source of truth for compilation, tests, documentation, and publishing.
   version 4 adds `PlanPackage.harness`, versions 2 and 3 load without a label,
   and `seal metadata` reports `auto` and `group` target fields. An automatic
   file stem that collides with an existing target or the reserved group names
-  is `E8003` instead of being skipped.
+  is `E8003` instead of being skipped. Monomorphization instance, vtable, and
+  drop-glue limits apply per package root budget, so grouping valid integration
+  files cannot make their combined instances exceed the single-package limit.
 - `seal doc`, `seal api`, and `seal semver-check` share one public-API snapshot.
   `seal metadata` is the versioned editor/CI model; `seal doctor` reports the
   toolchain, target, linker, sandbox, registry, manifest, cache, lockfile, and

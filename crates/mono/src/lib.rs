@@ -28,11 +28,13 @@
 //! # Limits
 //!
 //! Expansion is bounded by [`MAX_DEPTH`] along any call chain, by
-//! [`MAX_INSTANCES`] overall, by [`MAX_VTABLES`] for trait-object tables, by
-//! [`MAX_GLUES`] for drop glue items, and by [`MAX_GLUE_DEPTH`] for one glue's
-//! nesting. All report a diagnostic with the offending instance or coercion instead of
-//! consuming unbounded memory; a growing instantiation such as `f<T>` calling
-//! `f<[T; 1]>` therefore fails deterministically.
+//! [`MAX_INSTANCES`] for each package's roots, by [`MAX_VTABLES`] for
+//! trait-object tables, by [`MAX_GLUES`] for drop glue items, and by
+//! [`MAX_GLUE_DEPTH`] for one glue's nesting. Packages in a grouped harness
+//! program keep independent budgets, matching separate compilation. All report
+//! a diagnostic with the offending instance or coercion instead of consuming
+//! unbounded memory; a growing instantiation such as `f<T>` calling `f<[T; 1]>`
+//! therefore fails deterministically.
 
 #![warn(missing_docs)]
 

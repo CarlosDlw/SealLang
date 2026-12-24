@@ -19,9 +19,11 @@ and one harness target named `tests` or `benches`. The plan keeps one package
 per file, each with its own visibility, `cfg(test)`/`cfg(bench)` configuration,
 and `harness` label, plus the shared library dependency; one frontend, codegen,
 and link chain produces the group executable at `seal/target/<profile>/tests` or
-`benches`. Explicit targets are never grouped. Compile-plan schema version 4
-carries the optional `harness` label, includes it in the frontend and check
-keys, and version 2 and 3 plans load with no label.
+`benches`. Explicit targets are never grouped. Each package in a grouped harness keeps its
+own monomorphization, vtable, and drop-glue limit, so grouping valid integration
+files cannot make their combined instances exceed the single-package budget.
+Compile-plan schema version 4 carries the optional `harness` label, includes it
+in the frontend and check keys, and version 2 and 3 plans load with no label.
 
 The frontend runs analysis and monomorphization once and partitions the
 resulting LLVM module with `llvm-split --round-robin`. Each `codegen-cgu` action

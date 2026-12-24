@@ -4,9 +4,10 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use seal_ast::Ast;
-use seal_def::{DefId, DefKind};
+use seal_def::{DefId, DefKind, PackageId, PackageInstanceId};
 use seal_diagnostics::{DiagCtxt, Diagnostic, Emitter};
 use seal_hir::Hir;
+use seal_index::Idx;
 use seal_mir::Mir;
 use seal_span::{FileName, SourceFile, SourceMap};
 use seal_symbol::{Interner, Symbol};
@@ -47,6 +48,8 @@ pub(crate) struct Fixture {
     map: Arc<SourceMap>,
     /// The width collection lays instances out for.
     pointer_width: u8,
+    /// Whether each file in `files` is its own package, as in a grouped harness.
+    separate_packages: bool,
 }
 
 impl Fixture {
@@ -66,6 +69,7 @@ impl Fixture {
             recording,
             map,
             pointer_width: 64,
+            separate_packages: false,
         }
     }
 
@@ -98,6 +102,36 @@ impl Fixture {
             recording,
             map,
             pointer_width: 64,
+            separate_packages: false,
+        }
+    }
+
+    /// Creates a fixture whose files are separate packages in one grouped program.
+    pub(crate) fn packages(sources: &[(&str, &str)]) -> Self {
+        assert!(
+            sources.len() > 1,
+            "a grouped fixture needs at least two packages"
+        );
+        let map = Arc::new(SourceMap::new());
+        let mut ids = Vec::with_capacity(sources.len());
+        for (name, source) in sources {
+            let id = map
+                .add_file(FileName::virtual_name(*name), (*source).to_owned())
+                .unwrap_or_else(|_| panic!("test source `{name}` registers"));
+            ids.push(id);
+        }
+        let file = map.file(ids[0]).expect("registered file exists");
+        let recording = Recording::default();
+        let dcx = DiagCtxt::new(Box::new(recording.clone()), Arc::clone(&map));
+        Self {
+            dcx,
+            interner: Interner::new(),
+            file,
+            files: ids,
+            recording,
+            map,
+            pointer_width: 64,
+            separate_packages: true,
         }
     }
 
@@ -125,6 +159,30 @@ impl Fixture {
             let file = self.map.file(*id).expect("registered file exists");
             let lexed = seal_lexer::lex(&file, &self.dcx, &self.interner);
             asts.push((*id, seal_parser::parse(&lexed, &self.dcx, &self.interner)));
+        }
+        if self.separate_packages {
+            let mut plan =
+                seal_hir::PackagePlan::single(self.interner.intern("pkg0"), self.files[0]);
+            plan.packages.clear();
+            for (index, id) in self.files.iter().enumerate() {
+                let name = format!("pkg{index}");
+                let mut entry = seal_hir::PackagePlan::single(self.interner.intern(&name), *id)
+                    .packages
+                    .remove(0);
+                entry.instance = PackageInstanceId::from_usize(index);
+                let label = format!("case{index}");
+                entry.harness = Some(self.interner.intern(&label));
+                plan.packages.push(entry);
+            }
+            plan.primary = PackageId::from_usize(0);
+            return seal_hir::lower_package_with_pointer_width(
+                &plan,
+                &asts,
+                &self.dcx,
+                &self.interner,
+                seal_ty::CAbiProperties::default(),
+                self.pointer_width,
+            );
         }
         let mut plan = seal_hir::PackagePlan::single(self.interner.intern("test"), self.files[0]);
         plan.packages[0].files = self
