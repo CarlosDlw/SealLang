@@ -1357,16 +1357,16 @@ pub(crate) struct CacheArgs {
 /// Cache operations.
 #[derive(Debug, Subcommand)]
 pub(crate) enum CacheCommand {
-    /// Print object and action-record statistics.
+    /// Print statistics for every cache namespace and the total.
     Stats,
-    /// Verify every object and action record.
+    /// Verify every object, action record, payload, and expansion entry.
     Verify,
-    /// Remove least-recently-used objects and old records.
+    /// Remove stale entries and enforce the total cache budget.
     Prune {
-        /// Maximum object bytes to keep.
+        /// Maximum total bytes to keep; omitted uses the configured budget.
         #[arg(long, value_name = "BYTES")]
         max_size: Option<u64>,
-        /// Remove action records older than this many seconds.
+        /// Remove entries older than this many seconds across all namespaces.
         #[arg(long, value_name = "SECONDS")]
         older_than: Option<u64>,
     },

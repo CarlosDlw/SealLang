@@ -278,6 +278,7 @@ pub(crate) fn load(root: &Path, options: &ProjectOptions) -> ProjectResult<Proje
             .unwrap_or_default(),
         profiles: root_loaded.manifest.profiles.clone(),
         registry: root_loaded.manifest.registry.clone(),
+        cache: root_loaded.manifest.cache.clone(),
         lockfile: crate::Lockfile::default(),
     };
     project.lockfile = project.resolve_lockfile(host_triple().as_str());

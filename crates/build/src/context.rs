@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use std::time::Instant;
 
-use seal_cas::{ActionCache, ActionRecord, Digest};
+use seal_cas::{ActionCache, ActionRecord, CacheLease, Digest};
 use seal_driver::SessionPolicy;
-use seal_query::DiskCache;
 use seal_resources::ResourceBudget;
 use seal_sandbox::Sandbox;
 
@@ -27,7 +26,6 @@ pub(crate) struct ExecutionResources {
 
 pub(crate) struct ActionContext {
     pub(crate) cache: ActionCache,
-    pub(crate) query_cache: DiskCache,
     pub(crate) sandbox: Sandbox,
     pub(crate) temp_root: PathBuf,
     pub(crate) use_cache: bool,
@@ -37,6 +35,8 @@ pub(crate) struct ActionContext {
     remote: Option<Arc<RemoteSession>>,
     progress: Option<Arc<ProgressFn>>,
     timings: Mutex<Vec<ActionTiming>>,
+    // Dropped after all actions finish, releasing the cache activity lease.
+    _lease: CacheLease,
 }
 
 impl ActionContext {
@@ -48,20 +48,15 @@ impl ActionContext {
         resources: ExecutionResources,
         progress: Option<Arc<ProgressFn>>,
         remote: Option<Arc<RemoteSession>>,
-    ) -> Self {
+    ) -> BuildResult<Self> {
         let ExecutionResources {
             budget,
             macro_memory_bytes,
             session_policy,
         } = resources;
-        let query_cache = DiskCache::new(
-            temp_root
-                .parent()
-                .map_or_else(|| temp_root.clone(), |root| root.join("query-payloads")),
-        );
-        Self {
+        let lease = cache.cas().lease()?;
+        Ok(Self {
             cache,
-            query_cache,
             sandbox,
             temp_root,
             use_cache,
@@ -71,7 +66,8 @@ impl ActionContext {
             remote,
             progress,
             timings: Mutex::new(Vec::new()),
-        }
+            _lease: lease,
+        })
     }
 
     /// Runs one action, consulting local and remote caches first.

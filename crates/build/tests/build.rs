@@ -59,6 +59,7 @@ fn options_with_budget(jobs: usize, cache: bool, memory_budget_bytes: Option<u64
         use_cache: cache,
         sandbox: Sandbox::detect(),
         cache_root: None,
+        cache_max_bytes: None,
         link_args: Vec::new(),
         progress: None,
         remote: None,
@@ -237,34 +238,50 @@ fn a_repeated_build_is_a_full_cache_hit() {
 }
 
 #[test]
-fn persistent_frontend_payloads_are_keyed_by_source_content() {
-    let fixture = basic_project();
+fn frontend_artifacts_are_stored_only_as_cas_objects() {
+    let fixture = Fixture::new(
+        "seal-build-frontend-cas",
+        &[
+            (
+                "seal.toml",
+                "[package]\nname = \"casdemo\"\nversion = \"0.1.0\"\nstdlib = \"none\"\n",
+            ),
+            ("src/main.sl", "func main() -> i32 {\n  0\n}\n"),
+        ],
+    );
     let project = fixture.project();
     let builder = Builder::new(&project, options(1, true));
     builder
-        .build(&[job("demo")])
+        .build(&[job("casdemo")])
         .expect("the first build succeeds");
-    let payloads = fixture.path("seal/cache/query-payloads");
-    let first = std::fs::read_dir(&payloads)
-        .expect("the payload cache exists")
-        .count();
-    assert_eq!(first, 1, "one frontend payload after the first build");
+    let cache = fixture.path("seal/cache");
+    assert!(
+        !cache.join("query-payloads").exists(),
+        "frontend artifacts live only in the CAS, not in a duplicate payload cache"
+    );
+    let verified = seal_build::cache::verify(&cache).expect("the cache verifies");
+    assert!(verified.objects.checked > 0, "the CAS holds output objects");
+    assert!(
+        verified.actions.checked > 0,
+        "action records point at those objects"
+    );
 
     std::fs::write(
         fixture.path("src/main.sl"),
         "func main() -> i32 {\n  // changed\n  0\n}\n",
     )
     .expect("source change");
-    builder
-        .build(&[job("demo")])
+    let second = builder
+        .build(&[job("casdemo")])
         .expect("the second build succeeds");
-    let second = std::fs::read_dir(&payloads)
-        .expect("the payload cache exists")
-        .count();
-    assert_eq!(
-        second, 2,
-        "a source edit must use a different payload key instead of serving stale bytes"
+    assert!(
+        second.misses() >= 1,
+        "a source edit must not hit the old frontend record"
     );
+    assert!(!cache.join("query-payloads").exists());
+    let verified = seal_build::cache::verify(&cache).expect("the edited cache verifies");
+    assert!(verified.objects.corrupt.is_empty());
+    assert!(verified.actions.corrupt.is_empty());
 }
 
 #[test]

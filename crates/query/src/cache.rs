@@ -17,7 +17,7 @@ use crate::key::QueryKey;
 /// Version of the on-disk cache format.
 ///
 /// Bump this whenever the header, digest domain, or payload encoding changes.
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
 
 /// Maximum accepted payload size: 512 MiB.
 ///
@@ -25,7 +25,7 @@ pub const CACHE_VERSION: u32 = 1;
 /// an enormous allocation.
 pub const MAX_CACHE_PAYLOAD: u64 = 512 * 1024 * 1024;
 
-const MAGIC: &[u8; 8] = b"SEALQC01";
+const MAGIC: &[u8; 8] = b"SEALQC02";
 const DIGEST_LEN: usize = 16;
 const CHECKSUM_LEN: usize = 32;
 const HEADER_LEN: usize = MAGIC.len() + 4 + DIGEST_LEN + 8 + CHECKSUM_LEN;
@@ -73,6 +73,121 @@ impl fmt::Display for CacheError {
 }
 
 impl std::error::Error for CacheError {}
+
+/// Result of verifying a query-payload directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VerifyReport {
+    /// Records that decode with the current format and checksum.
+    pub checked: u64,
+    /// Records with a bad checksum, length, or unknown magic. These files are
+    /// removed during verification.
+    pub corrupt: Vec<PathBuf>,
+    /// Records written by an older format version. These files are ignored and
+    /// removed during verification.
+    pub obsolete: Vec<PathBuf>,
+}
+
+/// Verifies every query-payload file under `root`, removing corrupt and
+/// obsolete records. Hidden staging files are left for stale-temp cleanup.
+pub fn verify_directory(root: &Path) -> Result<VerifyReport, CacheError> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(VerifyReport::default());
+        }
+        Err(error) => {
+            return Err(CacheError::Io {
+                path: root.to_path_buf(),
+                message: error.to_string(),
+            });
+        }
+    };
+    let mut report = VerifyReport::default();
+    for entry in entries {
+        let entry = entry.map_err(|error| CacheError::Io {
+            path: root.to_path_buf(),
+            message: error.to_string(),
+        })?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name.ends_with(".tmp") {
+            continue;
+        }
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(CacheError::Io {
+                    path: path.clone(),
+                    message: error.to_string(),
+                });
+            }
+        };
+        match classify_record(&bytes) {
+            RecordStatus::Current => report.checked += 1,
+            RecordStatus::Obsolete => {
+                let _ = fs::remove_file(&path);
+                report.obsolete.push(path);
+            }
+            RecordStatus::Corrupt => {
+                let _ = fs::remove_file(&path);
+                report.corrupt.push(path);
+            }
+        }
+    }
+    report.corrupt.sort();
+    report.obsolete.sort();
+    Ok(report)
+}
+
+enum RecordStatus {
+    Current,
+    Obsolete,
+    Corrupt,
+}
+
+fn classify_record(bytes: &[u8]) -> RecordStatus {
+    if bytes.len() < HEADER_LEN {
+        return RecordStatus::Corrupt;
+    }
+    let (magic, rest) = bytes.split_at(MAGIC.len());
+    if magic != MAGIC {
+        return if magic.starts_with(b"SEALQC") {
+            RecordStatus::Obsolete
+        } else {
+            RecordStatus::Corrupt
+        };
+    }
+    let (version, rest) = rest.split_at(4);
+    let version = u32::from_le_bytes(
+        version
+            .try_into()
+            .expect("four version bytes were split off"),
+    );
+    if version != CACHE_VERSION {
+        return RecordStatus::Obsolete;
+    }
+    let (_digest, rest) = rest.split_at(DIGEST_LEN);
+    let (len, rest) = rest.split_at(8);
+    let len = u64::from_le_bytes(len.try_into().expect("eight length bytes were split off"));
+    if len > MAX_CACHE_PAYLOAD {
+        return RecordStatus::Corrupt;
+    }
+    let (checksum, payload) = rest.split_at(CHECKSUM_LEN);
+    if payload.len() as u64 != len || blake3::hash(payload).as_bytes() != checksum {
+        RecordStatus::Corrupt
+    } else {
+        RecordStatus::Current
+    }
+}
 
 /// A versioned byte cache rooted at one directory.
 #[derive(Clone, Debug)]

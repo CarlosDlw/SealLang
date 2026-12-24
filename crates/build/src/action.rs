@@ -17,7 +17,6 @@ use seal_cas::{ActionInput, ActionOutput, ActionRecord, Digest};
 use seal_codegen::ObjectLink;
 use seal_manifest::NativeManifest;
 use seal_plan::{BuildMode, CompilePlan};
-use seal_query::{DiskCache, QueryKey, QueryKind};
 use seal_resources::Role;
 use seal_sandbox::{SandboxPolicy, SandboxRequest};
 use seal_target::{PanicStrategy, RuntimePolicy};
@@ -31,7 +30,7 @@ use crate::temp::WorkDir;
 
 /// Format version of build actions whose cached outputs carry link metadata
 /// and captured diagnostics.
-const ACTION_FORMAT_VERSION: &str = "3";
+const ACTION_FORMAT_VERSION: &str = "4";
 
 pub(crate) fn action_environment() -> BTreeMap<String, Digest> {
     BTreeMap::from([
@@ -280,16 +279,14 @@ pub(crate) struct FrontendAction {
     pub(crate) plan: CompilePlan,
     cgu_count: u32,
     pub(crate) project_root: PathBuf,
-    content_digest: Digest,
     inputs: Vec<ActionInput>,
     stdlib_root: Option<PathBuf>,
     temp_root: PathBuf,
     pub(crate) settings: FrontendSettings,
 }
 
-/// Inputs and identity shared by frontend and check actions.
+/// Inputs shared by frontend and check actions.
 pub(crate) struct PlanInputs {
-    pub(crate) content_digest: Digest,
     pub(crate) inputs: Vec<ActionInput>,
     pub(crate) stdlib_root: Option<PathBuf>,
 }
@@ -318,16 +315,7 @@ pub(crate) fn plan_inputs(plan: &CompilePlan, project_root: &Path) -> BuildResul
         }
     }
     let stdlib_root = standard_library_inputs(plan, &mut inputs)?;
-    let mut identity = plan_digest.to_hex();
-    for input in inputs.iter().skip(1) {
-        identity.push(':');
-        identity.push_str(&input.path);
-        identity.push(':');
-        identity.push_str(&input.digest.to_hex());
-    }
-    let content_digest = Digest::of_bytes(identity.as_bytes());
     Ok(PlanInputs {
-        content_digest,
         inputs,
         stdlib_root,
     })
@@ -346,7 +334,6 @@ impl FrontendAction {
         plan.mode = BuildMode::Build;
         plan.profile.codegen_units = cgu_count.max(1);
         let PlanInputs {
-            content_digest,
             inputs,
             stdlib_root,
         } = plan_inputs(&plan, project_root)?;
@@ -355,7 +342,6 @@ impl FrontendAction {
             plan,
             cgu_count: cgu_count.max(1),
             project_root: project_root.to_path_buf(),
-            content_digest,
             inputs,
             stdlib_root,
             temp_root: temp_root.to_path_buf(),
@@ -389,19 +375,6 @@ impl FrontendAction {
         command
     }
 
-    fn payload_identity(&self) -> String {
-        format!(
-            "frontend:{}:{}:{}:{}:{}:{}:{}",
-            self.content_digest.to_hex(),
-            self.plan.metadata.toolchain,
-            self.settings.color,
-            self.settings.memory_budget_mib.unwrap_or(0),
-            self.settings.macro_memory_mib.unwrap_or(0),
-            self.settings.macro_watchdog_secs.unwrap_or(0),
-            env!("CARGO_PKG_VERSION"),
-        )
-    }
-
     fn execute(&self, context: &ActionContext) -> BuildResult<ActionRecord> {
         let work_dir = WorkDir::create(&self.temp_root, "frontend").map_err(|error| {
             BuildError::action(format!(
@@ -416,32 +389,6 @@ impl FrontendAction {
         // Source contents are inputs, not part of the plan JSON. Keying only by
         // the plan would serve a stale artifact after a source edit. Diagnostics
         // depend on the presentation options too, so they share the same key.
-        let query_key = QueryKey::new(QueryKind::CodegenCgu, self.payload_identity());
-        if context.use_cache
-            && let Some(payload) = load_frontend_payload(&context.query_cache, &query_key)
-        {
-            fs::write(&mono, &payload.mono).map_err(|error| {
-                BuildError::action(format!("cannot write `{}`: {error}", mono.display()))
-            })?;
-            fs::write(&metadata, &payload.metadata).map_err(|error| {
-                BuildError::action(format!("cannot write `{}`: {error}", metadata.display()))
-            })?;
-            let mono_digest = context.cache.cas().put_file(&mono)?;
-            let metadata_digest = context.cache.cas().put_bytes(&payload.metadata)?;
-            let stdout_digest = context.cache.cas().put_bytes(&payload.stdout)?;
-            let stderr_digest = context.cache.cas().put_bytes(&payload.stderr)?;
-            return Ok(ActionRecord::new(
-                "frontend",
-                self.inputs.clone(),
-                vec![
-                    ActionOutput::data("mono", mono_digest),
-                    ActionOutput::data("link-metadata", metadata_digest),
-                    ActionOutput::data("stdout", stdout_digest),
-                    ActionOutput::data("stderr", stderr_digest),
-                ],
-            )
-            .with_command(self.command()));
-        }
         let mut plan = self.plan.clone();
         plan.output = Some(mono.clone());
         plan.write(&plan_path).map_err(|error| {
@@ -504,19 +451,6 @@ impl FrontendAction {
         }
         let mono_digest = context.cache.cas().put_file(&mono)?;
         let metadata_bytes = read_link_metadata(&metadata, &self.label)?;
-        if context.use_cache
-            && let Ok(mono_bytes) = fs::read(&mono)
-            && !mono_bytes.is_empty()
-        {
-            store_frontend_payload(
-                &context.query_cache,
-                &query_key,
-                &mono_bytes,
-                &metadata_bytes,
-                &captured.stdout,
-                &captured.stderr,
-            );
-        }
         let metadata_digest = context.cache.cas().put_bytes(&metadata_bytes)?;
         let stdout_digest = context.cache.cas().put_bytes(&captured.stdout)?;
         let stderr_digest = context.cache.cas().put_bytes(&captured.stderr)?;
@@ -532,64 +466,6 @@ impl FrontendAction {
         )
         .with_command(self.command()))
     }
-}
-
-const FRONTEND_PAYLOAD_MAGIC: &[u8; 8] = b"sealfp03";
-
-/// Payload reused when the action cache lost a record but the query cache kept
-/// the frontend bytes. The format is magic-tagged and length-prefixed for each
-/// chunk so a corrupt, truncated, or older record is a miss, never a partial
-/// artifact.
-struct FrontendPayload {
-    mono: Vec<u8>,
-    metadata: Vec<u8>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-fn read_payload_chunk(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (length, rest) = bytes.split_first_chunk::<8>()?;
-    let length = u64::from_le_bytes(*length);
-    let length = usize::try_from(length).ok()?;
-    let (chunk, rest) = rest.split_at_checked(length)?;
-    Some((chunk, rest))
-}
-
-fn load_frontend_payload(cache: &DiskCache, key: &QueryKey) -> Option<FrontendPayload> {
-    let bytes = cache.load(key).ok()??;
-    let rest = bytes.strip_prefix(FRONTEND_PAYLOAD_MAGIC)?;
-    let (mono, rest) = read_payload_chunk(rest)?;
-    let (metadata, rest) = read_payload_chunk(rest)?;
-    let (stdout, rest) = read_payload_chunk(rest)?;
-    let (stderr, rest) = read_payload_chunk(rest)?;
-    if mono.is_empty() || !rest.is_empty() {
-        return None;
-    }
-    Some(FrontendPayload {
-        mono: mono.to_vec(),
-        metadata: metadata.to_vec(),
-        stdout: stdout.to_vec(),
-        stderr: stderr.to_vec(),
-    })
-}
-
-fn store_frontend_payload(
-    cache: &DiskCache,
-    key: &QueryKey,
-    mono: &[u8],
-    metadata: &[u8],
-    stdout: &[u8],
-    stderr: &[u8],
-) {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(FRONTEND_PAYLOAD_MAGIC);
-    for chunk in [mono, metadata, stdout, stderr] {
-        payload.extend_from_slice(&(chunk.len() as u64).to_le_bytes());
-        payload.extend_from_slice(chunk);
-    }
-    // The action cache is authoritative. A query-cache write failure only gives
-    // up a future fast path, so it must not fail a successful build.
-    let _ = cache.store(key, &payload);
 }
 
 fn read_link_metadata(metadata: &Path, label: &str) -> BuildResult<Vec<u8>> {
@@ -1514,6 +1390,7 @@ pub(crate) fn slash_path(path: &Path) -> String {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use seal_cas::ActionInput;
     use seal_project::{PlanOptions, Project};
 
     use super::{
@@ -1620,9 +1497,17 @@ mod tests {
         )
         .expect("source edit");
         let edited = plan_inputs(&plan, &fixture.0).expect("edited plan inputs");
+        let digest_of = |inputs: &[ActionInput]| {
+            inputs
+                .iter()
+                .find(|input| input.path == "src/main.sl")
+                .expect("the source input is present")
+                .digest
+        };
         assert_ne!(
-            base.content_digest, edited.content_digest,
-            "source content is part of the content digest"
+            digest_of(&base.inputs),
+            digest_of(&edited.inputs),
+            "source content is part of the action inputs"
         );
     }
 }

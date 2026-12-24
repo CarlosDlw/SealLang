@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -16,13 +17,17 @@ pub(crate) struct WorkDir {
 }
 
 impl WorkDir {
-    /// Creates a fresh directory named `<prefix>-<pid>-<sequence>`.
+    /// Creates a fresh directory named `<prefix>-<pid>-<nonce>`.
     pub(crate) fn create(temp_root: &Path, prefix: &str) -> std::io::Result<Self> {
-        let path = temp_root.join(format!(
-            "{prefix}-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let nonce = now
+            .saturating_mul(1_000_000)
+            .saturating_add(u128::from(sequence));
+        let path = temp_root.join(format!("{prefix}-{}-{nonce}", std::process::id()));
         fs::create_dir_all(&path)?;
         Ok(Self { path })
     }

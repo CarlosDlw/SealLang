@@ -10,6 +10,7 @@ seal-cas.workspace = true
 seal-codegen.workspace = true
 seal-diagnostics.workspace = true
 seal-driver.workspace = true
+seal-expansion.workspace = true
 seal-manifest.workspace = true
 seal-query.workspace = true
 seal-remote.workspace = true

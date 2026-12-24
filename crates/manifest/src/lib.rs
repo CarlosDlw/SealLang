@@ -8,6 +8,7 @@
 
 #![warn(missing_docs)]
 
+mod cache;
 mod cfg;
 mod dependency;
 mod env;
@@ -23,6 +24,7 @@ mod target;
 mod task;
 mod validate;
 
+pub use cache::CacheManifest;
 pub use cfg::CfgSpec;
 pub use dependency::{DependencyManifest, DependencySpec};
 pub use env::EnvValue;
@@ -77,4 +79,7 @@ pub struct Manifest {
     /// Registry and audit configuration; valid only in the root manifest.
     #[serde(default)]
     pub registry: Option<RegistryManifest>,
+    /// Local cache budget configuration.
+    #[serde(default)]
+    pub cache: Option<CacheManifest>,
 }

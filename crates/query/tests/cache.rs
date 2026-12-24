@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use seal_query::{CACHE_VERSION, DiskCache, QueryKey, QueryKind};
+use seal_query::{CACHE_VERSION, DiskCache, QueryKey, QueryKind, verify_directory};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -103,6 +103,47 @@ fn missing_record_is_a_miss() {
             .load(&QueryKey::new(QueryKind::Tokens, "absent"))
             .expect("missing load"),
         None
+    );
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
+fn verify_directory_classifies_and_removes_old_and_corrupt_records() {
+    let root = temp_dir("verify");
+    let cache = DiskCache::new(&root);
+    let current = QueryKey::new(QueryKind::Ast, "current");
+    cache
+        .store(&current, b"current payload")
+        .expect("store current");
+    let current_path = cache.path_for(&current);
+
+    let old = QueryKey::new(QueryKind::Ast, "old");
+    cache.store(&old, b"old payload").expect("store old");
+    let old_path = cache.path_for(&old);
+    let mut bytes = fs::read(&old_path).expect("read old");
+    bytes[8..12].copy_from_slice(&CACHE_VERSION.saturating_sub(1).to_le_bytes());
+    fs::write(&old_path, bytes).expect("write old record");
+
+    let corrupt = QueryKey::new(QueryKind::Ast, "corrupt");
+    cache
+        .store(&corrupt, b"corrupt payload")
+        .expect("store corrupt");
+    let corrupt_path = cache.path_for(&corrupt);
+    fs::write(&corrupt_path, b"not a record").expect("write corrupt record");
+
+    let staging = root.join(".hidden.123.0.tmp");
+    fs::write(&staging, b"staging").expect("write staging");
+
+    let report = verify_directory(&root).expect("verify");
+    assert_eq!(report.checked, 1);
+    assert_eq!(report.obsolete, vec![old_path.clone()]);
+    assert_eq!(report.corrupt, vec![corrupt_path.clone()]);
+    assert!(current_path.is_file(), "valid records stay");
+    assert!(!old_path.exists(), "obsolete records are removed");
+    assert!(!corrupt_path.exists(), "corrupt records are removed");
+    assert!(
+        staging.is_file(),
+        "hidden staging files are left for temp cleanup"
     );
     fs::remove_dir_all(root).expect("cleanup");
 }

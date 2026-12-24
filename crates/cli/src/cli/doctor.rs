@@ -57,7 +57,11 @@ pub(crate) fn doctor(cli: &Cli, root: &Path, args: &DoctorArgs) -> ExitCode {
     let registry = check_registry(&project);
     let manifest = check_manifest(&project);
     let stdlib = check_stdlib();
-    let cache = check_cache(&project, args.fix);
+    let cache_budget = match crate::cli::config::cache_max_bytes(&project) {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
+    let (cache, cache_warning) = check_cache(&project, args.fix, cache_budget);
     let lockfile = check_lockfile(&project, &target, args.fix);
     let disk = check_disk(&project, args.fix);
     let mut warnings: Vec<String> = project
@@ -73,6 +77,9 @@ pub(crate) fn doctor(cli: &Cli, root: &Path, args: &DoctorArgs) -> ExitCode {
         .collect();
     if sandbox.ok && sandbox.detail.starts_with("portable") {
         warnings.push("sandbox isolation is portable; generators can read host files".to_owned());
+    }
+    if let Some(warning) = cache_warning {
+        warnings.push(warning);
     }
     let report = Report {
         version: 4,
@@ -427,8 +434,8 @@ fn directory_size(path: &Path) -> u64 {
     total
 }
 
-fn check_cache(project: &Project, fix: bool) -> Check {
-    let directory = project.root.join("seal").join("target");
+fn check_cache(project: &Project, fix: bool, budget: u64) -> (Check, Option<String>) {
+    let directory = seal_build::cache::root_for_project(&project.root);
     if fix {
         let _ = std::fs::create_dir_all(&directory);
     }
@@ -436,17 +443,39 @@ fn check_cache(project: &Project, fix: bool) -> Check {
     let result = std::fs::create_dir_all(&directory)
         .and_then(|()| std::fs::write(&probe, b"ok"))
         .and_then(|()| std::fs::remove_file(&probe));
+    let stats = seal_build::cache::stats(&directory).unwrap_or_default();
     match result {
-        Ok(()) => Check {
-            name: "cache".to_owned(),
-            ok: true,
-            detail: directory.display().to_string(),
-        },
-        Err(error) => Check {
-            name: "cache".to_owned(),
-            ok: false,
-            detail: format!("`{}` is not writable: {error}", directory.display()),
-        },
+        Ok(()) => {
+            let warning = (stats.total.bytes > budget).then(|| {
+                format!(
+                    "cache uses {} bytes, above the {} byte budget; run `seal cache prune`",
+                    stats.total.bytes, budget
+                )
+            });
+            let detail = format!(
+                "{} ({} bytes across {} file(s); budget {} bytes)",
+                directory.display(),
+                stats.total.bytes,
+                stats.total.entries,
+                budget
+            );
+            (
+                Check {
+                    name: "cache".to_owned(),
+                    ok: true,
+                    detail,
+                },
+                warning,
+            )
+        }
+        Err(error) => (
+            Check {
+                name: "cache".to_owned(),
+                ok: false,
+                detail: format!("`{}` is not writable: {error}", directory.display()),
+            },
+            None,
+        ),
     }
 }
 

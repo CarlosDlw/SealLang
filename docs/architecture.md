@@ -1506,15 +1506,27 @@ query database, bounding memory in a long watch.
 limit, and BLAKE3 checksum. Writes use a temporary file and rename; a corrupt,
 truncated, wrong-key, oversized, or old-version record is a miss and a rebuild.
 The key file name is derived from the query kind and logical name, never from an
-absolute project path.
+absolute project path. Version 2 uses the `SEALQC02` magic; `seal cache verify`
+classifies and removes obsolete and corrupt payload files.
 
-The build layer still uses its content-addressed action cache as the
-authoritative artifact cache. The frontend action additionally stores its mono
-artifact and link metadata in `seal/cache/query-payloads`, keyed by the plan
-digest and every source digest. If the action record is lost but this payload
-survives, the frontend action restores both files into the CAS without running
-the compiler again. The source digests are part of the key, so an edit can never
-serve a stale artifact.
+The build layer uses its content-addressed action cache as the single
+authoritative artifact cache. The frontend action stores its `.sealmono`
+archive directly as a CAS object and records it in the action record; codegen
+and link materialize or read that object through the CAS. There is no duplicate
+payload copy under `seal/cache/query-payloads`: that directory is legacy, is
+ignored by builds, and is accounted for and removed by `seal cache prune` and
+`verify`. Objects and `.sealmono` files stream through bounded buffers so large
+artifacts do not occupy memory twice.
+
+All cache namespaces (`objects`, `actions`, `expand`, legacy `query-payloads`,
+`tmp`, and `locks`) share one accounting and pruning pass in `seal-build`. The
+budget is the total bytes below `seal/cache`, configured by `[cache] max-size`,
+`SEAL_CACHE_MAX_SIZE`, or the user configuration, defaulting to 4 GiB. A cache
+control lock serializes lease acquisition and pruning; a live `CacheLease`
+makes prune skip content eviction, while dead-process temporary directories
+and locks are cleaned at startup and on every prune. Pruning removes action
+records together with their unreferenced CAS objects and never leaves a record
+pointing at missing bytes.
 
 ### Remote trust boundary
 

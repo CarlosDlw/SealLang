@@ -101,7 +101,7 @@ prints one line per action, and `--no-cache` bypasses reads and writes. The
 status of every action is printed (`Running`, `Cached`, or a corrupt-entry
 warning) unless `--quiet` or `--message-format=json` suppresses human output.
 Cached frontend hits replay the captured compiler diagnostics, so warnings on
-unchanged sources are not dropped. Check records use action format version 3.
+unchanged sources are not dropped. Check records use action format version 4.
 See [builds.md](builds.md) for the action graph, cache layout, sandbox,
 generators, native dependencies, and tasks.
 
@@ -110,17 +110,29 @@ generators, native dependencies, and tasks.
 ```console
 $ seal cache stats
 $ seal cache verify
+$ seal cache prune
 $ seal cache prune --max-size 1073741824 --older-than 604800
 $ seal cache explain <KEY>
 $ seal clean
 ```
 
-`cache verify` hashes every object and validates every action record, reports
-corrupt paths with `E8040`, and exits `1` when something is wrong; the next
-build discards and rebuilds those entries. `prune` removes old records and
-least-recently-used objects. `explain` prints the action kind, display command,
-input paths and digests, hashed environment, and output digests; environment
-values are never printed. `clean` removes `seal/cache` and `seal/target`.
+`cache stats` prints file counts and bytes for `objects`, `actions`, `expand`,
+`query-payloads`, `tmp`, `locks`, `other`, and the `total` over the whole cache
+root. `cache verify` hashes every object and validates every action record,
+legacy query payload, and expansion entry. It reports corrupt paths with
+`E8040` and exits `1` when something is wrong; corrupt query payloads,
+obsolete payload formats, and corrupt expansion entries are discarded, while
+the next build discards and rebuilds corrupt objects and action records.
+`prune` applies `--older-than <SECONDS>` and the total byte budget across every
+namespace, including expansion entries, legacy payloads, and stale temporary
+files. Without `--max-size`, the configured budget is used; prune removes tied
+objects with their actions, is idempotent, and skips content eviction while a
+live build lease exists. A successful build or check automatically prunes the
+cache best effort when its total exceeds the budget. `explain` prints the
+action kind, display command, input paths and digests, hashed environment, and
+output digests; environment values are never printed. `clean` removes
+`seal/cache` and `seal/target`; cache directories are owner-only and live
+caches use advisory locks and leases under `seal/cache/locks`.
 
 ## Reproducibility
 
@@ -524,7 +536,8 @@ the default package.
 
 `doctor` checks the embedded or pinned toolchain, the host target, a linker on
 `PATH`, sandbox isolation, the registry configuration, the root manifest, a
-writable `seal/target`, the lockfile, and the disk used by `seal/`. A pinned
+writable `seal/cache` with its used bytes and configured budget, the lockfile,
+and the disk used by `seal/`. A pinned
 toolchain is verified against its installed tree; a missing or modified install
 is `E8061`. The target check reports a declared linker, sysroot, or linker
 script that does not exist, which would otherwise fail the link as `E8062`. The
@@ -560,11 +573,12 @@ $ seal lint --deny warnings
 project manifest, user configuration, then the built-in default. The keys are
 `target`, `profile`, `jobs`, `jobs-effective`, `memory-budget`,
 `memory-detected`, `macro-memory`, `offline`, `registry.url`, `cache.dir`,
-`color`, `message-format`, `remote.url`, `remote.execution`, `remote.require`,
-`remote.instance`, `remote.timeout`, `remote.retries`, `remote.ca-cert`, and
-`remote.tls-domain`; `SEAL_TARGET`, `SEAL_PROFILE`, `SEAL_JOBS`,
-`SEAL_MEMORY_BUDGET`, `SEAL_OFFLINE`, `SEAL_REGISTRY_URL`, `SEAL_CACHE_DIR`,
-`SEAL_COLOR`, `SEAL_MESSAGE_FORMAT`, and the corresponding `SEAL_REMOTE_*`
+`cache.max-size`, `color`, `message-format`, `remote.url`, `remote.execution`,
+`remote.require`, `remote.instance`, `remote.timeout`, `remote.retries`,
+`remote.ca-cert`, and `remote.tls-domain`; `SEAL_TARGET`, `SEAL_PROFILE`,
+`SEAL_JOBS`, `SEAL_MEMORY_BUDGET`, `SEAL_OFFLINE`, `SEAL_REGISTRY_URL`,
+`SEAL_CACHE_DIR`, `SEAL_CACHE_MAX_SIZE`, `SEAL_COLOR`, `SEAL_MESSAGE_FORMAT`,
+and the corresponding `SEAL_REMOTE_*`
 variables supply the environment layer. `macro-memory` defaults to half the
 memory budget, clamped to 256 MiB through 4 GiB and never above the budget,
 unless `--macro-memory` overrides it. The bearer token is read only from `SEAL_REMOTE_TOKEN`

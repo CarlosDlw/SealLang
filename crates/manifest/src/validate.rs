@@ -174,6 +174,15 @@ fn validate(manifest: &Manifest, index: &KeyIndex) -> ManifestResult<()> {
         }
     }
 
+    if let Some(cache) = &manifest.cache
+        && cache.max_size == Some(0)
+    {
+        return Err(index.fail(
+            "cache.max-size",
+            "the cache budget must be at least one byte",
+        ));
+    }
+
     if let Some(registry) = &manifest.registry {
         if manifest.project.is_none() {
             return Err(index.fail(
@@ -835,8 +844,13 @@ fn unknown_keys(document: &Table) -> Vec<ManifestWarning> {
         "registry",
         "tasks",
         "native",
+        "cache",
     ];
     check_static(document, &root, "", &mut warnings);
+
+    if let Some(cache) = table(document, "cache") {
+        check_static(cache, &["max-size"], "cache", &mut warnings);
+    }
 
     if let Some(registry) = table(document, "registry") {
         check_static(

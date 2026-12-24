@@ -1862,6 +1862,7 @@ dependencies = [
  "seal-codegen",
  "seal-diagnostics",
  "seal-driver",
+ "seal-expansion",
  "seal-manifest",
  "seal-metadata",
  "seal-plan",

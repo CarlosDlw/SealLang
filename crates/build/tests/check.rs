@@ -57,6 +57,7 @@ fn options(jobs: usize, cache: bool, budget_mib: u64) -> BuildOptions {
         use_cache: cache,
         sandbox: Sandbox::detect(),
         cache_root: None,
+        cache_max_bytes: None,
         link_args: Vec::new(),
         progress: None,
         remote: None,

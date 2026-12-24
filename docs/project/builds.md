@@ -40,15 +40,30 @@ not change.
 | `seal/target/<profile>/` | Materialized artifacts selected by targets |
 | `seal/cache/objects/` | blake3-addressed bytes, sharded by the first two hex digits |
 | `seal/cache/actions/` | One JSON record per action key |
-| `seal/cache/locks/` | Short-lived advisory locks |
-| `seal/cache/tmp/` | Atomic staging for objects, plans, and link outputs |
+| `seal/cache/locks/` | Advisory locks and live build leases |
+| `seal/cache/tmp/` | Temporary work directories and staging files |
 | `seal/cache/expand/` | One file per macro invocation the front end already ran |
+| `seal/cache/query-payloads/` | Legacy duplicate payloads; ignored by builds and removed by prune or verify |
 | `seal/toolchains/<version>/` | Installed, checksum-verified toolchain bundles |
 
-Cache directories are owner-only (`0700`) and objects are `0600`. Objects are
-written to a unique temporary file, flushed, and renamed into place, so a
-reader never observes a partial object. Two concurrent builds may write the
-same object; both bytes are content-addressed, so keeping either is correct.
+Cache directories are owner-only (`0700`) and objects are `0600`. Objects,
+`.sealmono` archives, and materialized outputs stream through 64 KiB buffers in
+both directions, so the cache never reads a whole archive or object into
+memory. Objects are written to a unique temporary file, flushed, and renamed
+into place, so a reader never observes a partial object. Two concurrent builds
+may write the same object; both bytes are content-addressed, so keeping either
+is correct. The action record plus CAS objects are the single authoritative
+cache for frontend archives and metadata; there is no second copy under
+`query-payloads`.
+
+A build holds an activity lease under `seal/cache/locks/` while it uses the
+cache. Lease acquisition and pruning share one advisory control lock, so a
+prune never removes an object an in-flight action needs: when a live lease
+exists, prune cleans dead locks and stale temporary files but skips content
+eviction. Locks owned by live processes are never removed. Every command
+removes dead-process temporary directories and locks at startup; live work
+directories are preserved even when old, and temporary files are removed on
+success, failure, and cancellation through an RAII guard.
 
 ## Remote cache and execution
 
@@ -158,7 +173,8 @@ exit-code/stdout/stderr outputs; exit `101`, panics, and environment-dependent
 `E2335` macro memory refusals are never cached. An explicit memory budget is
 keyed, while the automatically detected budget is a scheduling policy and is
 excluded so machine load changes do not invalidate check keys. Action record
-format version 3 carries captured diagnostics and invalidates earlier records.
+format version 4 identifies the authoritative CAS cache and invalidates earlier
+records.
 
 A `codegen-cgu` key
 uses the digest of its own split unit and a digest of the target/entry/profile,
@@ -190,20 +206,40 @@ $ seal build              # run actions and record results
 $ seal build --no-cache   # bypass cache reads and writes
 $ seal build --timings    # one line per action
 $ seal build -j 8         # at most eight actions at once
-$ seal cache stats        # object and record counts
-$ seal cache verify       # hash every object and record
+$ seal cache stats        # counts and bytes for every namespace and the total
+$ seal cache verify       # hash objects and verify actions, payloads, and expansions
+$ seal cache prune        # enforce the configured total budget
 $ seal cache prune --max-size 1073741824 --older-than 604800
 $ seal cache explain <KEY>
 $ seal clean              # remove seal/cache and seal/target
 $ seal verify-repro       # build two copies and compare every artifact
 ```
 
-`cache verify` reports corrupt paths and exits `1`; the next build discards and
-rebuilds them. `cache prune` removes records older than `--older-than` seconds
-and least-recently-used objects until the store fits `--max-size` bytes.
-`seal check`, `seal lint`, and `seal affected --run` replay check records
-without writing under `seal/target/`; `seal check --check-codegen` has a
-distinct key.
+`cache stats` reports `objects`, `actions`, `expand`, `query-payloads`, `tmp`,
+`locks`, `other`, and the `total` across the whole cache root. `cache verify`
+hashes every object, validates every action record, and verifies legacy query
+payloads and expansion entries. Corrupt query payloads, obsolete payload
+formats, and corrupt expansion entries are discarded with an `E8040` warning;
+verification reports corrupt objects and action records without deleting them,
+and exits `1`. The next build discards a corrupt record or object and rebuilds
+it.
+
+`cache prune` applies to every namespace. `--older-than <SECONDS>` removes
+entries of at least that age from objects, actions, expansion entries, legacy
+query payloads, unclassified files, and stale temporary files; `--max-size
+<BYTES>` enforces a total byte budget over the whole cache root. Without
+`--max-size`, prune uses the configured budget: `[cache] max-size` in the root
+`seal.toml`, or `SEAL_CACHE_MAX_SIZE`, or `cache-max-size` in the user
+configuration, or the 4 GiB default, in that order. Action records are removed
+with their unreferenced objects, so pruning never leaves an action pointing at
+missing bytes. Prune is idempotent and reports removed entries and reclaimed
+bytes; it skips content eviction while another build holds a lease.
+
+A successful `seal build` or a `seal check` whose targets all exit `0` runs a
+best-effort automatic prune when the cache exceeds its budget. Prune failures
+never fail the command. `seal check`, `seal lint`, and `seal affected --run`
+replay check records without writing under `seal/target/`; `seal check
+--check-codegen` has a distinct key.
 
 The number of jobs never changes the bytes of an artifact: independent actions
 run in parallel, but each action's output is a pure function of its key.

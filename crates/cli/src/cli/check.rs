@@ -126,6 +126,10 @@ pub(crate) fn check_jobs_with(
             arguments: arguments.clone(),
         });
     }
+    let cache_max_bytes = match crate::cli::config::cache_max_bytes(project) {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
     let options = BuildOptions {
         jobs: parallel,
         memory_budget_bytes: budget.requested_bytes(),
@@ -136,6 +140,7 @@ pub(crate) fn check_jobs_with(
         use_cache: !no_cache,
         sandbox: seal_sandbox::Sandbox::detect(),
         cache_root: None,
+        cache_max_bytes: Some(cache_max_bytes),
         link_args: Vec::new(),
         progress: None,
         remote: None,

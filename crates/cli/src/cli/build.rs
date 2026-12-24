@@ -81,6 +81,10 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
         Ok(remote) => remote,
         Err(code) => return code,
     };
+    let cache_max_bytes = match crate::cli::config::cache_max_bytes(&project) {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
     let options = BuildOptions {
         jobs: jobs_parallel,
         memory_budget_bytes: budget.requested_bytes(),
@@ -91,6 +95,7 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
         use_cache: !args.no_cache,
         sandbox: Sandbox::detect(),
         cache_root: None,
+        cache_max_bytes: Some(cache_max_bytes),
         link_args: args.link_args.iter().map(OsString::from).collect(),
         progress,
         remote,
@@ -431,6 +436,7 @@ pub(crate) fn generator_files(
     }
     let (budget, generator_jobs) =
         crate::cli::resources::resolve_jobs(cli, None, seal_resources::Role::Frontend, "E8045")?;
+    let cache_max_bytes = crate::cli::config::cache_max_bytes(project)?;
     let options = BuildOptions {
         jobs: generator_jobs,
         memory_budget_bytes: budget.requested_bytes(),
@@ -441,6 +447,7 @@ pub(crate) fn generator_files(
         use_cache: true,
         sandbox: Sandbox::detect(),
         cache_root: None,
+        cache_max_bytes: Some(cache_max_bytes),
         link_args: Vec::new(),
         progress: build_progress(cli, false),
         remote: None,

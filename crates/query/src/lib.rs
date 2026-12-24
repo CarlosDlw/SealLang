@@ -65,7 +65,9 @@ mod key;
 mod output;
 mod revision;
 
-pub use cache::{CACHE_VERSION, CacheError, DiskCache, MAX_CACHE_PAYLOAD};
+pub use cache::{
+    CACHE_VERSION, CacheError, DiskCache, MAX_CACHE_PAYLOAD, VerifyReport, verify_directory,
+};
 pub use database::{KindStats, QueryDb, QueryStats};
 pub use error::QueryError;
 pub use key::{InputId, InputKind, QueryKey, QueryKind};

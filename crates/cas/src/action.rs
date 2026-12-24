@@ -228,15 +228,16 @@ impl ActionCache {
             CasError::corrupt(key.to_hex(), format!("invalid record JSON: {error}"))
         })?;
         for output in &record.outputs {
-            // Verifying the bytes on a hit catches a truncated or edited object
-            // that still has the expected file name. The cost is one blake3
-            // pass, which is far cheaper than rebuilding the action.
-            self.cas.get(output.digest).map_err(|error| {
+            // Verifying the object on a hit catches a truncated or edited
+            // object that still has the expected file name without loading a
+            // large `.sealmono` or executable into memory.
+            self.cas.verify_object(output.digest).map_err(|error| {
                 CasError::corrupt(
                     key.to_hex(),
                     format!("output `{}` is unusable: {error}", output.name),
                 )
             })?;
+            self.cas.touch(output.digest);
         }
         Ok(Some(record))
     }
@@ -254,7 +255,7 @@ impl ActionCache {
         let bytes = serde_json::to_vec(record).map_err(|error| {
             CasError::Serialization(format!("cannot encode action record: {error}"))
         })?;
-        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        let temporary = crate::cas::temporary_path(&path);
         fs::write(&temporary, &bytes).map_err(|error| {
             CasError::io(
                 temporary.display().to_string(),
@@ -307,7 +308,7 @@ impl ActionCache {
                 record
                     .outputs
                     .iter()
-                    .all(|output| self.cas.get(output.digest).is_ok())
+                    .all(|output| self.cas.verify_object(output.digest).is_ok())
             });
             if valid {
                 report.checked += 1;
@@ -323,6 +324,8 @@ impl ActionCache {
     /// Passing zero removes every record, which is what `seal cache prune` uses
     /// when the caller requests an unconditional metadata flush.
     pub fn prune_older_than(&self, max_age_seconds: u64) -> Result<u64, CasError> {
+        // Kept for callers of the original API; whole-cache pruning goes
+        // through `seal_build::cache` so records and objects stay consistent.
         let now = now_seconds();
         let mut removed = 0;
         for path in self.records()? {

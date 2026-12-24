@@ -26,6 +26,7 @@
 #![warn(missing_docs)]
 
 mod action;
+pub mod cache;
 mod check;
 mod context;
 mod error;
@@ -187,6 +188,9 @@ pub struct BuildOptions {
     pub sandbox: Sandbox,
     /// The cache root; defaults to `<project>/seal/cache`.
     pub cache_root: Option<PathBuf>,
+    /// Maximum total cache bytes; `None` uses the project manifest value or
+    /// [`cache::DEFAULT_CACHE_MAX_BYTES`].
+    pub cache_max_bytes: Option<u64>,
     /// Extra linker arguments applied to every link action.
     pub link_args: Vec<OsString>,
     /// An optional progress callback.
@@ -211,6 +215,7 @@ impl Default for BuildOptions {
             use_cache: true,
             sandbox: Sandbox::detect(),
             cache_root: None,
+            cache_max_bytes: None,
             link_args: Vec::new(),
             progress: None,
             remote: None,
@@ -229,6 +234,7 @@ impl std::fmt::Debug for BuildOptions {
             .field("session_policy", &self.session_policy)
             .field("use_cache", &self.use_cache)
             .field("cache_root", &self.cache_root)
+            .field("cache_max_bytes", &self.cache_max_bytes)
             .field("link_args", &self.link_args)
             .field("remote", &self.remote)
             .field("diagnostic_color", &self.diagnostic_color)
@@ -407,13 +413,17 @@ impl<'a> Builder<'a> {
             &native,
             &mut diagnostics,
         )?);
+        let timings = context.timings();
+        let duration = start.elapsed();
+        drop(context);
+        self.prune_cache_best_effort();
         Ok(BuildReport {
             outputs,
             generated: generated_outputs,
             diagnostics,
-            timings: context.timings(),
+            timings,
             native,
-            duration: start.elapsed(),
+            duration,
         })
     }
 
@@ -479,11 +489,40 @@ impl<'a> Builder<'a> {
                 key: key.to_hex(),
             });
         }
+        let timings = context.timings();
+        let duration = start.elapsed();
+        let successful = targets.iter().all(|target| target.exit_code == 0);
+        drop(context);
+        if successful {
+            self.prune_cache_best_effort();
+        }
         Ok(CheckReport {
             targets,
-            timings: context.timings(),
-            duration: start.elapsed(),
+            timings,
+            duration,
         })
+    }
+
+    fn cache_root(&self) -> PathBuf {
+        self.options
+            .cache_root
+            .clone()
+            .unwrap_or_else(|| self.project.root.join(DEFAULT_CACHE_DIR))
+    }
+
+    fn cache_max_bytes(&self) -> u64 {
+        self.options
+            .cache_max_bytes
+            .or_else(|| self.project.cache_max_bytes())
+            .unwrap_or(cache::DEFAULT_CACHE_MAX_BYTES)
+    }
+
+    fn prune_cache_best_effort(&self) {
+        let options = cache::PruneOptions {
+            max_size: Some(self.cache_max_bytes()),
+            older_than: None,
+        };
+        let _ = cache::prune(&self.cache_root(), &options);
     }
 
     fn action_context(&self, include_remote: bool) -> BuildResult<Arc<ActionContext>> {
@@ -494,11 +533,8 @@ impl<'a> Builder<'a> {
             seal_resources::Detected::detect(),
         )
         .map_err(|error| BuildError::new("E8045", format!("resource budget: {error}")))?;
-        let cache_root = self
-            .options
-            .cache_root
-            .clone()
-            .unwrap_or_else(|| self.project.root.join(DEFAULT_CACHE_DIR));
+        let cache_root = self.cache_root();
+        let _ = cache::cleanup_stale(&cache_root, cache::DEFAULT_STALE_TMP_AGE);
         let cache = ActionCache::open(&cache_root)?;
         let temp_root = cache_root.join("tmp");
         fs::create_dir_all(&temp_root).map_err(|error| {
@@ -543,7 +579,7 @@ impl<'a> Builder<'a> {
             },
             self.options.progress.clone(),
             remote,
-        )))
+        )?))
     }
 
     fn frontend_settings(&self, context: &ActionContext) -> FrontendSettings {

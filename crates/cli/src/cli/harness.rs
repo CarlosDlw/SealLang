@@ -97,6 +97,7 @@ pub(crate) fn build(
     } else {
         None
     };
+    let cache_max_bytes = crate::cli::config::cache_max_bytes(project)?;
     let options = BuildOptions {
         jobs: parallel,
         memory_budget_bytes: budget.requested_bytes(),
@@ -105,6 +106,7 @@ pub(crate) fn build(
         use_cache: !no_cache,
         sandbox: Sandbox::detect(),
         cache_root: None,
+        cache_max_bytes: Some(cache_max_bytes),
         link_args: Vec::new(),
         progress,
         remote,

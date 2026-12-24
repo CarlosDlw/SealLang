@@ -104,6 +104,7 @@ fn build(root: &Root, jobs: usize, cache: bool) -> (Duration, usize) {
             use_cache: cache,
             sandbox: Sandbox::detect(),
             cache_root: None,
+            cache_max_bytes: None,
             link_args: Vec::new(),
             progress: None,
             remote: None,

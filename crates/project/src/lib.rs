@@ -333,6 +333,8 @@ pub struct Project {
     pub profiles: std::collections::BTreeMap<String, ProfileManifest>,
     /// Registry and audit configuration from the root manifest.
     pub registry: Option<seal_manifest::RegistryManifest>,
+    /// Local cache configuration from the root manifest.
+    pub cache: Option<seal_manifest::CacheManifest>,
 }
 
 /// Options that affect project loading and registry resolution.
@@ -593,6 +595,11 @@ impl Project {
     /// Writes the lockfile when its contents changed.
     pub fn write_lockfile(&self) -> ProjectResult<bool> {
         self.lockfile.write_if_changed(&self.root.join("seal.lock"))
+    }
+
+    /// Returns the configured total cache budget in bytes, when set.
+    pub fn cache_max_bytes(&self) -> Option<u64> {
+        self.cache.as_ref().and_then(|cache| cache.max_size)
     }
 
     /// Returns the directory of the project's persistent expansion cache.

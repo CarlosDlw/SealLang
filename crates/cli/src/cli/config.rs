@@ -54,6 +54,7 @@ pub(crate) struct UserConfig {
     color: Option<String>,
     message_format: Option<String>,
     cache_dir: Option<PathBuf>,
+    cache_max_size: Option<u64>,
     registry: UserRegistry,
     pub(crate) remote: UserRemote,
 }
@@ -252,6 +253,14 @@ fn resolve(
             Some(project.root.join("seal/cache").display().to_string()),
         ),
         pick(
+            "cache.max-size",
+            None,
+            env("SEAL_CACHE_MAX_SIZE"),
+            project.cache_max_bytes().map(|value| value.to_string()),
+            user.cache_max_size.map(|value| value.to_string()),
+            Some(seal_build::cache::DEFAULT_CACHE_MAX_BYTES.to_string()),
+        ),
+        pick(
             "color",
             // `auto` is clap's default, so only a non-default value proves the
             // flag was written on the command line.
@@ -383,6 +392,35 @@ fn env(name: &str) -> Option<String> {
     std::env::var_os(name)
         .map(|value| value.to_string_lossy().into_owned())
         .filter(|value| !value.is_empty())
+}
+
+/// Resolves the total cache budget used by automatic and manual pruning.
+///
+/// Precedence is environment, root manifest, user configuration, then the
+/// built-in 4 GiB default. A non-positive or non-numeric value is a
+/// configuration error.
+pub(crate) fn cache_max_bytes(project: &Project) -> Result<u64, ExitCode> {
+    if let Some(value) = env("SEAL_CACHE_MAX_SIZE") {
+        return parse_cache_budget("SEAL_CACHE_MAX_SIZE", &value);
+    }
+    if let Some(value) = project.cache_max_bytes() {
+        return parse_cache_budget("cache.max-size", &value.to_string());
+    }
+    let user = load_user()?;
+    if let Some(value) = user.cache_max_size {
+        return parse_cache_budget("cache-max-size", &value.to_string());
+    }
+    Ok(seal_build::cache::DEFAULT_CACHE_MAX_BYTES)
+}
+
+fn parse_cache_budget(name: &str, value: &str) -> Result<u64, ExitCode> {
+    match value.trim().parse::<u64>() {
+        Ok(bytes) if bytes > 0 => Ok(bytes),
+        _ => Err(ui::error(
+            "E8110",
+            &format!("`{name}` must be a positive number of bytes, found `{value}`"),
+        )),
+    }
 }
 
 pub(crate) fn load_user() -> Result<UserConfig, ExitCode> {

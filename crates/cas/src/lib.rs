@@ -22,6 +22,7 @@ mod action;
 mod cas;
 mod digest;
 mod error;
+mod lease;
 
 pub use action::{
     ActionCache, ActionInput, ActionOutput, ActionRecord, ActionStats, ActionVerifyReport,
@@ -31,3 +32,4 @@ pub use cas::{
 };
 pub use digest::Digest;
 pub use error::CasError;
+pub use lease::{CacheLease, LockCleanup, process_alive};

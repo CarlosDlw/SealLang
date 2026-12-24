@@ -1,12 +1,13 @@
 //! The on-disk content-addressed store.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::digest::Digest;
 use crate::error::CasError;
+use crate::lease::{self, CONTROL_LOCK_KEY, CacheLease, LockCleanup};
 
 /// Directory name used for the project cache.
 pub const DEFAULT_CACHE_DIR: &str = "seal/cache";
@@ -102,11 +103,66 @@ impl Cas {
     }
 
     /// Stores a file and returns its digest.
+    ///
+    /// The file is streamed through a temporary object with a fixed-size
+    /// buffer, so caching a large `.sealmono` or object file never copies the
+    /// whole file into memory.
     pub fn put_file(&self, path: &Path) -> Result<Digest, CasError> {
-        let bytes = fs::read(path).map_err(|error| {
+        let mut source = File::open(path).map_err(|error| {
             CasError::io(path.display().to_string(), format!("cannot read: {error}"))
         })?;
-        self.put_bytes(&bytes)
+        let temp_root = self.root.join("tmp");
+        fs::create_dir_all(&temp_root).map_err(|error| {
+            CasError::io(
+                temp_root.display().to_string(),
+                format!("cannot create: {error}"),
+            )
+        })?;
+        let temporary = staging_path(&temp_root, "object");
+        let result = (|| -> Result<Digest, CasError> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+                .map_err(|error| {
+                    CasError::io(
+                        temporary.display().to_string(),
+                        format!("cannot create temporary object: {error}"),
+                    )
+                })?;
+            make_private_file(&temporary)?;
+            let mut hasher = blake3::Hasher::new();
+            let mut buffer = [0_u8; 64 * 1024];
+            loop {
+                let read = source.read(&mut buffer).map_err(|error| {
+                    CasError::io(path.display().to_string(), format!("cannot read: {error}"))
+                })?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+                file.write_all(&buffer[..read]).map_err(|error| {
+                    CasError::io(
+                        temporary.display().to_string(),
+                        format!("cannot write temporary object: {error}"),
+                    )
+                })?;
+            }
+            file.sync_all().map_err(|error| {
+                CasError::io(
+                    temporary.display().to_string(),
+                    format!("cannot flush temporary object: {error}"),
+                )
+            })?;
+            drop(file);
+            let digest = Digest::from_hasher(hasher);
+            self.publish_staged_file(digest, &temporary)?;
+            Ok(digest)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result
     }
 
     /// Reads an object after verifying its content against its key.
@@ -128,9 +184,44 @@ impl Cas {
         Ok(bytes)
     }
 
-    /// Writes an object to `destination` atomically.
+    /// Verifies an object against its key without buffering its bytes.
+    pub fn verify_object(&self, digest: Digest) -> Result<u64, CasError> {
+        let path = self.object_path(digest);
+        let metadata = fs::metadata(&path).map_err(|error| {
+            CasError::io(
+                path.display().to_string(),
+                format!("cannot read object: {error}"),
+            )
+        })?;
+        let actual = Digest::of_file(&path)?;
+        if actual != digest {
+            return Err(CasError::corrupt(
+                digest.to_hex(),
+                format!("content hashes to `{actual}`"),
+            ));
+        }
+        Ok(metadata.len())
+    }
+
+    /// Records a use of an object for least-recently-used pruning.
+    pub fn touch(&self, digest: Digest) {
+        if let Ok(file) = OpenOptions::new()
+            .write(true)
+            .open(self.object_path(digest))
+        {
+            let _ = file.set_times(fs::FileTimes::new().set_modified(SystemTime::now()));
+        }
+    }
+
+    /// Writes an object to `destination` atomically without buffering the file.
     pub fn materialize(&self, digest: Digest, destination: &Path) -> Result<(), CasError> {
-        let bytes = self.get(digest)?;
+        let source_path = self.object_path(digest);
+        let mut source = File::open(&source_path).map_err(|error| {
+            CasError::io(
+                source_path.display().to_string(),
+                format!("cannot read object: {error}"),
+            )
+        })?;
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|error| {
                 CasError::io(
@@ -140,32 +231,58 @@ impl Cas {
             })?;
         }
         let temporary = temporary_path(destination);
-        let mut file = File::create(&temporary).map_err(|error| {
-            CasError::io(
-                temporary.display().to_string(),
-                format!("cannot create temporary file: {error}"),
-            )
-        })?;
-        file.write_all(&bytes).map_err(|error| {
-            CasError::io(
-                temporary.display().to_string(),
-                format!("cannot write temporary file: {error}"),
-            )
-        })?;
-        file.sync_all().map_err(|error| {
-            CasError::io(
-                temporary.display().to_string(),
-                format!("cannot flush temporary file: {error}"),
-            )
-        })?;
-        drop(file);
-        fs::rename(&temporary, destination).map_err(|error| {
+        let result = (|| -> Result<(), CasError> {
+            let mut file = File::create(&temporary).map_err(|error| {
+                CasError::io(
+                    temporary.display().to_string(),
+                    format!("cannot create temporary file: {error}"),
+                )
+            })?;
+            let mut hasher = blake3::Hasher::new();
+            let mut buffer = [0_u8; 64 * 1024];
+            loop {
+                let read = source.read(&mut buffer).map_err(|error| {
+                    CasError::io(
+                        source_path.display().to_string(),
+                        format!("cannot read object: {error}"),
+                    )
+                })?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+                file.write_all(&buffer[..read]).map_err(|error| {
+                    CasError::io(
+                        temporary.display().to_string(),
+                        format!("cannot write temporary file: {error}"),
+                    )
+                })?;
+            }
+            let actual = Digest::from_hasher(hasher);
+            if actual != digest {
+                return Err(CasError::corrupt(
+                    digest.to_hex(),
+                    format!("content hashes to `{actual}`"),
+                ));
+            }
+            file.sync_all().map_err(|error| {
+                CasError::io(
+                    temporary.display().to_string(),
+                    format!("cannot flush temporary file: {error}"),
+                )
+            })?;
+            drop(file);
+            fs::rename(&temporary, destination).map_err(|error| {
+                CasError::io(
+                    destination.display().to_string(),
+                    format!("cannot replace destination: {error}"),
+                )
+            })
+        })();
+        if result.is_err() {
             let _ = fs::remove_file(&temporary);
-            CasError::io(
-                destination.display().to_string(),
-                format!("cannot replace destination: {error}"),
-            )
-        })
+        }
+        result
     }
 
     /// Returns statistics for every object.
@@ -185,10 +302,7 @@ impl Cas {
     pub fn verify(&self) -> Result<VerifyReport, CasError> {
         let mut report = VerifyReport::default();
         for (path, expected) in self.objects()? {
-            let bytes = fs::read(&path).map_err(|error| {
-                CasError::io(path.display().to_string(), format!("cannot read: {error}"))
-            })?;
-            let actual = Digest::of_bytes(&bytes);
+            let actual = Digest::of_file(&path)?;
             if actual == expected {
                 report.checked += 1;
             } else {
@@ -242,7 +356,7 @@ impl Cas {
     pub fn lock(&self, key: &str) -> Result<LockGuard, CasError> {
         let name = Digest::of_bytes(key.as_bytes()).to_hex();
         let path = self.root.join("locks").join(format!("{name}.lock"));
-        let deadline = SystemTime::now() + Duration::from_secs(10);
+        let deadline = SystemTime::now() + Duration::from_secs(30);
         loop {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
@@ -251,7 +365,7 @@ impl Cas {
                     return Ok(LockGuard { path });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if is_stale(&path) {
+                    if lease::lock_is_stale(&path) {
                         let _ = fs::remove_file(&path);
                         continue;
                     }
@@ -270,6 +384,64 @@ impl Cas {
                 }
             }
         }
+    }
+
+    /// Acquires an activity lease that protects the cache while this process
+    /// reads and writes it.
+    pub fn lease(&self) -> Result<CacheLease, CasError> {
+        let _control = self.lock(CONTROL_LOCK_KEY)?;
+        CacheLease::acquire(&self.root)
+    }
+
+    /// Acquires the control lock used to serialize cache pruning and lease
+    /// acquisition.
+    pub fn lock_control(&self) -> Result<LockGuard, CasError> {
+        self.lock(CONTROL_LOCK_KEY)
+    }
+
+    /// Returns whether another live build holds an activity lease.
+    pub fn has_active_lease(&self) -> Result<bool, CasError> {
+        lease::has_active_lease(&self.root)
+    }
+
+    /// Removes dead or stale lock files without touching live owners.
+    pub fn cleanup_stale_locks(&self) -> Result<LockCleanup, CasError> {
+        lease::cleanup_stale_locks(&self.root)
+    }
+
+    fn publish_staged_file(&self, digest: Digest, temporary: &Path) -> Result<(), CasError> {
+        let destination = self.object_path(digest);
+        if destination.is_file() {
+            if Digest::of_file(&destination).is_ok_and(|actual| actual == digest) {
+                let _ = fs::remove_file(temporary);
+                return Ok(());
+            }
+            let _ = fs::remove_file(&destination);
+        }
+        let parent = destination.parent().unwrap_or(&self.root);
+        fs::create_dir_all(parent).map_err(|error| {
+            CasError::io(
+                parent.display().to_string(),
+                format!("cannot create: {error}"),
+            )
+        })?;
+        make_private_directory(parent)?;
+        match fs::rename(temporary, &destination) {
+            Ok(()) => {}
+            Err(error) => {
+                if destination.is_file() {
+                    let _ = fs::remove_file(temporary);
+                    return Ok(());
+                }
+                let _ = fs::remove_file(temporary);
+                return Err(CasError::io(
+                    destination.display().to_string(),
+                    format!("cannot publish object: {error}"),
+                ));
+            }
+        }
+        make_private_file(&destination)?;
+        Ok(())
     }
 
     fn store_bytes(&self, digest: Digest, bytes: &[u8]) -> Result<(), CasError> {
@@ -361,11 +533,14 @@ impl Cas {
                 {
                     continue;
                 }
-                let name = format!(
-                    "{}{}",
-                    shard.file_name().to_string_lossy(),
-                    entry.file_name().to_string_lossy()
-                );
+                let entry_name = entry.file_name();
+                let entry_name = entry_name.to_string_lossy();
+                // Atomic writes stage hidden `.tmp` files beside the final
+                // object. They belong to an in-flight writer, not to the CAS.
+                if entry_name.starts_with('.') || entry_name.ends_with(".tmp") {
+                    continue;
+                }
+                let name = format!("{}{}", shard.file_name().to_string_lossy(), entry_name);
                 let digest = Digest::parse(&name).map_err(|error| {
                     CasError::corrupt(entry.path().display().to_string(), error.to_string())
                 })?;
@@ -388,7 +563,7 @@ impl Drop for LockGuard {
     }
 }
 
-fn temporary_path(destination: &Path) -> PathBuf {
+pub(crate) fn temporary_path(destination: &Path) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = destination
@@ -402,23 +577,21 @@ fn temporary_path(destination: &Path) -> PathBuf {
     ))
 }
 
+fn staging_path(directory: &Path, prefix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    directory.join(format!(
+        ".{prefix}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 fn accessed(metadata: &fs::Metadata) -> SystemTime {
     metadata
         .accessed()
         .or_else(|_| metadata.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH)
-}
-
-fn is_stale(path: &Path) -> bool {
-    fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .map(|modified| {
-            SystemTime::now()
-                .duration_since(modified)
-                .map(|age| age > Duration::from_secs(60))
-                .unwrap_or(false)
-        })
-        .unwrap_or(false)
 }
 
 fn make_private_directory(path: &Path) -> Result<(), CasError> {

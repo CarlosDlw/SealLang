@@ -300,6 +300,22 @@ The limits are deliberate: they keep the instance graph explainable.
 the resulting instance graph and `seal why` explains each instance and the
 edge that requested it.
 
+## Cache budget
+
+The root manifest may set the total budget for `seal/cache` in bytes:
+
+```toml
+[cache]
+max-size = 4294967296
+```
+
+`max-size` must be at least one byte; zero is `E8005`. `SEAL_CACHE_MAX_SIZE`
+overrides the manifest, then the user configuration key `cache-max-size`, then
+the 4 GiB default. `seal config --key cache.max-size` reports the winning value
+and origin. `seal cache prune` enforces the budget across every cache namespace,
+and successful builds and checks prune automatically when the total exceeds
+it. See [builds.md](builds.md#cache-behavior) for pruning and verification.
+
 `seal.lock` records every package with its source, a source checksum, the union
 of its instance features and `cfg`, every concrete instance, and its resolved
 dependency edges. Path sources are relative and hashed over their files; registry

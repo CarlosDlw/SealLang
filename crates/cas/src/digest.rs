@@ -19,6 +19,11 @@ impl Digest {
         Self(*blake3::hash(bytes).as_bytes())
     }
 
+    /// Builds a digest from a finished BLAKE3 hasher.
+    pub(crate) fn from_hasher(hasher: blake3::Hasher) -> Self {
+        Self(*hasher.finalize().as_bytes())
+    }
+
     /// Hashes a stream.
     pub fn of_reader(mut reader: impl Read) -> Result<Self, CasError> {
         let mut hasher = blake3::Hasher::new();
