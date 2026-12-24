@@ -1,8 +1,9 @@
-//! Measures the split pipeline with one and several code generation units.
+//! Measures the split pipeline with one, two, and four code generation units.
 //!
-//! The example builds the same synthetic project in two separate roots, times
-//! several clean builds, compares the programs' exit status, and prints the
-//! median wall-clock duration. It is deliberately not a unit test: timing depends on
+//! The example builds the same synthetic project for each unit count, times
+//! several clean and one-edit builds, checks that repeated clean builds are
+//! byte-identical, compares the programs' exit status, and prints the median
+//! wall-clock duration. It is deliberately not a unit test: timing depends on
 //! the host and must never turn into a flaky assertion in the regular suite.
 //!
 //! Run it from the workspace with:
@@ -32,7 +33,7 @@ impl Root {
         std::fs::write(
             root.join("seal.toml"),
             format!(
-                "[package]\nname = \"bench\"\nversion = \"0.1.0\"\n\n\
+                "[package]\nname = \"bench\"\nversion = \"0.1.0\"\nstdlib = \"none\"\n\n\
                  [profiles.dev]\ncodegen-units = {units}\nopt-level = 3\n"
             ),
         )?;
@@ -127,8 +128,18 @@ fn measure(name: &str, units: usize, jobs: usize, functions: usize) -> (Duration
     // median while every measured build still starts from an empty cache.
     let _ = build(&root, jobs, false);
     let mut samples = Vec::with_capacity(RUNS);
+    let mut reproduced = None;
     for _ in 0..RUNS {
         samples.push(build(&root, jobs, false).0);
+        let bytes = std::fs::read(root.binary()).expect("the clean artifact is readable");
+        if let Some(previous) = &reproduced {
+            assert_eq!(
+                previous, &bytes,
+                "repeated clean builds with {units} CGUs must be byte-identical"
+            );
+        } else {
+            reproduced = Some(bytes);
+        }
     }
     (median(samples), root)
 }
@@ -163,27 +174,35 @@ fn main() {
     let jobs = std::thread::available_parallelism()
         .map(|value| value.get())
         .unwrap_or(1);
-    let units = jobs.min(8);
     let functions = functions();
-    let (single, single_root) = measure("single", 1, jobs, functions);
-    let (split, split_root) = measure("split", units, jobs, functions);
-    let (single_incremental, single_misses) =
-        measure_incremental("single-edit", 1, jobs, functions);
-    let (split_incremental, split_misses) =
-        measure_incremental("split-edit", units, jobs, functions);
-    let single_status = run(&single_root.binary());
-    let split_status = run(&split_root.binary());
+    println!("{functions} functions, {jobs} jobs, {RUNS} runs (median), stdlib none");
+    let mut baseline_clean = None;
+    let mut baseline_incremental = None;
+    let mut statuses = Vec::new();
+    for units in [1usize, 2, 4] {
+        let name = format!("cgu{units}");
+        let (clean, root) = measure(&name, units, jobs, functions);
+        let status = run(&root.binary());
+        let (incremental, misses) =
+            measure_incremental(&format!("{name}-edit"), units, jobs, functions);
+        let clean_baseline = *baseline_clean.get_or_insert(clean);
+        let incremental_baseline = *baseline_incremental.get_or_insert(incremental);
+        println!(
+            "{units} CGU: clean {clean:?} ({:.2}x vs 1), one edit {incremental:?} ({misses} misses, {:.2}x vs 1)",
+            clean_baseline.as_secs_f64() / clean.as_secs_f64(),
+            incremental_baseline.as_secs_f64() / incremental.as_secs_f64(),
+        );
+        statuses.push((units, status));
+    }
+    let (_, first_status) = &statuses[0];
+    for (units, status) in &statuses[1..] {
+        assert_eq!(
+            first_status, status,
+            "the {units}-CGU split must preserve the program's behavior"
+        );
+    }
     println!(
-        "{functions} functions, {jobs} jobs, {RUNS} runs (median)\n\
-         clean:       1 CGU {single:?}; {units} CGUs {split:?}; {clean:.2}x\n\
-         one edit:    1 CGU {single_incremental:?} ({single_misses} miss); {units} CGUs {split_incremental:?} ({split_misses} misses); {incremental:.2}x\n\
-         same exit status: {same}",
-        clean = single.as_secs_f64() / split.as_secs_f64(),
-        incremental = single_incremental.as_secs_f64() / split_incremental.as_secs_f64(),
-        same = single_status == split_status,
-    );
-    assert_eq!(
-        single_status, split_status,
-        "the split must preserve the program's behavior"
+        "same exit status: {}",
+        statuses.iter().all(|(_, status)| status == first_status)
     );
 }

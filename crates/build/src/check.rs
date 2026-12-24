@@ -7,9 +7,7 @@
 //! that can change diagnostics or acceptance.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use seal_cas::{ActionInput, ActionOutput, ActionRecord, Digest};
 use seal_plan::{BuildMode, CompilePlan};
@@ -17,6 +15,7 @@ use seal_plan::{BuildMode, CompilePlan};
 use crate::action::{compiler_environment, plan_inputs};
 use crate::context::ActionContext;
 use crate::error::{BuildError, BuildResult};
+use crate::temp::WorkDir;
 
 /// The `check` action: one compile plan to captured diagnostics and status.
 #[derive(Clone, Debug)]
@@ -76,18 +75,15 @@ impl CheckAction {
     }
 
     pub(crate) fn execute(&self, context: &ActionContext) -> BuildResult<ActionRecord> {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let work = self.temp_root.join(format!(
-            "check-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&work).map_err(|error| {
-            BuildError::action(format!("cannot create `{}`: {error}", work.display()))
+        let work_dir = WorkDir::create(&self.temp_root, "check").map_err(|error| {
+            BuildError::action(format!(
+                "cannot create a check work directory below `{}`: {error}",
+                self.temp_root.display()
+            ))
         })?;
+        let work = work_dir.path();
         let plan_path = work.join("plan.json");
         if let Err(error) = self.plan.write(&plan_path) {
-            let _ = fs::remove_dir_all(&work);
             return Err(BuildError::action(format!(
                 "cannot write the compile plan: {error}"
             )));
@@ -111,7 +107,6 @@ impl CheckAction {
         }
         let captured =
             seal_driver::run_captured_with_policy(arguments, seal_driver::SessionPolicy::Ephemeral);
-        let _ = fs::remove_dir_all(&work);
         let status_digest = context.cache.cas().put_bytes(&[captured.exit_code])?;
         let stdout_digest = context.cache.cas().put_bytes(&captured.stdout)?;
         let stderr_digest = context.cache.cas().put_bytes(&captured.stderr)?;

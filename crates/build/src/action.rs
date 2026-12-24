@@ -12,13 +12,13 @@ use std::io;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use seal_cas::{ActionInput, ActionOutput, ActionRecord, Digest};
 use seal_codegen::ObjectLink;
 use seal_manifest::NativeManifest;
 use seal_plan::{BuildMode, CompilePlan};
 use seal_query::{DiskCache, QueryKey, QueryKind};
+use seal_resources::Role;
 use seal_sandbox::{SandboxPolicy, SandboxRequest};
 use seal_target::{PanicStrategy, RuntimePolicy};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,7 @@ use walkdir::WalkDir;
 use crate::check::CheckAction;
 use crate::context::ActionContext;
 use crate::error::{BuildError, BuildResult};
+use crate::temp::WorkDir;
 
 /// Format version of build actions whose cached outputs carry link metadata
 /// and captured diagnostics.
@@ -81,6 +82,16 @@ impl Action {
             Self::Link(_) => "link",
             Self::Generate(_) => "generate",
             Self::Native(_) => "native-probe",
+        }
+    }
+
+    /// Returns the resource class of this action.
+    pub(crate) fn role(&self) -> Role {
+        match self {
+            Self::Check(_) => Role::Check,
+            Self::Frontend(_) => Role::Frontend,
+            Self::Codegen(_) => Role::Codegen,
+            Self::Link(_) | Self::Generate(_) | Self::Native(_) => Role::Link,
         }
     }
 
@@ -392,15 +403,13 @@ impl FrontendAction {
     }
 
     fn execute(&self, context: &ActionContext) -> BuildResult<ActionRecord> {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let work = self.temp_root.join(format!(
-            "frontend-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&work).map_err(|error| {
-            BuildError::action(format!("cannot create `{}`: {error}", work.display()))
+        let work_dir = WorkDir::create(&self.temp_root, "frontend").map_err(|error| {
+            BuildError::action(format!(
+                "cannot create a frontend work directory below `{}`: {error}",
+                self.temp_root.display()
+            ))
         })?;
+        let work = work_dir.path();
         let mono = work.join("artifact.sealmono");
         let metadata = work.join("link.json");
         let plan_path = work.join("plan.json");
@@ -421,7 +430,6 @@ impl FrontendAction {
             let metadata_digest = context.cache.cas().put_bytes(&payload.metadata)?;
             let stdout_digest = context.cache.cas().put_bytes(&payload.stdout)?;
             let stderr_digest = context.cache.cas().put_bytes(&payload.stderr)?;
-            let _ = fs::remove_dir_all(&work);
             return Ok(ActionRecord::new(
                 "frontend",
                 self.inputs.clone(),
@@ -480,21 +488,15 @@ impl FrontendAction {
                     .to_string(),
             );
         }
-        // The driver still shares process-wide LLVM state. Serializing the
-        // frontend keeps concurrent links, generators, and probes meaningful
-        // while codegen stays single-threaded until the split pipeline lands.
-        let captured = {
-            let _guard = FRONTEND_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            seal_driver::run_captured_with_policy(arguments, context.session_policy)
-        };
+        // LLVM target setup is one-time and every compilation owns its own
+        // context, module, and target machine, so frontend actions run
+        // concurrently under the scheduler's frontend class limit.
+        let captured = seal_driver::run_captured_with_policy(arguments, context.session_policy);
         if !captured.success() {
             let _ = io::stdout().write_all(&captured.stdout);
             let _ = io::stderr().write_all(&captured.stderr);
             let _ = io::stdout().flush();
             let _ = io::stderr().flush();
-            let _ = fs::remove_dir_all(&work);
             return Err(BuildError::action(format!(
                 "the frontend action `{}` failed",
                 self.label
@@ -518,7 +520,6 @@ impl FrontendAction {
         let metadata_digest = context.cache.cas().put_bytes(&metadata_bytes)?;
         let stdout_digest = context.cache.cas().put_bytes(&captured.stdout)?;
         let stderr_digest = context.cache.cas().put_bytes(&captured.stderr)?;
-        let _ = fs::remove_dir_all(&work);
         Ok(ActionRecord::new(
             "frontend",
             self.inputs.clone(),
@@ -532,8 +533,6 @@ impl FrontendAction {
         .with_command(self.command()))
     }
 }
-
-static FRONTEND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const FRONTEND_PAYLOAD_MAGIC: &[u8; 8] = b"sealfp03";
 
@@ -663,15 +662,13 @@ impl CodegenAction {
     }
 
     fn execute(&self, context: &ActionContext) -> BuildResult<ActionRecord> {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let work = self.temp_root.join(format!(
-            "codegen-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&work).map_err(|error| {
-            BuildError::action(format!("cannot create `{}`: {error}", work.display()))
+        let work_dir = WorkDir::create(&self.temp_root, "codegen").map_err(|error| {
+            BuildError::action(format!(
+                "cannot create a codegen work directory below `{}`: {error}",
+                self.temp_root.display()
+            ))
         })?;
+        let work = work_dir.path();
         let mono = context.cache.cas().object_path(self.mono);
         let object = work.join("artifact.o");
         let arguments = vec![
@@ -686,14 +683,12 @@ impl CodegenAction {
         ];
         let status = seal_driver::run_from(arguments);
         if status != std::process::ExitCode::SUCCESS {
-            let _ = fs::remove_dir_all(&work);
             return Err(BuildError::action(format!(
                 "the codegen action `{}` failed",
                 self.label
             )));
         }
         let digest = context.cache.cas().put_file(&object)?;
-        let _ = fs::remove_dir_all(&work);
         Ok(ActionRecord::new(
             "codegen-cgu",
             self.inputs.clone(),
@@ -905,15 +900,13 @@ impl LinkAction {
     }
 
     fn execute(&self, context: &ActionContext) -> BuildResult<ActionRecord> {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let work = self.temp_root.join(format!(
-            "link-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&work).map_err(|error| {
-            BuildError::action(format!("cannot create `{}`: {error}", work.display()))
+        let work_dir = WorkDir::create(&self.temp_root, "link").map_err(|error| {
+            BuildError::action(format!(
+                "cannot create a link work directory below `{}`: {error}",
+                self.temp_root.display()
+            ))
         })?;
+        let work = work_dir.path();
         let output = work.join("artifact");
         let metadata_bytes = context.cache.cas().get(self.metadata)?;
         let LinkMetadata {
@@ -970,14 +963,12 @@ impl LinkAction {
             }
         };
         if let Err(error) = result {
-            let _ = fs::remove_dir_all(&work);
             return Err(BuildError::action(format!(
                 "the link action `{}` failed: {error}",
                 self.label
             )));
         }
         let digest = context.cache.cas().put_file(&output)?;
-        let _ = fs::remove_dir_all(&work);
         let mut outputs = Vec::new();
         let artifact = if self.kind == LinkKind::Executable {
             ActionOutput::executable(self.kind.output_name(), digest)
@@ -1110,15 +1101,13 @@ impl GenerateAction {
     }
 
     fn execute(&self, context: &ActionContext) -> BuildResult<ActionRecord> {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let work = self.temp_root.join(format!(
-            "generate-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&work).map_err(|error| {
-            BuildError::generator(format!("cannot create `{}`: {error}", work.display()))
+        let work_dir = WorkDir::create(&self.temp_root, "generate").map_err(|error| {
+            BuildError::generator(format!(
+                "cannot create a generator work directory below `{}`: {error}",
+                self.temp_root.display()
+            ))
         })?;
+        let work = work_dir.path();
         let tool = work.join(&self.target);
         materialize_executable(context, self.tool, &tool)?;
         let mut builder = globset::GlobSetBuilder::new();
@@ -1199,7 +1188,6 @@ impl GenerateAction {
             })?;
             let name = slash_path(relative);
             if !matcher.is_match(&name) {
-                let _ = fs::remove_dir_all(&work);
                 return Err(BuildError::generator(format!(
                     "the generator `{}` wrote the undeclared output `{name}`",
                     self.target
@@ -1209,7 +1197,6 @@ impl GenerateAction {
         }
         produced.sort_by(|left, right| left.0.cmp(&right.0));
         if produced.is_empty() {
-            let _ = fs::remove_dir_all(&work);
             return Err(BuildError::generator(format!(
                 "the generator `{}` produced none of its declared outputs: {}",
                 self.target,
@@ -1222,7 +1209,6 @@ impl GenerateAction {
             let digest = context.cache.cas().put_file(path)?;
             outputs.push(ActionOutput::data(name.clone(), digest));
         }
-        let _ = fs::remove_dir_all(&work);
         Ok(
             ActionRecord::new("generate", self.inputs.clone(), outputs)
                 .with_command(self.command()),

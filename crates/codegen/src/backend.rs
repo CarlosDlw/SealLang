@@ -10,7 +10,7 @@ use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
-use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetTriple};
+use inkwell::targets::{CodeModel, RelocMode, Target, TargetTriple};
 use inkwell::types::{BasicMetadataTypeEnum, BasicType};
 use inkwell::values::FunctionValue;
 use seal_const_eval::ConstProgram;
@@ -112,7 +112,7 @@ pub fn emit(input: CodegenInput<'_>, options: &CodegenOptions) -> Result<Artifac
     } else {
         None
     };
-    Target::initialize_all(&InitializationConfig::default());
+    crate::llvm::initialize_targets();
     let triple = TargetTriple::create(input.target.triple().as_str());
     let target = Target::from_triple(&triple).map_err(|error| {
         CodegenError::unsupported_target(

@@ -33,6 +33,7 @@ mod graph;
 mod remote;
 mod remote_action;
 mod tasks;
+mod temp;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -46,7 +47,7 @@ use seal_cas::{ActionCache, ActionInput, ActionRecord, DEFAULT_CACHE_DIR, Digest
 use seal_driver::SessionPolicy;
 use seal_manifest::TargetKind;
 use seal_project::{PlanOptions, Project, Target};
-use seal_resources::{ResourceBudget, Role};
+use seal_resources::ResourceBudget;
 use seal_sandbox::Sandbox;
 
 pub use action::NativeResult;
@@ -455,7 +456,7 @@ impl<'a> Builder<'a> {
             let key = graph.add(Action::Check(action), Vec::new())?;
             entries.push((request, package.name.clone(), key));
         }
-        let records = graph.execute(&context, self.jobs_for(&context, Role::Check))?;
+        let records = graph.execute(&context, self.options.jobs)?;
         let mut targets = Vec::with_capacity(entries.len());
         for (request, package, key) in entries {
             let record = records.get(&key).ok_or_else(|| {
@@ -625,10 +626,6 @@ impl<'a> Builder<'a> {
         })
     }
 
-    fn jobs_for(&self, context: &ActionContext, role: Role) -> usize {
-        context.budget.effective_jobs(self.options.jobs, role)
-    }
-
     fn plan_options(&self, job: &JobRequest) -> PlanOptions {
         let mut options = job.options.clone();
         options.mode = seal_plan::BuildMode::Build;
@@ -664,7 +661,7 @@ impl<'a> Builder<'a> {
             let key = graph.add(Action::Frontend(frontend), Vec::new())?;
             frontends.push((*job, key, count, settings));
         }
-        let records = graph.execute(context, self.jobs_for(context, Role::Frontend))?;
+        let records = graph.execute(context, self.options.jobs)?;
         for (job, key, _, _) in &frontends {
             let record = records.get(key).ok_or_else(|| {
                 BuildError::action(format!("the frontend `{}` produced no record", job.target))
@@ -702,8 +699,7 @@ impl<'a> Builder<'a> {
                     },
                 ));
                 let key = link_graph.add(Action::Link(link), Vec::new())?;
-                let link_records =
-                    link_graph.execute(context, self.jobs_for(context, Role::Link))?;
+                let link_records = link_graph.execute(context, self.options.jobs)?;
                 let record = link_records
                     .get(&key)
                     .ok_or_else(|| BuildError::action("the generator link produced no record"))?;
@@ -752,7 +748,7 @@ impl<'a> Builder<'a> {
             )?);
             let mut generate_graph = ActionGraph::new();
             let generate_key = generate_graph.add(Action::Generate(generate), Vec::new())?;
-            let generated = generate_graph.execute(context, self.jobs_for(context, Role::Link))?;
+            let generated = generate_graph.execute(context, self.options.jobs)?;
             let record = generated
                 .get(&generate_key)
                 .ok_or_else(|| BuildError::action("the generator produced no record"))?;
@@ -835,7 +831,7 @@ impl<'a> Builder<'a> {
             let key = graph.add(Action::Frontend(frontend), Vec::new())?;
             frontends.push((*job, key, path, count, settings));
         }
-        let records = graph.execute(context, self.jobs_for(context, Role::Frontend))?;
+        let records = graph.execute(context, self.options.jobs)?;
         for (job, key, _, _, _) in &frontends {
             let record = records.get(key).ok_or_else(|| {
                 BuildError::action(format!("the frontend `{}` produced no record", job.target))
@@ -874,8 +870,7 @@ impl<'a> Builder<'a> {
             }
             codegen_keys.push((*job, *frontend_key, path.clone(), keys, _settings.clone()));
         }
-        let codegen_records =
-            codegen_graph.execute(context, self.jobs_for(context, Role::Codegen))?;
+        let codegen_records = codegen_graph.execute(context, self.options.jobs)?;
 
         let mut link_graph = ActionGraph::new();
         let mut links = Vec::new();
@@ -941,7 +936,7 @@ impl<'a> Builder<'a> {
             let key = link_graph.add(Action::Link(link), Vec::new())?;
             links.push((*job, key, path.clone()));
         }
-        let link_records = link_graph.execute(context, self.jobs_for(context, Role::Link))?;
+        let link_records = link_graph.execute(context, self.options.jobs)?;
         for (job, key, path) in links {
             let record = link_records
                 .get(&key)
@@ -1001,7 +996,7 @@ impl<'a> Builder<'a> {
             ));
             keys.push(graph.add(Action::Codegen(action), Vec::new())?);
         }
-        let records = graph.execute(context, self.jobs_for(context, Role::Codegen))?;
+        let records = graph.execute(context, self.options.jobs)?;
         keys.iter()
             .map(|key| {
                 records
@@ -1061,7 +1056,7 @@ impl<'a> Builder<'a> {
             )?);
             keys.push(graph.add(Action::Native(action), Vec::new())?);
         }
-        let records = graph.execute(context, self.jobs_for(context, Role::Link))?;
+        let records = graph.execute(context, self.options.jobs)?;
         let mut results = Vec::new();
         for key in keys {
             let record = records

@@ -180,11 +180,14 @@ fn run(cli: &cli::Cli, policy: SessionPolicy, streams: &RunStreams) -> Result<u8
 }
 
 fn install_panic_hook() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if info.payload().is::<IcePanic>() {
-            return;
-        }
-        previous(info);
-    }));
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload().is::<IcePanic>() {
+                return;
+            }
+            previous(info);
+        }));
+    });
 }

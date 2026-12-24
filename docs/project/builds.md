@@ -207,9 +207,14 @@ distinct key.
 
 The number of jobs never changes the bytes of an artifact: independent actions
 run in parallel, but each action's output is a pure function of its key.
-`codegen-cgu` actions for one target also run in parallel. The frontend still
-serializes its own LLVM analysis per process; the split moved the expensive
-per-unit emission out of that critical section.
+`codegen-cgu` actions for one target also run in parallel. Frontend actions for
+different targets run in parallel too within the frontend resource class:
+LLVM target registration is initialized once per process, and every compilation
+owns its own context, module, and target machine. The ready-queue scheduler
+dispatches actions only when a slot is available under the per-class limits,
+the `--jobs` ceiling, and the memory budget, so it never starts a worker that
+just waits on a lock. A failed action stops new work; already-running workers
+are joined and their temporary directories are removed.
 
 `seal verify-repro` copies a self-contained project into two temporary
 directories, builds both, and compares every file below `seal/target`. Project
@@ -224,16 +229,22 @@ that contract testable, including freestanding outputs.
 ### Measuring the split
 
 `cargo run --release -p seal-build --example cgu_bench` builds a synthetic
-project twice: once with one CGU and once with the host's job count. It reports
-the median clean build, the median incremental build after editing one function,
-the number of actions that missed the cache, and whether both binaries exit with
-the same status. `SEAL_BENCH_FUNCTIONS` changes the workload (default 800).
+project with one, two, and four CGUs. It reports the median clean build, the
+median incremental build after editing one function, the number of actions
+that missed the cache, whether repeated clean builds are byte-identical, and
+whether every binary exits with the same status. `SEAL_BENCH_FUNCTIONS`
+changes the workload (default 800).
 
-The numbers are host-dependent. On the 4-job reference host, the 800-function
-workload was slower with four units in both columns: `llvm-split` runs serially
-and each `codegen-cgu` starts a process. No clean-build speedup is claimed for
-this host; the incremental column is the measured cache contract: an edit
-reruns the frontend, one unit, and the link, while every other unit hits.
+The numbers are host-dependent. On the 4-CPU reference host with 800 functions
+and `stdlib = "none"`, the measured medians were: 1 CGU clean 343 ms and one
+edit 331 ms; 2 CGUs clean 524 ms and one edit 532 ms; 4 CGUs clean 537 ms and
+one edit 520 ms. `llvm-split` runs serially in the frontend and each
+`codegen-cgu` starts a process, so extra units did not speed up this workload.
+Develop builds therefore keep `codegen-units = 1` as the default; a profile
+`codegen-units` value remains the explicit override for workloads where the
+trade-off differs. Repeated clean builds with each unit count were
+byte-identical, and the incremental cache contract holds: an edit reruns the
+frontend, the affected unit, and the link.
 
 ## Sandbox
 

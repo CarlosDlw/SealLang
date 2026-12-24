@@ -83,6 +83,7 @@ mod global;
 mod harness;
 mod intrinsic;
 mod linker;
+mod llvm;
 mod mono;
 mod names;
 mod object;

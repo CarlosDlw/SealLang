@@ -10,9 +10,7 @@ use std::path::Path;
 
 use inkwell::OptimizationLevel;
 use inkwell::context::Context;
-use inkwell::targets::{
-    CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetTriple,
-};
+use inkwell::targets::{CodeModel, FileType, RelocMode, Target, TargetTriple};
 use seal_session::OptLevel;
 
 use crate::error::CodegenError;
@@ -30,7 +28,7 @@ pub fn emit_object_from_bitcode(
     target_triple: &str,
     opt_level: u8,
 ) -> Result<(), CodegenError> {
-    Target::initialize_all(&InitializationConfig::default());
+    crate::llvm::initialize_targets();
     let triple = TargetTriple::create(target_triple);
     let target = Target::from_triple(&triple).map_err(|error| {
         CodegenError::unsupported_target(

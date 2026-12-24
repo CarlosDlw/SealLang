@@ -71,7 +71,7 @@ const FALLBACK_BYTES_PER_CPU: u64 = 512 * MIB;
 const MIN_MACRO_JOB_BYTES: u64 = 64 * MIB;
 
 /// The kind of work whose concurrency a budget bounds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     /// One frontend compilation (lowering, checking, monomorphization).
     Frontend,

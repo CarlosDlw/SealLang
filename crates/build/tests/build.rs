@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use seal_build::{BuildOptions, Builder, JobRequest, TaskRequest, TaskRunner};
+use seal_build::{BuildOptions, Builder, JobRequest, ProgressEvent, TaskRequest, TaskRunner};
 use seal_project::{PlanOptions, Project};
 use seal_sandbox::Sandbox;
 
@@ -47,9 +47,13 @@ impl Drop for Fixture {
 }
 
 fn options(jobs: usize, cache: bool) -> BuildOptions {
+    options_with_budget(jobs, cache, None)
+}
+
+fn options_with_budget(jobs: usize, cache: bool, memory_budget_bytes: Option<u64>) -> BuildOptions {
     BuildOptions {
         jobs,
-        memory_budget_bytes: None,
+        memory_budget_bytes,
         macro_memory_bytes: None,
         session_policy: Default::default(),
         use_cache: cache,
@@ -798,6 +802,13 @@ fn failed_builds_do_not_populate_the_action_cache() {
         0,
         "a failed frontend stores no action record"
     );
+    assert_eq!(
+        std::fs::read_dir(fixture.path("seal/cache/tmp"))
+            .expect("the cache temp root exists")
+            .count(),
+        0,
+        "a failed frontend removes its work directory"
+    );
 
     std::fs::write(
         fixture.path("src/main.sl"),
@@ -809,4 +820,302 @@ fn failed_builds_do_not_populate_the_action_cache() {
         .expect("the fixed build succeeds");
     assert_eq!(report.outputs.len(), 1);
     assert!(action_record_count(&fixture.root) >= 1);
+    assert_eq!(
+        std::fs::read_dir(fixture.path("seal/cache/tmp"))
+            .expect("the cache temp root exists")
+            .count(),
+        0,
+        "a successful frontend removes its work directory"
+    );
+}
+
+fn concurrent_targets_source(value: i32) -> String {
+    format!(
+        "struct Box<T> {{ value: T }}\n\
+         static BASE: i32 = {value};\n\
+         func identity<T: Copy>(value: T) -> T {{ value }}\n\
+         func main() -> i32 {{\n\
+           let boxed = Box {{ value: identity(BASE) }};\n\
+           boxed.value - {value}\n\
+         }}\n"
+    )
+}
+
+fn concurrent_targets_project() -> Fixture {
+    let mut files: Vec<(String, String)> = vec![(
+        "seal.toml".to_owned(),
+        "[package]\nname = \"concurrent\"\nversion = \"0.1.0\"\nstdlib = \"none\"\n\n\
+         [profiles.dev]\ncodegen-units = 2\nopt-level = 1\ndebug = true\n\n\
+         [targets.alpha]\nkind = \"bin\"\nentry = \"root::main\"\nsources = [\"src/alpha.sl\"]\n\n\
+         [targets.beta]\nkind = \"bin\"\nentry = \"root::main\"\nsources = [\"src/beta.sl\"]\n\n\
+         [targets.gamma]\nkind = \"bin\"\nentry = \"root::main\"\nsources = [\"src/gamma.sl\"]\n\n\
+         [targets.delta]\nkind = \"bin\"\nentry = \"root::main\"\nsources = [\"src/delta.sl\"]\n"
+            .to_owned(),
+    )];
+    for (index, name) in ["alpha", "beta", "gamma", "delta"].iter().enumerate() {
+        files.push((
+            format!("src/{name}.sl"),
+            concurrent_targets_source(index as i32 + 1),
+        ));
+    }
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, contents)| (path.as_str(), contents.as_str()))
+        .collect();
+    Fixture::new("seal-build-concurrent-targets", &borrowed)
+}
+
+fn artifact_bytes(report: &seal_build::BuildReport) -> Vec<(String, Vec<u8>)> {
+    let mut artifacts: Vec<(String, Vec<u8>)> = report
+        .outputs
+        .iter()
+        .map(|output| {
+            (
+                output.target.clone(),
+                std::fs::read(&output.path).expect("the built artifact is readable"),
+            )
+        })
+        .collect();
+    artifacts.sort_by(|left, right| left.0.cmp(&right.0));
+    artifacts
+}
+
+fn timing_order(report: &seal_build::BuildReport) -> Vec<(String, String, String)> {
+    report
+        .timings
+        .iter()
+        .map(|timing| {
+            (
+                timing.kind.clone(),
+                timing.label.clone(),
+                timing.key.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn concurrent_targets_match_serial_artifacts_and_timing_order() {
+    let fixture = concurrent_targets_project();
+    let project = fixture.project();
+    let jobs = [job("alpha"), job("beta"), job("gamma"), job("delta")];
+    let serial = Builder::new(&project, options(1, false))
+        .build(&jobs)
+        .expect("the serial multi-target build succeeds");
+    assert_eq!(serial.outputs.len(), 4);
+    assert_eq!(
+        serial
+            .timings
+            .iter()
+            .filter(|timing| timing.kind == "frontend")
+            .count(),
+        4
+    );
+    assert_eq!(
+        serial
+            .timings
+            .iter()
+            .filter(|timing| timing.kind == "codegen-cgu")
+            .count(),
+        8,
+        "four targets with two codegen units each"
+    );
+    let serial_artifacts = artifact_bytes(&serial);
+    let serial_timings = timing_order(&serial);
+
+    std::fs::remove_dir_all(fixture.path("seal")).expect("clean build output");
+    let parallel = Builder::new(&project, options(4, false))
+        .build(&jobs)
+        .expect("the parallel multi-target build succeeds");
+    assert_eq!(artifact_bytes(&parallel), serial_artifacts);
+    assert_eq!(timing_order(&parallel), serial_timings);
+    assert_eq!(
+        std::fs::read_dir(fixture.path("seal/cache/tmp"))
+            .expect("the cache temp root exists")
+            .count(),
+        0,
+        "every action work directory is removed"
+    );
+}
+
+fn driver_arguments(arguments: &[&str], output: &Path) -> Vec<String> {
+    let mut values: Vec<String> = arguments.iter().map(|value| (*value).to_owned()).collect();
+    values.extend(["-o".to_owned(), output.display().to_string()]);
+    values
+}
+
+#[test]
+fn concurrent_driver_mono_and_codegen_match_serial_bytes() {
+    let fixture = Fixture::new("seal-build-concurrent-driver", &[]);
+    let source = fixture.path("src/main.sl");
+    std::fs::create_dir_all(source.parent().expect("source parent")).expect("source directory");
+    std::fs::write(&source, concurrent_targets_source(9)).expect("source file");
+    let output = fixture.path("out");
+    std::fs::create_dir_all(&output).expect("output directory");
+    let source_arg = source.display().to_string();
+    let serial_mono = output.join("serial.sealmono");
+    let mut mono_args = driver_arguments(
+        &[
+            "sealc",
+            "build",
+            "--no-stdlib",
+            "--no-prelude",
+            "--emit=mono",
+            "--cgu=2",
+            "--color=never",
+            "-g",
+        ],
+        &serial_mono,
+    );
+    mono_args.push(source_arg.clone());
+    let captured = seal_driver::run_captured(mono_args);
+    assert_eq!(
+        captured.exit_code,
+        0,
+        "{}",
+        String::from_utf8_lossy(&captured.stderr)
+    );
+    let serial_mono_bytes = std::fs::read(&serial_mono).expect("serial mono artifact");
+    let serial_objects: Vec<Vec<u8>> = (0..2)
+        .map(|cgu| {
+            let path = output.join(format!("serial-{cgu}.o"));
+            let args = driver_arguments(
+                &[
+                    "sealc",
+                    "codegen",
+                    "--mono",
+                    &serial_mono.display().to_string(),
+                    "--cgu",
+                    &cgu.to_string(),
+                ],
+                &path,
+            );
+            let captured = seal_driver::run_captured(args);
+            assert_eq!(
+                captured.exit_code,
+                0,
+                "{}",
+                String::from_utf8_lossy(&captured.stderr)
+            );
+            std::fs::read(&path).expect("serial object")
+        })
+        .collect();
+
+    for round in 0..3 {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for worker in 0..4 {
+            let barrier = std::sync::Arc::clone(&barrier);
+            let source_arg = source_arg.clone();
+            let output = output.clone();
+            handles.push(std::thread::spawn(move || {
+                let mono = output.join(format!("concurrent-{round}-{worker}.sealmono"));
+                let mut mono_args = driver_arguments(
+                    &[
+                        "sealc",
+                        "build",
+                        "--no-stdlib",
+                        "--no-prelude",
+                        "--emit=mono",
+                        "--cgu=2",
+                        "--color=never",
+                        "-g",
+                    ],
+                    &mono,
+                );
+                mono_args.push(source_arg);
+                barrier.wait();
+                let captured = seal_driver::run_captured(mono_args);
+                assert_eq!(
+                    captured.exit_code,
+                    0,
+                    "{}",
+                    String::from_utf8_lossy(&captured.stderr)
+                );
+                let mono_bytes = std::fs::read(&mono).expect("concurrent mono artifact");
+                let mut objects = Vec::new();
+                for cgu in 0..2 {
+                    let object = output.join(format!("concurrent-{round}-{worker}-{cgu}.o"));
+                    let args = driver_arguments(
+                        &[
+                            "sealc",
+                            "codegen",
+                            "--mono",
+                            &mono.display().to_string(),
+                            "--cgu",
+                            &cgu.to_string(),
+                        ],
+                        &object,
+                    );
+                    let captured = seal_driver::run_captured(args);
+                    assert_eq!(
+                        captured.exit_code,
+                        0,
+                        "{}",
+                        String::from_utf8_lossy(&captured.stderr)
+                    );
+                    objects.push(std::fs::read(&object).expect("concurrent object"));
+                }
+                (mono_bytes, objects)
+            }));
+        }
+        for handle in handles {
+            let (mono_bytes, objects) = handle.join().expect("the concurrent driver worker joins");
+            assert_eq!(
+                mono_bytes, serial_mono_bytes,
+                "concurrent mono output must be byte-identical to the serial output"
+            );
+            assert_eq!(objects, serial_objects);
+        }
+    }
+}
+
+#[test]
+fn build_budget_limits_frontend_jobs_and_counts_every_action() {
+    let fixture = concurrent_targets_project();
+    let project = fixture.project();
+    let jobs = [job("alpha"), job("beta"), job("gamma"), job("delta")];
+    let frontend_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let frontend_max = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let frontend_started = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let codegen_started = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let progress = {
+        let frontend_active = std::sync::Arc::clone(&frontend_active);
+        let frontend_max = std::sync::Arc::clone(&frontend_max);
+        let frontend_started = std::sync::Arc::clone(&frontend_started);
+        let codegen_started = std::sync::Arc::clone(&codegen_started);
+        Some(
+            std::sync::Arc::new(move |event: ProgressEvent| match event {
+                ProgressEvent::Started { kind, .. } if kind == "frontend" => {
+                    frontend_started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let active =
+                        frontend_active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    frontend_max.fetch_max(active, std::sync::atomic::Ordering::SeqCst);
+                }
+                ProgressEvent::Finished { kind, .. } if kind == "frontend" => {
+                    frontend_active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                ProgressEvent::Started { kind, .. } if kind == "codegen-cgu" => {
+                    codegen_started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                _ => {}
+            }) as std::sync::Arc<seal_build::ProgressFn>,
+        )
+    };
+    let mut build_options = options_with_budget(4, false, Some(512 * 1024 * 1024));
+    build_options.progress = progress;
+    let report = Builder::new(&project, build_options)
+        .build(&jobs)
+        .expect("the budgeted multi-target build succeeds");
+    assert_eq!(report.outputs.len(), 4);
+    assert_eq!(
+        frontend_started.load(std::sync::atomic::Ordering::SeqCst),
+        4
+    );
+    assert_eq!(codegen_started.load(std::sync::atomic::Ordering::SeqCst), 8);
+    assert_eq!(
+        frontend_max.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a 512 MiB budget allows one frontend at a time"
+    );
 }
