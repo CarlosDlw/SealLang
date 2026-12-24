@@ -232,6 +232,10 @@ struct BodyEffects {
 }
 
 /// Computes the effect summaries of every body in `mir`.
+///
+/// Direct effects and unknown-callee markers start each summary. A worklist
+/// propagates a summary to the bodies that call it whenever it grows, instead
+/// of rescanning every body after each change.
 pub(crate) fn analyze(hir: &Hir, mir: &Mir) -> Effects {
     let trait_candidates = trait_candidates(hir);
     let dynamic_candidates = dynamic_candidates(hir);
@@ -240,35 +244,45 @@ pub(crate) fn analyze(hir: &Hir, mir: &Mir) -> Effects {
         .iter()
         .map(|body| collect(hir, body, &trait_candidates, &dynamic_candidates))
         .collect();
-    let mut summaries: FxHashMap<DefId, GlobalEffects> = bodies
+    let owners: FxHashMap<DefId, usize> = bodies
         .iter()
-        .map(|body| (body.owner, GlobalEffects::default()))
+        .enumerate()
+        .map(|(index, body)| (body.owner, index))
         .collect();
-    loop {
-        let mut changed = false;
-        for body in &bodies {
-            let mut summary = body.direct.clone();
-            for candidates in &body.calls {
-                if candidates.is_empty() {
-                    summary.unknown = true;
-                    continue;
-                }
-                for callee in candidates {
-                    if let Some(effects) = summaries.get(callee) {
-                        summary.include(effects);
-                    } else {
-                        summary.unknown = true;
-                    }
+    let mut summaries: Vec<GlobalEffects> = bodies.iter().map(|body| body.direct.clone()).collect();
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); bodies.len()];
+    for (index, body) in bodies.iter().enumerate() {
+        for candidates in &body.calls {
+            if candidates.is_empty() {
+                summaries[index].unknown = true;
+                continue;
+            }
+            for callee in candidates {
+                match owners.get(callee) {
+                    Some(&callee_index) => dependents[callee_index].push(index),
+                    None => summaries[index].unknown = true,
                 }
             }
-            if let Some(existing) = summaries.get_mut(&body.owner) {
-                changed |= existing.include(&summary);
-            }
-        }
-        if !changed {
-            break;
         }
     }
+    for list in &mut dependents {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let mut queue: std::collections::VecDeque<usize> = (0..bodies.len()).collect();
+    while let Some(index) = queue.pop_front() {
+        let effects = summaries[index].clone();
+        for &dependent in &dependents[index] {
+            if summaries[dependent].include(&effects) {
+                queue.push_back(dependent);
+            }
+        }
+    }
+    let summaries = bodies
+        .iter()
+        .map(|body| body.owner)
+        .zip(summaries)
+        .collect();
     Effects {
         summaries,
         trait_candidates,

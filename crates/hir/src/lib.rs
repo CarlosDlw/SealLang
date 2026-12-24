@@ -115,7 +115,7 @@ pub enum MainDefinition {
     Found(DefId),
 }
 
-use std::cell::RefCell;
+use std::sync::{PoisonError, RwLock};
 
 use seal_ast::Ast;
 use seal_attributes::{Attribute, AttributeKind, SupermacroSpec};
@@ -179,6 +179,42 @@ pub struct ConstParamUse {
     pub span: Span,
 }
 
+/// The lazily filled cache of lowered type aliases.
+///
+/// The cache is additive, so a shared read and an interning write never
+/// conflict semantically. A read-write lock makes the cache safe for parallel
+/// readers while preserving the deep-clone behavior of a copied tree.
+#[derive(Debug, Default)]
+struct TypeAliases(RwLock<FxHashMap<DefId, TyId>>);
+
+impl TypeAliases {
+    fn get(&self, def: DefId) -> Option<TyId> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&def)
+            .copied()
+    }
+
+    fn insert(&self, def: DefId, target: TyId) {
+        self.0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(def, target);
+    }
+}
+
+impl Clone for TypeAliases {
+    fn clone(&self) -> Self {
+        Self(RwLock::new(
+            self.0
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        ))
+    }
+}
+
 /// The lowered representation of one file.
 #[derive(Clone, Debug)]
 pub struct Hir {
@@ -192,7 +228,7 @@ pub struct Hir {
     /// The cell is what lets a query lower an alias while the pass shares the
     /// tree with the host: the cache is additive, so a shared read and an
     /// interning write do not conflict.
-    type_aliases: RefCell<FxHashMap<DefId, TyId>>,
+    type_aliases: TypeAliases,
     variants: FxHashMap<(DefId, Symbol), VariantIdx>,
     traits: FxHashMap<Symbol, DefId>,
     builtin: Option<builtin::BuiltinTraits>,
@@ -778,7 +814,7 @@ impl Hir {
     /// it. A missing entry means the alias never finished lowering; the
     /// alias use produced an error type and the caller keeps recovering.
     pub fn type_alias_target(&self, def: DefId) -> Option<TyId> {
-        self.type_aliases.borrow().get(&def).copied()
+        self.type_aliases.get(def)
     }
 
     /// Returns the variant of the enum `type_def` named `name`.
@@ -1493,7 +1529,7 @@ impl Hir {
     }
 
     pub(crate) fn insert_type_alias(&self, def: DefId, target: TyId) {
-        self.type_aliases.borrow_mut().insert(def, target);
+        self.type_aliases.insert(def, target);
     }
 
     pub(crate) fn push_extern_struct(&mut self, adt: AdtId) {
@@ -1588,7 +1624,7 @@ impl Hir {
             ty_ctxt,
             body_of: FxHashMap::default(),
             adts: FxHashMap::default(),
-            type_aliases: RefCell::new(FxHashMap::default()),
+            type_aliases: TypeAliases::default(),
             variants: FxHashMap::default(),
             traits: FxHashMap::default(),
             builtin: None,

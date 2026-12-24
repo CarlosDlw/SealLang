@@ -57,6 +57,13 @@ const LINK_BYTES: u64 = 128 * MIB;
 /// Estimated resident bytes one test child needs.
 const TEST_CHILD_BYTES: u64 = 128 * MIB;
 
+/// Estimated resident bytes one borrow-check worker needs.
+///
+/// Workers share the HIR, MIR, and summaries of one frontend and keep only the
+/// per-body analyses and captured diagnostics of the body they claim, so the
+/// estimate is much smaller than a whole frontend action.
+const BORROWCK_BYTES: u64 = 64 * MIB;
+
 /// Fallback memory per CPU when the platform reports no memory size.
 const FALLBACK_BYTES_PER_CPU: u64 = 512 * MIB;
 
@@ -76,6 +83,8 @@ pub enum Role {
     Link,
     /// One isolated test child process.
     TestChild,
+    /// One borrow-check worker checking independent bodies of one program.
+    Borrowck,
 }
 
 impl Role {
@@ -87,6 +96,7 @@ impl Role {
             Self::Codegen => CODEGEN_BYTES,
             Self::Link => LINK_BYTES,
             Self::TestChild => TEST_CHILD_BYTES,
+            Self::Borrowck => BORROWCK_BYTES,
         }
     }
 
@@ -98,6 +108,7 @@ impl Role {
             Self::Codegen => "codegen",
             Self::Link => "link",
             Self::TestChild => "test",
+            Self::Borrowck => "borrowck",
         }
     }
 }
@@ -556,6 +567,8 @@ mod tests {
         assert_eq!(budget.effective_jobs(8, Role::Codegen), 4);
         assert_eq!(budget.effective_jobs(8, Role::TestChild), 4);
         assert_eq!(budget.effective_jobs(0, Role::Link), 1);
+        assert_eq!(budget.effective_jobs(8, Role::Borrowck), 4);
+        assert_eq!(budget.effective_jobs(0, Role::Borrowck), 1);
     }
 
     #[test]

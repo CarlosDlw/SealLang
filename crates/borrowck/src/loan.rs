@@ -105,7 +105,7 @@ pub(crate) struct Loan {
 /// theirs, so excluding a reborrow from a conflict has to exclude the whole
 /// chain behind it.
 pub(crate) fn expand_parents(loans: &[Loan], ids: &mut LoanSet) {
-    let mut stack: Vec<LoanId> = ids.iter().copied().collect();
+    let mut stack: Vec<LoanId> = ids.iter().collect();
     while let Some(id) = stack.pop() {
         for parent in &loans[id.index() as usize].parents {
             if ids.insert(*parent) {

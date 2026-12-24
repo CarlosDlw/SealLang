@@ -181,7 +181,6 @@ fn conflicting_loans(site: &CallSite<'_>, origins: &OriginSet, argument: &Place)
     let mut ids: Vec<LoanId> = site
         .active
         .iter()
-        .copied()
         .filter(|id| {
             !excluded.contains(id)
                 && !site.loans[id.index() as usize].reported.get()

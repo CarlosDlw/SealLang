@@ -1846,6 +1846,7 @@ dependencies = [
  "seal-methods",
  "seal-mir",
  "seal-parser",
+ "seal-profiling",
  "seal-span",
  "seal-symbol",
  "seal-ty",

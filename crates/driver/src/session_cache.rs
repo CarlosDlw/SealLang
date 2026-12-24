@@ -195,7 +195,7 @@ fn store() -> &'static Mutex<SessionStore> {
 /// Two units never share a session even when their options are equal.
 fn session_key(options: &Options, unit: &str) -> String {
     format!(
-        "{}:{:?}:{:?}:{}:{}:{}:{}:{}:{:?}:{}:{:?}|{}",
+        "{}:{:?}:{:?}:{}:{}:{}:{}:{}:{:?}:{}:{}:{:?}|{}",
         options.tracked_fingerprint(),
         options.error_format,
         options.color,
@@ -212,6 +212,7 @@ fn session_key(options: &Options, unit: &str) -> String {
         options.macro_cache_bytes,
         options.macro_spans,
         options.macro_jobs,
+        options.borrowck_jobs,
         options.macro_timings,
         unit
     )

@@ -155,6 +155,13 @@ pub struct Options {
     /// frozen program and its own facts — so the count is not part of the build
     /// identity. One means every invocation runs inline.
     pub macro_jobs: usize,
+    /// How many workers may check independent bodies at the same time.
+    ///
+    /// Untracked: each body's diagnostics and alias facts are independent of
+    /// the schedule, and results are merged in body order, so the count changes
+    /// only how fast borrow checking runs. One means every body is checked
+    /// inline on the calling thread.
+    pub borrowck_jobs: usize,
     /// The directory of the persistent expansion cache, or `None` for no cache.
     ///
     /// A cache is a tool, not a language rule: every entry is keyed by the
@@ -223,6 +230,7 @@ impl Default for Options {
             macro_memory_bytes: DEFAULT_MACRO_MEMORY_BYTES,
             macro_watchdog_secs: None,
             macro_jobs: 1,
+            borrowck_jobs: 1,
             macro_cache: None,
             macro_cache_bytes: DEFAULT_MACRO_CACHE_BYTES,
             macro_spans: MacroSpans::default(),

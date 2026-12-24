@@ -13,7 +13,7 @@ use seal_hir::Hir;
 use seal_ty::{InitPaths, InitState, ParamEnv, PathElem, TyId, TypeView, place_type};
 
 use crate::body::{Body, LocalKind};
-use crate::id::LocalId;
+use crate::id::{BasicBlockId, LocalId};
 use crate::operand::Operand;
 use crate::place::{Place, PlaceRoot, Projection};
 use crate::rvalue::{IntrinsicReceiver, Rvalue};
@@ -40,17 +40,62 @@ pub struct InitInfo {
     pub exit: Vec<InitPaths<LocalId>>,
 }
 
-/// Computes definite initialization.
+/// The initialization state at the entry of every block.
+///
+/// This is the result of the dataflow fixpoint without per-statement
+/// snapshots. A caller that checks one body while walking its statements (the
+/// borrow checker) takes [`Self::at`] once per block, checks a statement, and
+/// then advances the local state with [`Transfer`]. Only the block entries are
+/// kept, so a body with many statements does not store a copy of the state for
+/// each one.
+pub struct InitEntry {
+    entries: Vec<Option<InitPaths<LocalId>>>,
+    top: InitPaths<LocalId>,
+}
+
+impl InitEntry {
+    /// Returns the state at the entry of `block`.
+    ///
+    /// An unreachable block starts at the top element so dead code never reports
+    /// a false error.
+    pub fn at(&self, block: BasicBlockId) -> InitPaths<LocalId> {
+        self.entries[block.index() as usize]
+            .clone()
+            .unwrap_or_else(|| self.top.clone())
+    }
+}
+
+/// Advances one initialization state through statements.
+pub struct Transfer<'a> {
+    context: Context<'a>,
+}
+
+impl<'a> Transfer<'a> {
+    /// Creates a transfer for every statement of `body`.
+    pub fn new(hir: &'a Hir, body: &'a Body) -> Self {
+        Self {
+            context: Context {
+                tcx: hir.ty_ctxt(),
+                body,
+                param_env: hir.param_env(body.owner),
+            },
+        }
+    }
+
+    /// Applies one statement: moves happen during evaluation, then the
+    /// destination is initialized.
+    pub fn statement(&self, statement: &Statement, state: &mut InitPaths<LocalId>) {
+        transfer(&self.context, statement, state);
+    }
+}
+
+/// Computes the block entry states by iterating the lattice until stable.
 ///
 /// The lattice joins with "initialized on every path". Parameters start
 /// initialized, every other local starts uninitialized, and an unreachable
 /// block starts at the top element so dead code never reports a false error.
-pub fn analyze(hir: &Hir, body: &Body) -> InitInfo {
-    let context = Context {
-        tcx: hir.ty_ctxt(),
-        body,
-        param_env: hir.param_env(body.owner),
-    };
+pub fn solve(hir: &Hir, body: &Body) -> InitEntry {
+    let transfer = Transfer::new(hir, body);
     let mut entry = InitPaths::new();
     for (local, declaration) in body.locals.iter_enumerated() {
         if declaration.kind == LocalKind::Arg {
@@ -71,7 +116,7 @@ pub fn analyze(hir: &Hir, body: &Body) -> InitInfo {
             .clone()
             .expect("a queued block has an incoming state");
         for statement in &body.block(block).statements {
-            transfer(&context, statement, &mut state);
+            transfer.statement(statement, &mut state);
         }
 
         for successor in body.block(block).terminator.kind.successors() {
@@ -93,16 +138,29 @@ pub fn analyze(hir: &Hir, body: &Body) -> InitInfo {
         }
     }
 
+    InitEntry {
+        entries: in_states,
+        top,
+    }
+}
+
+/// Computes definite initialization with a snapshot before every statement.
+///
+/// Drop elaboration reads the state before each statement, so it uses this
+/// materialized form. Borrow checking only needs the block entries and walks
+/// forward with [`Transfer`], using [`solve`] directly to avoid storing a state
+/// copy per statement.
+pub fn analyze(hir: &Hir, body: &Body) -> InitInfo {
+    let solved = solve(hir, body);
+    let transfer = Transfer::new(hir, body);
     let mut before = Vec::with_capacity(body.blocks.len());
     let mut exit = Vec::with_capacity(body.blocks.len());
     for (block_id, block) in body.blocks.iter_enumerated() {
-        let mut state = in_states[block_id.index() as usize]
-            .clone()
-            .unwrap_or_else(|| top.clone());
+        let mut state = solved.at(block_id);
         let mut row = Vec::with_capacity(block.statements.len());
         for statement in &block.statements {
             row.push(state.clone());
-            transfer(&context, statement, &mut state);
+            transfer.statement(statement, &mut state);
         }
         before.push(row);
         exit.push(state);
@@ -115,7 +173,7 @@ pub fn analyze(hir: &Hir, body: &Body) -> InitInfo {
 struct Context<'a> {
     tcx: &'a dyn TypeView,
     body: &'a Body,
-    /// Resolves type parameters, which decides whether a drop consumes a value.
+    // Resolves type parameters, which decides whether a drop consumes a value.
     param_env: ParamEnv,
 }
 

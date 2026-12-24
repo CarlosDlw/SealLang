@@ -47,6 +47,7 @@ pub(crate) fn session_options_with_budget(
     let macro_memory_bytes = budget.macro_effective_bytes(arguments.resources.macro_memory_bytes());
     let macro_jobs =
         budget.effective_macro_jobs(arguments.resources.macro_jobs(), macro_memory_bytes);
+    let borrowck_jobs = budget.effective_jobs(budget.cpus(), seal_resources::Role::Borrowck);
     Options {
         target: arguments.target.target.clone().unwrap_or_else(host_triple),
         opt_level: output.map_or(OptLevel::O0, |output| output.optimization.opt_level),
@@ -74,6 +75,7 @@ pub(crate) fn session_options_with_budget(
         macro_memory_bytes,
         macro_watchdog_secs: arguments.resources.macro_watchdog_secs(),
         macro_jobs,
+        borrowck_jobs,
         macro_cache: arguments.resources.macro_cache(),
         query_retained_bytes: Some(budget.query_retained_bytes()),
         macro_cache_bytes: arguments

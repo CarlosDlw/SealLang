@@ -33,7 +33,7 @@ pub(crate) fn conflicts(
     if effects.unknown {
         // A bodyless callee may touch any static; one conflict per static loan
         // is enough to reject the call.
-        for id in active.iter().copied() {
+        for id in active {
             let loan = &loans[id.index() as usize];
             if let Some(path) = loan_paths(hir, loan).into_iter().next() {
                 conflicts.push(Conflict {
@@ -52,7 +52,7 @@ pub(crate) fn conflicts(
         {
             continue;
         }
-        for id in active.iter().copied() {
+        for id in active {
             let loan = &loans[id.index() as usize];
             if !loan.kind.is_exclusive()
                 || !loan_paths(hir, loan).iter().any(|key| key.overlaps(path))
@@ -75,7 +75,7 @@ pub(crate) fn conflicts(
         {
             continue;
         }
-        for id in active.iter().copied() {
+        for id in active {
             let loan = &loans[id.index() as usize];
             if !loan_paths(hir, loan).iter().any(|key| key.overlaps(path)) {
                 continue;

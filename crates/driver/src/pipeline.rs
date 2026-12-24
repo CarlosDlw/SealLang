@@ -1625,13 +1625,20 @@ fn compile_hir(
         return;
     }
     let aliasing = session.profiler().time("borrowck", || {
-        seal_borrowck::check(
+        let options = seal_borrowck::CheckOptions {
+            workers: session.options().borrowck_jobs,
+            cancel: None,
+        };
+        seal_borrowck::check_with(
             hir,
             &mir,
             Some(&program),
             session.diag(),
             session.interner(),
+            &options,
+            session.profiler(),
         )
+        .into_facts()
     });
     if session.diag().error_count() != errors {
         return;

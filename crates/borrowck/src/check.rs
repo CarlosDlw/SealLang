@@ -2,11 +2,12 @@
 
 use seal_diagnostics::DiagCtxt;
 use seal_hir::Hir;
-use seal_mir::init::{self, Init, InitInfo};
+use seal_mir::init::{self, Init};
 use seal_mir::{
     BasicBlock, Body, DropKind, LocalId, Operand, Place, Rvalue, Statement, StatementKind,
     TerminatorKind,
 };
+use seal_profiling::Profiler;
 use seal_span::Span;
 use seal_symbol::Interner;
 use seal_ty::{InitPaths, RefKind, TyKind};
@@ -16,7 +17,7 @@ use crate::calls;
 use crate::effects::{self, Effects};
 use crate::holds::{self, HoldState, LoanSet};
 use crate::id::LoanId;
-use crate::liveness::{self, PlaceSet};
+use crate::liveness;
 use crate::loan::Loan;
 use crate::loans;
 use crate::origins::{self, OriginState};
@@ -75,6 +76,7 @@ impl Context<'_> {
 }
 
 /// The program-wide inputs every body check reads.
+#[derive(Clone, Copy)]
 pub(crate) struct Inputs<'a> {
     /// The tree the body was lowered from.
     pub(crate) hir: &'a Hir,
@@ -92,7 +94,12 @@ pub(crate) struct Inputs<'a> {
 }
 
 /// Checks one body and records the alias facts its parameters depend on.
-pub(crate) fn check_body(body: &Body, inputs: &Inputs<'_>, calls: &mut CallSites) -> BodyFacts {
+pub(crate) fn check_body(
+    body: &Body,
+    inputs: &Inputs<'_>,
+    calls: &mut CallSites,
+    profiler: &Profiler,
+) -> BodyFacts {
     let Inputs {
         hir,
         program,
@@ -101,87 +108,85 @@ pub(crate) fn check_body(body: &Body, inputs: &Inputs<'_>, calls: &mut CallSites
         dcx,
         interner,
     } = *inputs;
-    let (mut loans, loan_at) = loans::collect(hir, body);
-    let liveness = liveness::analyze(body);
-    let const_locals = origins::const_locals(body);
-    let origins = origins::analyze(hir, body, program, &const_locals);
-    let holds = holds::analyze(
-        hir,
-        body,
-        &loans,
-        &loan_at,
-        &origins,
-        &const_locals,
-        sources,
-    );
-    loans::resolve(body, &mut loans, &loan_at, &origins, &holds, &const_locals);
-    record_last_uses(body, &liveness, &holds, &mut loans);
-    let init = init::analyze(hir, body);
+    let (mut loans, loan_at) = profiler.time("borrowck:loans", || loans::collect(hir, body));
+    let const_locals = profiler.time("borrowck:const-locals", || origins::const_locals(body));
+    let origins = profiler.time("borrowck:origins", || {
+        origins::analyze(hir, body, program, &const_locals)
+    });
+    let holds = profiler.time("borrowck:holds", || {
+        holds::analyze(
+            hir,
+            body,
+            &loans,
+            &loan_at,
+            &origins,
+            &const_locals,
+            sources,
+        )
+    });
+    profiler.time("borrowck:resolve", || {
+        loans::resolve(body, &mut loans, &loan_at, &origins, &holds, &const_locals);
+    });
+    let liveness = profiler.time("borrowck:liveness", || liveness::analyze(hir, body, &holds));
+    profiler.time("borrowck:last-uses", || {
+        record_last_uses(body, &liveness, &mut loans);
+    });
+    let init_entries = profiler.time("borrowck:init", || init::solve(hir, body));
+    let init_transfer = init::Transfer::new(hir, body);
     let reporter = Reporter::new(hir, dcx, body, interner);
 
-    let mut unknown = false;
-    for (block_id, block) in body.blocks.iter_enumerated() {
-        let index = block_id.index() as usize;
-        for (position, statement) in block.statements.iter().enumerate() {
-            let active = active_loans(
-                &liveness.before[index][position],
-                &holds.before[index][position],
-            );
+    let unknown = profiler.time("borrowck:walk", || {
+        let mut unknown = false;
+        for (block_id, block) in body.blocks.iter_enumerated() {
+            let index = block_id.index() as usize;
+            let mut init = init_entries.at(block_id);
+            for (position, statement) in block.statements.iter().enumerate() {
+                let context = Context {
+                    loans: &loans,
+                    init: &init,
+                    active: &liveness.before[index][position],
+                    holds: &holds,
+                    holds_at: &holds.before[index][position],
+                    origins: &origins.before[index][position],
+                    effects,
+                    const_locals: &const_locals,
+                    current_loan: loan_at[index][position],
+                    hir,
+                    body,
+                    reporter: &reporter,
+                };
+                unknown |= check_statement(statement, &context, calls);
+                init_transfer.statement(statement, &mut init);
+            }
+            // A terminator still reads locals, so the loans those locals hold are
+            // live there too: `if *r == 0` must see the borrow that `r` carries.
             let context = Context {
                 loans: &loans,
-                init: &init.before[index][position],
-                active: &active,
+                init: &init,
+                active: &liveness.after[index],
                 holds: &holds,
-                holds_at: &holds.before[index][position],
-                origins: &origins.before[index][position],
+                holds_at: &holds.exit[index],
+                origins: &origins.exit[index],
                 effects,
                 const_locals: &const_locals,
-                current_loan: loan_at[index][position],
+                current_loan: None,
                 hir,
                 body,
                 reporter: &reporter,
             };
-            unknown |= check_statement(statement, &context, calls);
+            unknown |= check_terminator(index, block, &context);
         }
-        // A terminator still reads locals, so the loans those locals hold are
-        // live there too: `if *r == 0` must see the borrow that `r` carries.
-        let active = active_loans(&liveness.after[index], &holds.exit[index]);
-        let context = Context {
-            loans: &loans,
-            init: &init.exit[index],
-            active: &active,
-            holds: &holds,
-            holds_at: &holds.exit[index],
-            origins: &origins.exit[index],
-            effects,
-            const_locals: &const_locals,
-            current_loan: None,
-            hir,
-            body,
-            reporter: &reporter,
-        };
-        unknown |= check_terminator(index, block, &init, &context);
-    }
+        unknown
+    });
     // A written result region is a promise about the loans the value carries;
     // the caller relies on it at the call site.
-    crate::regions::check_contract(hir, body, &holds, &loans, &reporter);
+    profiler.time("borrowck:contract", || {
+        crate::regions::check_contract(hir, body, &holds, &loans, &reporter);
+    });
     BodyFacts {
         unknown,
         touches_raw: effects.touches_raw(body.owner),
     }
-}
-
-/// Returns the loans carried by places that are live at this point.
-///
-/// A live field reaches only the loans stored at that field; a live whole
-/// aggregate reaches every path below it. This is what lets one field's loan
-/// end while a sibling remains live.
-fn active_loans(live: &PlaceSet, holds: &HoldState) -> LoanSet {
-    let mut active = LoanSet::default();
-    for place in live {
-        active.extend(holds.at(place));
-    }
-    active
 }
 
 /// Records where each loan is last active.
@@ -189,24 +194,14 @@ fn active_loans(live: &PlaceSet, holds: &HoldState) -> LoanSet {
 /// A borrow ends at its last use, so that point is where the user has to stop
 /// relying on the reference before a conflicting access becomes valid. A loan
 /// no live local ever carries (an unused borrow) has no last use.
-fn record_last_uses(
-    body: &Body,
-    liveness: &liveness::Liveness,
-    holds: &holds::Holds,
-    loans: &mut [Loan],
-) {
+fn record_last_uses(body: &Body, liveness: &liveness::Liveness, loans: &mut [Loan]) {
     for (index, block) in body.blocks.iter().enumerate() {
         for (position, statement) in block.statements.iter().enumerate() {
-            let active = active_loans(
-                &liveness.before[index][position],
-                &holds.before[index][position],
-            );
-            for id in active {
+            for id in &liveness.before[index][position] {
                 loans[id.index() as usize].last_use = Some(statement.span);
             }
         }
-        let active = active_loans(&liveness.after[index], &holds.exit[index]);
-        for id in active {
+        for id in &liveness.after[index] {
             loans[id.index() as usize].last_use = Some(block.terminator.span);
         }
     }
@@ -571,7 +566,6 @@ fn check_escaping_store(place: &Place, rvalue: &Rvalue, span: Span, context: &Co
     );
     let mut escaped: Vec<LoanId> = assigned
         .iter()
-        .copied()
         .filter(|id| {
             let loan = context.loan(*id);
             !loan.place.is_deref() && loan.place.local_id().is_some()
@@ -866,7 +860,7 @@ fn place_is_reported(context: &Context<'_>, place: &Place) -> bool {
             .holds_at
             .at(&base)
             .iter()
-            .any(|id| context.loan(*id).reported.get())
+            .any(|id| context.loan(id).reported.get())
     })
 }
 
@@ -978,7 +972,6 @@ fn overlapping(context: &Context<'_>, place: &Place) -> Vec<LoanId> {
     let mut ids: Vec<LoanId> = context
         .active
         .iter()
-        .copied()
         .filter(|id| {
             !excluded.contains(id)
                 && !context.loan(*id).reported.get()
@@ -992,38 +985,19 @@ fn overlapping(context: &Context<'_>, place: &Place) -> Vec<LoanId> {
 /// Checks a terminator: its reads, the return value, and reference escape.
 ///
 /// Returns whether the terminator reached storage through an unknown target.
-fn check_terminator(
-    block_index: usize,
-    block: &BasicBlock,
-    init: &InitInfo,
-    context: &Context<'_>,
-) -> bool {
+fn check_terminator(block_index: usize, block: &BasicBlock, context: &Context<'_>) -> bool {
     match &block.terminator.kind {
         TerminatorKind::SwitchInt { discriminant, .. } => {
             let mut unknown = false;
             if let Some(place) = discriminant.place() {
                 unknown = context.keys_of(&place).is_unknown_for_noalias();
-                let exit = &init.exit[block_index];
-                let context = Context {
-                    init: exit,
-                    ..*context
-                };
-                check_read(&place, block.terminator.span, &context);
+                check_read(&place, block.terminator.span, context);
             }
             unknown
         }
         TerminatorKind::Return => {
-            let exit = &init.exit[block_index];
             let return_local = Body::return_local();
-            let read_context = Context {
-                init: exit,
-                ..*context
-            };
-            check_read(
-                &Place::local(return_local),
-                block.terminator.span,
-                &read_context,
-            );
+            check_read(&Place::local(return_local), block.terminator.span, context);
             let mut escaped = Vec::new();
             let mut visited = LoanSet::default();
             for id in holds::return_loans(&context.holds.exit[block_index], return_local) {
@@ -1068,13 +1042,13 @@ fn check_terminator(
             false
         }
         TerminatorKind::PanicValue { message } => {
-            read_terminator_operand(message, block_index, block, init, context)
+            read_terminator_operand(message, block.terminator.span, context)
         }
         TerminatorKind::IndexOutOfBounds { length } => {
-            read_terminator_operand(length, block_index, block, init, context)
+            read_terminator_operand(length, block.terminator.span, context)
         }
         TerminatorKind::Exit { code } => {
-            read_terminator_operand(code, block_index, block, init, context)
+            read_terminator_operand(code, block.terminator.span, context)
         }
         TerminatorKind::Goto(_) | TerminatorKind::Panic { .. } | TerminatorKind::Unreachable => {
             false
@@ -1083,22 +1057,11 @@ fn check_terminator(
 }
 
 /// Checks a terminator operand as a read and reports whether it is unknown.
-fn read_terminator_operand(
-    operand: &seal_mir::Operand,
-    block_index: usize,
-    block: &BasicBlock,
-    init: &InitInfo,
-    context: &Context<'_>,
-) -> bool {
+fn read_terminator_operand(operand: &seal_mir::Operand, span: Span, context: &Context<'_>) -> bool {
     let Some(place) = operand.place() else {
         return false;
     };
     let unknown = context.keys_of(&place).is_unknown_for_noalias();
-    let exit = &init.exit[block_index];
-    let context = Context {
-        init: exit,
-        ..*context
-    };
-    check_read(&place, block.terminator.span, &context);
+    check_read(&place, span, context);
     unknown
 }

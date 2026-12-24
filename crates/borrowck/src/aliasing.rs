@@ -69,6 +69,17 @@ impl CallSites {
             .or_insert(proven);
     }
 
+    /// Merges the call sites collected by another body or worker.
+    ///
+    /// A callee is proven only when every call site in every merged set proved
+    /// the contract, so the merge is `and` and does not depend on the order the
+    /// sets are merged in.
+    pub(crate) fn merge(&mut self, other: &Self) {
+        for (&callee, &proven) in &other.0 {
+            self.record(callee, proven);
+        }
+    }
+
     /// Returns whether every known call site of `callee` proved the contract.
     ///
     /// A function no body calls is vacuously proven: no call can break its

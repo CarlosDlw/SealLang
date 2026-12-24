@@ -36,7 +36,7 @@ use seal_hash::{FxHashMap, FxHashSet};
 use seal_hir::Hir;
 use seal_index::Idx;
 use seal_mir::{
-    Body, CallTarget, LocalId, Mir, Operand, Place, Projection, Rvalue, StatementKind,
+    Body, BodyId, CallTarget, LocalId, Mir, Operand, Place, Projection, Rvalue, StatementKind,
     TerminatorKind,
 };
 use seal_ty::{TyCtxt, TyId, TyKind};
@@ -52,16 +52,6 @@ pub(crate) type Source = (u32, Vec<Projection>);
 /// An empty path names the whole value.
 pub(crate) type Entries = Vec<(Vec<Projection>, Vec<Source>)>;
 
-/// The parameter positions whose references may reach a body's result.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Sources {
-    /// The fields that borrow, with their positions ascending. A result that
-    /// borrows from no parameter keeps an empty list.
-    Params(Entries),
-    /// This program has no body for the function, so no summary answers.
-    Unknown,
-}
-
 /// The return-source summary of every body in one program.
 #[derive(Debug, Default)]
 pub(crate) struct SourceTable(FxHashMap<DefId, Entries>);
@@ -69,38 +59,66 @@ pub(crate) struct SourceTable(FxHashMap<DefId, Entries>);
 impl SourceTable {
     /// Returns the fields of `def`'s result that borrow from a parameter.
     ///
-    /// A function compiled in another unit has no body here, and a caller must
-    /// then keep the union of every argument: the answer is
-    /// [`Sources::Unknown`], never a guess.
-    pub(crate) fn of(&self, def: DefId) -> Sources {
-        match self.0.get(&def) {
-            Some(entries) => Sources::Params(entries.clone()),
-            None => Sources::Unknown,
-        }
+    /// `None` means the program has no body for `def`; a caller must then keep
+    /// the union of every argument, never a guess.
+    pub(crate) fn entries(&self, def: DefId) -> Option<&Entries> {
+        self.0.get(&def)
     }
 }
 
 /// Summarizes every body of `mir`, resolving calls between them.
+///
+/// The summaries form a monotone fixed point over the call graph. A worklist
+/// starts with every body and re-evaluates only callers of bodies whose summary
+/// changed, instead of rescanning the whole program after each growth.
 pub(crate) fn analyze(hir: &Hir, mir: &Mir) -> SourceTable {
+    let body_count = mir.bodies().len();
+    let owners: FxHashMap<DefId, usize> = mir
+        .bodies()
+        .iter()
+        .enumerate()
+        .map(|(index, body)| (body.owner, index))
+        .collect();
     let mut table = SourceTable::default();
     for body in mir.bodies() {
         table.0.insert(body.owner, Vec::new());
     }
-    loop {
-        let mut changed = false;
-        for body in mir.bodies() {
-            let entries = summary(hir, body, &table);
-            let slot = table
-                .0
-                .get_mut(&body.owner)
-                .expect("every body has a summary slot");
-            if *slot != entries {
-                *slot = entries;
-                changed = true;
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); body_count];
+    for (index, body) in mir.bodies().iter().enumerate() {
+        for block in body.blocks.iter() {
+            for statement in &block.statements {
+                let StatementKind::Assign { rvalue, .. } = &statement.kind else {
+                    continue;
+                };
+                let Rvalue::Call { target, .. } = rvalue else {
+                    continue;
+                };
+                let Some(instance) = target.try_instance() else {
+                    continue;
+                };
+                if let Some(&callee) = owners.get(&instance.def) {
+                    dependents[callee].push(index);
+                }
             }
         }
-        if !changed {
-            break;
+    }
+    for list in &mut dependents {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let mut queue: std::collections::VecDeque<usize> = (0..body_count).collect();
+    while let Some(index) = queue.pop_front() {
+        let body = &mir.bodies()[BodyId::from_usize(index)];
+        let entries = summary(hir, body, &table);
+        let slot = table
+            .0
+            .get_mut(&body.owner)
+            .expect("every body has a summary slot");
+        if *slot != entries {
+            *slot = entries;
+            for &dependent in &dependents[index] {
+                queue.push_back(dependent);
+            }
         }
     }
     table
@@ -468,26 +486,25 @@ fn call_paths(
     let tcx = hir.ty_ctxt();
     let selected = target
         .try_instance()
-        .map(|instance| table.of(instance.def))
-        .unwrap_or(Sources::Unknown);
+        .and_then(|instance| table.entries(instance.def));
     let mut entries: Vec<(Vec<Projection>, FxHashSet<Source>)> = Vec::new();
     match selected {
-        Sources::Params(paths) => {
+        Some(paths) => {
             for (path, sources) in paths {
                 let mut taint = FxHashSet::default();
                 for (position, from) in sources {
-                    if let Some(argument) = args.get(position as usize)
+                    if let Some(argument) = args.get(*position as usize)
                         && let Some(place) = argument.place()
                     {
-                        taint.extend(state.at(tcx, &project_argument(&place, &from)));
+                        taint.extend(state.at(tcx, &project_argument(&place, from)));
                     }
                 }
                 if !taint.is_empty() {
-                    entries.push((path, taint));
+                    entries.push((path.clone(), taint));
                 }
             }
         }
-        Sources::Unknown => {
+        None => {
             let mut taint = FxHashSet::default();
             for argument in args {
                 if let Some(place) = argument.place() {
@@ -538,11 +555,19 @@ fn extend_operand(hir: &Hir, operand: &Operand, body: &Body, state: &Taint) -> F
 
 /// Returns the sources a read of `place` may reach.
 ///
-/// A load through a reference names no location: the pointee could hold a
-/// reference to any parameter's storage, so it carries every parameter, and the
-/// path inside the argument stays open.
+/// Storage reached through a reference belongs to the place that holds the
+/// reference, so the sources of the reference place are the sources of the
+/// pointee: an owned view of `*self` is tied to the argument that supplied
+/// `self`. When the reference itself carries no source, a pointee that can
+/// hold references falls back to every parameter, because the load could
+/// reach any argument's storage through it.
 fn extend_place(hir: &Hir, place: &Place, body: &Body, state: &Taint) -> FxHashSet<Source> {
-    if place.is_deref() {
+    if let Some(index) = first_deref(place) {
+        let pointer = pointer_place(place, index);
+        let sources = state.at(hir.ty_ctxt(), &pointer);
+        if !sources.is_empty() {
+            return sources;
+        }
         let ty = crate::origins::place_ty(hir, body, place);
         if !hir.ty_ctxt().contains_reference(ty) {
             return FxHashSet::default();

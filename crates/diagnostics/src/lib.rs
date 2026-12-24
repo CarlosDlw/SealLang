@@ -26,8 +26,8 @@ mod lint;
 
 pub use code::DiagCode;
 pub use context::{
-    DEFAULT_ERROR_LIMIT, DiagCtxt, DiagnosticBuilder, ErrorBuilder, ErrorGuaranteed, FatalError,
-    IcePanic, WarningBuilder,
+    Capture, DEFAULT_ERROR_LIMIT, DiagCtxt, DiagnosticBuilder, ErrorBuilder, ErrorGuaranteed,
+    FatalError, IcePanic, WarningBuilder,
 };
 pub use diagnostic::{Applicability, Diagnostic, ExpansionInfo, Label, LabelStyle, Suggestion};
 pub use emitter::{

@@ -129,6 +129,9 @@ pub(crate) fn check_contract(
         .map(|generics| generics.outlives)
         .unwrap_or_default();
     let signature_span = hir.definitions().get(body.owner).name_span;
+    if !needs_region_dataflow(hir, body, &promised) {
+        return;
+    }
 
     let mut entry: Vec<Option<Vec<Vec<RegionKind>>>> = vec![None; body.blocks.len()];
     let first: Vec<Vec<RegionKind>> = body
@@ -265,15 +268,15 @@ fn check_call_bounds(
                 }
                 _ => continue,
             };
-            let Some(signature) = hir.declared_signature(definition) else {
-                continue;
-            };
             let Some(generics) = hir.generics(definition) else {
                 continue;
             };
             if generics.outlives.is_empty() {
                 continue;
             }
+            let Some(signature) = hir.declared_signature(definition) else {
+                continue;
+            };
             let state = &holds.before[index][position];
             // The owners an argument borrows from, through the loans it carries.
             let roots = |region: RegionParamId| -> Vec<seal_mir::LocalId> {
@@ -399,6 +402,45 @@ fn check_aggregate(
             break;
         }
     }
+}
+
+/// Returns whether a value in this body can be checked against a region
+/// contract at all.
+///
+/// Without a promised return region, the only contract diagnostics come from
+/// aggregate initializers and field writes whose declared type names a region.
+/// A body with none of those cannot report anything in the region dataflow, so
+/// skipping it avoids building per-local region vectors for every statement.
+fn needs_region_dataflow(hir: &Hir, body: &Body, promised: &[RegionKind]) -> bool {
+    if !promised.is_empty() {
+        return true;
+    }
+    let tcx = hir.ty_ctxt();
+    for block in body.blocks.iter() {
+        for statement in &block.statements {
+            let StatementKind::Assign { place, rvalue } = &statement.kind else {
+                continue;
+            };
+            if let Rvalue::Aggregate { .. } = rvalue {
+                let destination_ty = crate::origins::place_ty(hir, body, place);
+                if let TyKind::Adt { regions, .. } = tcx.kind(destination_ty)
+                    && tcx.region_list_len(regions) > 0
+                {
+                    return true;
+                }
+            }
+            if !place.projections.is_empty() {
+                let declared = tcx.regions_of(crate::origins::place_ty(hir, body, place));
+                if declared
+                    .iter()
+                    .any(|region| region.param().is_some() || region.is_static())
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Returns whether a projection names storage inside the value itself.

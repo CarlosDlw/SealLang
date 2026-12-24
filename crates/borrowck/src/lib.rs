@@ -91,8 +91,10 @@ mod holds;
 mod id;
 mod liveness;
 mod loan;
+mod loan_set;
 mod loans;
 mod origins;
+mod parallel;
 mod regions;
 mod report;
 mod sources;
@@ -100,27 +102,78 @@ mod sources;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use seal_const_eval::ConstProgram;
 use seal_diagnostics::DiagCtxt;
 use seal_hash::FxHashMap;
 use seal_hir::Hir;
 use seal_mir::{Body, Mir};
+use seal_profiling::Profiler;
 use seal_symbol::Interner;
 
 pub use aliasing::AliasingFacts;
 
+/// Options that control how borrow checking schedules independent bodies.
+#[derive(Clone, Debug, Default)]
+pub struct CheckOptions {
+    /// Number of worker threads.
+    ///
+    /// Zero and one run every body on the calling thread with no worker
+    /// threads. Values above one check bodies in parallel up to the body count;
+    /// the caller derives the count from the shared resource budget.
+    pub workers: usize,
+    /// Cooperative cancellation flag.
+    ///
+    /// Workers check the flag before claiming each body. When it is set, no new
+    /// body is started, the bodies already running finish, and every worker is
+    /// joined before the call returns. The caller inspects
+    /// [`CheckOutcome::was_cancelled`] before using the result; a cancelled
+    /// pass may be missing diagnostics and alias facts for the skipped bodies.
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+/// The result of one borrow-checking pass.
+#[derive(Clone, Debug)]
+pub struct CheckOutcome {
+    facts: AliasingFacts,
+    cancelled: bool,
+}
+
+impl CheckOutcome {
+    /// Returns the facts the backend needs to mark exclusive-reference
+    /// parameters `noalias`.
+    #[inline]
+    pub fn facts(&self) -> &AliasingFacts {
+        &self.facts
+    }
+
+    /// Consumes the outcome and returns its alias facts.
+    #[inline]
+    pub fn into_facts(self) -> AliasingFacts {
+        self.facts
+    }
+
+    /// Returns whether cancellation stopped the pass before every body ran.
+    #[inline]
+    pub fn was_cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
 /// Checks every body in `mir` and returns the facts the backend needs to mark
 /// exclusive-reference parameters `noalias`.
 ///
-/// The caller must have lowered `mir` from a HIR tree that type checking
-/// accepted, which guarantees that every place, edge, and operand is well
-/// formed. `program` supplies the evaluated constants, so a reference copied
-/// out of a const names its real allocation; `None` is only for tests that
-/// build a body directly and contain no such reference. Errors are reported
-/// through `dcx`; a body with an error still gets the rest of its checks, so
-/// one mistake does not hide another. The facts are computed even when a
-/// diagnostic was emitted, but the driver only reaches code generation when
-/// there are no errors.
+/// This is the serial entry point with timing disabled. The caller must have
+/// lowered `mir` from a HIR tree that type checking accepted, which guarantees
+/// that every place, edge, and operand is well formed. `program` supplies the
+/// evaluated constants, so a reference copied out of a const names its real
+/// allocation; `None` is only for tests that build a body directly and contain
+/// no such reference. Errors are reported through `dcx`; a body with an error
+/// still gets the rest of its checks, so one mistake does not hide another. The
+/// facts are computed even when a diagnostic was emitted, but the driver only
+/// reaches code generation when there are no errors.
 pub fn check(
     hir: &Hir,
     mir: &Mir,
@@ -128,23 +181,55 @@ pub fn check(
     dcx: &DiagCtxt,
     interner: &Interner,
 ) -> AliasingFacts {
-    let effects = effects::analyze(hir, mir);
-    let sources = sources::analyze(hir, mir);
-    let inputs = check::Inputs {
+    check_with(
         hir,
+        mir,
         program,
-        effects: &effects,
-        sources: &sources,
         dcx,
         interner,
-    };
-    let mut calls = aliasing::CallSites::default();
-    let mut bodies = FxHashMap::default();
-    for body in mir.bodies().iter() {
-        let facts = check::check_body(body, &inputs, &mut calls);
-        bodies.insert(body.owner, facts);
-    }
-    aliasing::facts(hir.ty_ctxt(), mir, &bodies, &calls)
+        &CheckOptions::default(),
+        &Profiler::disabled(),
+    )
+    .into_facts()
+}
+
+/// Checks every body with explicit scheduling and timing options.
+///
+/// The global effects and return-source summaries are computed first, then
+/// bodies are checked either serially or by worker threads. Diagnostics are
+/// captured per body and replayed in body order, and the alias facts and call
+/// sites are merged deterministically, so parallel and serial checks produce
+/// the same diagnostics and facts for every worker count. Subphase timings are
+/// recorded in `profiler` when profiling is enabled.
+pub fn check_with(
+    hir: &Hir,
+    mir: &Mir,
+    program: Option<&ConstProgram>,
+    dcx: &DiagCtxt,
+    interner: &Interner,
+    options: &CheckOptions,
+    profiler: &Profiler,
+) -> CheckOutcome {
+    let effects = profiler.time("borrowck:effects", || effects::analyze(hir, mir));
+    let sources = profiler.time("borrowck:sources", || sources::analyze(hir, mir));
+    let (bodies, calls, cancelled): (FxHashMap<_, _>, aliasing::CallSites, bool) =
+        parallel::check_bodies(
+            &parallel::Shared {
+                hir,
+                mir,
+                program,
+                dcx,
+                interner,
+                effects: &effects,
+                sources: &sources,
+                profiler,
+            },
+            options,
+        );
+    let facts = profiler.time("borrowck:facts", || {
+        aliasing::facts(hir.ty_ctxt(), mir, &bodies, &calls)
+    });
+    CheckOutcome { facts, cancelled }
 }
 
 /// Checks one body.
@@ -167,5 +252,5 @@ pub fn check_body(hir: &Hir, body: &Body, dcx: &DiagCtxt, interner: &Interner) {
         dcx,
         interner,
     };
-    check::check_body(body, &inputs, &mut calls);
+    check::check_body(body, &inputs, &mut calls, &Profiler::disabled());
 }

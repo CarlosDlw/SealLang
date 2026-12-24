@@ -5,6 +5,60 @@ use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+/// Collects diagnostics for later replay.
+///
+/// A worker that checks one body at a time collects its diagnostics here
+/// instead of writing to the shared output. The caller replays each capture in
+/// body order through the main context, which preserves the exact diagnostic
+/// stream the serial checker would have produced: the same ordering,
+/// deduplication, lint policy, error limit, and emitter.
+pub struct Capture {
+    dcx: DiagCtxt,
+    diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
+}
+
+impl Capture {
+    /// Returns the context body checks emit into.
+    pub fn dcx(&self) -> &DiagCtxt {
+        &self.dcx
+    }
+
+    /// Removes the collected diagnostics and resets the capture for its next body.
+    ///
+    /// The capture never applies the error limit: the main context enforces it
+    /// during replay, in body order, so a capture that saw many errors never
+    /// stops early and never hides an earlier body's diagnostics.
+    pub fn take(&self) -> Vec<Diagnostic> {
+        let diagnostics = std::mem::take(
+            &mut *self
+                .diagnostics
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        self.dcx.reset();
+        diagnostics
+    }
+}
+
+impl fmt::Debug for Capture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Capture").finish_non_exhaustive()
+    }
+}
+
+/// The emitter behind a [`Capture`].
+struct CaptureEmitter(Arc<Mutex<Vec<Diagnostic>>>);
+
+impl Emitter for CaptureEmitter {
+    fn emit(&mut self, diagnostic: &Diagnostic, _source_map: &SourceMap) -> io::Result<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(diagnostic.clone());
+        Ok(())
+    }
+}
+
 use crate::code::DiagCode;
 use crate::diagnostic::{Applicability, Diagnostic, ExpansionInfo, LabelStyle, Suggestion};
 use crate::emitter::Emitter;
@@ -153,7 +207,7 @@ impl DiagCtxt {
         inner.emitter_error = None;
     }
 
-    /// Re-emits diagnostics captured by a cached query.
+    /// Re-emits diagnostics captured by a cached query or a parallel worker.
     ///
     /// Cached compiler values do not re-run their phase, so the diagnostics that
     /// phase produced must travel with the value. Replaying them through the
@@ -162,6 +216,32 @@ impl DiagCtxt {
     pub fn replay(&self, diagnostics: &[Diagnostic]) {
         for diagnostic in diagnostics {
             let _ = self.emit(diagnostic.clone());
+        }
+    }
+
+    /// Creates a context that collects diagnostics for later replay.
+    ///
+    /// The capture shares the source map and the lint policy of this context,
+    /// and its output is replayed through [`DiagCtxt::replay`]. It is the
+    /// building block for checking independent bodies on separate threads
+    /// without interleaving their output.
+    pub fn capture(&self) -> Capture {
+        let inner = self.lock();
+        let diagnostics = Arc::new(Mutex::new(Vec::new()));
+        let capture = DiagCtxt::new(
+            Box::new(CaptureEmitter(Arc::clone(&diagnostics))),
+            Arc::clone(&inner.source_map),
+        );
+        capture
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .lints = inner.lints.clone();
+        capture.set_error_limit(usize::MAX);
+        drop(inner);
+        Capture {
+            dcx: capture,
+            diagnostics,
         }
     }
 
@@ -740,5 +820,75 @@ mod tests {
         assert_eq!(diagnostic.helps().len(), 1);
         assert_eq!(diagnostic.suggestions().len(), 1);
         let _ = Diagnostic::new(Level::Note, "unused");
+    }
+
+    #[test]
+    fn capture_collects_until_take_and_replays_through_the_main_context() {
+        let (dcx, map) = context();
+        let capture = dcx.capture();
+        let span = span(&map);
+        capture.dcx().error("first").primary(span, "").emit();
+        capture.dcx().error("second").primary(span, "").emit();
+        assert_eq!(dcx.error_count(), 0, "capture must not emit directly");
+        let diagnostics = capture.take();
+        assert_eq!(diagnostics.len(), 2);
+        assert!(capture.take().is_empty(), "take drains the capture");
+        dcx.replay(&diagnostics);
+        assert_eq!(dcx.error_count(), 2);
+    }
+
+    #[test]
+    fn capture_reset_allows_the_same_diagnostic_in_the_next_body() {
+        let (dcx, map) = context();
+        let capture = dcx.capture();
+        let span = span(&map);
+        capture.dcx().error("same").primary(span, "").emit();
+        capture.dcx().error("same").primary(span, "").emit();
+        assert_eq!(capture.take().len(), 1, "deduplicated within one body");
+        capture.dcx().error("same").primary(span, "").emit();
+        let diagnostics = capture.take();
+        assert_eq!(diagnostics.len(), 1, "the reset cleared deduplication");
+        dcx.replay(&diagnostics);
+        assert_eq!(dcx.error_count(), 1);
+    }
+
+    #[test]
+    fn capture_keeps_the_lint_policy_of_the_main_context() {
+        let (dcx, map) = context();
+        dcx.set_lint_level("deprecated", LintLevel::Deny);
+        let capture = dcx.capture();
+        let span = span(&map);
+        capture
+            .dcx()
+            .warning("old")
+            .lint("deprecated")
+            .primary(span, "")
+            .emit();
+        let diagnostics = capture.take();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].level(), Level::Error);
+    }
+
+    #[test]
+    fn replay_applies_the_main_error_limit() {
+        let (dcx, map) = context();
+        dcx.set_error_limit(2);
+        let capture = dcx.capture();
+        let span = span(&map);
+        for index in 0..5 {
+            capture
+                .dcx()
+                .error(format!("error {index}"))
+                .primary(span, "")
+                .emit();
+        }
+        let diagnostics = capture.take();
+        assert_eq!(
+            diagnostics.len(),
+            5,
+            "a capture never stops at the main error limit"
+        );
+        dcx.replay(&diagnostics);
+        assert_eq!(dcx.error_count(), 2);
     }
 }

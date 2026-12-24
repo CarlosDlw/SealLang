@@ -16,6 +16,7 @@
 //! outlives the frame.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use seal_hash::FxHashSet;
 use seal_hir::Hir;
@@ -26,23 +27,24 @@ use seal_ty::TyKind;
 
 use crate::id::LoanId;
 use crate::loan::Loan;
+pub(crate) use crate::loan_set::LoanSet;
 use crate::origins::{self, ConstLocals, OriginSet, OriginState, StorageField, StorageKey};
-use crate::sources::{SourceTable, Sources};
-
-/// A set of loans.
-pub(crate) type LoanSet = FxHashSet<LoanId>;
+use crate::sources::{Entries, SourceTable};
 
 /// The loans a local's paths carry.
+///
+/// The paths are shared behind an `Arc` so a state snapshot copies only the
+/// per-local handles; a transfer clones the path table of the local it writes.
 #[derive(Clone, Debug, Default)]
 struct LocalHolds {
     /// Exact paths and the loans they carry, in insertion order.
-    paths: Vec<(Vec<Projection>, LoanSet)>,
+    paths: Rc<Vec<(Vec<Projection>, LoanSet)>>,
 }
 
 /// The loans every place may hold.
 #[derive(Clone, Debug)]
 pub(crate) struct HoldState {
-    locals: Vec<LocalHolds>,
+    locals: Rc<Vec<LocalHolds>>,
     /// Loans stored at a storage location reached through a pointer.
     pointees: Vec<(StorageKey, LoanSet)>,
     /// Loans stored at a location the checker cannot name. Loads from any
@@ -62,7 +64,7 @@ pub(crate) struct Holds {
 impl HoldState {
     fn new(local_count: usize) -> Self {
         Self {
-            locals: vec![LocalHolds::default(); local_count],
+            locals: Rc::new(vec![LocalHolds::default(); local_count]),
             pointees: Vec::new(),
             wildcard: LoanSet::default(),
         }
@@ -71,8 +73,8 @@ impl HoldState {
     /// Returns every loan any path of `local` may carry.
     pub(crate) fn local_loans(&self, local: LocalId) -> LoanSet {
         let mut set = LoanSet::default();
-        for (_, loans) in &self.locals[local.index() as usize].paths {
-            set.extend(loans.iter().copied());
+        for (_, loans) in self.locals[local.index() as usize].paths.iter() {
+            set.union_with(loans);
         }
         set
     }
@@ -84,16 +86,22 @@ impl HoldState {
     /// wholesale-assigned aggregate conservatively includes the aggregate's set.
     pub(crate) fn at(&self, place: &Place) -> LoanSet {
         let mut set = LoanSet::default();
+        self.extend_at(place, &mut set);
+        set
+    }
+
+    /// Adds the loans a place may carry into `set` without allocating a
+    /// temporary set.
+    pub(crate) fn extend_at(&self, place: &Place, set: &mut LoanSet) {
         let Some(local) = place.local_id() else {
-            return set;
+            return;
         };
         let access = origins::union_normalized(&place.projections);
-        for (path, loans) in &self.locals[local.index() as usize].paths {
+        for (path, loans) in self.locals[local.index() as usize].paths.iter() {
             if overlaps(path, access) {
-                set.extend(loans.iter().copied());
+                set.union_with(loans);
             }
         }
-        set
     }
 
     /// Returns the loans stored at the storage named by `keys`.
@@ -104,13 +112,13 @@ impl HoldState {
     fn loaded_loans(&self, keys: &OriginSet) -> LoanSet {
         let mut set = self.wildcard.clone();
         if keys.is_unknown() {
-            for local in &self.locals {
-                for (_, loans) in &local.paths {
-                    set.extend(loans.iter().copied());
+            for local in self.locals.iter() {
+                for (_, loans) in local.paths.iter() {
+                    set.union_with(loans);
                 }
             }
             for (_, loans) in &self.pointees {
-                set.extend(loans.iter().copied());
+                set.union_with(loans);
             }
             return set;
         }
@@ -123,11 +131,11 @@ impl HoldState {
                         StorageField::TupleField(index) => Projection::TupleField(*index),
                     })
                     .collect();
-                set.extend(self.at(&Place::with_projections(*local, projections)));
+                self.extend_at(&Place::with_projections(*local, projections), &mut set);
             }
             for (stored, loans) in &self.pointees {
                 if origins::key_overlap(key, stored) {
-                    set.extend(loans.iter().copied());
+                    set.union_with(loans);
                 }
             }
         }
@@ -161,8 +169,34 @@ impl HoldState {
         };
         // A union shares one storage region across all its fields, so a loan
         // of any field belongs to the union base.
-        let projections = origins::union_normalized(&place.projections).to_vec();
-        let paths = &mut self.locals[local.index() as usize].paths;
+        let projections = origins::union_normalized(&place.projections);
+        let current = &self.locals[local.index() as usize].paths;
+        if loans.is_empty() {
+            if !current
+                .iter()
+                .any(|(path, _)| path.starts_with(projections))
+            {
+                return;
+            }
+        } else {
+            let mut same = false;
+            let mut differs = false;
+            for (path, existing) in current.iter() {
+                if path.starts_with(projections) {
+                    if path.as_slice() == projections && *existing == loans {
+                        same = true;
+                    } else {
+                        differs = true;
+                    }
+                }
+            }
+            if same && !differs {
+                return;
+            }
+        }
+        let projections = projections.to_vec();
+        let locals = Rc::make_mut(&mut self.locals);
+        let paths = Rc::make_mut(&mut locals[local.index() as usize].paths);
         paths.retain(|(path, _)| !path.starts_with(&projections));
         if !loans.is_empty() {
             paths.push((projections, loans));
@@ -178,22 +212,31 @@ impl HoldState {
             return;
         };
         let projections = origins::union_normalized(&place.projections);
-        self.locals[local.index() as usize]
-            .paths
-            .retain(|(path, _)| !path.starts_with(projections));
+        let current = &self.locals[local.index() as usize].paths;
+        if !current
+            .iter()
+            .any(|(path, _)| path.starts_with(projections))
+        {
+            return;
+        }
+        let locals = Rc::make_mut(&mut self.locals);
+        let paths = Rc::make_mut(&mut locals[local.index() as usize].paths);
+        paths.retain(|(path, _)| !path.starts_with(projections));
     }
 
     /// Unions `other` into this state.
     fn join(&mut self, other: &Self) -> bool {
         let mut changed = false;
         for (local, other_local) in other.locals.iter().enumerate() {
-            let paths = &mut self.locals[local].paths;
-            for (path, loans) in &other_local.paths {
+            if other_local.paths.is_empty() {
+                continue;
+            }
+            let locals = Rc::make_mut(&mut self.locals);
+            let paths = Rc::make_mut(&mut locals[local].paths);
+            for (path, loans) in other_local.paths.iter() {
                 match paths.iter_mut().find(|(existing, _)| existing == path) {
                     Some((_, existing)) => {
-                        for loan in loans {
-                            changed |= existing.insert(*loan);
-                        }
+                        changed |= existing.union_with(loans);
                     }
                     None => {
                         paths.push((path.clone(), loans.clone()));
@@ -209,9 +252,7 @@ impl HoldState {
                 .find(|(existing, _)| existing == key)
             {
                 Some((_, existing)) => {
-                    for loan in loans {
-                        changed |= existing.insert(*loan);
-                    }
+                    changed |= existing.union_with(loans);
                 }
                 None => {
                     self.pointees.push((key.clone(), loans.clone()));
@@ -219,9 +260,7 @@ impl HoldState {
                 }
             }
         }
-        for loan in &other.wildcard {
-            changed |= self.wildcard.insert(*loan);
-        }
+        changed |= self.wildcard.union_with(&other.wildcard);
         changed
     }
 }
@@ -263,6 +302,17 @@ pub(crate) fn analyze(
         sources,
     };
     let receiver_loans = callable_receiver_loans(body, loan_at);
+    let destinations: Vec<Vec<DestinationInfo>> = body
+        .blocks
+        .iter()
+        .map(|block| {
+            block
+                .statements
+                .iter()
+                .map(|statement| destination_info(hir, body, statement))
+                .collect()
+        })
+        .collect();
 
     let mut in_states: Vec<Option<HoldState>> = vec![None; body.blocks.len()];
     in_states[body.entry.index() as usize] = Some(HoldState::new(local_count));
@@ -278,7 +328,7 @@ pub(crate) fn analyze(
                 statement,
                 loan_at[block.index() as usize][position],
                 receiver_loans[block.index() as usize][position],
-                destination_info(hir, body, statement),
+                &destinations[block.index() as usize][position],
                 facts,
                 &origins.before[block.index() as usize][position],
                 &mut state,
@@ -313,7 +363,7 @@ pub(crate) fn analyze(
                 statement,
                 loan_at[block_id.index() as usize][position],
                 receiver_loans[block_id.index() as usize][position],
-                destination_info(hir, body, statement),
+                &destinations[block_id.index() as usize][position],
                 facts,
                 &origins.before[block_id.index() as usize][position],
                 &mut state,
@@ -451,7 +501,7 @@ fn transfer(
     statement: &seal_mir::Statement,
     loan: Option<LoanId>,
     receiver_loan: Option<LoanId>,
-    destination: DestinationInfo,
+    destination: &DestinationInfo,
     facts: &Facts<'_>,
     origins_before: &OriginState,
     state: &mut HoldState,
@@ -539,15 +589,13 @@ fn transfer(
                         .collect(),
                 )]
             };
-            let summarized = destination
+            let summarized: Option<&Entries> = destination
                 .call_owner
-                .and_then(|callee| match sources.of(callee) {
-                    Sources::Params(entries) => Some(entries),
-                    Sources::Unknown => None,
-                });
-            let selected = match summarized {
+                .and_then(|callee| sources.entries(callee));
+            let fallback = destination.call_sources.as_ref().map(whole);
+            let selected: Option<&Entries> = match summarized {
                 Some(entries) => Some(entries),
-                None => destination.call_sources.as_ref().map(whole),
+                None => fallback.as_ref(),
             };
             match selected {
                 Some(entries) => {
@@ -559,13 +607,13 @@ fn transfer(
                         for (path, sources) in entries {
                             let mut assigned = LoanSet::default();
                             for (position, from) in sources {
-                                if let Some(argument) = args.get(position as usize) {
+                                if let Some(argument) = args.get(*position as usize) {
                                     assigned.extend(argument_loans(
                                         state,
                                         origins_before,
                                         const_locals,
                                         argument,
-                                        &from,
+                                        from,
                                     ));
                                 }
                             }
@@ -573,7 +621,7 @@ fn transfer(
                                 assigned.remove(&excluded);
                             }
                             if !assigned.is_empty() {
-                                state.assign(&field_place(place, &path), assigned);
+                                state.assign(&field_place(place, path), assigned);
                             }
                         }
                     }
@@ -634,7 +682,7 @@ fn store_deref(keys: OriginSet, assigned: LoanSet, loans: &[Loan], state: &mut H
     let mut external = LoanSet::default();
     for id in &assigned {
         if loans[id.index() as usize].place.is_deref() {
-            external.insert(*id);
+            external.insert(id);
         }
     }
     for key in keys.keys() {
@@ -765,7 +813,7 @@ fn rvalue_loans(
             // local holding an owned view) keeps those loans live: reading
             // through the new reference can reach the view and its owner.
             if !borrowed.is_deref() {
-                loans.extend(state.at(borrowed).iter().copied());
+                loans.union_with(&state.at(borrowed));
             }
             loans
         }
@@ -866,10 +914,10 @@ fn rvalue_loans(
 pub(crate) fn return_loans(holds: &HoldState, return_local: LocalId) -> Vec<LoanId> {
     let mut seen: FxHashSet<LoanId> = FxHashSet::default();
     let mut result = Vec::new();
-    for (_, loans) in &holds.locals[return_local.index() as usize].paths {
+    for (_, loans) in holds.locals[return_local.index() as usize].paths.iter() {
         for loan in loans {
-            if seen.insert(*loan) {
-                result.push(*loan);
+            if seen.insert(loan) {
+                result.push(loan);
             }
         }
     }

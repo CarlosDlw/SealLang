@@ -1,6 +1,7 @@
 //! Type interning, construction, and the memory-model queries.
 
-use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
@@ -122,6 +123,61 @@ impl TyCtxt {
     }
 }
 
+/// A value shared by threads through a read-write lock.
+///
+/// The context's caches take `&self` and may write on a miss. A `RefCell` is
+/// cheaper when one thread owns the context, but parallel body checking reads
+/// the same type context from every worker, so the caches use a read-write
+/// lock. Read guards are released before any call that can write, preserving
+/// the no-borrow-across-calls invariant the caches were built with.
+#[derive(Debug, Default)]
+struct Shared<T>(RwLock<T>);
+
+impl<T> Shared<T> {
+    fn borrow(&self) -> RwLockReadGuard<'_, T> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn borrow_mut(&self) -> RwLockWriteGuard<'_, T> {
+        self.0.write().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<T: Clone> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(RwLock::new(self.borrow().clone()))
+    }
+}
+
+/// A copyable counter shared by threads.
+///
+/// The counters are read and written only during lowering and setup, so a
+/// short read-write lock keeps the atomic update simple for values that are not
+/// primitive atomics, such as an optional definition ID.
+#[derive(Debug, Default)]
+struct SharedCell<T>(RwLock<T>);
+
+impl<T: Copy> SharedCell<T> {
+    fn get(&self) -> T {
+        *self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, value: T) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = value;
+    }
+
+    fn take_update<R>(&self, update: impl FnOnce(&mut T) -> R) -> R {
+        let mut value = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        update(&mut value)
+    }
+}
+
+impl<T: Copy + fmt::Debug> Clone for SharedCell<T> {
+    fn clone(&self) -> Self {
+        Self(RwLock::new(self.get()))
+    }
+}
+
 /// Interns types and answers structural queries about them.
 ///
 /// Interning makes type equality a single integer comparison: two types are the
@@ -134,74 +190,74 @@ impl TyCtxt {
 /// across a call, so the interior mutability is unobservable to callers.
 #[derive(Clone, Debug, Default)]
 pub struct TyCtxt {
-    kinds: RefCell<IndexVec<TyId, TyKind>>,
-    interner: RefCell<FxHashMap<TyKind, TyId>>,
-    adts: RefCell<IndexVec<AdtId, AdtDef>>,
+    kinds: Shared<IndexVec<TyId, TyKind>>,
+    interner: Shared<FxHashMap<TyKind, TyId>>,
+    adts: Shared<IndexVec<AdtId, AdtDef>>,
     /// The next inferred region index.
     ///
     /// Two inferred references in one body are different regions even when their
     /// types erase to the same [`TyId`], so allocation cannot be derived from
     /// interning. The counter is per context and monotonic.
-    region_counter: Cell<u32>,
+    region_counter: SharedCell<u32>,
     /// The aggregate reserved for each declaration, so lowering a new HIR into
     /// a reused arena keeps the `AdtId` that cached types already name.
-    adt_by_def: RefCell<FxHashMap<DefId, AdtId>>,
+    adt_by_def: Shared<FxHashMap<DefId, AdtId>>,
     /// Whether the arena is being reused for a recomputation of one HIR unit.
     ///
     /// Only that mode may return an existing aggregate for a declaration. A
     /// fresh context, and every unit test that builds one, must reserve a new
     /// slot even when two declarations happen to share a test-local `DefId`.
-    reuse_adt_defs: Cell<bool>,
+    reuse_adt_defs: SharedCell<bool>,
     /// The aggregate installed for the compiler-provided `ControlFlow` enum.
     ///
     /// Lowering installs the enum into every HIR and records it here so a
     /// consumer can construct `ControlFlow<B, C>` without knowing the enum's
     /// declaration ID. A missing value means the HIR was built without its
     /// built-ins, which is an internal invariant violation.
-    control_flow_adt: Cell<Option<AdtId>>,
+    control_flow_adt: SharedCell<Option<AdtId>>,
     /// The compiler-provided `Try` and `FromResidual` declarations.
     ///
     /// They are recorded during built-in installation so trait references can
     /// be built without threading the HIR's protocol table through every type
     /// constructor.
-    try_trait: Cell<Option<DefId>>,
-    from_residual_trait: Cell<Option<DefId>>,
-    tuples: RefCell<IndexVec<TupleId, Vec<TyId>>>,
-    tuple_interner: RefCell<FxHashMap<Vec<TyId>, TupleId>>,
-    fn_sigs: RefCell<IndexVec<FnSigId, FnSigDef>>,
-    fn_sig_interner: RefCell<FxHashMap<FnSigDef, FnSigId>>,
-    fn_ptrs: RefCell<IndexVec<FnPtrId, FnPtrDef>>,
-    fn_ptr_interner: RefCell<FxHashMap<FnPtrDef, FnPtrId>>,
-    params: RefCell<IndexVec<ParamTyId, ParamTy>>,
-    param_interner: RefCell<FxHashMap<ParamTy, ParamTyId>>,
-    const_params: RefCell<IndexVec<ConstParamId, ConstParam>>,
-    const_param_interner: RefCell<FxHashMap<ConstParam, ConstParamId>>,
+    try_trait: SharedCell<Option<DefId>>,
+    from_residual_trait: SharedCell<Option<DefId>>,
+    tuples: Shared<IndexVec<TupleId, Vec<TyId>>>,
+    tuple_interner: Shared<FxHashMap<Vec<TyId>, TupleId>>,
+    fn_sigs: Shared<IndexVec<FnSigId, FnSigDef>>,
+    fn_sig_interner: Shared<FxHashMap<FnSigDef, FnSigId>>,
+    fn_ptrs: Shared<IndexVec<FnPtrId, FnPtrDef>>,
+    fn_ptr_interner: Shared<FxHashMap<FnPtrDef, FnPtrId>>,
+    params: Shared<IndexVec<ParamTyId, ParamTy>>,
+    param_interner: Shared<FxHashMap<ParamTy, ParamTyId>>,
+    const_params: Shared<IndexVec<ConstParamId, ConstParam>>,
+    const_param_interner: Shared<FxHashMap<ConstParam, ConstParamId>>,
     /// The final `Sized` state of each declared parameter.
     ///
     /// A parameter absent from this map is `Sized`, preserving the behavior of
     /// every caller that creates a parameter directly in a unit test.
-    param_sizedness: RefCell<FxHashMap<ParamTyId, Sizedness>>,
-    substs_arena: RefCell<IndexVec<SubstsId, Vec<GenericArg>>>,
-    substs_interner: RefCell<FxHashMap<Vec<GenericArg>, SubstsId>>,
+    param_sizedness: Shared<FxHashMap<ParamTyId, Sizedness>>,
+    substs_arena: Shared<IndexVec<SubstsId, Vec<GenericArg>>>,
+    substs_interner: Shared<FxHashMap<Vec<GenericArg>, SubstsId>>,
     /// Canonical region lists, one per written aggregate or object instance.
     ///
     /// Entry zero is reserved for [`RegionList::EMPTY`], so every type with no
     /// region shares one handle and erasure always lands on it.
-    region_lists: RefCell<IndexVec<RegionList, Vec<RegionKind>>>,
-    region_list_interner: RefCell<FxHashMap<Vec<RegionKind>, RegionList>>,
+    region_lists: Shared<IndexVec<RegionList, Vec<RegionKind>>>,
+    region_list_interner: Shared<FxHashMap<Vec<RegionKind>, RegionList>>,
     /// Canonical associated-type binding lists.
     ///
     /// Entry zero is reserved for [`BindingsId::EMPTY`]; every other list is
     /// sorted by the associated type's definition before interning. A lookup is
     /// a single map probe, so a trait reference stays `Copy`.
-    bindings_arena: RefCell<IndexVec<BindingsId, Vec<(DefId, TyId)>>>,
-    bindings_interner: RefCell<FxHashMap<Vec<(DefId, TyId)>, BindingsId>>,
+    bindings_arena: Shared<IndexVec<BindingsId, Vec<(DefId, TyId)>>>,
+    bindings_interner: Shared<FxHashMap<Vec<(DefId, TyId)>, BindingsId>>,
     /// The trait and declaration of every associated type, keyed by its item.
     ///
     /// A projection names only the declaration, while selection needs the trait
     /// that declares it; registering both during lowering keeps the answer a
     /// map probe instead of a scan over every trait.
-    assoc_types: RefCell<FxHashMap<DefId, (DefId, AssocTypeDef)>>,
+    assoc_types: Shared<FxHashMap<DefId, (DefId, AssocTypeDef)>>,
     /// The trait and declaration of every associated constant, keyed by its
     /// item.
     ///
@@ -209,9 +265,9 @@ pub struct TyCtxt {
     /// an implementation, so both answers are kept next to each other. A
     /// required declaration has no HIR body, and this record is therefore the
     /// only place its declared type is available to type checking.
-    assoc_consts: RefCell<FxHashMap<DefId, (DefId, AssocConstDef)>>,
-    generics: RefCell<FxHashMap<DefId, Generics>>,
-    param_envs: RefCell<FxHashMap<DefId, ParamEnv>>,
+    assoc_consts: Shared<FxHashMap<DefId, (DefId, AssocConstDef)>>,
+    generics: Shared<FxHashMap<DefId, Generics>>,
+    param_envs: Shared<FxHashMap<DefId, ParamEnv>>,
     /// Evaluated closed type-level const expressions, keyed by their anonymous
     /// body and concrete arguments.
     ///
@@ -220,29 +276,29 @@ pub struct TyCtxt {
     /// templates without an evaluator. Recording each closed result here lets
     /// later substitutions read the concrete value instead of the symbolic
     /// expression.
-    const_eval_cache: RefCell<FxHashMap<(DefId, SubstsId), ConstArg>>,
-    trait_defs: RefCell<FxHashMap<DefId, TraitDef>>,
-    trait_impls: RefCell<Vec<TraitImplDef>>,
-    trait_impl_index: RefCell<FxHashMap<(DefId, ImplHead), Vec<usize>>>,
-    blanket_trait_impls: RefCell<Vec<usize>>,
+    const_eval_cache: Shared<FxHashMap<(DefId, SubstsId), ConstArg>>,
+    trait_defs: Shared<FxHashMap<DefId, TraitDef>>,
+    trait_impls: Shared<Vec<TraitImplDef>>,
+    trait_impl_index: Shared<FxHashMap<(DefId, ImplHead), Vec<usize>>>,
+    blanket_trait_impls: Shared<Vec<usize>>,
     /// The `impl Copy` declaration of every aggregate that opted in.
     ///
     /// Lowering fills this after validating the implementation; see
     /// [`crate::copy`]. A query on a type never observes a half-filled registry,
     /// because lowering finishes before type checking starts.
-    copy_impls: RefCell<CopyImpls>,
+    copy_impls: Shared<CopyImpls>,
     /// Whether each checked closure environment is `Copy`.
     ///
     /// A closure has no user `impl Copy`; type checking records the answer from
     /// the capture storage so later phases (MIR moves, generic `Copy` bounds)
     /// query one source of truth. A missing entry is conservatively not `Copy`.
-    closure_copy: RefCell<FxHashMap<AdtId, bool>>,
+    closure_copy: Shared<FxHashMap<AdtId, bool>>,
     /// The `impl Drop` destructor of every aggregate that declares one.
     ///
     /// Lowering fills this after validating the implementation; see
     /// [`crate::drop`]. A query on a type never observes a half-filled registry,
     /// because lowering finishes before type checking starts.
-    drop_impls: RefCell<DropImpls>,
+    drop_impls: Shared<DropImpls>,
     /// The C ABI facts used to resolve the C scalar type names.
     c_abi: CAbiProperties,
     /// The target pointer width in bits, or `None` for the default width.
@@ -257,14 +313,14 @@ pub struct TyCtxt {
     /// The spelling is diagnostic metadata only: it never takes part in type
     /// identity, equality, or hashing. Types remain interned by their
     /// structural definition and arguments.
-    const_expr_texts: RefCell<FxHashMap<DefId, String>>,
+    const_expr_texts: Shared<FxHashMap<DefId, String>>,
     /// Const expression bodies whose return type is supplied later by type
     /// checking, because the expression is an explicit const argument on a
     /// method call and the selected method's parameter type is not known while
     /// lowering the body.
-    deferred_const_bodies: RefCell<FxHashSet<DefId>>,
+    deferred_const_bodies: Shared<FxHashSet<DefId>>,
     /// The return type resolved for each deferred const expression body.
-    deferred_const_rets: RefCell<FxHashMap<DefId, TyId>>,
+    deferred_const_rets: Shared<FxHashMap<DefId, TyId>>,
     /// The normalized declared return type of each body, recorded by type
     /// checking after const expressions in signatures are evaluated.
     ///
@@ -272,7 +328,7 @@ pub struct TyCtxt {
     /// repeating the evaluator, so a constant or static whose type contains a
     /// const expression reaches layout, evaluation, and code generation with a
     /// concrete type.
-    normalized_declared_rets: RefCell<FxHashMap<DefId, TyId>>,
+    normalized_declared_rets: Shared<FxHashMap<DefId, TyId>>,
 }
 
 impl TyCtxt {
@@ -413,11 +469,12 @@ impl TyCtxt {
 
     /// Interns `kind` and returns its canonical ID.
     pub fn intern(&self, kind: TyKind) -> TyId {
-        if let Some(&id) = self.interner.borrow().get(&kind) {
+        let mut interner = self.interner.borrow_mut();
+        if let Some(&id) = interner.get(&kind) {
             return id;
         }
         let id = self.kinds.borrow_mut().push(kind);
-        self.interner.borrow_mut().insert(kind, id);
+        interner.insert(kind, id);
         id
     }
 
@@ -553,11 +610,12 @@ impl TyCtxt {
             index,
             name,
         };
-        if let Some(&id) = self.param_interner.borrow().get(&data) {
+        let mut interner = self.param_interner.borrow_mut();
+        if let Some(&id) = interner.get(&data) {
             return id;
         }
         let id = self.params.borrow_mut().push(data);
-        self.param_interner.borrow_mut().insert(data, id);
+        interner.insert(data, id);
         id
     }
 
@@ -603,11 +661,12 @@ impl TyCtxt {
             name,
             ty,
         };
-        if let Some(&id) = self.const_param_interner.borrow().get(&data) {
+        let mut interner = self.const_param_interner.borrow_mut();
+        if let Some(&id) = interner.get(&data) {
             return id;
         }
         let id = self.const_params.borrow_mut().push(data);
-        self.const_param_interner.borrow_mut().insert(data, id);
+        interner.insert(data, id);
         id
     }
 
@@ -630,8 +689,8 @@ impl TyCtxt {
             return;
         }
         {
-            let mut params = self.const_params.borrow_mut();
             let mut interner = self.const_param_interner.borrow_mut();
+            let mut params = self.const_params.borrow_mut();
             let mut updated = previous;
             interner.remove(&previous);
             updated.ty = ty;
@@ -811,11 +870,12 @@ impl TyCtxt {
 
     /// Interns an ordered list of mixed type and const arguments.
     pub fn generic_substs(&self, args: &[GenericArg]) -> SubstsId {
-        if let Some(&id) = self.substs_interner.borrow().get(args) {
+        let mut interner = self.substs_interner.borrow_mut();
+        if let Some(&id) = interner.get(args) {
             return id;
         }
         let id = self.substs_arena.borrow_mut().push(args.to_vec());
-        self.substs_interner.borrow_mut().insert(args.to_vec(), id);
+        interner.insert(args.to_vec(), id);
         id
     }
 
@@ -825,8 +885,11 @@ impl TyCtxt {
     /// tell two inferred references apart even when their types erase to the
     /// same [`TyId`].
     pub fn fresh_region(&self) -> RegionKind {
-        let index = self.region_counter.get();
-        self.region_counter.set(index + 1);
+        let index = self.region_counter.take_update(|counter| {
+            let index = *counter;
+            *counter = index + 1;
+            index
+        });
         RegionKind::Infer(
             crate::region::RegionVid::from_u32(index).expect("region indices fit in u32"),
         )
@@ -879,7 +942,8 @@ impl TyCtxt {
         if regions.is_empty() {
             return RegionList::EMPTY;
         }
-        if let Some(&id) = self.region_list_interner.borrow().get(regions) {
+        let mut interner = self.region_list_interner.borrow_mut();
+        if let Some(&id) = interner.get(regions) {
             return id;
         }
         let mut arena = self.region_lists.borrow_mut();
@@ -889,10 +953,7 @@ impl TyCtxt {
             arena.push(Vec::new());
         }
         let id = arena.push(regions.to_vec());
-        drop(arena);
-        self.region_list_interner
-            .borrow_mut()
-            .insert(regions.to_vec(), id);
+        interner.insert(regions.to_vec(), id);
         id
     }
 
@@ -935,7 +996,8 @@ impl TyCtxt {
             canonical.windows(2).all(|pair| pair[0].0 != pair[1].0),
             "an associated type may be bound only once"
         );
-        if let Some(&id) = self.bindings_interner.borrow().get(&canonical) {
+        let mut interner = self.bindings_interner.borrow_mut();
+        if let Some(&id) = interner.get(&canonical) {
             return id;
         }
         let mut arena = self.bindings_arena.borrow_mut();
@@ -945,8 +1007,7 @@ impl TyCtxt {
             arena.push(Vec::new());
         }
         let id = arena.push(canonical.clone());
-        drop(arena);
-        self.bindings_interner.borrow_mut().insert(canonical, id);
+        interner.insert(canonical, id);
         id
     }
 
@@ -1147,8 +1208,9 @@ impl TyCtxt {
     /// impls have a parameter head and are kept separately, because they may
     /// apply to a goal with any head.
     pub fn push_trait_impl(&self, implementation: TraitImplDef) {
-        let index = self.trait_impls.borrow().len();
         let head = self.impl_head(implementation.trait_ref.self_ty);
+        let mut implementations = self.trait_impls.borrow_mut();
+        let index = implementations.len();
         if head == ImplHead::Param {
             self.blanket_trait_impls.borrow_mut().push(index);
         } else {
@@ -1158,7 +1220,7 @@ impl TyCtxt {
                 .or_default()
                 .push(index);
         }
-        self.trait_impls.borrow_mut().push(implementation);
+        implementations.push(implementation);
     }
 
     /// Returns every trait implementation in declaration order.
@@ -1410,22 +1472,9 @@ impl TyCtxt {
         kind: AdtKind,
         repr: crate::AdtRepr,
     ) -> AdtId {
-        if self.reuse_adt_defs.get()
-            && let Some(&adt) = self.adt_by_def.borrow().get(&def)
-        {
-            self.adts.borrow_mut()[adt] = AdtDef {
-                def,
-                name,
-                kind,
-                repr,
-                generic_count: 0,
-                fields: Vec::new(),
-                variants: Vec::new(),
-                dropless: false,
-            };
-            return adt;
-        }
-        let adt = self.adts.borrow_mut().push(AdtDef {
+        let mut by_def = self.adt_by_def.borrow_mut();
+        let mut adts = self.adts.borrow_mut();
+        let definition = AdtDef {
             def,
             name,
             kind,
@@ -1434,8 +1483,15 @@ impl TyCtxt {
             fields: Vec::new(),
             variants: Vec::new(),
             dropless: false,
-        });
-        self.adt_by_def.borrow_mut().insert(def, adt);
+        };
+        if self.reuse_adt_defs.get()
+            && let Some(&adt) = by_def.get(&def)
+        {
+            adts[adt] = definition;
+            return adt;
+        }
+        let adt = adts.push(definition);
+        by_def.insert(def, adt);
         adt
     }
 
@@ -1873,13 +1929,17 @@ impl TyCtxt {
         if elements.is_empty() {
             return self.unit_ty();
         }
-        if let Some(&tuple) = self.tuple_interner.borrow().get(elements) {
-            return self.intern(TyKind::Tuple(tuple));
-        }
-        let tuple = self.tuples.borrow_mut().push(elements.to_vec());
-        self.tuple_interner
-            .borrow_mut()
-            .insert(elements.to_vec(), tuple);
+        let tuple = {
+            let mut interner = self.tuple_interner.borrow_mut();
+            match interner.get(elements) {
+                Some(&tuple) => tuple,
+                None => {
+                    let tuple = self.tuples.borrow_mut().push(elements.to_vec());
+                    interner.insert(elements.to_vec(), tuple);
+                    tuple
+                }
+            }
+        };
         self.intern(TyKind::Tuple(tuple))
     }
 
@@ -1917,13 +1977,15 @@ impl TyCtxt {
     /// ABI, parameters, result, and variadicity share one [`TyId`]. The returned
     /// type is the pointee of a raw function pointer, never a value type.
     pub fn fn_sig_ty(&self, signature: FnSigDef) -> TyId {
-        let existing = self.fn_sig_interner.borrow().get(&signature).copied();
-        let id = match existing {
-            Some(id) => id,
-            None => {
-                let id = self.fn_sigs.borrow_mut().push(signature.clone());
-                self.fn_sig_interner.borrow_mut().insert(signature, id);
-                id
+        let id = {
+            let mut interner = self.fn_sig_interner.borrow_mut();
+            match interner.get(&signature) {
+                Some(&id) => id,
+                None => {
+                    let id = self.fn_sigs.borrow_mut().push(signature.clone());
+                    interner.insert(signature, id);
+                    id
+                }
             }
         };
         self.intern(TyKind::FnSig(id))
@@ -1963,13 +2025,15 @@ impl TyCtxt {
     /// The definition is interned structurally, so two occurrences with the
     /// same parameters, result, and safety qualifier share one [`TyId`].
     pub fn fn_ptr_ty(&self, definition: FnPtrDef) -> TyId {
-        let existing = self.fn_ptr_interner.borrow().get(&definition).copied();
-        let id = match existing {
-            Some(id) => id,
-            None => {
-                let id = self.fn_ptrs.borrow_mut().push(definition.clone());
-                self.fn_ptr_interner.borrow_mut().insert(definition, id);
-                id
+        let id = {
+            let mut interner = self.fn_ptr_interner.borrow_mut();
+            match interner.get(&definition) {
+                Some(&id) => id,
+                None => {
+                    let id = self.fn_ptrs.borrow_mut().push(definition.clone());
+                    interner.insert(definition, id);
+                    id
+                }
             }
         };
         self.intern(TyKind::FnPtr(id))
@@ -2759,6 +2823,26 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(ctxt.len(), 1);
         assert!(!ctxt.is_empty());
+    }
+
+    #[test]
+    fn concurrent_interning_yields_one_id_per_kind() {
+        let ctxt = TyCtxt::new();
+        let int = ctxt.int_ty(IntTy::I32);
+        let ids: Vec<TyId> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let ctxt = &ctxt;
+                    scope.spawn(move || (0..64).map(|_| ctxt.ref_ty(int)).collect::<Vec<_>>())
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().expect("worker joins"))
+                .collect()
+        });
+        assert!(ids.iter().all(|id| *id == ids[0]));
+        assert_eq!(ctxt.len(), 2, "one int and one reference type are interned");
     }
 
     #[test]

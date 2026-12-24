@@ -147,6 +147,21 @@ impl Fixture {
         crate::check_body(hir, body, &self.dcx, &self.interner);
     }
 
+    /// Runs the pipeline through borrow checking with explicit scheduling.
+    pub(crate) fn check_with(&self, options: &crate::CheckOptions) -> crate::CheckOutcome {
+        let (hir, mir) = self.lower();
+        let program = seal_const_eval::evaluate(&hir, &mir, &self.dcx, &self.interner, 64);
+        crate::check_with(
+            &hir,
+            &mir,
+            Some(&program),
+            &self.dcx,
+            &self.interner,
+            options,
+            &seal_profiling::Profiler::disabled(),
+        )
+    }
+
     pub(crate) fn diagnostics(&self) -> Vec<Diagnostic> {
         self.recording.diagnostics()
     }

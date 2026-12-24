@@ -27,6 +27,7 @@ mod match_guards;
 mod methods;
 mod owned_view_matrix;
 mod owned_views;
+mod parallel;
 mod payloads;
 mod raw_view_matrix;
 mod reference_patterns;

@@ -217,6 +217,61 @@ fn run_rejects_non_host_targets_before_building() {
 }
 
 #[test]
+fn time_passes_prints_one_aggregated_row_per_phase() {
+    let dir = TempDir::new("time-passes");
+    let source = dir.join("main.sl");
+    let mut text = String::from("func work(value: i32) -> i32 {\n");
+    for index in 0..20 {
+        text.push_str(&format!("  let helper{index} = value + {index};\n"));
+    }
+    text.push_str("  helper19\n}\n");
+    fs::write(&source, text).expect("the source is written");
+    let output = sealc(&[
+        "check",
+        "--no-stdlib",
+        "--no-prelude",
+        "--time-passes",
+        source.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report = stderr(&output);
+    assert!(report.contains("phase"), "missing report header: {report}");
+    assert!(report.contains("count"), "missing count column: {report}");
+    assert!(
+        report.contains("borrowck"),
+        "missing borrowck row: {report}"
+    );
+    assert_eq!(
+        report.matches("typeck-body").count(),
+        1,
+        "per-body phase must print one aggregated row: {report}"
+    );
+    assert!(
+        report.lines().count() < 64,
+        "the report must not print per-body spam: {report}"
+    );
+}
+
+#[test]
+fn time_passes_stays_silent_without_the_flag() {
+    let dir = TempDir::new("time-passes-off");
+    let source = dir.join("main.sl");
+    fs::write(&source, "func main() -> i32 { 42 }\n").expect("the source is written");
+    let output = sealc(&[
+        "check",
+        "--no-stdlib",
+        "--no-prelude",
+        source.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report = stderr(&output);
+    assert!(
+        !report.contains("phase") && !report.contains("borrowck"),
+        "timing lines printed without --time-passes: {report}"
+    );
+}
+
+#[test]
 fn check_writes_no_artifact() {
     let dir = TempDir::new("check");
     let source = dir.join("main.sl");

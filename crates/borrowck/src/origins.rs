@@ -11,6 +11,7 @@
 //! against the current state.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use seal_const_eval::{AllocId, AllocSource, ConstProgram, ConstValue};
 use seal_def::DefId;
@@ -153,11 +154,21 @@ pub(crate) enum StorageKey {
 /// storage it came from, so its accesses conflict with that storage without
 /// aliasing every live loan. `unknown` is reserved for a source the analysis
 /// cannot name at all; it makes the value alias every live location.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct OriginSet {
-    keys: FxHashSet<StorageKey>,
+    keys: Vec<StorageKey>,
     unknown: bool,
 }
+
+impl PartialEq for OriginSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.unknown == other.unknown
+            && self.keys.len() == other.keys.len()
+            && self.keys.iter().all(|key| other.keys.contains(key))
+    }
+}
+
+impl Eq for OriginSet {}
 
 impl OriginSet {
     /// Returns a set naming exactly the pointee of `local`, a reference whose
@@ -174,7 +185,7 @@ impl OriginSet {
     /// Returns a set that may name any storage.
     pub(crate) fn unknown() -> Self {
         Self {
-            keys: FxHashSet::default(),
+            keys: Vec::new(),
             unknown: true,
         }
     }
@@ -254,7 +265,9 @@ impl OriginSet {
     }
 
     fn insert(&mut self, key: StorageKey) {
-        self.keys.insert(key);
+        if !self.keys.contains(&key) {
+            self.keys.push(key);
+        }
     }
 
     fn insert_unknown(&mut self) {
@@ -269,28 +282,34 @@ impl OriginSet {
             changed = true;
         }
         for key in &other.keys {
-            changed |= self.keys.insert(key.clone());
+            if !self.keys.contains(key) {
+                self.keys.push(key.clone());
+                changed = true;
+            }
         }
         changed
     }
 }
 
 /// A local's reference paths and the storage they may name.
+///
+/// The paths are shared behind an `Arc` so a state snapshot copies only the
+/// per-local handles; a transfer clones the path table of the local it writes.
 #[derive(Clone, Debug, Default)]
 struct LocalOrigins {
-    paths: Vec<(Vec<Projection>, OriginSet)>,
+    paths: Rc<Vec<(Vec<Projection>, OriginSet)>>,
 }
 
 /// The storage every reference path may name at one program point.
 #[derive(Clone, Debug)]
 pub(crate) struct OriginState {
-    locals: Vec<LocalOrigins>,
+    locals: Rc<Vec<LocalOrigins>>,
 }
 
 impl OriginState {
     fn new(local_count: usize) -> Self {
         Self {
-            locals: vec![LocalOrigins::default(); local_count],
+            locals: Rc::new(vec![LocalOrigins::default(); local_count]),
         }
     }
 
@@ -304,7 +323,7 @@ impl OriginState {
         };
         let mut set = OriginSet::default();
         let access = union_normalized(&place.projections);
-        for (path, origins) in &self.locals[local.index() as usize].paths {
+        for (path, origins) in self.locals[local.index() as usize].paths.iter() {
             if overlaps(path, access) {
                 set.extend(origins);
             }
@@ -321,8 +340,34 @@ impl OriginState {
         };
         // A union shares one storage region across all its fields, so the
         // recorded path stops at the union base.
-        let projections = union_normalized(&place.projections).to_vec();
-        let paths = &mut self.locals[local.index() as usize].paths;
+        let projections = union_normalized(&place.projections);
+        let current = &self.locals[local.index() as usize].paths;
+        if origins.is_empty() {
+            if !current
+                .iter()
+                .any(|(path, _)| path.starts_with(projections))
+            {
+                return;
+            }
+        } else {
+            let mut same = false;
+            let mut differs = false;
+            for (path, existing) in current.iter() {
+                if path.starts_with(projections) {
+                    if path.as_slice() == projections && *existing == origins {
+                        same = true;
+                    } else {
+                        differs = true;
+                    }
+                }
+            }
+            if same && !differs {
+                return;
+            }
+        }
+        let projections = projections.to_vec();
+        let locals = Rc::make_mut(&mut self.locals);
+        let paths = Rc::make_mut(&mut locals[local.index() as usize].paths);
         paths.retain(|(path, _)| !path.starts_with(&projections));
         if !origins.is_empty() {
             paths.push((projections, origins));
@@ -336,17 +381,29 @@ impl OriginState {
         let Some(local) = place.local_id() else {
             return;
         };
-        self.locals[local.index() as usize]
-            .paths
-            .retain(|(path, _)| !path.starts_with(&place.projections));
+        let projections = union_normalized(&place.projections);
+        let current = &self.locals[local.index() as usize].paths;
+        if !current
+            .iter()
+            .any(|(path, _)| path.starts_with(projections))
+        {
+            return;
+        }
+        let locals = Rc::make_mut(&mut self.locals);
+        let paths = Rc::make_mut(&mut locals[local.index() as usize].paths);
+        paths.retain(|(path, _)| !path.starts_with(projections));
     }
 
     /// Unions `other` into this state, returning whether anything changed.
     fn join(&mut self, other: &Self) -> bool {
         let mut changed = false;
         for (local, other_local) in other.locals.iter().enumerate() {
-            let paths = &mut self.locals[local].paths;
-            for (path, origins) in &other_local.paths {
+            if other_local.paths.is_empty() {
+                continue;
+            }
+            let locals = Rc::make_mut(&mut self.locals);
+            let paths = Rc::make_mut(&mut locals[local].paths);
+            for (path, origins) in other_local.paths.iter() {
                 match paths.iter_mut().find(|(existing, _)| existing == path) {
                     Some((_, existing)) => changed |= existing.extend(origins),
                     None => {

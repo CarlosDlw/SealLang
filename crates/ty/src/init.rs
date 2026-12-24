@@ -13,6 +13,7 @@
 //! lattice needs the field types.
 
 use std::hash::Hash;
+use std::sync::Arc;
 
 use seal_def::DefId;
 use seal_hash::{FxHashMap, FxHashSet};
@@ -65,16 +66,26 @@ enum Entry {
     UnionUnknown,
 }
 
+/// The initialization entries recorded for one root.
+type PathMap = FxHashMap<Box<[PathElem]>, Entry>;
+
+/// All roots of one snapshot, each path map shared with other snapshots.
+type RootMap<K> = FxHashMap<K, Arc<PathMap>>;
+
 /// Definite-initialization facts for a set of move paths.
+///
+/// The dataflow passes snapshot the state before every statement. Sharing each
+/// map behind an `Arc` makes a snapshot a reference-count bump instead of a
+/// deep copy of every root and path; a mutation clones only the map it changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InitPaths<K: Copy + Eq + Hash> {
-    entries: FxHashMap<K, FxHashMap<Box<[PathElem]>, Entry>>,
+    entries: Arc<RootMap<K>>,
 }
 
 impl<K: Copy + Eq + Hash> Default for InitPaths<K> {
     fn default() -> Self {
         Self {
-            entries: FxHashMap::default(),
+            entries: Arc::new(FxHashMap::default()),
         }
     }
 }
@@ -83,6 +94,28 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
     /// Creates an empty set of facts: every path is uninitialized.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the paths recorded for `root`, if any.
+    fn paths(&self, root: K) -> Option<&PathMap> {
+        self.entries.get(&root).map(Arc::as_ref)
+    }
+
+    /// Returns the paths recorded for `root`, creating them if needed, and
+    /// copies them only when another snapshot still shares them.
+    fn paths_mut(&mut self, root: K) -> &mut PathMap {
+        let entries = Arc::make_mut(&mut self.entries);
+        let paths = entries
+            .entry(root)
+            .or_insert_with(|| Arc::new(FxHashMap::default()));
+        Arc::make_mut(paths)
+    }
+
+    /// Drops the paths of `root`; the outer map is copied only when shared.
+    fn remove_root(&mut self, root: K) {
+        if self.entries.contains_key(&root) {
+            Arc::make_mut(&mut self.entries).remove(&root);
+        }
     }
 
     /// Records that `root` plus `path` is initialized, covering descendants.
@@ -125,7 +158,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
         source: K,
         source_path: &[PathElem],
     ) {
-        let Some(paths) = self.entries.get(&source).cloned() else {
+        let Some(paths) = self.paths(source) else {
             return;
         };
         let mut copied = Vec::new();
@@ -135,7 +168,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
             }
             let mut target = destination_path.to_vec();
             target.extend_from_slice(&path[source_path.len()..]);
-            copied.push((target, entry));
+            copied.push((target, *entry));
         }
         copied.sort_by_key(|(path, _)| path.len());
         for (path, entry) in copied {
@@ -166,7 +199,8 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
             return;
         }
 
-        if let Some(paths) = self.entries.get_mut(&root) {
+        if self.entries.contains_key(&root) {
+            let paths = self.paths_mut(root);
             // What is invalidated is the proof of which field is active, not
             // the presence of the value: the union keeps holding its bytes.
             // Every removed activity fact becomes an initialized one, so a
@@ -187,20 +221,21 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
                 paths.insert(existing, Entry::Initialized);
             }
             if paths.is_empty() {
-                self.entries.remove(&root);
+                self.remove_root(root);
             }
         }
     }
 
     /// Drops every recorded fact at or below `path`.
     pub fn clear(&mut self, root: K, path: &[PathElem]) {
-        if let Some(paths) = self.entries.get_mut(&root) {
+        if self.entries.contains_key(&root) {
+            let paths = self.paths_mut(root);
             paths.retain(|existing, _| {
                 !(existing.as_ref() == path
                     || (existing.len() > path.len() && existing.starts_with(path)))
             });
             if paths.is_empty() {
-                self.entries.remove(&root);
+                self.remove_root(root);
             }
         }
     }
@@ -213,7 +248,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
     /// move facts would add nothing, and copying a `Moved` fact would wrongly
     /// claim that the destination was consumed.
     pub fn union_facts(&self, root: K, base_path: &[PathElem]) -> Vec<(Vec<PathElem>, DefId)> {
-        let Some(paths) = self.entries.get(&root) else {
+        let Some(paths) = self.paths(root) else {
             return Vec::new();
         };
         let mut facts = Vec::new();
@@ -255,7 +290,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
     }
 
     fn set(&mut self, root: K, path: &[PathElem], entry: Entry) {
-        let paths = self.entries.entry(root).or_default();
+        let paths = self.paths_mut(root);
         paths.retain(|existing, _| !(existing.len() > path.len() && existing.starts_with(path)));
         paths.insert(path.into(), entry);
     }
@@ -327,7 +362,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
     }
 
     fn nearest_len(&self, root: K, path: &[PathElem]) -> Option<usize> {
-        let paths = self.entries.get(&root)?;
+        let paths = self.paths(root)?;
         (0..=path.len())
             .rev()
             .find(|len| paths.contains_key(&path[..*len]))
@@ -357,19 +392,24 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
     /// path moved on either side is treated as moved, because the merged point
     /// may observe the moved value.
     pub fn join(&mut self, other: &Self) {
-        let roots: FxHashSet<K> = self
-            .entries
-            .keys()
-            .chain(other.entries.keys())
-            .copied()
-            .collect();
+        let mut roots: Vec<K> = Vec::with_capacity(self.entries.len() + other.entries.len());
+        for &root in self.entries.keys() {
+            roots.push(root);
+        }
+        for &root in other.entries.keys() {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        let mut entries = std::mem::take(&mut self.entries);
+        let map = Arc::make_mut(&mut entries);
 
         for root in roots {
-            let left = self.entries.get(&root).cloned();
+            let left = map.get(&root).cloned();
             let right = other.entries.get(&root).cloned();
-            let mut merged: FxHashMap<Box<[PathElem]>, Entry> = FxHashMap::default();
+            let mut merged: PathMap = FxHashMap::default();
 
-            match (left.as_ref(), right.as_ref()) {
+            match (left.as_deref(), right.as_deref()) {
                 (Some(left), Some(right)) => {
                     let paths: FxHashSet<&Box<[PathElem]>> =
                         left.keys().chain(right.keys()).collect();
@@ -410,15 +450,16 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
             }
 
             if merged.is_empty() {
-                self.entries.remove(&root);
+                map.remove(&root);
             } else {
-                self.entries.insert(root, merged);
+                map.insert(root, Arc::new(merged));
             }
         }
+        self.entries = entries;
     }
 
     fn nearest(&self, root: K, path: &[PathElem]) -> Option<Entry> {
-        let paths = self.entries.get(&root)?;
+        let paths = self.paths(root)?;
         for len in (0..=path.len()).rev() {
             if let Some(entry) = paths.get(&path[..len]) {
                 return Some(*entry);
@@ -428,7 +469,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
     }
 
     fn descendant_moved(&self, root: K, path: &[PathElem]) -> bool {
-        self.entries.get(&root).is_some_and(|paths| {
+        self.paths(root).is_some_and(|paths| {
             paths.iter().any(|(candidate, entry)| {
                 *entry == Entry::Moved
                     && candidate.len() > path.len()
@@ -438,7 +479,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
     }
 
     fn has_descendants(&self, root: K, path: &[PathElem]) -> bool {
-        self.entries.get(&root).is_some_and(|paths| {
+        self.paths(root).is_some_and(|paths| {
             paths
                 .keys()
                 .any(|candidate| candidate.len() > path.len() && candidate.starts_with(path))
@@ -485,7 +526,7 @@ impl<K: Copy + Eq + Hash> InitPaths<K> {
                 initialized
             }
             TyKind::Array { element, length } => {
-                let recorded = self.entries.get(&root).map_or(0, |paths| paths.len());
+                let recorded = self.paths(root).map_or(0, |paths| paths.len());
                 // A symbolic length has no finite walk here; only a concrete
                 // length can prove every element initialized.
                 let Some(length) = tcx.const_to_u64(length) else {
