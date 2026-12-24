@@ -1559,6 +1559,33 @@ the work tree.
 
 ### Measurements
 
+Command benchmark fixture: `benchmarks/command-performance/` with the
+repeatable probe `scripts/command-bench.py` (Linux 4-CPU host, release binary,
+2026-12-24, one repeat with `--repeats 1`; each row records wall / user CPU /
+peak RSS; full JSON in `target/tmp/command-bench.json`). The fixture has one
+library, one unit test, eight automatic integration files grouped into
+`tests`, and one noisy test that passes with more than 64 KiB of output.
+
+| Command | Mode | Jobs 1 | Jobs 2 | Jobs 4 |
+|---------|------|--------|--------|--------|
+| `seal check` | uncached | 7.204 s / 221.6 MiB | 2.612 s / 223.8 MiB | 2.653 s / 224.1 MiB |
+| `seal check` | cold | 2.548 s / 222.5 MiB | 2.608 s / 222.8 MiB | 2.574 s / 221.8 MiB |
+| `seal check` | warm | 0.058 s / 33.6 MiB | 0.052 s / 33.6 MiB | 0.050 s / 33.7 MiB |
+| `seal build` | cold | 8.325 s / 281.8 MiB | 8.350 s / 280.4 MiB | 8.364 s / 281.5 MiB |
+| `seal build` | warm | 0.092 s / 36.0 MiB | 0.080 s / 35.8 MiB | 0.082 s / 36.1 MiB |
+| `seal test` | uncached | 17.928 s / 465.7 MiB | 17.608 s / 462.9 MiB | 9.724 s / 514.4 MiB |
+| `seal test` | cold | 18.359 s / 515.8 MiB | 9.622 s / 483.7 MiB | 9.669 s / 503.7 MiB |
+| `seal test` | warm | 0.428 s / 37.9 MiB | 0.237 s / 38.0 MiB | 0.244 s / 38.2 MiB |
+
+The fixture shows the intended shape: warm check is a cache lookup (about
+0.05 s), warm build and test are full hits (under 0.1 s and under 0.25 s at
+jobs 2/4), parallel test builds cut cold wall time roughly in half, and cache
+prune honors a 256 KiB budget while verify and clean succeed. The audit baseline
+on `mathtest`/`sllvm` (warm check 4.01-9.21 s, two test targets 806.7 MiB) and
+the phase benchmarks are recorded in
+`.local/seal-command-performance-implementation-plan.md`; that plan file is a
+local planning artifact and is not part of the repository.
+
 Measured on 2026-11-21 with `cargo bench -p seal-query` in release mode on the
 Linux development host. Numbers vary with the machine and load; the counts are
 deterministic.

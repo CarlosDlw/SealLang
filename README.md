@@ -212,7 +212,7 @@ seal init [--template bin|lib|workspace|kernel|compiler]
 seal build [TARGET...] [-p PACKAGE] [--workspace] [--all-targets] [--release] [-g|--debug]
 seal check [TARGET...] [-p PACKAGE] [--workspace]
 seal run [TARGET...] [-p PACKAGE] [--bin NAME] [-g|--debug] [-- <ARGS>...]
-seal test [--filter TEXT] [--partition INDEX/TOTAL] [--format junit]
+seal test [--filter TEXT] [--partition INDEX/TOTAL] [--format junit] [-j|--jobs N] [--retries N] [--timeout SECONDS]
 seal bench [--iterations N] [--baseline FILE]
 seal doc [-p PACKAGE] [--format html|json] [--serve]
 seal api [-p PACKAGE] [--json]
@@ -266,7 +266,14 @@ sealc help [COMMAND]
 `build` and `check` both accept `--target`, `--language-version`,
 `--allow-unstable-features`, and the diagnostic options (`--error-format`,
 `--color`, `--max-errors`, `--remap-path-prefix`, `--time-passes`,
-`--timings=macros`).
+`--timings=macros`). Project commands also accept global resource flags
+`--memory-budget <MIB>`, `--macro-memory <MIB>`, and
+`--macro-watchdog <SECONDS>`, plus `-j/--jobs` and `--no-cache` where they
+apply. The memory budget lowers the effective job count;
+`seal config --key jobs-effective` reports the result. Macro memory defaults to half the budget, clamped to 256
+MiB through 4 GiB. `seal test` groups automatic integration files into the
+`tests` target, runs filters against qualified names, and keeps retries,
+timeouts, and bounded 64 KiB output capture.
 
 `--timings=macros` prints what the macro work cost: how long compiling supermacro
 definitions took, how long running invocations took, how many invocations the
@@ -456,7 +463,19 @@ PubGrub resolution with a deterministic lockfile; the registry client verifies
 TUF metadata and archive checksums, supports vendoring and offline builds, and
 publishes immutable versions with an API snapshot, CycloneDX SBOM, provenance,
 and a Merkle transparency log. Remote cache and execution use REAPI v2 and fall
-back locally on infrastructure failures. See
+back locally on infrastructure failures. The action cache is the single
+authoritative store under `seal/cache`: action records reference CAS objects
+directly, objects stream through 64 KiB buffers, and no duplicate `.sealmono`
+payloads are written. `seal cache stats` and `verify` account for every
+namespace; `prune` enforces `--max-size` and `--older-than` across all
+namespaces under a lease-safe control lock. `[cache] max-size`,
+`SEAL_CACHE_MAX_SIZE`, and user `cache-max-size` configure the 4 GiB default
+budget, and successful builds or checks prune best effort. The repeatable
+benchmark fixture in
+[`benchmarks/command-performance`](benchmarks/command-performance) and probe
+[`scripts/command-bench.py`](scripts/command-bench.py) record wall, CPU, and
+peak RSS for `check`, `build`, and `test` at jobs 1/2/4 in uncached, cold, and
+warm modes. See
 [`docs/project/architecture.md`](docs/project/architecture.md) for the layer
 boundaries and [`docs/project/acceptance.md`](docs/project/acceptance.md) for
 the complete acceptance matrix.

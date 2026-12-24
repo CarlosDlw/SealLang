@@ -105,6 +105,28 @@ unchanged sources are not dropped. Check records use action format version 4.
 See [builds.md](builds.md) for the action graph, cache layout, sandbox,
 generators, native dependencies, and tasks.
 
+## Resource limits and combined runs
+
+Global flags `--memory-budget <MIB>` (`SEAL_MEMORY_BUDGET`), `--macro-memory
+<MIB>`, and `--macro-watchdog <SECONDS>` bound memory and macro execution for
+every project command. `-j/--jobs` sets the requested worker ceiling; the
+effective count is the minimum of the ceiling, detected CPUs, and the memory
+budget, and `seal config --key jobs-effective` or `--verbose` reports it. An
+explicit `--jobs` above the budget warns once; automatic values lower silently.
+Macro memory defaults to half the budget, clamped to 256 MiB through 4 GiB and
+never above the budget, unless `--macro-memory` overrides it. `--no-cache`
+bypasses action-cache reads and writes. One-shot builds, checks, and tests use
+ephemeral compiler sessions and release them per target; `watch` keeps a bounded
+persistent session.
+
+`seal test` selects the `unit` target and grouped automatic integration target
+`tests` by default; a positional file stem selects only that target, filters
+match qualified names, and `--retries`, `--timeout`, `--partition`, `--stress`,
+and `--no-fail-fast` keep per-test isolation with bounded 64 KiB capture. See
+[testing.md](../language/testing.md) and [builds.md](builds.md). The command
+benchmark fixture is in `benchmarks/command-performance/` and the repeatable
+probe is `scripts/command-bench.py`.
+
 ## Cache and cleaning
 
 ```console
@@ -546,7 +568,7 @@ registry check validates the URL and reports whether the configured token
 variable is set. Manifest warnings include unknown keys and suggestions.
 `--fix` creates the cache and target directories, repairs the lockfile, and
 never changes source files; it never deletes data. `--json` emits the same
-checks as one object with `version: 3`.
+checks as one object with `version: 4`.
 
 ## Configuration, watch, completions, and lint
 

@@ -176,6 +176,23 @@ source of truth for compilation, tests, documentation, and publishing.
 - `seal verify-repro` builds a self-contained project in two directories and
   compares every artifact byte for byte. Paths are remapped, archives are
   ordered, and lockfiles are deterministic and relative.
+- The action cache is the single authoritative store under `seal/cache`:
+  action records reference CAS objects directly, objects and `.sealmono`
+  archives stream through 64 KiB buffers, and no duplicate frontend payloads
+  are written. `seal cache stats` and `verify` cover every namespace;
+  `seal cache prune` enforces `--max-size` and `--older-than` across objects,
+  action records, expansion entries, legacy query payloads, stale temporary
+  files, and dead locks, removes action records with unreferenced objects, and
+  skips content eviction while a live build lease exists. A successful build
+  or check automatically prunes over budget. `[cache] max-size`,
+  `SEAL_CACHE_MAX_SIZE`, and user `cache-max-size` override the 4 GiB default.
+  Cache format version 2 uses the `SEALQC02` magic; action record format
+  version 4 invalidates earlier records.
+- One-shot compiles use ephemeral sessions and release each target's state;
+  persistent watch sessions stay bounded by entry count, bytes, and source
+  generations. The build, check, and test schedulers honor a shared memory
+  budget and resource classes, including concurrent frontends and per-CGU
+  codegen, without a `FRONTEND_LOCK`.
 - Pinned toolchains and target specifications are checksum-verified. A
   `runtime = "none"` target links `_start` without the Seal runtime and traps on
   panic; cross targets use the declared linker and sysroot or fail as `E8062`.
@@ -184,8 +201,15 @@ source of truth for compilation, tests, documentation, and publishing.
   JSON, color, remap, and max-errors; deterministic exit 0/1 results are cached
   and environment guards are not. Parallel checks honor the memory budget and
   replay in selection order; check writes no target artifacts. Cached frontend
-  hits replay compiler warnings, and action record format version 3 invalidates
+  hits replay compiler warnings, and action record format version 4 invalidates
   earlier records.
+- Resource limits are explicit: `--memory-budget`/`SEAL_MEMORY_BUDGET` bounds
+  scheduling, `--jobs` above the budget is reduced with one warning, macro
+  memory defaults to half the budget clamped to 256 MiB through 4 GiB with
+  `--macro-memory` and `--macro-watchdog` overrides, and one-shot targets
+  release compiler sessions. The test runner discovers entries from build
+  metadata, drains and captures at most 64 KiB per stream, and keeps per-test
+  process isolation, retries, and process-group timeouts.
 - Incremental queries, persistent sessions, and `seal watch` reuse only values
   whose inputs and fingerprints are unchanged.
 
@@ -228,7 +252,11 @@ source of truth for compilation, tests, documentation, and publishing.
 - `seal doc`, `seal api`, and `seal semver-check` share one public-API snapshot.
   `seal metadata` is the versioned editor/CI model; `seal doctor` reports the
   toolchain, target, linker, sandbox, registry, manifest, cache, lockfile, and
-  disk state.
+  disk state, including cache bytes against the configured budget.
+- The repeatable command benchmark fixture is `benchmarks/command-performance/`
+  and its probe is `scripts/command-bench.py`; both cover `check`, `build`, and
+  `test` at jobs 1/2/4 in uncached, cold, and warm modes plus cache and test
+  selection workflows.
 
 #### Migration
 
