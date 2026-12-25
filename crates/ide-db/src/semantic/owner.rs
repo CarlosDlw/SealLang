@@ -84,21 +84,21 @@ impl BodyParse {
     ///
     /// A body result stores facts and diagnostics relative to the item start,
     /// so a whitespace edit inside the body changes its anchored result even
-    /// when the tokens are equal. The fingerprint includes the lexeme ranges
-    /// so such a result is never backdated.
+    /// when the tokens are equal. The fingerprint measures every span from the
+    /// item start, so a shift caused by an edit outside the item keeps the
+    /// result equal and lets Salsa backdate it.
     fn fingerprint(&self) -> u128 {
+        let base = self.item_span.start;
         let mut hasher = seal_hash::StableHasher::new();
         hasher.write_u128(self.key.fingerprint());
         hasher.write_u32(self.item);
-        hasher.write_u32(self.item_span.start);
-        hasher.write_u32(self.item_span.end);
-        hasher.write_u32(self.body_span.start);
-        hasher.write_u32(self.body_span.end);
-        hasher.write_u32(self.text_len);
+        hasher.write_u32(self.item_span.end.saturating_sub(base));
+        hasher.write_u32(self.body_span.start.saturating_sub(base));
+        hasher.write_u32(self.body_span.end.saturating_sub(base));
         hasher.write_usize(self.lexeme_ranges.len());
         for range in &self.lexeme_ranges {
-            hasher.write_u32(range.start);
-            hasher.write_u32(range.end);
+            hasher.write_u32(range.start.saturating_sub(base));
+            hasher.write_u32(range.end.saturating_sub(base));
         }
         hasher.finish().as_u128()
     }
