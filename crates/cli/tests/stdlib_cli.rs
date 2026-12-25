@@ -251,7 +251,7 @@ fn mem_forget_runs_and_rejects_use_after_consume() {
          func main() {\n\
            let pair = Pair { value: 1 };\n\
            std::mem::forget(pair);\n\
-           let _ = pair.value;\n\
+           let _value = pair.value;\n\
          }\n",
     );
     let rejected = output(seal().arg("check").arg("--project").arg(&fixture.root));
@@ -297,7 +297,7 @@ fn mem_forget_rejects_invalid_ownership_cases() {
              std::mem::forget(pair);\n\
              iteration += 1;\n\
            }\n\
-           let _ = pair.value;\n\
+           let _value = pair.value;\n\
          }\n",
         "E5005",
     );
@@ -337,7 +337,7 @@ fn mem_forget_rejects_invalid_ownership_cases() {
            let pair = Pair { value: 1 };\n\
            let view = &pair;\n\
            std::mem::forget(pair);\n\
-           let _ = (*view).value;\n\
+           let _value = (*view).value;\n\
          }\n",
         "E5002",
     );
