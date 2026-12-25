@@ -1,18 +1,13 @@
 name: Acceptance
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
   schedule:
     - cron: "0 4 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: acceptance-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,6 +19,9 @@ jobs:
     name: Serial suite
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    concurrency:
+      group: acceptance-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -32,16 +30,20 @@ jobs:
         uses: ./.github/actions/setup
 
       - name: Check formatting
+        if: ${{ github.event_name != 'push' }}
         run: cargo fmt --all -- --check
 
       - name: Run clippy
+        if: ${{ github.event_name != 'push' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build the workspace
+        if: ${{ github.event_name != 'push' }}
         run: cargo build --workspace --locked
 
       - name: Run the serial test suite
         run: cargo test --workspace --locked -j 1 -- --test-threads=1
 
       - name: Build the same project twice and compare the artifacts
+        if: ${{ github.event_name != 'push' }}
         run: cargo run --locked -p seal-cli -- --project examples/multi-module verify-repro
