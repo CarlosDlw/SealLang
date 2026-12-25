@@ -1553,7 +1553,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
 
         let mut field_types = Vec::with_capacity(variant_def.fields.len());
         for field in &variant_def.fields {
-            let field_ty = self.tcx.substitute(field.ty, args);
+            let field_ty = crate::types::erased_field_type(self.tcx, field.ty, args);
             field_types.push(self.mapper.basic(field_ty)?);
         }
         let variant_type = self.context.struct_type(&field_types, false);

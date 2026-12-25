@@ -14,6 +14,7 @@ use seal_ty::{TyId, TyKind};
 use super::GlueBuilder;
 use crate::dynamic_layout::RuntimeLayout;
 use crate::error::CodegenError;
+use crate::types::erased_field_type;
 
 impl<'ctx> GlueBuilder<'_, 'ctx> {
     /// Emits a call through a trait object's vtable drop slot.
@@ -85,7 +86,7 @@ impl<'ctx> GlueBuilder<'_, 'ctx> {
         }
         let mut remaining = fields.iter().copied();
         for (index, field) in definition.fields[..dst.tail_field].iter().enumerate() {
-            let field_ty = tcx.substitute(field.ty, args);
+            let field_ty = erased_field_type(tcx, field.ty, args);
             if !tcx.needs_drop(field_ty) {
                 continue;
             }

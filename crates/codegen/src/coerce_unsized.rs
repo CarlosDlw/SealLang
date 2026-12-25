@@ -12,6 +12,7 @@ use seal_ty::{TyId, TyKind};
 
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
+use crate::types::erased_field_type;
 
 impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     /// Rebuilds a sized owning wrapper with its pointer field unsized.
@@ -60,8 +61,8 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
         let definition = self.tcx.adt(source_adt);
         let mut changed = None;
         for (index, field) in definition.fields.iter().enumerate() {
-            let source_field = self.tcx.substitute(field.ty, source_args);
-            let target_field = self.tcx.substitute(field.ty, target_args);
+            let source_field = erased_field_type(self.tcx, field.ty, source_args);
+            let target_field = erased_field_type(self.tcx, field.ty, target_args);
             if source_field == target_field {
                 continue;
             }

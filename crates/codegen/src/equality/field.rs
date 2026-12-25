@@ -10,6 +10,7 @@ use seal_ty::{AdtId, SubstsId, TyId};
 
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
+use crate::types::erased_field_type;
 
 impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     /// Compares every field at its layout offset.
@@ -125,7 +126,10 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                 .iter()
                 .zip(&variant_layout.fields)
                 .map(|(field, field_layout)| {
-                    (self.tcx.substitute(field.ty, args), field_layout.offset)
+                    (
+                        erased_field_type(self.tcx, field.ty, args),
+                        field_layout.offset,
+                    )
                 })
                 .collect();
             let equal = self.equal_fields(&fields, lhs, rhs, span)?;

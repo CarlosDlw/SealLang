@@ -27,7 +27,7 @@ use crate::const_image::Image;
 use crate::error::CodegenError;
 use crate::names;
 use crate::relocation::{PointerTarget, Pointers};
-use crate::types::TypeMapper;
+use crate::types::{TypeMapper, erased_field_type};
 
 /// Encodes evaluated constants for one module.
 ///
@@ -285,7 +285,7 @@ impl<'a, 'ctx> ConstValues<'a, 'ctx> {
                             "struct constant field {field_def:?} is out of declaration order in {adt:?}"
                         )));
                     }
-                    let field_ty = self.tcx().substitute(field.ty, *args);
+                    let field_ty = erased_field_type(self.tcx(), field.ty, *args);
                     self.encode_value(value, field_ty, base + layouts[index].offset, image)?;
                 }
             }
@@ -324,7 +324,7 @@ impl<'a, 'ctx> ConstValues<'a, 'ctx> {
                             "union constant field {field:?} does not belong to {adt:?}"
                         ))
                     })?;
-                let field_ty = self.tcx().substitute(definition.fields[index].ty, *args);
+                let field_ty = erased_field_type(self.tcx(), definition.fields[index].ty, *args);
                 let layouts = self.mapper.field_layouts(adt_id, *args)?;
                 // Every union field starts at offset zero. The remaining bytes
                 // keep the image's zero fill, so the encoding is reproducible.
@@ -374,7 +374,7 @@ impl<'a, 'ctx> ConstValues<'a, 'ctx> {
                             "enum {adt:?} has no layout for field {field_def:?}"
                         ))
                     })?;
-                    let field_ty = self.tcx().substitute(field.ty, *args);
+                    let field_ty = erased_field_type(self.tcx(), field.ty, *args);
                     self.encode_value(value, field_ty, base + field_layout.offset, image)?;
                 }
             }

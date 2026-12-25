@@ -12,6 +12,7 @@ use seal_ty::{SubstsId, TyId, TyKind, VariantIdx};
 
 use super::GlueBuilder;
 use crate::error::CodegenError;
+use crate::types::erased_field_type;
 
 impl<'ctx> GlueBuilder<'_, 'ctx> {
     /// Emits the field drops of a struct glue.
@@ -27,7 +28,7 @@ impl<'ctx> GlueBuilder<'_, 'ctx> {
         let data = self.data(ty)?;
         let mut remaining = children.iter().copied();
         for (index, field) in definition.fields.iter().enumerate() {
-            let field_ty = tcx.substitute(field.ty, args);
+            let field_ty = erased_field_type(tcx, field.ty, args);
             if !tcx.needs_drop(field_ty) {
                 continue;
             }
@@ -143,7 +144,7 @@ impl<'ctx> GlueBuilder<'_, 'ctx> {
         let data = self.data(ty)?;
         let mut remaining = children.iter().copied();
         for (index, field) in variant_definition.fields.iter().enumerate() {
-            let field_ty = tcx.substitute(field.ty, args);
+            let field_ty = erased_field_type(tcx, field.ty, args);
             if !tcx.needs_drop(field_ty) {
                 continue;
             }

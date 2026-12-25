@@ -32,7 +32,7 @@ use seal_symbol::Interner;
 use seal_ty::{AdtId, AdtKind, SubstsId, TyCtxt, TyId, TyKind};
 
 use crate::error::CodegenError;
-use crate::types::TypeMapper;
+use crate::types::{TypeMapper, erased_field_type};
 
 /// DWARF base type encodings (`DW_ATE_*`).
 mod encoding {
@@ -802,7 +802,7 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
                 for (index, (field, field_layout)) in
                     definition.fields.iter().zip(&field_layouts).enumerate()
                 {
-                    let member_type = self.di_type(self.tcx.substitute(field.ty, args))?;
+                    let member_type = self.di_type(erased_field_type(self.tcx, field.ty, args))?;
                     let field_name = match field.name {
                         Some(name) => self.interner.resolve(name).to_owned(),
                         None if definition.is_closure() => self
@@ -829,7 +829,7 @@ impl<'a, 'ctx> DebugContext<'a, 'ctx> {
             AdtKind::Union => {
                 let mut members = Vec::with_capacity(definition.fields.len());
                 for field in &definition.fields {
-                    let field_ty = self.tcx.substitute(field.ty, args);
+                    let field_ty = erased_field_type(self.tcx, field.ty, args);
                     let field_layout = self.mapper.layout(field_ty)?;
                     let member_type = self.di_type(field_ty)?;
                     let field_name = match field.name {

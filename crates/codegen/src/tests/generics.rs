@@ -30,6 +30,29 @@ fn with_width(compiled: &Compiled, pointer_width: u8, check: impl FnOnce(&TypeMa
 }
 
 #[test]
+fn region_parameterized_aggregate_maps_without_regions() {
+    let compiled = front_end(
+        "struct View<'a> {\n  value: *'a i32,\n}\n\n\
+         func main() -> i32 {\n  let x = 41;\n  let view = View { value: &x };\n  *view.value + 1\n}\n",
+    );
+    let view = adt(&compiled, "View");
+    let tcx = compiled.hir.ty_ctxt();
+    let view_ty = tcx.adt_ty(view);
+
+    with_mapper(&compiled, |mapper| {
+        let fields = mapper
+            .field_layouts(view, tcx.empty_substs())
+            .expect("the field has a layout");
+        assert_eq!(fields.len(), 1);
+        let view_type = mapper
+            .basic(view_ty)
+            .expect("the region-parameterized struct maps")
+            .into_struct_type();
+        assert_eq!(view_type.get_field_types().len(), 1);
+    });
+}
+
+#[test]
 fn generic_aggregates_get_one_llvm_struct_per_instantiation() {
     let compiled = front_end(
         "struct Pair<T, U> {\n  first: T,\n  second: U,\n}\n\n\

@@ -13,7 +13,7 @@ use seal_ty::{PointerMetadata, TyId, TyKind};
 
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
-use crate::types::TypeMapper;
+use crate::types::{TypeMapper, erased_field_type};
 
 /// The address and metadata of a projected place.
 ///
@@ -152,7 +152,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             "field projection",
                         )?;
                     }
-                    ty = self.tcx.substitute(definition.fields[index].ty, args);
+                    ty = erased_field_type(self.tcx, definition.fields[index].ty, args);
                 }
                 Projection::UnionField(field) => {
                     let TyKind::Adt { adt, args, .. } = self.tcx.kind(ty) else {
@@ -184,7 +184,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                     // is the second member of the pair declared by `adt`. The
                     // pointer stays at the union base, whose alignment the
                     // anchor member already guarantees.
-                    ty = self.tcx.substitute(definition.fields[index].ty, args);
+                    ty = erased_field_type(self.tcx, definition.fields[index].ty, args);
                 }
                 Projection::TupleField(index) => {
                     let TyKind::Tuple(tuple) = self.tcx.kind(ty) else {
@@ -251,7 +251,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             ))
                         })?;
                     data = self.offset_ptr(data, offset)?;
-                    ty = self.tcx.substitute(variant_def.fields[index].ty, args);
+                    ty = erased_field_type(self.tcx, variant_def.fields[index].ty, args);
                 }
                 Projection::Index { local, constant } => {
                     let element = match self.tcx.kind(ty) {
@@ -443,7 +443,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                                 "field {field:?} does not belong to aggregate {adt:?}"
                             ))
                         })?;
-                    ty = self.tcx.substitute(definition.fields[index].ty, args);
+                    ty = erased_field_type(self.tcx, definition.fields[index].ty, args);
                 }
                 Projection::UnionField(field) => {
                     let TyKind::Adt { adt, args, .. } = self.tcx.kind(ty) else {
@@ -466,7 +466,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                                 "field {field:?} does not belong to union {adt:?}"
                             ))
                         })?;
-                    ty = self.tcx.substitute(definition.fields[index].ty, args);
+                    ty = erased_field_type(self.tcx, definition.fields[index].ty, args);
                 }
                 Projection::TupleField(index) => {
                     let TyKind::Tuple(tuple) = self.tcx.kind(ty) else {
@@ -500,7 +500,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             "field {field:?} does not belong to variant {variant:?}"
                         ))
                     })?;
-                    ty = self.tcx.substitute(field.ty, args);
+                    ty = erased_field_type(self.tcx, field.ty, args);
                 }
                 Projection::Index { .. } => {
                     ty = match self.tcx.kind(ty) {

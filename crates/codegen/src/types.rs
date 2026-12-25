@@ -456,7 +456,7 @@ impl<'ctx> TypeMapper<'ctx> {
             AdtKind::Struct | AdtKind::Closure => {
                 let mut field_types = Vec::with_capacity(definition.fields.len());
                 for field in &definition.fields {
-                    let field_ty = self.tcx.substitute(field.ty, args);
+                    let field_ty = erased_field_type(self.tcx, field.ty, args);
                     field_types.push(self.basic(field_ty)?);
                 }
                 field_types
@@ -637,6 +637,18 @@ impl<'ctx> TypeMapper<'ctx> {
             }
         })
     }
+}
+
+/// Substitutes `args` into one declared aggregate field type and erases its
+/// regions.
+///
+/// Regions are borrow contracts, never part of a value's representation. A
+/// declaration such as `struct View<'a> { value: *'a i32 }` has no type or
+/// const parameters, so its eager LLVM body is built from the field template
+/// directly; erasing here matches the mono validation boundary and keeps one
+/// representation for every lifetime-annotated field.
+pub(crate) fn erased_field_type(tcx: &TyCtxt, template: TyId, args: SubstsId) -> TyId {
+    tcx.erase_regions(tcx.substitute(template, args))
 }
 
 fn layout_error(error: LayoutError) -> CodegenError {

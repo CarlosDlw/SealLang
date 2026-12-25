@@ -15,6 +15,7 @@ use seal_target::{Arch, Os, TargetSpec};
 use seal_ty::{AdtKind, FloatTy, TyCtxt, TyId, TyKind};
 
 use crate::error::CodegenError;
+use crate::types::erased_field_type;
 
 /// The C ABI family used by a target.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,7 +228,7 @@ fn mark_struct(
         .field_layouts_with(adt, args)
         .map_err(layout_error)?;
     for (field, field_layout) in definition.fields.iter().zip(fields) {
-        let ty = tcx.substitute(field.ty, args);
+        let ty = erased_field_type(tcx, field.ty, args);
         mark_type(tcx, layouts, ty, base + field_layout.offset, eightbytes)?;
     }
     Ok(())

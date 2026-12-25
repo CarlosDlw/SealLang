@@ -19,6 +19,7 @@ use seal_ty::{TyId, TyKind};
 
 use crate::error::CodegenError;
 use crate::function::FunctionLowerer;
+use crate::types::erased_field_type;
 
 impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
     /// Emits `lhs == rhs`, or `lhs != rhs` when `negate` is set.
@@ -134,7 +135,7 @@ impl<'a, 'ctx> FunctionLowerer<'a, 'ctx> {
                             .iter()
                             .zip(layouts)
                             .map(|(field, layout)| {
-                                (self.tcx.substitute(field.ty, args), layout.offset)
+                                (erased_field_type(self.tcx, field.ty, args), layout.offset)
                             })
                             .collect();
                         self.equal_fields(&fields, lhs, rhs, span)
