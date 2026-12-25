@@ -1483,22 +1483,47 @@ indices independent. Without this step, a body edit would lower into a fresh
 arena while the cached bodies still named IDs from the previous one, and a
 reused `TyId` could point past the new arena or name an unrelated type.
 
-### In-process sessions and watch
+### In-process sessions, watch, and the project worker
 
 The driver keeps a process-local cache of sessions keyed by tracked options plus
-presentation format and color. `seal-build` runs frontend actions through
-`seal_driver::run_from` in the same process, so `seal watch` reuses the session,
-source map, interner, and query database across edits instead of constructing a
-new compiler. Each request resets diagnostic counts and replay state; cached
-query values carry their diagnostics and replay them through the normal emitter
-on a hit.
+presentation format and color. `seal watch` runs frontend and check actions
+through `seal_driver` in the same process, so it reuses the session, source map,
+interner, and query database across edits instead of constructing a new
+compiler. Each request resets diagnostic counts and replay state; cached query
+values carry their diagnostics and replay them through the normal emitter on a
+hit.
+
+One-shot commands would lose that state when their process exits. They
+therefore route cacheable frontend and check actions through a per-project
+compiler worker (`seal_driver::worker`) started from the current `seal`
+executable. The state directory is `seal/worker/<environment-key>/`; the key
+hashes the executable identity, working directory, protocol version, and the
+compiler-relevant environment. The server binds `127.0.0.1:0`, writes an
+owner-only `server.json` with a random token, accepts length-prefixed JSON
+requests, and runs each request through the driver with
+`SessionPolicy::Persistent` in a handler thread. The session key is the
+normalized plan (output path removed) plus the tracked options, so source
+edits keep the session while a plan, target, or option change gets a fresh one.
+Unchanged packages and bodies then hit the HIR, declarations, type-check, MIR,
+and monomorphization queries after the edit.
+
+The worker is bounded like the watch session cache: 16 sessions, 512 MiB of
+estimated retained bytes, and 128 source generations per unit. It exits after
+15 minutes idle (`SEAL_WORKER_IDLE_SECS` overrides the timeout), when its state
+directory disappears (`seal clean` removes it), or when its process exits.
+In-flight requests complete before exit. Concurrent clients serialize spawning
+with an owner-only lock file; stale state or a failed connect removes the
+record and retries, and any remaining worker failure falls back to an
+in-process invocation. `SEAL_WORKER=off`, `--no-cache`, `--time-passes`, and
+timing-only runs bypass the worker. `watch` stays in-process because it already
+holds a persistent session for its loop.
 
 A changed file is registered as a new source generation with a fresh `FileId`,
 because values from earlier versions still contain spans into the old text.
 Those generations are retained while the values that reference them are
 reachable. When a session accumulates more than 128 source generations, the
 cache replaces it with a fresh session; the next request rebuilds from an empty
-query database, bounding memory in a long watch.
+query database, bounding memory in a long watch or worker.
 
 ### Persistent cache
 

@@ -438,7 +438,7 @@ impl FrontendAction {
         // LLVM target setup is one-time and every compilation owns its own
         // context, module, and target machine, so frontend actions run
         // concurrently under the scheduler's frontend class limit.
-        let captured = seal_driver::run_captured_with_policy(arguments, context.session_policy);
+        let captured = context.run_captured(arguments, true);
         if !captured.success() {
             let _ = io::stdout().write_all(&captured.stdout);
             let _ = io::stderr().write_all(&captured.stderr);

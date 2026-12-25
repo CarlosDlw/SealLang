@@ -75,6 +75,7 @@ fn options(cache_max_bytes: Option<u64>) -> BuildOptions {
         memory_budget_bytes: None,
         macro_memory_bytes: None,
         session_policy: Default::default(),
+        persistent_worker: false,
         use_cache: true,
         sandbox: Sandbox::detect(),
         cache_root: None,

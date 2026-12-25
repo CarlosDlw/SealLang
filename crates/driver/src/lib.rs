@@ -21,6 +21,7 @@ mod session_cache;
 mod stdlib;
 mod streams;
 mod watchdog;
+pub mod worker;
 
 // The engine and the definition compiler live in their own crates so that the
 // language server can drive them without depending on this one. These aliases
@@ -54,8 +55,8 @@ use seal_diagnostics::IcePanic;
 /// How long a compilation keeps its compiler session.
 ///
 /// One-shot commands own an ephemeral session and drop it with the request.
-/// Only a watch loop or an embedder that keeps one unit alive asks for
-/// persistent reuse.
+/// A watch loop, the project worker, or an embedder that keeps one unit alive
+/// asks for persistent reuse.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SessionPolicy {
     /// Create a fresh session for this compilation and drop it at the end.

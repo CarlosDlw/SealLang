@@ -17,11 +17,13 @@ use crate::{ActionTiming, ProgressEvent, ProgressFn};
 
 /// Cache, sandbox, and reporting state shared by every worker.
 /// Resource limits shared by the actions of one build.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ExecutionResources {
     pub(crate) budget: ResourceBudget,
     pub(crate) macro_memory_bytes: Option<u64>,
     pub(crate) session_policy: SessionPolicy,
+    /// Project worker directory used when the compiler outlives one action.
+    pub(crate) worker_root: Option<PathBuf>,
 }
 
 pub(crate) struct ActionContext {
@@ -32,6 +34,7 @@ pub(crate) struct ActionContext {
     pub(crate) budget: ResourceBudget,
     pub(crate) macro_memory_bytes: Option<u64>,
     pub(crate) session_policy: SessionPolicy,
+    pub(crate) worker_root: Option<PathBuf>,
     remote: Option<Arc<RemoteSession>>,
     progress: Option<Arc<ProgressFn>>,
     timings: Mutex<Vec<ActionTiming>>,
@@ -53,6 +56,7 @@ impl ActionContext {
             budget,
             macro_memory_bytes,
             session_policy,
+            worker_root,
         } = resources;
         let lease = cache.cas().lease()?;
         Ok(Self {
@@ -63,6 +67,7 @@ impl ActionContext {
             budget,
             macro_memory_bytes,
             session_policy,
+            worker_root,
             remote,
             progress,
             timings: Mutex::new(Vec::new()),
@@ -208,6 +213,29 @@ impl ActionContext {
             millis,
         });
         Ok(record)
+    }
+
+    /// Runs one compiler invocation, preferring the project worker.
+    ///
+    /// A worker is used only when the build caches actions, the build did not
+    /// opt into an in-process persistent session, and the action itself is
+    /// cacheable. Any worker error falls back to an in-process invocation with
+    /// the build's own session policy, so the result never depends on the
+    /// worker being available.
+    pub(crate) fn run_captured(
+        &self,
+        arguments: Vec<String>,
+        allow_worker: bool,
+    ) -> seal_driver::CapturedRun {
+        if allow_worker
+            && self.use_cache
+            && self.session_policy == SessionPolicy::Ephemeral
+            && let Some(root) = &self.worker_root
+            && let Ok(run) = seal_driver::worker::run_captured(root, arguments.clone())
+        {
+            return run;
+        }
+        seal_driver::run_captured_with_policy(arguments, self.session_policy)
     }
 
     /// Returns whether the action with `key` was served from a cache.

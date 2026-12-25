@@ -56,6 +56,7 @@ fn options_with_budget(jobs: usize, cache: bool, memory_budget_bytes: Option<u64
         memory_budget_bytes,
         macro_memory_bytes: None,
         session_policy: Default::default(),
+        persistent_worker: false,
         use_cache: cache,
         sandbox: Sandbox::detect(),
         cache_root: None,

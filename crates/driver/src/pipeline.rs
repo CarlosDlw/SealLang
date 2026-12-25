@@ -2056,9 +2056,7 @@ mod tests {
     }
 
     fn serialize_sessions() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::session_cache::serialize_test_sessions()
     }
 
     fn persistent_session(arguments: &crate::cli::CompileArgs) -> Arc<std::sync::Mutex<Session>> {

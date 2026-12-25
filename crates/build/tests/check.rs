@@ -54,6 +54,7 @@ fn options(jobs: usize, cache: bool, budget_mib: u64) -> BuildOptions {
         memory_budget_bytes: Some(budget_mib * MIB),
         macro_memory_bytes: None,
         session_policy: Default::default(),
+        persistent_worker: false,
         use_cache: cache,
         sandbox: Sandbox::detect(),
         cache_root: None,

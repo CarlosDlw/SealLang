@@ -1,10 +1,12 @@
 //! Request-scoped session lifetime policy for CLI commands.
 //!
-//! One-shot commands use ephemeral compiler sessions. `seal watch` is the only
-//! CLI loop that compiles the same unit repeatedly in one process, so it opts
-//! into persistent sessions for the duration of the loop. A thread-local scope
-//! keeps the policy explicit without threading a flag through every helper that
-//! builds or checks a target.
+//! One-shot commands run the compiler through the project worker, so their
+//! in-process fallback uses ephemeral sessions. `seal watch` is the only CLI
+//! loop that compiles the same unit repeatedly in one process, so it opts into
+//! persistent sessions for the duration of the loop and keeps the compiler
+//! in-process instead of using the worker. A thread-local scope keeps the
+//! policy explicit without threading a flag through every helper that builds or
+//! checks a target.
 
 use std::cell::Cell;
 

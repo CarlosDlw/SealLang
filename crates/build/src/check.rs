@@ -105,8 +105,7 @@ impl CheckAction {
                     .to_string(),
             );
         }
-        let captured =
-            seal_driver::run_captured_with_policy(arguments, seal_driver::SessionPolicy::Ephemeral);
+        let captured = context.run_captured(arguments, self.uses_cache());
         let status_digest = context.cache.cas().put_bytes(&[captured.exit_code])?;
         let stdout_digest = context.cache.cas().put_bytes(&captured.stdout)?;
         let stderr_digest = context.cache.cas().put_bytes(&captured.stderr)?;

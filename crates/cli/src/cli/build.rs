@@ -6,11 +6,10 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use seal_build::{BuildOptions, Builder, JobRequest, ProgressEvent};
 use seal_manifest::TargetKind;
-use seal_plan::{BuildMode, CompilePlan};
+use seal_plan::BuildMode;
 use seal_project::{LockNative, Lockfile, PlanOptions, Project};
 use seal_sandbox::Sandbox;
 use seal_target::host_triple;
@@ -85,13 +84,16 @@ pub(crate) fn build(cli: &Cli, root: &std::path::Path, args: &BuildArgs) -> Exit
         Ok(value) => value,
         Err(code) => return code,
     };
+    let session_policy = crate::cli::session::session_policy();
     let options = BuildOptions {
         jobs: jobs_parallel,
         memory_budget_bytes: budget.requested_bytes(),
         macro_memory_bytes: cli
             .macro_memory
             .map(|mib| mib.saturating_mul(seal_resources::MIB)),
-        session_policy: crate::cli::session::session_policy(),
+        session_policy,
+        persistent_worker: !args.no_cache
+            && session_policy == seal_driver::SessionPolicy::Ephemeral,
         use_cache: !args.no_cache,
         sandbox: Sandbox::detect(),
         cache_root: None,
@@ -396,9 +398,9 @@ pub(crate) fn expand_generators(project: &Project, jobs: &mut Vec<Job>) {
 
 /// Builds the generators a target declares and returns their output files.
 ///
-/// `run` and `check` invoke the compiler directly instead of going through the
-/// project builder, so they materialize generators first and add the files to
-/// the compile plan.
+/// `check` shares the given compile plan per target instead of the builder's
+/// generator dependency, so it materializes generators first and adds the
+/// files to the check plan.
 pub(crate) fn generator_files(
     cli: &Cli,
     project: &Project,
@@ -437,13 +439,15 @@ pub(crate) fn generator_files(
     let (budget, generator_jobs) =
         crate::cli::resources::resolve_jobs(cli, None, seal_resources::Role::Frontend, "E8045")?;
     let cache_max_bytes = crate::cli::config::cache_max_bytes(project)?;
+    let session_policy = crate::cli::session::session_policy();
     let options = BuildOptions {
         jobs: generator_jobs,
         memory_budget_bytes: budget.requested_bytes(),
         macro_memory_bytes: cli
             .macro_memory
             .map(|mib| mib.saturating_mul(seal_resources::MIB)),
-        session_policy: crate::cli::session::session_policy(),
+        session_policy,
+        persistent_worker: session_policy == seal_driver::SessionPolicy::Ephemeral,
         use_cache: true,
         sandbox: Sandbox::detect(),
         cache_root: None,
@@ -873,55 +877,6 @@ fn declared_native(project: &Project) -> BTreeSet<(String, String)> {
                 .map(move |alias| (package.name.clone(), alias.clone()))
         })
         .collect()
-}
-
-static NEXT_PLAN: AtomicU64 = AtomicU64::new(0);
-
-/// Invokes the compiler for one plan and removes the temporary plan file.
-pub(crate) fn run_plan(
-    cli: &Cli,
-    project: &Project,
-    plan: &CompilePlan,
-    mode: Mode,
-    emit: &str,
-    link_args: &[String],
-    extra: &[String],
-) -> Result<PathBuf, ExitCode> {
-    let sequence = NEXT_PLAN.fetch_add(1, Ordering::Relaxed);
-    let path =
-        std::env::temp_dir().join(format!("seal-plan-{}-{sequence}.json", std::process::id()));
-    plan.write(&path)
-        .map_err(|error| ui::error(error.code(), error.message()))?;
-    let mut arguments: Vec<String> = vec!["sealc".to_owned()];
-    arguments.push(match mode {
-        Mode::Build | Mode::Run | Mode::Test | Mode::Bench => "build".to_owned(),
-        Mode::Check => "check".to_owned(),
-    });
-    arguments.push("--plan-file".to_owned());
-    arguments.push(path.display().to_string());
-    if matches!(mode, Mode::Build | Mode::Run | Mode::Test | Mode::Bench) {
-        arguments.push(format!("--emit={emit}"));
-    }
-    arguments.extend(compiler_arguments(cli));
-    arguments.extend(macro_cache_arguments(project, true));
-    for argument in link_args {
-        arguments.push("--link-arg".to_owned());
-        arguments.push(argument.clone());
-    }
-    arguments.extend(extra.iter().cloned());
-    ui::verbose(cli, &format!("running: {}", arguments.join(" ")));
-    let status =
-        seal_driver::run_from_with_policy(arguments, crate::cli::session::session_policy());
-    let _ = std::fs::remove_file(&path);
-    if status != ExitCode::SUCCESS {
-        return Err(status);
-    }
-    if matches!(mode, Mode::Check) {
-        return Ok(plan.output.clone().unwrap_or_default());
-    }
-    plan.output
-        .clone()
-        .ok_or_else(|| ui::error("E8010", "the compiler succeeded without an artifact path"))
 }
 
 /// Returns the compiler flags that select the project's expansion cache.

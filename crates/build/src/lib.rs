@@ -182,6 +182,13 @@ pub struct BuildOptions {
     pub macro_memory_bytes: Option<u64>,
     /// Session lifetime policy for frontend actions.
     pub session_policy: SessionPolicy,
+    /// Whether cacheable actions may reuse compiler sessions through the
+    /// project worker process.
+    ///
+    /// The executable that runs the builder must be the `seal` CLI binary,
+    /// which implements the hidden `worker` command; other embedders leave
+    /// this `false` and keep their own session policy.
+    pub persistent_worker: bool,
     /// Whether to read and write the action cache.
     pub use_cache: bool,
     /// The sandbox backend.
@@ -212,6 +219,7 @@ impl Default for BuildOptions {
             memory_budget_bytes: None,
             macro_memory_bytes: None,
             session_policy: SessionPolicy::Ephemeral,
+            persistent_worker: false,
             use_cache: true,
             sandbox: Sandbox::detect(),
             cache_root: None,
@@ -232,6 +240,7 @@ impl std::fmt::Debug for BuildOptions {
             .field("memory_budget_bytes", &self.memory_budget_bytes)
             .field("macro_memory_bytes", &self.macro_memory_bytes)
             .field("session_policy", &self.session_policy)
+            .field("persistent_worker", &self.persistent_worker)
             .field("use_cache", &self.use_cache)
             .field("cache_root", &self.cache_root)
             .field("cache_max_bytes", &self.cache_max_bytes)
@@ -576,6 +585,10 @@ impl<'a> Builder<'a> {
                 budget,
                 macro_memory_bytes: self.options.macro_memory_bytes,
                 session_policy: self.options.session_policy,
+                worker_root: (self.options.persistent_worker
+                    && self.options.use_cache
+                    && self.options.session_policy == SessionPolicy::Ephemeral)
+                    .then(|| self.project.root.join("seal/worker")),
             },
             self.options.progress.clone(),
             remote,
@@ -1333,7 +1346,7 @@ fn which(program: &str) -> Option<PathBuf> {
 /// Removes build outputs and the local cache.
 pub fn clean(root: &Path) -> BuildResult<Vec<PathBuf>> {
     let mut removed = Vec::new();
-    for relative in ["seal/cache", "seal/target"] {
+    for relative in ["seal/cache", "seal/target", "seal/worker"] {
         let path = root.join(relative);
         if path.exists() {
             fs::remove_dir_all(&path).map_err(|error| {

@@ -376,3 +376,64 @@ fn the_cache_environment_overrides_and_can_disable_the_project_cache() {
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(cache_entries(&disabled_build), 0);
 }
+
+/// Returns the parsed worker state of a project that has used the worker.
+fn worker_state(project: &Project) -> serde_json::Value {
+    let root = project.0.join("seal/worker");
+    let mut states: Vec<PathBuf> = std::fs::read_dir(&root)
+        .expect("the worker directory exists")
+        .flatten()
+        .map(|entry| entry.path().join("server.json"))
+        .filter(|path| path.is_file())
+        .collect();
+    states.sort();
+    assert_eq!(states.len(), 1, "one worker state per environment key");
+    serde_json::from_slice(&std::fs::read(&states[0]).expect("the state file reads"))
+        .expect("the worker state is JSON")
+}
+
+#[test]
+fn one_shot_commands_reuse_the_project_worker_and_clean_removes_it() {
+    let project = binary_project("worker-reuse", "func main() -> i32 { 7 }\n");
+    let no_cache = project.run(&["check", "--no-cache"]);
+    assert!(no_cache.status.success(), "{}", text(&no_cache));
+    assert!(
+        !project.0.join("seal/worker").exists(),
+        "a cache-bypassing command runs the compiler in-process"
+    );
+
+    let first = project.run(&["check"]);
+    assert!(first.status.success(), "{}", text(&first));
+    let first_state = worker_state(&project);
+
+    std::fs::write(project.0.join("src/main.sl"), "func main() -> i32 { 8 }\n")
+        .expect("the source is writable");
+    let checked = project.run(&["check"]);
+    assert!(checked.status.success(), "{}", text(&checked));
+    let edited_state = worker_state(&project);
+    assert_eq!(
+        edited_state["pid"], first_state["pid"],
+        "an edit keeps the same worker process"
+    );
+    assert_eq!(edited_state["token"], first_state["token"]);
+
+    let run = project.run(&["run"]);
+    assert_eq!(run.status.code(), Some(8), "{}", text(&run));
+    let run_state = worker_state(&project);
+    assert_eq!(run_state["pid"], first_state["pid"]);
+
+    let cached_run = project.run(&["--verbose", "run"]);
+    assert_eq!(cached_run.status.code(), Some(8), "{}", text(&cached_run));
+    assert!(
+        text(&cached_run).contains("cache hit"),
+        "an unchanged run reuses the cached executable: {}",
+        text(&cached_run)
+    );
+
+    let clean = project.run(&["clean"]);
+    assert!(clean.status.success(), "{}", text(&clean));
+    assert!(
+        !project.0.join("seal/worker").exists(),
+        "clean removes the worker state and stops the worker"
+    );
+}

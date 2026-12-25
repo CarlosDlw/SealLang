@@ -130,13 +130,15 @@ pub(crate) fn check_jobs_with(
         Ok(value) => value,
         Err(code) => return code,
     };
+    let session_policy = crate::cli::session::session_policy();
     let options = BuildOptions {
         jobs: parallel,
         memory_budget_bytes: budget.requested_bytes(),
         macro_memory_bytes: cli
             .macro_memory
             .map(|mib| mib.saturating_mul(seal_resources::MIB)),
-        session_policy: SessionPolicy::Ephemeral,
+        session_policy,
+        persistent_worker: !no_cache && session_policy == SessionPolicy::Ephemeral,
         use_cache: !no_cache,
         sandbox: seal_sandbox::Sandbox::detect(),
         cache_root: None,

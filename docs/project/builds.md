@@ -46,6 +46,7 @@ not change.
 | `seal/cache/tmp/` | Temporary work directories and staging files |
 | `seal/cache/expand/` | One file per macro invocation the front end already ran |
 | `seal/cache/query-payloads/` | Legacy duplicate payloads; ignored by builds and removed by prune or verify |
+| `seal/worker/<key>/` | Compiler worker state (`server.json`, owner-only `0600`, key directory `0700`) |
 | `seal/toolchains/<version>/` | Installed, checksum-verified toolchain bundles |
 
 Cache directories are owner-only (`0700`) and objects are `0600`. Objects,
@@ -196,6 +197,45 @@ version and declared targets; a missing or modified install is `E8061`. Bundles
 are installed offline with `seal toolchain install --from <DIR>`; no download is
 attempted without a verified checksum.
 
+## Compiler worker and incremental sessions
+
+Cached actions cover unchanged inputs. When one input changes, the affected
+action runs again, and the compiler still has to descend through the plan's
+packages, types, and bodies. A one-shot command keeps its compiler session only
+for one process, so it would forget every query when the command exits. The
+project worker keeps those sessions alive between commands.
+
+`build`, `check`, `run`, `test`, `bench`, and the language server's `check`
+on-save route cacheable compiler actions through a worker process for the
+project. The worker runs the driver with persistent sessions keyed by the
+normalized plan (without its output path) and the tracked compiler options. An
+edit to one source keeps the HIR declaration fingerprint, type-check result,
+MIR body, and monomorphized instance of every unchanged package and body, so a
+later command recomputes only what changed. The action cache stays the first
+layer: an unchanged target or check never reaches the worker.
+
+The worker is started on demand from the current `seal` executable and is
+per-project: its state lives under `seal/worker/<key>/server.json`. The key
+hashes the executable identity, working directory, protocol version, and every
+`SEAL_*` variable plus the compiler-relevant environment (`PATH`, `CC`, `AR`,
+`SOURCE_DATE_EPOCH`, `HOME`, `RUST_MIN_STACK`, `XDG_CACHE_HOME`,
+`XDG_CONFIG_HOME`). A different binary, environment, or project never shares a
+worker. The server listens only on `127.0.0.1` with an ephemeral port, stores
+its token in an owner-only file, and rejects requests without the token. It
+exits when it stays idle for 15 minutes (`SEAL_WORKER_IDLE_SECS` overrides the
+timeout) or when its state directory is removed (for example by `seal clean`).
+In-flight requests finish before exit. The session cache is bounded by 16
+sessions, 512 MiB of estimated retained state, and 128 source generations per
+unit.
+
+Any worker error (missing executable, refused connection, protocol failure,
+stale state, disabled worker) falls back to an in-process invocation, so a
+worker is never required for correctness. `SEAL_WORKER=0`, `off`, `false`, or
+`no` disables it; `--no-cache`, `--time-passes`, timing-only runs, and `watch`
+use an in-process session instead. `watch` already keeps one persistent session
+in its own process for the loop, while one-shot commands get the same reuse
+through the worker.
+
 ## Cache behavior
 
 A lookup verifies that every output object still exists and hashes to its key.
@@ -213,7 +253,7 @@ $ seal cache verify       # hash objects and verify actions, payloads, and expan
 $ seal cache prune        # enforce the configured total budget
 $ seal cache prune --max-size 1073741824 --older-than 604800
 $ seal cache explain <KEY>
-$ seal clean              # remove seal/cache and seal/target
+$ seal clean              # remove seal/cache, seal/target, and seal/worker
 $ seal verify-repro       # build two copies and compare every artifact
 ```
 

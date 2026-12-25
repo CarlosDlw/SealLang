@@ -98,11 +98,13 @@ pub(crate) fn build(
         None
     };
     let cache_max_bytes = crate::cli::config::cache_max_bytes(project)?;
+    let session_policy = crate::cli::session::session_policy();
     let options = BuildOptions {
         jobs: parallel,
         memory_budget_bytes: budget.requested_bytes(),
         macro_memory_bytes: macro_memory,
-        session_policy: crate::cli::session::session_policy(),
+        session_policy,
+        persistent_worker: !no_cache && session_policy == seal_driver::SessionPolicy::Ephemeral,
         use_cache: !no_cache,
         sandbox: Sandbox::detect(),
         cache_root: None,

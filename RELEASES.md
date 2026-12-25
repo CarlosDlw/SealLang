@@ -176,6 +176,21 @@ source of truth for compilation, tests, documentation, and publishing.
 - `seal verify-repro` builds a self-contained project in two directories and
   compares every artifact byte for byte. Paths are remapped, archives are
   ordered, and lockfiles are deterministic and relative.
+- Cacheable one-shot commands (`build`, `check`, `run`, `test`, `bench`, and
+  the language server's check-on-save) route compiler actions through a
+  per-project compiler worker under `seal/worker/`. The worker keeps persistent
+  sessions keyed by plan and options, so after an edit unchanged packages and
+  bodies reuse their HIR, declarations, type-check, MIR, and monomorphized
+  results across separate command invocations instead of rechecking the whole
+  plan. The worker is bounded, starts on demand, authenticates loopback
+  requests with an owner-only token, exits when idle or when `seal clean`
+  removes its state, and falls back to an in-process session on any failure;
+  `SEAL_WORKER=off`, `--no-cache`, `--time-passes`, and `watch` bypass it.
+- `seal run` now builds through the same action graph and cache as `seal
+  build`, including generators and cached frontend/codegen/link actions, and
+  replays cached diagnostics before executing the artifact. Repeated runs with
+  unchanged inputs are cache hits, and `--verbose` reports whether the
+  executable was rebuilt or cached.
 - The action cache is the single authoritative store under `seal/cache`:
   action records reference CAS objects directly, objects and `.sealmono`
   archives stream through 64 KiB buffers, and no duplicate frontend payloads

@@ -98,7 +98,7 @@ pub(crate) fn scaffold(root: &Path, name: &str, template: Template) -> Result<()
     std::fs::create_dir_all(&tests).map_err(|error| error.to_string())?;
     write(
         root.join(".gitignore"),
-        "/seal/cache/\n/seal/target/\n/seal/toolchains/\n/target/\n",
+        "/seal/cache/\n/seal/target/\n/seal/toolchains/\n/seal/worker/\n/target/\n",
     )?;
     match template {
         Template::Bin => {

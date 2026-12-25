@@ -5,8 +5,8 @@
 //! frontend, declarations, and every unchanged body to recompute. One-shot
 //! compilations do not share queries with any other unit, so they own an
 //! ephemeral session and drop it when the unit finishes; only an explicit
-//! persistent caller (watch, or an embedder that keeps a session for one unit)
-//! uses this cache.
+//! persistent caller (watch, the project worker, or an embedder that keeps a
+//! session for one unit) uses this cache.
 //!
 //! Persistent sessions are keyed by the tracked options, the presentation and
 //! resource policy that shape the session, and the compilation unit identity.
@@ -28,7 +28,10 @@ use seal_session::{Options, Session};
 pub(crate) const MAX_SOURCE_GENERATIONS: usize = 128;
 
 /// Default maximum number of persistent sessions kept in one process.
-const MAX_PERSISTENT_SESSIONS: usize = 4;
+///
+/// A worker serves every target of a project, so the entry count leaves room
+/// for a workspace's targets while the byte budget remains the real bound.
+const MAX_PERSISTENT_SESSIONS: usize = 16;
 
 /// Default estimated-byte budget across all persistent sessions.
 const MAX_PERSISTENT_BYTES: u64 = 512 * 1024 * 1024;
@@ -244,6 +247,14 @@ pub(crate) fn clear() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
+}
+
+/// Serializes tests that share the process-wide persistent session cache.
+#[cfg(test)]
+pub(crate) fn serialize_test_sessions() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Returns persistent-session cache counters for tests.

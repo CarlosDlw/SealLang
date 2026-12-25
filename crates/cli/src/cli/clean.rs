@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use crate::cli::Cli;
 use crate::ui;
 
-/// Removes `seal/cache` and `seal/target`.
+/// Removes `seal/cache`, `seal/target`, and the compiler worker state.
 pub(crate) fn clean(cli: &Cli, root: &Path) -> ExitCode {
     let project = match crate::cli::load(cli, root) {
         Ok(project) => project,

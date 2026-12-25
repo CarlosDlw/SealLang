@@ -50,6 +50,7 @@ mod vendor;
 mod verify_repro;
 mod watch;
 mod why;
+mod worker;
 mod yank;
 
 use std::ffi::OsString;
@@ -327,6 +328,9 @@ pub(crate) enum Command {
     SemverCheck(SemverCheckArgs),
     /// Generate HTML or JSON documentation for a package.
     Doc(DocArgs),
+    /// Run the project compiler worker (internal).
+    #[command(hide = true)]
+    Worker(WorkerArgs),
 }
 
 /// Options shared by build-like commands.
@@ -504,6 +508,18 @@ pub(crate) struct BuildArgs {
     /// Bypass the action cache for this build.
     #[arg(long)]
     pub(crate) no_cache: bool,
+}
+
+/// `seal worker` (internal).
+#[derive(Debug, Args)]
+pub(crate) struct WorkerArgs {
+    /// Directory where the worker publishes its state file.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) state_dir: PathBuf,
+
+    /// Exit after this many idle seconds.
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) idle_seconds: u64,
 }
 
 /// `seal run`.
@@ -1782,6 +1798,7 @@ where
         Command::Api(args) => api::run(&cli, &project, args),
         Command::SemverCheck(args) => semver_check::run(&cli, &project, args),
         Command::Doc(args) => doc::run(&cli, &project, args),
+        Command::Worker(args) => worker::run(args),
         Command::Lint(args) => lint::lint(&cli, &project, args),
     }
 }

@@ -126,6 +126,9 @@ fn manual(command: &Command) -> String {
     text.push_str(&roff(&about(command)));
     text.push_str("\n.SH COMMANDS\n");
     for subcommand in command.get_subcommands() {
+        if subcommand.is_hide_set() {
+            continue;
+        }
         text.push_str(".TP\n.B ");
         text.push_str(&roff(subcommand.get_name()));
         text.push('\n');

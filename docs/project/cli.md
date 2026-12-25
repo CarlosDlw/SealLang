@@ -53,10 +53,11 @@ hit replays the recorded stdout, stderr, and exit status byte for byte,
 including warnings, JSON output, color, remapped paths, `--max-errors`, and
 denied-warning errors. Deterministic exit `0` and `1` outcomes are cached;
 internal errors (`101`), panics, and the environment-dependent macro memory
-guard (`E2335`) are never cached. `-j/--jobs` runs selected checks in parallel
-inside the memory budget and replays them in selection order; `--no-cache`
-bypasses cache reads and writes; `--time-passes` bypasses the cache so timings
-stay truthful; `--max-errors` and `--remap-path-prefix` are forwarded to the
+guard (`E2335`) are never cached. A check miss runs in the project compiler
+worker, which reuses persistent compiler sessions across commands; `--no-cache`
+and `--time-passes` bypass both the cache and the worker. `-j/--jobs` runs
+selected checks in parallel inside the memory budget and replays them in
+selection order; `--max-errors` and `--remap-path-prefix` are forwarded to the
 compiler and keyed. `--check-codegen` uses its own key. Checking writes only to
 the cache, never under `seal/target/`. The automatic memory budget is a
 scheduling policy and is excluded from the key; an explicit `--memory-budget`
@@ -115,9 +116,15 @@ budget, and `seal config --key jobs-effective` or `--verbose` reports it. An
 explicit `--jobs` above the budget warns once; automatic values lower silently.
 Macro memory defaults to half the budget, clamped to 256 MiB through 4 GiB and
 never above the budget, unless `--macro-memory` overrides it. `--no-cache`
-bypasses action-cache reads and writes. One-shot builds, checks, and tests use
-ephemeral compiler sessions and release them per target; `watch` keeps a bounded
-persistent session.
+bypasses action-cache reads and writes and the project compiler worker.
+Cacheable one-shot builds, checks, tests, benchmarks, and runs route
+their compiler actions through the project worker, which keeps bounded
+persistent sessions keyed by plan and options so a changed input reuses the
+HIR, type-check, MIR, and monomorphized results of unchanged packages and
+bodies across commands. The worker exits after 15 idle minutes or when its
+state directory is removed; `SEAL_WORKER=off` disables it and any worker
+failure falls back to an in-process ephemeral session. `watch` keeps its
+in-process persistent session.
 
 `seal test` selects the `unit` target and grouped automatic integration target
 `tests` by default; a positional file stem selects only that target, filters
@@ -153,8 +160,9 @@ live build lease exists. A successful build or check automatically prunes the
 cache best effort when its total exceeds the budget. `explain` prints the
 action kind, display command, input paths and digests, hashed environment, and
 output digests; environment values are never printed. `clean` removes
-`seal/cache` and `seal/target`; cache directories are owner-only and live
-caches use advisory locks and leases under `seal/cache/locks`.
+`seal/cache`, `seal/target`, and `seal/worker`; cache and worker directories
+are owner-only and live caches use advisory locks and leases under
+`seal/cache/locks`.
 
 ## Reproducibility
 
@@ -166,8 +174,8 @@ $ seal verify-repro --keep
 `verify-repro` copies a self-contained project into two temporary directories,
 builds both, and compares every file under `seal/target` byte by byte. User
 configuration under `seal/` (`targets` and pinned `toolchains`) is copied, while
-the generated `seal/target` and `seal/cache` trees are not. It exits `1` with the
-first differing artifact and byte offset (`E8104`). `--keep` leaves the two trees
+the generated `seal/target`, `seal/cache`, and `seal/worker` trees are not. It
+exits `1` with the first differing artifact and byte offset (`E8104`). `--keep` leaves the two trees
 in place for inspection. Path dependencies outside the project root are not
 copied, so the check targets self-contained projects.
 
@@ -207,7 +215,9 @@ is given, that is the default package. Examples and generators are not default
 run targets, but naming one explicitly is allowed. A target that declares
 `generated` still runs its generators before the program is built. Arguments
 after `--` are forwarded unchanged, and the process exit status is `seal`'s
-status.
+status. `run` builds through the same action graph and cache as `build`: an
+unchanged executable is a cache hit, and `--verbose` reports whether the
+artifact was rebuilt or cached before the program starts.
 
 At the workspace root with no `default-members`, `run` and `test` automatically
 select the only package that has a binary or test target. They still report
