@@ -62,6 +62,34 @@ impl Checker<'_> {
         self.check_expr_against(expr, expected, flow);
     }
 
+    /// Checks the value of a `return` and marks the flow as diverging.
+    ///
+    /// The statement and expression forms share this check, so a missing or
+    /// mistyped value reports the same diagnostic in both positions.
+    pub(super) fn check_return_value(
+        &mut self,
+        value: Option<HirExprId>,
+        span: Span,
+        flow: &mut Flow,
+    ) {
+        match value {
+            Some(value) => self.check_expr(value, self.ret, flow),
+            None if self.ret != self.unit() && !self.is_error(self.ret) => {
+                self.dcx
+                    .error("mismatched types")
+                    .code(codes::E3001.diag_code())
+                    .primary(
+                        span,
+                        format!("expected `{}`, found `()`", self.ty_text(self.ret)),
+                    )
+                    .help("return a value of the declared type")
+                    .emit();
+            }
+            None => {}
+        }
+        flow.diverges = true;
+    }
+
     /// Computes the type of `expr`, using `expected` as a hint where it changes
     /// inference (literals and conditional branches).
     pub(super) fn infer_expr(
@@ -429,6 +457,14 @@ impl Checker<'_> {
                 operand,
                 question_span,
             } => self.check_try(expr, operand, question_span, flow),
+            ExprKind::Return(value) => {
+                self.check_return_value(value, span, flow);
+                self.never()
+            }
+            ExprKind::Break | ExprKind::Continue => {
+                flow.diverges = true;
+                self.never()
+            }
             ExprKind::Error => self.error_ty(),
         };
 

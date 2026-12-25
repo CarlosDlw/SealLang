@@ -199,6 +199,21 @@ fn break_and_continue_outside_a_loop_are_errors() {
 }
 
 #[test]
+fn break_and_continue_expressions_outside_a_loop_are_errors() {
+    let fixture = Fixture::new("func main() -> i32 { match 0 { 0 => break, _ => continue } }");
+    let hir = fixture.lower();
+
+    fixture.expect("E2003", "`break` outside of a loop");
+    fixture.expect("E2004", "`continue` outside of a loop");
+    let (_, body) = function(&fixture, &hir, "main");
+    let ExprKind::Match { arms, .. } = &body.expr(tail(body)).kind else {
+        panic!("expected a match expression");
+    };
+    assert!(matches!(&body.expr(arms[0].body).kind, ExprKind::Break));
+    assert!(matches!(&body.expr(arms[1].body).kind, ExprKind::Continue));
+}
+
+#[test]
 fn loop_control_inside_a_loop_is_clean() {
     let (fixture, hir) = lower_clean("func main() { while true { break; continue; } }");
     let (_, body) = function(&fixture, &hir, "main");

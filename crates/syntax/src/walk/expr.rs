@@ -39,6 +39,9 @@ impl Collector<'_> {
             ExprKind::Unsafe(_) => "unsafe block",
             ExprKind::If { .. } => "if",
             ExprKind::IfLet { .. } => "if let",
+            ExprKind::Return(_) => "return",
+            ExprKind::Break => "break",
+            ExprKind::Continue => "continue",
             ExprKind::MacroCall(_) => "macro call",
             ExprKind::Error => "error",
         };
@@ -224,6 +227,12 @@ impl Collector<'_> {
                     }
                 }
             }
+            ExprKind::Return(value) => {
+                if let Some(value) = value {
+                    self.walk_expr(*value);
+                }
+            }
+            ExprKind::Break | ExprKind::Continue => {}
             ExprKind::Lit(_) | ExprKind::MacroCall(_) | ExprKind::Error => {}
         }
     }

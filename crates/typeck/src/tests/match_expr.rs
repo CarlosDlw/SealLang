@@ -2,7 +2,9 @@
 
 use seal_hir::{ExprKind, PatternKind};
 
-use super::support::{Fixture, check_clean, expr_ty, function, tail, ty_text_with};
+use super::support::{
+    Fixture, check_clean, check_errors, expect_ty, expr_ty, function, tail, ty_text_with,
+};
 
 #[test]
 fn a_match_expression_has_the_type_of_its_arms() {
@@ -135,4 +137,42 @@ fn a_guarded_arm_does_not_make_a_match_exhaustive() {
     );
     let _ = fixture.check(64);
     fixture.expect("E3032", "Mode::On");
+}
+
+#[test]
+fn control_flow_expressions_type_check_inside_match_arms() {
+    let (fixture, hir, results) = check_clean(
+        "func choose(value: i32) -> i32 { match value { 0 => return 10, _ => 20 } } \
+         func spin() { while true { match 0 { 0 => continue, _ => break } } }",
+    );
+    let (_, body) = function(&fixture, &hir, "choose");
+    let ExprKind::Match { arms, .. } = &body.expr(tail(body)).kind else {
+        panic!("expected a match expression");
+    };
+    assert!(matches!(
+        &body.expr(arms[0].body).kind,
+        ExprKind::Return(Some(_))
+    ));
+    expect_ty(&hir, expr_ty(&results, body, arms[0].body), "!");
+    expect_ty(&hir, expr_ty(&results, body, tail(body)), "i32");
+}
+
+#[test]
+fn return_expressions_type_check_in_initializers_and_calls() {
+    let (fixture, _, _) = check_clean(
+        "func use(value: i32) {} \
+         func forward() -> i32 { let value: i32 = return 1; value } \
+         func call() { use(return); }",
+    );
+    let _ = fixture;
+}
+
+#[test]
+fn return_expressions_report_value_mismatches() {
+    let (fixture, _, _) =
+        check_errors("func choose() -> i32 { match 0 { 0 => return true, _ => 0 } }");
+    fixture.expect("E3001", "mismatched types");
+
+    let (fixture, _, _) = check_errors("func choose() -> i32 { match 0 { 0 => return, _ => 0 } }");
+    fixture.expect("E3001", "mismatched types");
 }

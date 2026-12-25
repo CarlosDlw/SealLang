@@ -1,6 +1,8 @@
 //! `match` expressions and the pattern grammar.
 
-use seal_ast::{Ast, ExprKind, MatchArm, PatternKind, PatternLiteral, VariantPatternFields};
+use seal_ast::{
+    Ast, ExprKind, MatchArm, PatternKind, PatternLiteral, StmtKind, VariantPatternFields,
+};
 
 use crate::tests::support::{Fixture, assert_invariants, body, function, parse_clean};
 
@@ -300,4 +302,74 @@ fn empty_match_is_valid_syntax() {
     let ast = fixture.parse();
     fixture.expect("E1011", "expected a pattern");
     assert_invariants(&fixture, &ast);
+}
+
+#[test]
+fn control_flow_keywords_parse_as_match_arm_expressions() {
+    let (fixture, ast) = parse_clean(
+        "func choose(value: i32) -> i32 { match value { 0 => return 10, 1 => return, _ => 20 } } \
+         func spin() { while true { match 0 { 0 => break, _ => continue } } }",
+    );
+    assert_invariants(&fixture, &ast);
+
+    let arms = match_arms(&ast, 0);
+    assert_eq!(arms.len(), 3);
+    assert!(matches!(
+        &ast.expr(arms[0].body).kind,
+        ExprKind::Return(Some(_))
+    ));
+    assert!(matches!(
+        &ast.expr(arms[1].body).kind,
+        ExprKind::Return(None)
+    ));
+    assert!(matches!(&ast.expr(arms[2].body).kind, ExprKind::Lit(_)));
+
+    let block = body(&ast, function(&ast, 1));
+    let StmtKind::While {
+        body: loop_body, ..
+    } = &ast.stmt(block.statements[0]).kind
+    else {
+        panic!("expected a while statement");
+    };
+    let loop_tail = ast
+        .block(*loop_body)
+        .tail
+        .expect("the loop body has a tail match");
+    let ExprKind::Match {
+        arms: loop_arms, ..
+    } = &ast.expr(loop_tail).kind
+    else {
+        panic!("expected a match expression");
+    };
+    assert!(matches!(&ast.expr(loop_arms[0].body).kind, ExprKind::Break));
+    assert!(matches!(
+        &ast.expr(loop_arms[1].body).kind,
+        ExprKind::Continue
+    ));
+}
+
+#[test]
+fn control_flow_expressions_parse_in_initializer_position() {
+    let (fixture, ast) = parse_clean(
+        "func forward() -> i32 { let value = return 1 + 2; value } \
+         func stop() { let value = return; }",
+    );
+    assert_invariants(&fixture, &ast);
+
+    let block = body(&ast, function(&ast, 0));
+    let StmtKind::Let(binding) = &ast.stmt(block.statements[0]).kind else {
+        panic!("expected a let binding");
+    };
+    let init = binding.init.expect("the binding has an initializer");
+    let ExprKind::Return(Some(value)) = &ast.expr(init).kind else {
+        panic!("expected a return expression with a value");
+    };
+    assert!(matches!(&ast.expr(*value).kind, ExprKind::Binary { .. }));
+
+    let block = body(&ast, function(&ast, 1));
+    let StmtKind::Let(binding) = &ast.stmt(block.statements[0]).kind else {
+        panic!("expected a let binding");
+    };
+    let init = binding.init.expect("the binding has an initializer");
+    assert!(matches!(&ast.expr(init).kind, ExprKind::Return(None)));
 }

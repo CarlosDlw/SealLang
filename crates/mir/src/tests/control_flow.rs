@@ -234,3 +234,84 @@ fn statements_after_return_stay_in_unreachable_blocks() {
     assert_eq!(unreachable.terminator.kind, TerminatorKind::Return);
     assert_eq!(unreachable.statements.len(), 2);
 }
+
+#[test]
+fn a_return_expression_in_a_match_arm_returns_from_the_function() {
+    let source = "func choose(value: i32) -> i32 {\n  match value {\n    0 => return 10,\n    _ => 20,\n  }\n}\n";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "choose");
+
+    let return_arm = body
+        .blocks
+        .iter()
+        .find(|block| {
+            block.terminator.kind == TerminatorKind::Return
+                && block.statements.iter().any(|statement| {
+                    matches!(
+                        assignment(statement).1,
+                        Rvalue::Use(Operand::Constant(Constant::Int { value: 10, .. }))
+                    )
+                })
+        })
+        .expect("the return arm assigns the returned constant and returns");
+    assert_eq!(
+        assignment(&return_arm.statements[0]).0.expect_local(),
+        Body::return_local()
+    );
+
+    let returns = body
+        .blocks
+        .iter()
+        .filter(|block| block.terminator.kind == TerminatorKind::Return)
+        .count();
+    assert_eq!(returns, 2, "the return arm and the join both return");
+}
+
+#[test]
+fn return_expressions_lower_in_initializer_and_call_positions() {
+    let source = "func use(value: i32) {}\nfunc forward() -> i32 {\n  let value: i32 = return 1;\n  value\n}\nfunc call() {\n  use(return);\n}\n";
+    let (fixture, hir, mir) = lower_clean(source);
+
+    let forward = function(&fixture, &hir, &mir, "forward");
+    assert_eq!(
+        forward.block(forward.entry).terminator.kind,
+        TerminatorKind::Return
+    );
+    assert!(
+        forward
+            .block(forward.entry)
+            .statements
+            .iter()
+            .any(|statement| {
+                matches!(
+                    assignment(statement).1,
+                    Rvalue::Use(Operand::Constant(Constant::Int { value: 1, .. }))
+                )
+            }),
+        "the initializer returns its value"
+    );
+
+    let call = function(&fixture, &hir, &mir, "call");
+    assert_eq!(
+        call.block(call.entry).terminator.kind,
+        TerminatorKind::Return
+    );
+}
+
+#[test]
+fn control_flow_expressions_in_loop_match_arms_jump_to_loop_targets() {
+    let source = "func main() {\n  let mut i = 0;\n  while i < 2 {\n    match i {\n      0 => continue,\n      _ => break,\n    }\n    i = i + 1;\n  }\n}\n";
+    let (fixture, hir, mir) = lower_clean(source);
+    let body = function(&fixture, &hir, &mir, "main");
+
+    let mut control = 0;
+    for block in body.blocks.iter() {
+        if matches!(block.terminator.kind, TerminatorKind::Goto(_)) {
+            control += 1;
+        }
+    }
+    assert!(
+        control >= 4,
+        "break and continue arms plus normal branches must jump"
+    );
+}

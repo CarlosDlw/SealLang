@@ -256,6 +256,8 @@ fn collect_expr(
         ExprKind::TypeOf { operand }
         | ExprKind::SizeOfVal { operand }
         | ExprKind::AlignOfVal { operand } => collect_expr(owner, hir, *operand, stmts, exprs),
+        ExprKind::Return(Some(value)) => collect_expr(owner, hir, *value, stmts, exprs),
+        ExprKind::Return(None) | ExprKind::Break | ExprKind::Continue => {}
         ExprKind::Lit(_)
         | ExprKind::Path { .. }
         | ExprKind::Closure { .. }

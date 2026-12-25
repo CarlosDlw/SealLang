@@ -477,6 +477,28 @@ impl Parser<'_> {
             TokenKind::LBracket => self.parse_array_literal(token.span),
             TokenKind::If => self.parse_if_expr(token.span),
             TokenKind::Match => self.parse_match_expr(token.span),
+            TokenKind::Return => {
+                self.bump();
+                let value = if can_start_expr(self.current_kind())
+                    || (self.at(TokenKind::LBrace) && self.struct_literal_allowed)
+                {
+                    Some(self.parse_expr(0))
+                } else {
+                    None
+                };
+                let span = value.map_or(token.span, |value| {
+                    token.span.cover(self.builder.ast().expr(value).span)
+                });
+                self.builder.push_expr(ExprKind::Return(value), span)
+            }
+            TokenKind::Break => {
+                self.bump();
+                self.builder.push_expr(ExprKind::Break, token.span)
+            }
+            TokenKind::Continue => {
+                self.bump();
+                self.builder.push_expr(ExprKind::Continue, token.span)
+            }
             TokenKind::Unsafe => {
                 self.bump();
                 let block = self.parse_block();

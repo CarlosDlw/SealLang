@@ -1239,6 +1239,12 @@ impl Reachability<'_> {
             ExprKind::TypeOf { operand }
             | ExprKind::SizeOfVal { operand }
             | ExprKind::AlignOfVal { operand } => self.check_expr(operand),
+            ExprKind::Return(value) => {
+                if let Some(value) = value {
+                    self.check_expr(value);
+                }
+            }
+            ExprKind::Break | ExprKind::Continue => {}
             ExprKind::TypeName { .. }
             | ExprKind::CallerLocation { .. }
             | ExprKind::ModulePath { .. }

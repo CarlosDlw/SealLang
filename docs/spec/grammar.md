@@ -390,6 +390,9 @@ primary = literal
         | variant-literal
         | if-expression
         | match-expression
+        | return-expression
+        | "break"
+        | "continue"
         | "unsafe" block
         | block
         | closure
@@ -412,6 +415,7 @@ if-condition  = expression | "let" pattern "=" expression
 
 match-expression = "match" expression "{" { match-arm } "}"
 match-arm = pattern [ "if" expression ] "=>" expression [ "," ]
+return-expression = "return" [ expression ]
 closure = [ "move" ] ( "||" | "|" [ closure-params ] "|" )
           [ "->" type ] ( block | expression )
 closure-params = closure-param { "," closure-param } [ "," ]
@@ -473,8 +477,14 @@ block-expression-statement = if-expression | match-expression | "unsafe" block
 **G33.** A `let` needs a type or an initializer (`E1007`); a `let` binding is not
 a pattern binding. A binding is immutable unless `mut` is written.
 
-**G34.** `return`, `break`, and `continue` end with `;`. `break` and `continue`
-may appear only inside a loop (`E2003`/`E2004`).
+**G34.** `return`, `break`, and `continue` are also primary expressions and may
+appear wherever a value expression is expected, including a `match` arm
+(`_ => return 10`). The expression forms take no `;`: `return` has an optional
+operand, while `break` and `continue` take none. In statement position
+`return-statement` and the `"break"`/`"continue"` statement forms still end
+with `;`. `break` and `continue` may appear only inside a loop
+(`E2003`/`E2004`). The expression forms have type `never` and diverge like
+their statement forms.
 
 **G35.** `if`, `match`, and `unsafe { ... }` are block-like expressions and may
 stand as statements without `;`. A plain block expression as a statement is not

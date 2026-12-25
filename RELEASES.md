@@ -76,6 +76,10 @@
   compiler lints. `seal lint` maps `--allow`/`--deny` to the same policy and
   keeps `warnings` as the all-warning group. Unknown or contradictory names are
   rejected.
+- `return`, `break`, and `continue` are expressions as well as statements. The
+  expression forms have type `never` and work wherever an expression is
+  expected, including `match` arms, initializers, and call arguments; the
+  statement forms keep their `;` terminator and diagnostics.
 
 ### Continuous integration
 

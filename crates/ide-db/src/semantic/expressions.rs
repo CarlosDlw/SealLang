@@ -113,8 +113,12 @@ pub enum ExpressionCategory {
     If,
     /// A conditional expression with a pattern.
     IfLet,
-    /// A return statement.
+    /// A return statement or expression.
     Return,
+    /// A `break` expression.
+    Break,
+    /// A `continue` expression.
+    Continue,
 }
 
 impl ExpressionCategory {
@@ -167,6 +171,8 @@ impl ExpressionCategory {
             Self::If => "conditional expression",
             Self::IfLet => "pattern conditional expression",
             Self::Return => "return statement",
+            Self::Break => "break expression",
+            Self::Continue => "continue expression",
         }
     }
 }
@@ -337,6 +343,9 @@ fn category_of(kind: &ExprKind) -> Option<ExpressionCategory> {
         ExprKind::Unsafe { .. } => ExpressionCategory::Unsafe,
         ExprKind::If { .. } => ExpressionCategory::If,
         ExprKind::IfLet { .. } => ExpressionCategory::IfLet,
+        ExprKind::Return(_) => ExpressionCategory::Return,
+        ExprKind::Break => ExpressionCategory::Break,
+        ExprKind::Continue => ExpressionCategory::Continue,
         ExprKind::Error => return None,
     })
 }

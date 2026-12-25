@@ -607,6 +607,15 @@ pub enum ExprKind {
         /// The block evaluated when the pattern does not match, if any.
         else_branch: Option<HirBlockId>,
     },
+    /// A `return` expression with an optional value.
+    ///
+    /// Its type is `never`, and checking marks the flow as diverging. The
+    /// statement form uses [`StmtKind::Return`](crate::StmtKind::Return).
+    Return(Option<HirExprId>),
+    /// A `break` expression, which exits the innermost loop.
+    Break,
+    /// A `continue` expression, which starts the next loop iteration.
+    Continue,
     /// Syntax that could not be lowered, after a diagnostic was reported.
     Error,
 }

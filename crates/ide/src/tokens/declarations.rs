@@ -797,6 +797,12 @@ impl Collector<'_> {
                     self.block(ast, *else_branch, scope);
                 }
             }
+            ExprKind::Return(value) => {
+                if let Some(value) = value {
+                    self.expr(ast, *value, scope);
+                }
+            }
+            ExprKind::Break | ExprKind::Continue => {}
             ExprKind::MacroCall(call) => self.macro_path(call),
         }
     }

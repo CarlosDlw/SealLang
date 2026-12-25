@@ -578,6 +578,17 @@ impl Lowering<'_> {
             AstExprKind::Unsafe(block) => ExprKind::Unsafe {
                 block: self.lower_block(block),
             },
+            AstExprKind::Return(value) => {
+                ExprKind::Return(value.map(|value| self.lower_expr(value)))
+            }
+            AstExprKind::Break => {
+                self.check_break_context(span);
+                ExprKind::Break
+            }
+            AstExprKind::Continue => {
+                self.check_continue_context(span);
+                ExprKind::Continue
+            }
             AstExprKind::Paren(inner) => return self.lower_expr(inner),
             AstExprKind::Closure {
                 is_move,

@@ -1247,6 +1247,12 @@ impl<'a> Reachability<'a> {
                     self.check_field_init(&field);
                 }
             }
+            ExprKind::Return(value) => {
+                if let Some(value) = value {
+                    self.check_expr(value);
+                }
+            }
+            ExprKind::Break | ExprKind::Continue => {}
             ExprKind::MacroCall(call) => self.check_macro_call(&call),
             ExprKind::Lit(_) | ExprKind::Error => {}
         }

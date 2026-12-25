@@ -2472,6 +2472,9 @@ pub(crate) fn can_start_expr(kind: TokenKind) -> bool {
             | TokenKind::If
             | TokenKind::Match
             | TokenKind::Unsafe
+            | TokenKind::Return
+            | TokenKind::Break
+            | TokenKind::Continue
             | TokenKind::Move
             | TokenKind::Pipe
             | TokenKind::OrOr

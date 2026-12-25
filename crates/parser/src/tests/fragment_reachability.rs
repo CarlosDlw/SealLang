@@ -53,6 +53,33 @@ fn an_expression_fragment_walks_every_arena_node() {
 }
 
 #[test]
+fn control_flow_expression_fragments_walk_their_operands() {
+    let (_, fragment) = walked("return 1 + 2", capture(CaptureKind::Expr));
+    let FragmentRoot::Expr(root) = fragment.root else {
+        panic!("the fragment root is an expression");
+    };
+    let ExprKind::Return(Some(value)) = &fragment.ast.expr(root).kind else {
+        panic!("expected a return expression with a value");
+    };
+    assert!(matches!(
+        &fragment.ast.expr(*value).kind,
+        ExprKind::Binary { .. }
+    ));
+
+    let (_, fragment) = walked("break", capture(CaptureKind::Expr));
+    let FragmentRoot::Expr(root) = fragment.root else {
+        panic!("the fragment root is an expression");
+    };
+    assert!(matches!(fragment.ast.expr(root).kind, ExprKind::Break));
+
+    let (_, fragment) = walked("continue", capture(CaptureKind::Expr));
+    let FragmentRoot::Expr(root) = fragment.root else {
+        panic!("the fragment root is an expression");
+    };
+    assert!(matches!(fragment.ast.expr(root).kind, ExprKind::Continue));
+}
+
+#[test]
 fn a_type_fragment_walks_generics_and_function_types() {
     let (_, fragment) = walked(
         "func(*Vec<i32, A>, u8) -> Option<Item>",

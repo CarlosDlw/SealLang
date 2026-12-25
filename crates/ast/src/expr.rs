@@ -567,6 +567,17 @@ pub enum ExprKind {
         /// The block evaluated when the pattern does not match, if any.
         else_branch: Option<BlockId>,
     },
+    /// A `return` expression, with an optional value.
+    ///
+    /// The statement form `return value;` is represented by
+    /// [`StmtKind::Return`](crate::StmtKind::Return); this node is the form
+    /// used wherever an expression is expected, such as a `match` arm, an
+    /// initializer, or a call argument.
+    Return(Option<ExprId>),
+    /// A `break` expression, which exits the innermost loop.
+    Break,
+    /// A `continue` expression, which starts the next loop iteration.
+    Continue,
     /// A macro call, written `name!(...)`, `name![...]`, or `name!{...}`.
     MacroCall(crate::macro_syntax::MacroCall),
     /// Syntax the parser could not turn into an expression.

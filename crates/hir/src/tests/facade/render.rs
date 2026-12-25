@@ -466,6 +466,9 @@ impl<'a> Rendering<'a> {
                 self.block(body, *then_branch),
                 self.optional_block(body, *else_branch)
             ),
+            ExprKind::Return(value) => format!("Return {}", self.optional_expr(body, *value)),
+            ExprKind::Break => "Break".to_owned(),
+            ExprKind::Continue => "Continue".to_owned(),
             ExprKind::Error => "Error".to_owned(),
         };
         format!("expr#{}@{} {kind}", id.index(), self.span(expr.span))

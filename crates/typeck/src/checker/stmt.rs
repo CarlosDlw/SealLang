@@ -101,25 +101,7 @@ fn check_stmt(checker: &mut Checker<'_>, statement: HirStmtId, mut flow: Flow) -
                 }
             }
         }
-        StmtKind::Return(value) => {
-            match value {
-                Some(value) => checker.check_expr(value, checker.ret, &mut flow),
-                None if checker.ret != checker.unit() && !checker.is_error(checker.ret) => {
-                    checker
-                        .dcx
-                        .error("mismatched types")
-                        .code(seal_error_codes::E3001.diag_code())
-                        .primary(
-                            span,
-                            format!("expected `{}`, found `()`", checker.ty_text(checker.ret)),
-                        )
-                        .help("return a value of the declared type")
-                        .emit();
-                }
-                None => {}
-            }
-            flow.diverges = true;
-        }
+        StmtKind::Return(value) => checker.check_return_value(value, span, &mut flow),
         StmtKind::While { condition, body } => {
             checker.check_condition(condition, &mut flow);
             let outcome = checker.check_block(body, None, flow.clone());

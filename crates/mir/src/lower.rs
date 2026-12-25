@@ -761,19 +761,7 @@ impl<'a> BodyLowering<'a> {
                 // dropped before the binding they fed.
                 self.register_local(mir_local);
             }
-            StmtKind::Return(value) => {
-                let dest = self.return_place();
-                let return_span = value.map_or(span, |value| self.body.expr(value).span);
-                match value {
-                    Some(value) => self.lower_expr_into(value, Some(dest)),
-                    None => self.assign_constant(dest, Constant::Unit, span),
-                }
-                // The return value is already in place. Operands' temporaries
-                // die first, then every scope from the innermost outwards.
-                self.drop_statement_temps(span);
-                self.drop_scopes_down_to(0, span);
-                self.terminate(TerminatorKind::Return, return_span);
-            }
+            StmtKind::Return(value) => self.lower_return(value, span),
             StmtKind::While { condition, body } => self.lower_while(condition, body, span),
             StmtKind::WhileLet {
                 pattern,
@@ -785,26 +773,8 @@ impl<'a> BodyLowering<'a> {
                 source,
                 body,
             } => self.lower_for(pattern, source, body, span),
-            StmtKind::Break => {
-                let targets = *self
-                    .loops
-                    .last()
-                    .expect("type checking rejects `break` outside a loop");
-                // Leaving the loop drops its body's scopes and nothing before
-                // them: the loop may still be in use by the code around it.
-                self.drop_statement_temps(span);
-                self.drop_scopes_down_to(targets.depth, span);
-                self.terminate_goto(targets.break_to, span);
-            }
-            StmtKind::Continue => {
-                let targets = *self
-                    .loops
-                    .last()
-                    .expect("type checking rejects `continue` outside a loop");
-                self.drop_statement_temps(span);
-                self.drop_scopes_down_to(targets.depth, span);
-                self.terminate_goto(targets.continue_to, span);
-            }
+            StmtKind::Break => self.lower_break(span),
+            StmtKind::Continue => self.lower_continue(span),
             StmtKind::Const { .. } | StmtKind::Static { .. } => {
                 // The initializer is its own body; the statement only scopes the
                 // name for name resolution.
@@ -812,6 +782,45 @@ impl<'a> BodyLowering<'a> {
             StmtKind::Expr(expr) => self.lower_expr_into(expr, None),
             StmtKind::Error => {}
         }
+    }
+
+    /// Lowers a `return` statement or expression.
+    fn lower_return(&mut self, value: Option<HirExprId>, span: Span) {
+        let dest = self.return_place();
+        let return_span = value.map_or(span, |value| self.body.expr(value).span);
+        match value {
+            Some(value) => self.lower_expr_into(value, Some(dest)),
+            None => self.assign_constant(dest, Constant::Unit, span),
+        }
+        // The return value is already in place. Operands' temporaries die
+        // first, then every scope from the innermost outwards.
+        self.drop_statement_temps(span);
+        self.drop_scopes_down_to(0, span);
+        self.terminate(TerminatorKind::Return, return_span);
+    }
+
+    /// Lowers a `break` statement or expression.
+    fn lower_break(&mut self, span: Span) {
+        let targets = *self
+            .loops
+            .last()
+            .expect("type checking rejects `break` outside a loop");
+        // Leaving the loop drops its body's scopes and nothing before them:
+        // the loop may still be in use by the code around it.
+        self.drop_statement_temps(span);
+        self.drop_scopes_down_to(targets.depth, span);
+        self.terminate_goto(targets.break_to, span);
+    }
+
+    /// Lowers a `continue` statement or expression.
+    fn lower_continue(&mut self, span: Span) {
+        let targets = *self
+            .loops
+            .last()
+            .expect("type checking rejects `continue` outside a loop");
+        self.drop_statement_temps(span);
+        self.drop_scopes_down_to(targets.depth, span);
+        self.terminate_goto(targets.continue_to, span);
     }
 
     fn lower_while(&mut self, condition: HirExprId, body: HirBlockId, span: Span) {
@@ -1994,6 +2003,9 @@ impl<'a> BodyLowering<'a> {
                 then_branch,
                 else_branch,
             } => self.lower_if_let(pattern, scrutinee, then_branch, else_branch, dest, span),
+            ExprKind::Return(value) => self.lower_return(value, span),
+            ExprKind::Break => self.lower_break(span),
+            ExprKind::Continue => self.lower_continue(span),
         }
     }
 

@@ -1074,6 +1074,12 @@ temporary and then tries the arms in source order; the first arm whose pattern
 matches and whose guard succeeds supplies the result, and every arm must have
 that result type. A `match` whose arms never fall through has the `never` type.
 
+`return`, `break`, and `continue` are expressions as well as statements, so a
+match arm may branch away instead of producing a value: `0 => return 10` or
+`_ => continue`. The expression forms have type `never`; `return` accepts an
+optional value and checks it against the function's return type, and `break` and
+`continue` follow the same loop-context rules as their statement forms.
+
 ```seal
 enum Command {
   Stop,

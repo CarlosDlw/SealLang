@@ -563,6 +563,12 @@ impl UseWalker<'_> {
                     self.block(*branch);
                 }
             }
+            ExprKind::Return(value) => {
+                if let Some(value) = value {
+                    self.expr(*value);
+                }
+            }
+            ExprKind::Break | ExprKind::Continue => {}
             ExprKind::MacroCall(call) => self.macro_call(call),
         }
     }

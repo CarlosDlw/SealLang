@@ -3,6 +3,7 @@
 use seal_ast::{ForSource as AstForSource, StmtId as AstStmtId, StmtKind as AstStmtKind};
 use seal_def::{DefData, DefKind};
 use seal_error_codes as codes;
+use seal_span::Span;
 
 use super::Lowering;
 use crate::body::{BodyKind, ForSource, Stmt, StmtKind};
@@ -136,19 +137,11 @@ impl Lowering<'_> {
                 }
             }
             AstStmtKind::Break => {
-                if self.loop_depth == 0 {
-                    self.error(codes::E2003, span, "`break` outside of a loop")
-                        .help("`break` can only be used inside a loop")
-                        .emit();
-                }
+                self.check_break_context(span);
                 StmtKind::Break
             }
             AstStmtKind::Continue => {
-                if self.loop_depth == 0 {
-                    self.error(codes::E2004, span, "`continue` outside of a loop")
-                        .help("`continue` can only be used inside a loop")
-                        .emit();
-                }
+                self.check_continue_context(span);
                 StmtKind::Continue
             }
             AstStmtKind::Expr(expr) => StmtKind::Expr(self.lower_expr(expr)),
@@ -156,5 +149,23 @@ impl Lowering<'_> {
         };
 
         self.push_stmt(Stmt { kind, span })
+    }
+
+    /// Reports a `break` outside any loop, shared by statements and expressions.
+    pub(super) fn check_break_context(&mut self, span: Span) {
+        if self.loop_depth == 0 {
+            self.error(codes::E2003, span, "`break` outside of a loop")
+                .help("`break` can only be used inside a loop")
+                .emit();
+        }
+    }
+
+    /// Reports a `continue` outside any loop, shared by statements and expressions.
+    pub(super) fn check_continue_context(&mut self, span: Span) {
+        if self.loop_depth == 0 {
+            self.error(codes::E2004, span, "`continue` outside of a loop")
+                .help("`continue` can only be used inside a loop")
+                .emit();
+        }
     }
 }
