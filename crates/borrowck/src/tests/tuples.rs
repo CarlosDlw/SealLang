@@ -59,9 +59,10 @@ fn moving_the_whole_tuple_after_a_field_move_is_rejected() {
     let fixture = check_errors(
         "struct Point { x: i32 }\n\
          func take(pair: (Point, Point)) -> i32 { pair.0.x + pair.1.x }\n\
+         func take_point(point: Point) -> Point { point }\n\
          func f() -> i32 {\n\
            let pair = (Point { x: 1 }, Point { x: 2 });\n\
-           let a = pair.0;\n\
+           let a = take_point(pair.0);\n\
            take(pair) + a.x\n\
          }\n",
     );

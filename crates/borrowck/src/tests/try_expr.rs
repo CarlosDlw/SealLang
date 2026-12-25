@@ -56,7 +56,8 @@ fn moving_a_borrowed_carrier_is_rejected() {
         "func convert(value: Result<i32, i32>) -> Result<i32, i32> { \
              let shared = &value; \
              let output = value?; \
-             let _ = shared; \
+             let keep = shared; \
+             let _ = keep; \
              Result::Ok(output) \
          }",
     ));
@@ -114,8 +115,9 @@ fn a_view_carried_by_propagation_cannot_escape() {
 fn a_carrier_moved_again_by_propagation_is_rejected() {
     let fixture = check_errors(&with_stubs(
         "struct Pair { left: Result<i32, i32>, right: i32 } \
+         func forward(value: Result<i32, i32>) -> Result<i32, i32> { value } \
          func convert(pair: Pair) -> Result<i32, i32> { \
-             let moved = pair.left; \
+             let moved = forward(pair.left); \
              let value = pair.left?; \
              let _ = moved; \
              Result::Ok(value) \

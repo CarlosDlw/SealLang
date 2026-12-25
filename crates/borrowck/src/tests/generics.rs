@@ -25,7 +25,8 @@ fn a_copy_bound_parameter_can_be_reused() {
 #[test]
 fn moving_a_parameter_consumes_it() {
     let fixture = check_errors(
-        "func consume<T>(value: T) -> T {\n  let first = value;\n  let second = value;\n  first\n}\n\n\
+        "func forward<T>(value: T) -> T { value }\n\n\
+         func consume<T>(value: T) -> T {\n  let first = forward(value);\n  let second = forward(value);\n  first\n}\n\n\
          func main() -> i32 { consume(7) }\n",
     );
     fixture.expect("E5005", "moved");
@@ -125,10 +126,11 @@ fn a_projection_typed_local_is_moved_once() {
     // ordinary value type, so the second move consumes a place that is empty.
     let fixture = check_errors(
         "trait Container { type Item; func take(self: *Self) -> Self::Item; }\n\n\
+         func forward<T>(value: T) -> T { value }\n\n\
          func twice<T: Container>(value: *T) -> T::Item {\n\
            let item = value.take();\n\
-           let first = item;\n\
-           let second = item;\n\
+           let first = forward(item);\n\
+           let second = forward(item);\n\
            second\n\
          }\n",
     );

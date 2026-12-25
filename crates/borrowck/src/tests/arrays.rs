@@ -41,8 +41,9 @@ fn moving_the_whole_array_after_an_element_move_is_rejected() {
     let fixture = check_errors(
         "struct Point { x: i32 } \
          func take(a: [Point; 2]) -> i32 { a[0].x } \
+         func take_point(point: Point) -> Point { point } \
          func f() -> i32 { let a = [Point { x: 1 }, Point { x: 2 }]; \
-         let first = a[0]; take(a) + first.x }",
+         let first = take_point(a[0]); take(a) + first.x }",
     );
     fixture.expect("E5005", "`a`");
 }

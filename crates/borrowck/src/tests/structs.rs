@@ -64,9 +64,10 @@ fn moving_the_whole_after_a_field_move_is_rejected() {
         "struct Inner { v: i32 }\n\
          struct Pair { a: Inner, b: Inner }\n\
          func take(p: Pair) -> i32 { p.a.v + p.b.v }\n\
+         func take_inner(inner: Inner) -> Inner { inner }\n\
          func f() -> i32 {\n\
            let p = Pair { a: Inner { v: 1 }, b: Inner { v: 2 } };\n\
-           let a = p.a;\n\
+           let a = take_inner(p.a);\n\
            take(p) + a.v\n\
          }\n",
     );
@@ -78,9 +79,10 @@ fn borrowing_the_whole_after_a_field_move_is_rejected() {
     let fixture = check_errors(
         "struct Inner { v: i32 }\n\
          struct Pair { a: Inner, b: Inner }\n\
+         func take_inner(inner: Inner) -> Inner { inner }\n\
          func f() -> i32 {\n\
            let p = Pair { a: Inner { v: 1 }, b: Inner { v: 2 } };\n\
-           let a = p.a;\n\
+           let a = take_inner(p.a);\n\
            let r = &p;\n\
            (*r).b.v + a.v\n\
          }\n",
@@ -201,7 +203,8 @@ fn shorthand_field_initializers_move_their_values() {
            let second = Payload { value };\n\
            let pair = Pair { first, second };\n\
            let _ = pair;\n\
-           let _ = first;\n\
+           let alias = first.value;\n\
+           let _ = alias;\n\
          }\n",
     );
     fixture.expect("E5005", "moved");

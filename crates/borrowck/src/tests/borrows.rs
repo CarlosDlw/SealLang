@@ -41,7 +41,8 @@ fn borrowing_through_a_reference_value_keeps_the_pointee_alive() {
 fn a_read_of_a_field_names_the_moved_place() {
     let fixture = check_errors(
         "struct Point { x: i32, y: i32 }\n\
-         func f() -> i32 {\n  let a = Point { x: 1, y: 2 };\n  let b = a;\n  a.x + b.y\n}\n",
+         func identity(point: Point) -> Point { point }\n\
+         func f() -> i32 {\n  let a = Point { x: 1, y: 2 };\n  let b = identity(a);\n  a.x + b.y\n}\n",
     );
     fixture.expect("E5005", "because `a` was moved");
 }
@@ -50,7 +51,8 @@ fn a_read_of_a_field_names_the_moved_place() {
 fn a_read_of_a_whole_place_names_it_once() {
     let fixture = check_errors(
         "struct Point { x: i32, y: i32 }\n\
-         func f() -> Point {\n  let a = Point { x: 1, y: 2 };\n  let b = a;\n  let c = a;\n  c\n}\n",
+         func identity(point: Point) -> Point { point }\n\
+         func f() -> Point {\n  let a = Point { x: 1, y: 2 };\n  let b = identity(a);\n  let c = identity(a);\n  c\n}\n",
     );
     fixture.expect("E5005", "`a` was moved and cannot be used here");
 }
