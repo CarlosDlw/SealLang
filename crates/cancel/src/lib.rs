@@ -360,13 +360,34 @@ impl CancellationToken {
     /// A client cancel, a stale revision, and the hard deadline stop the work;
     /// the soft deadline is left to the caller.
     pub fn check_requested(&self) -> Cancellable<()> {
+        self.check_stop(true)
+    }
+
+    /// Returns whether this token must stop, optionally ignoring the soft
+    /// deadline in a partial scope.
+    fn stop_requested(&self, allow_soft: bool) -> bool {
+        if self.is_requested() {
+            self.observe_requested();
+            true
+        } else if self.is_stale() {
+            true
+        } else if self.hard_expired() || (!allow_soft && self.soft_expired()) {
+            self.observe_deadline();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the stop reason, optionally ignoring the soft deadline.
+    fn check_stop(&self, allow_soft: bool) -> Cancellable<()> {
         self.tick();
         if self.is_requested() {
             self.observe_requested();
             Err(Cancelled::Requested)
         } else if self.is_stale() {
             Err(Cancelled::Stale)
-        } else if self.hard_expired() {
+        } else if self.hard_expired() || (!allow_soft && self.soft_expired()) {
             self.observe_deadline();
             Err(Cancelled::Deadline)
         } else {
@@ -399,7 +420,12 @@ impl CancellationToken {
     }
 
     fn guard_with<T>(&self, body: impl FnOnce() -> T, allow_soft: bool) -> Cancellable<T> {
-        ACTIVE.with(|stack| stack.borrow_mut().push(self.clone()));
+        ACTIVE.with(|stack| {
+            stack.borrow_mut().push(ActiveScope {
+                token: self.clone(),
+                allow_soft,
+            });
+        });
         let result = panic::catch_unwind(AssertUnwindSafe(body));
         ACTIVE.with(|stack| {
             stack.borrow_mut().pop();
@@ -450,14 +476,22 @@ pub fn is_cancellation_panic(payload: &(dyn std::any::Any + Send)) -> bool {
     payload.is::<CancelSignal>()
 }
 
+/// One installed ambient cancellation scope.
+#[derive(Clone)]
+struct ActiveScope {
+    token: CancellationToken,
+    /// Whether the scope answers a partial value at the soft deadline.
+    allow_soft: bool,
+}
+
 thread_local! {
-    static ACTIVE: RefCell<Vec<CancellationToken>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE: RefCell<Vec<ActiveScope>> = const { RefCell::new(Vec::new()) };
     static ABORT: RefCell<Option<Cancelled>> = const { RefCell::new(None) };
 }
 
 /// Returns the token of the innermost active scope on this thread.
 pub fn active() -> Option<CancellationToken> {
-    ACTIVE.with(|stack| stack.borrow().last().cloned())
+    ACTIVE.with(|stack| stack.borrow().last().map(|scope| scope.token.clone()))
 }
 
 /// Returns the soft deadline of the active scope, when one exists.
@@ -465,9 +499,17 @@ pub fn active_deadline() -> Option<Instant> {
     active().and_then(|token| token.deadline())
 }
 
-/// Returns whether the active scope is cancelled, stale, or past its deadline.
+/// Returns whether the active scope must stop now.
+///
+/// A partial scope ignores its soft deadline: destructive stops still apply
+/// for a client cancel, a stale revision, and the hard deadline.
 pub fn active_cancelled() -> bool {
-    active().is_some_and(|token| token.is_cancelled())
+    ACTIVE.with(|stack| {
+        let Some(scope) = stack.borrow().last().cloned() else {
+            return false;
+        };
+        scope.token.stop_requested(scope.allow_soft)
+    })
 }
 
 /// Checks the active token and unwinds with the private cancellation payload
@@ -476,11 +518,10 @@ pub fn active_cancelled() -> bool {
 /// This is a no-op when no token scope is active, so compiler entry points
 /// used outside an editor request pay one thread-local check and nothing else.
 pub fn checkpoint() {
-    let token = active();
-    let Some(token) = token else {
+    let Some(scope) = ACTIVE.with(|stack| stack.borrow().last().cloned()) else {
         return;
     };
-    if let Err(reason) = token.check() {
+    if let Err(reason) = scope.token.check_stop(scope.allow_soft) {
         ABORT.with(|slot| *slot.borrow_mut() = Some(reason));
         panic::panic_any(CancelSignal);
     }
@@ -544,6 +585,34 @@ mod tests {
         assert!(!future.deadline_expired());
         assert!(!future.hard_deadline_expired());
         assert!(future.check().is_ok());
+    }
+
+    #[test]
+    fn a_partial_scope_ignores_the_soft_deadline_at_checkpoints() {
+        let now = Instant::now();
+        let soft_only = CancellationToken::new().with_deadlines(
+            now.checked_sub(Duration::from_millis(1)),
+            now.checked_add(Duration::from_secs(60)),
+        );
+        assert_eq!(
+            soft_only.guard_partial(|| {
+                checkpoint();
+                7
+            }),
+            Ok(7)
+        );
+
+        let hard = CancellationToken::new().with_deadlines(
+            now.checked_sub(Duration::from_millis(1)),
+            now.checked_sub(Duration::from_millis(1)),
+        );
+        assert_eq!(
+            hard.guard_partial(|| {
+                checkpoint();
+                7
+            }),
+            Err(Cancelled::Deadline)
+        );
     }
 
     #[test]

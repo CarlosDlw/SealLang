@@ -4069,7 +4069,11 @@ fn the_candidate_limit_marks_a_small_result_incomplete() {
 fn an_expired_deadline_answers_a_partial_list() {
     let (text, offset) = split("func main() {\n  let local = 1;\n  <|>\n}\n");
     let (host, file) = host(&text);
-    let cancel = CancellationToken::new().with_deadline(std::time::Duration::ZERO);
+    let now = std::time::Instant::now();
+    let cancel = CancellationToken::new().with_deadlines(
+        now.checked_sub(std::time::Duration::from_millis(1)),
+        now.checked_add(std::time::Duration::from_secs(60)),
+    );
     let result = host
         .snapshot()
         .completion(file, offset, CompletionOptions::default(), &cancel)
