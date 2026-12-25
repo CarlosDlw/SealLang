@@ -135,7 +135,7 @@ fn parameter_patterns_use_hidden_synthetic_parameters_and_visible_bindings() {
          }",
     );
     assert_invariants(&fixture, &hir);
-    let (function, body) = function(&fixture, &hir, "work");
+    let (_, body) = function(&fixture, &hir, "work");
     assert_eq!(body.params.len(), 4);
 
     let structural = body.params[0];
