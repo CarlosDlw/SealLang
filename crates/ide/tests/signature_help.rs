@@ -1105,6 +1105,22 @@ fn an_unknown_receiver_answers_every_method_with_the_name() {
 }
 
 #[test]
+fn parameter_patterns_show_their_written_text_and_active_index() {
+    let source = "struct Point { x: i32, y: bool }\n\
+func consume((left, right): (i32, bool), Point { x, y }: Point) {}\n\
+public func main() {\n\
+    consume((1, true), <|>);\n\
+}\n";
+    let help = help(source).expect("the call has a signature");
+    assert_eq!(
+        labels(&help),
+        vec!["func consume((left, right): (i32, bool), Point { x, y }: Point)"]
+    );
+    assert_eq!(help.active_parameter, Some(1));
+    assert!(!help.signatures[0].label.contains("_:"));
+}
+
+#[test]
 fn a_trailing_comma_starts_the_next_argument() {
     let source = format!(
         "{MACRO_TYPES}\

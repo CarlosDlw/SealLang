@@ -28,7 +28,7 @@ class offers a different namespace.
 | `type A = ` | Type | types only, never values |
 | inside `struct S { ... }` | Aggregate body | next field snippet |
 | inside a struct literal | Struct field | fields of the literal's type |
-| inside `match` arms | Pattern | variants, bindings, `_`, `if let` patterns |
+| inside `match` arms, `if let`, `while let`, `for`, `let`, `let ... else`, parameters, or closures | Pattern | variants, fields, bindings, `_`, modifiers, and `if let` patterns |
 | inside a string, comment, `use` alias | Suppressed | nothing |
 
 The type and value split is strict: a value keyword such as `true` never

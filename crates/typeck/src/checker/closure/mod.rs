@@ -127,6 +127,7 @@ impl Checker<'_> {
         for (param, ty) in body.params.iter().zip(&params) {
             self.results.record_local(param.def, *ty);
             body_flow.assign(param.def, &[]);
+            self.check_parameter_pattern(param, *ty, &mut body_flow, true);
         }
         let outcome = self.check_block(body.root, (!inferred_ret).then_some(ret), body_flow);
         if inferred_ret {

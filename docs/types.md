@@ -1236,6 +1236,80 @@ exactly once on failure or after the iteration. Reading a variant field is valid
 only after the discriminant proved that variant active, which is why the
 projection exists only inside an arm.
 
+### Binding patterns: `let`, parameters, and `let ... else`
+
+Every pattern form in the table works in a binding position: `let`, `let ... else`,
+function/method/trait-default parameters, closure parameters, and `for`
+(the loop position keeps its irrefutability rule). The binding positions share
+one pattern engine, so fields, variants, tuples, arrays, slices through a
+reference, aliases, `Self`, generic aggregates, and custom DST fixed prefixes
+behave the same way everywhere.
+
+```seal
+struct Point { x: i32, y: i32 }
+enum Maybe { Some(i32), None }
+
+type Pair = (i32, i32);
+
+func unpack((left, right): Pair, Point { x, y }: Point) -> i32 {
+  left + right + x + y
+}
+
+func main() {
+  let (first, mut second) = (1, 2);
+  let Point { x, ref y } = Point { x: 3, y: 4 };
+
+  let Maybe::Some(value) = Maybe::Some(5) else {
+    return;
+  };
+
+  let closure = |(a, b): (i32, i32)| a + b;
+  second = first + *y;
+  unpack((second, value), Point { x: x, y: *y }) + closure((1, 2))
+}
+```
+
+A `let` without `else` MUST use an irrefutable pattern (`E3161`); function
+parameters reject refutability with `E3162` and closures with `E3163`. A
+`let ... else` pattern may be refutable, and its `else` block MUST diverge
+(`E3164`) with `return`, `break`, `continue`, `panic(...)`, or another `never`
+expression. The pattern names are visible only after the initializer or the
+`else` block, never inside the initializer or the failure block. On failure, an
+owned temporary initializer drops before the `else` body, while a place
+initializer stays usable there. A `let` without an initializer accepts only one
+plain binding (`E3165`): `let value: Point;` is valid, but `let Point { x, y }: Point;`
+is not. Binding modifiers `mut`, `ref`, and `ref mut` follow the same rules as
+in a `match` arm; a binding carries its own type, mutability, and binding mode.
+A parameter pattern declares one argument in the ABI and binds ordinary locals in
+the body; a declaration without a body accepts only a single name or `_`
+(`E1021`). A closure parameter list closes at the first top-level `|`, so an
+or-pattern in a parameter needs parentheses (`E1023`). Structured parameters are
+irrefutable at every nesting level; a refutable parameter is rejected even when
+its type has one value.
+
+A custom DST prefix can be destructured through a reference: fixed prefix fields
+bind normally and a trailing unsized field binds only through `ref`/`ref mut`
+with its metadata preserved. A `str`, `dyn Trait`, function pointer, closure,
+opaque type, or raw pointer has no structural pattern; such types remain
+rejected by the type diagnostics instead of miscompiling. Raw pointers never
+dereference automatically in a pattern; write an unsafe dereference first. A
+binding or wildcard of a value type still works where the type is allowed.
+All bindings live in ordinary local scope, including macro-generated bindings;
+the compiler's hidden ABI parameter for a structural parameter is not a
+user-visible local and never appears in diagnostics, debug names, or editor
+features.
+
+| Diagnostic | Meaning |
+|------------|---------|
+| `E1021` | parameter pattern in a bodyless declaration |
+| `E1022` | `let ... else` without an initializer |
+| `E1023` | unparenthesized or-pattern in a closure parameter |
+| `E3161` | refutable pattern in a `let` binding |
+| `E3162` | refutable pattern in a function parameter |
+| `E3163` | refutable pattern in a closure parameter |
+| `E3164` | `let ... else` block does not diverge |
+| `E3165` | `let` without an initializer binds more than one name |
+
 ### Conditional `if let`
 
 `if let pattern = scrutinee { ... } else { ... }` is an expression that tests

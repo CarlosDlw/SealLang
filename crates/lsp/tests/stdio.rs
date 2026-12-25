@@ -8384,3 +8384,150 @@ func main() -> i32 { 0 }\n";
     assert!(value.contains("**Type:** usize"), "{value}");
     finish(&mut client, 7);
 }
+
+#[test]
+fn destructuring_and_let_else_answer_every_protocol_handler() {
+    const SOURCE: &str = "\
+enum Maybe { Some(i32), None }
+struct Point { x: i32, y: bool }
+func consume((left, right): (i32, bool), Point { x, y }: Point) {}
+func main(maybe: Maybe) {
+  let Point { x, y } = Point { x: 1, y: true };
+  let Maybe::Some(value) = maybe else {
+    return;
+  };
+  value;
+  consume((x, y), Point { x: x, y: y });
+}
+";
+    const INVALID: &str = "\
+enum Maybe { Some(i32), None }
+func main(maybe: Maybe) {
+  let Maybe::Some(value) = maybe;
+}
+";
+    let scratch = Scratch::new("destructuring-protocol");
+    scratch.file(
+        "seal.toml",
+        "[project]\nname = \"demo\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    scratch.file("src/main.sl", SOURCE);
+    let main_uri = file_uri(&scratch, "src/main.sl");
+
+    let mut client = Client::start();
+    client.initialize_at(1, &scratch.uri());
+    client.notify("initialized", json!({}));
+    wait_for_sweep(&mut client);
+    client.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "seal",
+                "version": 1,
+                "text": SOURCE,
+            }
+        }),
+    );
+
+    let declaration_position = position_of(SOURCE, "value", 0);
+    let hover = client.request(
+        2,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(declaration_position),
+        }),
+    );
+    let hover_text = hover["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("markdown contents: {hover}"));
+    assert!(hover_text.contains("**Kind:** local"), "{hover_text}");
+    assert!(hover_text.contains("**Type:** i32"), "{hover_text}");
+    assert!(
+        hover_text.contains("**Mutability:** immutable"),
+        "{hover_text}"
+    );
+    assert!(
+        hover_text.contains("**Binding mode:** by value"),
+        "{hover_text}"
+    );
+
+    let use_position = position_of(SOURCE, "value;", 0);
+    let definition = client.request(
+        3,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(use_position),
+        }),
+    );
+    assert_eq!(definition["result"]["uri"], json!(main_uri), "{definition}");
+    assert_eq!(
+        definition["result"]["range"]["start"],
+        at(declaration_position),
+        "{definition}"
+    );
+
+    let completion_position = position_of(SOURCE, "value;", 0);
+    let completion = client.request(
+        4,
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at(completion_position),
+        }),
+    );
+    let labels = completion_labels(&completion);
+    for label in ["x", "y", "value"] {
+        assert!(labels.contains(&label), "{label}: {labels:?}");
+    }
+
+    let call_position = position_of(SOURCE, "consume((x", 0);
+    let signature = client.request(
+        5,
+        "textDocument/signatureHelp",
+        json!({
+            "textDocument": {"uri": main_uri},
+            "position": at((call_position.0, call_position.1 + "consume(".len() as u32)),
+        }),
+    );
+    let label = signature["result"]["signatures"][0]["label"]
+        .as_str()
+        .unwrap_or_else(|| panic!("signature label: {signature}"));
+    assert!(label.contains("(left, right): (i32, bool)"), "{label}");
+    assert!(label.contains("Point { x, y }: Point"), "{label}");
+    assert!(!label.contains("_:"), "{label}");
+
+    let hints = request_hints(&mut client, 6, &main_uri, full_range(SOURCE));
+    let labels = hint_labels(&hints);
+    assert!(labels.contains(&": i32"), "{hints:?}");
+    assert!(labels.contains(&": bool"), "{hints:?}");
+    assert!(
+        labels.iter().all(|label| !label.contains("_:")),
+        "no synthetic parameter name is invented: {hints:?}"
+    );
+
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": main_uri, "version": 2},
+            "contentChanges": [{"text": INVALID}],
+        }),
+    );
+    let published = client.wait_for(|message| published_for(message, &main_uri, true));
+    let diagnostics = published["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics");
+    let pattern = &diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == json!("E3161"))
+        .unwrap_or_else(|| panic!("E3161 reaches the editor: {published}"));
+    let pattern_position = position_of(INVALID, "Maybe::Some", 0);
+    assert_eq!(
+        pattern["range"]["start"]["line"],
+        json!(pattern_position.0),
+        "{pattern}"
+    );
+    finish(&mut client, 7);
+}

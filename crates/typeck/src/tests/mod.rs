@@ -17,6 +17,7 @@ mod copy_optin;
 mod custom_dst;
 mod deprecated;
 mod deref;
+mod destructuring;
 mod drop_builtin;
 mod drop_calls;
 mod drop_in_place;

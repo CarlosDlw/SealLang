@@ -293,6 +293,7 @@ The chapters apply the principles in order, from values to projects:
 | Start here | Then |
 |------------|------|
 | [`copy.md`](copy.md) | Moves, opt-in `Copy`, drops, and patterns |
+| [`destructuring.md`](destructuring.md) | Pattern bindings in `let`, `let ... else`, parameters, closures, and `for` |
 | [`raw-pointers.md`](raw-pointers.md) | The provenance model behind `unsafe` |
 | [`ffi.md`](ffi.md) | The C ownership and unwinding boundary |
 | [`first-class-functions.md`](first-class-functions.md) | Inline closures, call kinds, and function pointers |

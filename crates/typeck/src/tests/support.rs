@@ -448,7 +448,9 @@ pub(crate) fn expr_statement(body: &Body, statement: HirStmtId) -> HirExprId {
 
 pub(crate) fn let_binding(body: &Body, statement: HirStmtId) -> DefId {
     match body.stmt(statement).kind.clone() {
-        StmtKind::Let { local, .. } => local,
+        StmtKind::Let { pattern, .. } => {
+            first_binding(body, pattern).expect("expected a let binding pattern with a name")
+        }
         other => panic!("expected a let, got {other:?}"),
     }
 }

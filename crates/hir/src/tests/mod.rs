@@ -17,6 +17,7 @@ mod coerce_unsized;
 mod control_flow;
 mod copy_impls;
 mod deprecated;
+mod destructuring;
 mod diagnostics;
 mod drop_builtin;
 mod drop_impls;

@@ -10,7 +10,7 @@
 
 use seal_ast::{
     AssignOp, BinaryOp, CaptureKind, ExprId, ExprKind, FieldInit, Literal, PathSegment, PatternId,
-    UnaryOp, UpdateOp,
+    PatternKind, UnaryOp, UpdateOp, VariantPatternFields,
 };
 use seal_error_codes as codes;
 use seal_lexer::{NumericSuffix, TokenKind};
@@ -546,6 +546,145 @@ impl Parser<'_> {
         }
     }
 
+    /// Returns whether the `|` at the cursor continues an unparenthesized
+    /// top-level or-pattern after `pattern` in a closure parameter list.
+    ///
+    /// A `|` closes a closure parameter list, so the language requires
+    /// parentheses for top-level or-patterns there. The parser still recognizes
+    /// the common `|A | B|` shape to report E1023 instead of misreading the
+    /// second alternative as the start of a binary-or body expression. A
+    /// candidate that is already bound by the pattern, or that looks like the
+    /// start of an ordinary object expression, is left to the closing delimiter
+    /// so `|x| x | 1` keeps its meaning.
+    fn unparenthesized_or_ahead(&self, pattern: PatternId) -> bool {
+        if !self.at(TokenKind::Pipe) || self.pending.is_some() {
+            return false;
+        }
+        let mut offset = 1;
+        let mut nesting = 0i32;
+        let mut has_candidate = false;
+        let mut simple_name = None;
+        let mut candidate_starts_candidate_form = false;
+        loop {
+            let Some(kind) = self.nth_kind(offset) else {
+                return false;
+            };
+            match kind {
+                TokenKind::Eof => return false,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                    if nesting == 0 && !has_candidate {
+                        candidate_starts_candidate_form = true;
+                    }
+                    has_candidate = true;
+                    nesting += 1;
+                }
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    if nesting == 0 {
+                        return false;
+                    }
+                    nesting -= 1;
+                }
+                TokenKind::Pipe if nesting == 0 => {
+                    if !has_candidate || !candidate_starts_candidate_form {
+                        return false;
+                    }
+                    return match simple_name {
+                        Some(name) => !self.pattern_binds_name(pattern, name),
+                        None => true,
+                    };
+                }
+                TokenKind::Comma
+                | TokenKind::Semicolon
+                | TokenKind::Colon
+                | TokenKind::Eq
+                | TokenKind::Arrow
+                | TokenKind::FatArrow
+                | TokenKind::Plus
+                | TokenKind::Slash
+                | TokenKind::Percent
+                | TokenKind::Lt
+                | TokenKind::Gt
+                | TokenKind::EqEq
+                | TokenKind::NotEq
+                | TokenKind::AndAnd
+                | TokenKind::OrOr
+                | TokenKind::Question
+                | TokenKind::Dot
+                    if nesting == 0 =>
+                {
+                    return false;
+                }
+                TokenKind::Ident(symbol) if nesting == 0 && !has_candidate => {
+                    has_candidate = true;
+                    simple_name = Some(symbol);
+                    candidate_starts_candidate_form = self
+                        .interner
+                        .resolve(symbol)
+                        .chars()
+                        .next()
+                        .is_some_and(|character| character.is_uppercase());
+                }
+                _ => {
+                    has_candidate = true;
+                }
+            }
+            offset += 1;
+        }
+    }
+
+    /// Returns whether `pattern` can bind `name` without name resolution.
+    fn pattern_binds_name(&self, pattern: PatternId, name: seal_symbol::Symbol) -> bool {
+        let ast = self.builder.ast();
+        match &ast.pattern(pattern).kind {
+            PatternKind::Wildcard
+            | PatternKind::Literal(_)
+            | PatternKind::Range { .. }
+            | PatternKind::MacroCall(_)
+            | PatternKind::Error => false,
+            PatternKind::Binding {
+                name: bound,
+                pattern: subpattern,
+                ..
+            } => {
+                *bound == name
+                    || subpattern.is_some_and(|inner| self.pattern_binds_name(inner, name))
+            }
+            PatternKind::Path {
+                name: bound,
+                fields: VariantPatternFields::Unit,
+                ..
+            } => *bound == name,
+            PatternKind::Path { fields, .. } => self.fields_bind_name(fields, name),
+            PatternKind::Reference { pattern: inner, .. } => self.pattern_binds_name(*inner, name),
+            PatternKind::Tuple(items) => items
+                .iter()
+                .any(|item| self.pattern_binds_name(*item, name)),
+            PatternKind::Struct { fields, .. } => fields
+                .iter()
+                .any(|field| self.pattern_binds_name(field.pattern, name)),
+            PatternKind::Variant { fields, .. } => self.fields_bind_name(fields, name),
+            PatternKind::Array { prefix, suffix, .. } => prefix
+                .iter()
+                .chain(suffix.iter())
+                .any(|item| self.pattern_binds_name(*item, name)),
+            PatternKind::Or(alternatives) => alternatives
+                .iter()
+                .any(|item| self.pattern_binds_name(*item, name)),
+        }
+    }
+
+    fn fields_bind_name(&self, fields: &VariantPatternFields, name: seal_symbol::Symbol) -> bool {
+        match fields {
+            VariantPatternFields::Unit => false,
+            VariantPatternFields::Positional(items) => items
+                .iter()
+                .any(|item| self.pattern_binds_name(*item, name)),
+            VariantPatternFields::Named { fields, .. } => fields
+                .iter()
+                .any(|field| self.pattern_binds_name(field.pattern, name)),
+        }
+    }
+
     /// Parses a closure expression starting at `start`.
     ///
     /// The caller consumed nothing, so the leading `move` (when `is_move`) and
@@ -589,18 +728,30 @@ impl Parser<'_> {
             self.bump();
             while !self.at(TokenKind::Pipe) && !self.is_eof() {
                 let before = self.consumed;
-                let (name, name_span, name_ctx) = self.expect_name("a closure parameter name");
+                let mut pattern = self.parse_single_pattern();
+                while self.at(TokenKind::Pipe) && self.unparenthesized_or_ahead(pattern) {
+                    let separator = self.bump();
+                    self.error(
+                        codes::E1023,
+                        separator.span,
+                        "parenthesize an or-pattern in a closure parameter",
+                    )
+                    .help("write `|(A | B)|` so the closing `|` is unambiguous")
+                    .emit();
+                    let right = self.parse_single_pattern();
+                    let left_span = self.builder.ast().pattern(pattern).span;
+                    let right_span = self.builder.ast().pattern(right).span;
+                    pattern = self.builder.push_pattern(
+                        PatternKind::Or(vec![pattern, right]),
+                        left_span.cover(right_span),
+                    );
+                }
                 let ty = if self.eat(TokenKind::Colon) {
                     Some(self.parse_type())
                 } else {
                     None
                 };
-                params.push(seal_ast::ClosureParam {
-                    name,
-                    name_span,
-                    name_ctx,
-                    ty,
-                });
+                params.push(seal_ast::ClosureParam { pattern, ty });
                 if self.eat(TokenKind::Comma) {
                     continue;
                 }

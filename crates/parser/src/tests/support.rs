@@ -813,12 +813,12 @@ impl<'a> Reachability<'a> {
 
     fn check_param(&mut self, id: ParamId) {
         assert!(self.params.insert(id), "parameter {id:?} visited twice");
-        let (span, name_span, ty) = {
+        let (span, pattern, ty) = {
             let param = self.ast.param(id);
-            (param.span, param.name_span, param.ty)
+            (param.span, param.pattern, param.ty)
         };
         self.assert_span(span);
-        self.assert_span(name_span);
+        self.check_pattern(pattern);
         self.check_type(ty);
     }
 
@@ -931,12 +931,15 @@ impl<'a> Reachability<'a> {
         self.assert_span(span);
         match kind {
             StmtKind::Let(binding) => {
-                self.assert_span(binding.name_span);
+                self.check_pattern(binding.pattern);
                 if let Some(ty) = binding.ty {
                     self.check_type(ty);
                 }
                 if let Some(init) = binding.init {
                     self.check_expr(init);
+                }
+                if let Some(else_block) = binding.else_block {
+                    self.check_block(else_block);
                 }
             }
             StmtKind::Const(declaration) => {
@@ -1127,7 +1130,7 @@ impl<'a> Reachability<'a> {
                 params, ret, body, ..
             } => {
                 for param in params {
-                    self.assert_span(param.name_span);
+                    self.check_pattern(param.pattern);
                     if let Some(ty) = param.ty {
                         self.check_type(ty);
                     }

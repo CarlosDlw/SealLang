@@ -140,7 +140,13 @@ impl Lowering<'_> {
     fn lower_host_param(&mut self, param: ParamId, function: DefId) -> crate::ParamData {
         let (name, name_span, ty, span) = {
             let param = self.ast.param(param);
-            (param.name, param.name_span, param.ty, param.span)
+            let binding = self.ast.simple_binding(param.pattern);
+            (
+                binding.map_or(seal_symbol::Symbol::EMPTY, |binding| binding.name),
+                binding.map_or(param.span, |binding| binding.name_span),
+                param.ty,
+                param.span,
+            )
         };
         let ty = self.lower_type(ty);
         let definition = self.define(seal_def::DefData::new(
@@ -154,6 +160,7 @@ impl Lowering<'_> {
         crate::ParamData {
             def: definition,
             ty,
+            pattern: None,
         }
     }
 }

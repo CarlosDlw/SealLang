@@ -272,3 +272,44 @@ fn every_example_declaration_and_keyword_has_a_canonical_hover() {
         );
     }
 }
+
+#[test]
+fn destructured_bindings_hover_with_their_binding_mode() {
+    let source = "struct Point { x: i32, y: bool }\n\
+func main(point: Point) {\n\
+    let Point { x, ref y } = point;\n\
+    x;\n\
+    y;\n\
+}\n";
+    let (host, file) = host(source);
+    let analysis = host.snapshot();
+    let cancel = CancellationToken::new();
+
+    let x = analysis
+        .hover(
+            file,
+            source.find("x;").expect("the use is present") as u32,
+            &cancel,
+        )
+        .expect("analysis succeeds")
+        .expect("x hovers");
+    assert_eq!(x.kind, HoverKind::Local);
+    assert!(x.facts.iter().any(|fact| matches!(
+        fact,
+        seal_ide::HoverFact::BindingMode(mode) if mode.label() == "by value"
+    )));
+
+    let y = analysis
+        .hover(
+            file,
+            source.find("y;").expect("the use is present") as u32,
+            &cancel,
+        )
+        .expect("analysis succeeds")
+        .expect("y hovers");
+    assert_eq!(y.kind, HoverKind::Local);
+    assert!(y.facts.iter().any(|fact| matches!(
+        fact,
+        seal_ide::HoverFact::BindingMode(mode) if mode.label() == "by shared borrow"
+    )));
+}

@@ -17,7 +17,7 @@ pub(crate) use declaration::{
     DeclarationIndex, docs_at_name_range, enum_variant_names, item_docs, variant_key_in,
 };
 
-use seal_ide_db::{DeclKey, ModuleRef, Project, RootDatabase, Visibility};
+use seal_ide_db::{DeclKey, LocalBindingMode, ModuleRef, Project, RootDatabase, Visibility};
 use seal_vfs::{FileId, TextRange, Vfs};
 use seal_workspace::Workspace;
 
@@ -198,6 +198,8 @@ pub enum HoverFact {
     Initializer(String),
     /// Whether a place can be written.
     Mutability(Mutability),
+    /// How a pattern binding receives its value.
+    BindingMode(LocalBindingMode),
     /// The declared visibility.
     Visibility(Visibility),
     /// The owning scope.

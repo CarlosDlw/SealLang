@@ -232,5 +232,12 @@ fn statement_recovery_keeps_nested_delimiters_together() {
     let StmtKind::Let(binding) = &ast.stmt(block.statements[1]).kind else {
         panic!("expected the `let y` statement after recovery");
     };
-    assert_eq!(fixture.symbol(binding.name), "y");
+    assert_eq!(
+        fixture.symbol(
+            ast.simple_binding(binding.pattern)
+                .expect("the recovered binding is a simple name")
+                .name
+        ),
+        "y"
+    );
 }

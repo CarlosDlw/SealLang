@@ -32,7 +32,15 @@ pub(crate) fn parameter_names(db: &RootDatabase, key: &DeclKey) -> Vec<Option<St
     params_of(item)
         .unwrap_or_default()
         .into_iter()
-        .map(|id| Some(db.symbol_name(parse.ast.param(id).name).to_owned()))
+        .map(|id| {
+            if let Some(binding) = parse.ast.param_binding(id) {
+                return Some(db.symbol_name(binding.name).to_owned());
+            }
+            let pattern = parse.ast.param(id).pattern;
+            let span = parse.ast.pattern(pattern).span;
+            let text = text.get(span.lo().to_usize()..span.hi().to_usize())?.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        })
         .collect()
 }
 

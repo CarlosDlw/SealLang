@@ -1,6 +1,9 @@
 //! Blocks and statements.
 
-use seal_ast::{BlockId, CaptureKind, ConstDecl, ExprId, ExprKind, ForSource, StaticDecl, StmtId};
+use seal_ast::{
+    BlockId, CaptureKind, ConstDecl, ExprId, ExprKind, ForSource, PatternId, PatternKind,
+    StaticDecl, StmtId,
+};
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
 use seal_span::Span;
@@ -210,9 +213,8 @@ impl Parser<'_> {
 
     fn parse_let(&mut self) -> StmtId {
         let keyword = self.bump();
-        let mutable = self.eat(TokenKind::Mut);
-        let (name, name_span) = self.expect_ident("a binding name");
-        let name_ctx = self.previous_ctx;
+        let pattern = self.parse_let_pattern();
+        let pattern_span = self.builder.ast().pattern(pattern).span;
         let ty = if self.eat(TokenKind::Colon) {
             Some(self.parse_type())
         } else {
@@ -223,11 +225,40 @@ impl Parser<'_> {
         } else {
             None
         };
+        let mut else_block = None;
+        let mut saw_else = false;
+        if self.at(TokenKind::Else) {
+            saw_else = true;
+            let else_token = self.bump();
+            if init.is_none() {
+                self.error(
+                    codes::E1022,
+                    else_token.span,
+                    "`let ... else` requires an initializer",
+                )
+                .help("write `let pattern = value else { ... };`")
+                .emit();
+            }
+            if self.at(TokenKind::LBrace) {
+                else_block = Some(self.parse_block());
+            } else if init.is_some() {
+                let found = self.describe(self.current_kind());
+                self.error(
+                    codes::E1002,
+                    self.current_span(),
+                    format!("expected `{{` after `let ... else`, found {found}"),
+                )
+                .help("write the failure handler as a braced block: `else { ... }`")
+                .emit();
+                let span = self.current_span();
+                else_block = Some(self.builder.push_block(span, Vec::new(), None));
+            }
+        }
 
-        if ty.is_none() && init.is_none() {
+        if ty.is_none() && init.is_none() && !saw_else {
             self.error(
                 codes::E1007,
-                name_span.cover(self.previous_span()),
+                pattern_span.cover(self.previous_span()),
                 "`let` binding needs a type or an initializer",
             )
             .help("write `let x: i32;` or `let x = value;`")
@@ -246,17 +277,82 @@ impl Parser<'_> {
         }
 
         let span = keyword.span.cover(self.previous_span());
-        self.builder.push_let(
-            span,
-            seal_ast::BindingName {
-                name,
-                name_span,
-                ctx: name_ctx,
-            },
-            mutable,
-            ty,
-            init,
-        )
+        self.builder.push_let(span, pattern, ty, init, else_block)
+    }
+
+    /// Parses the pattern of a `let` binding, preserving the binding-name
+    /// diagnostic for a reserved keyword or a dangling `mut`.
+    fn parse_let_pattern(&mut self) -> PatternId {
+        let token = self.current();
+        if matches!(
+            token.kind,
+            TokenKind::Dollar | TokenKind::Hash | TokenKind::Backtick(_)
+        ) {
+            let span = token.span;
+            self.reject_sigil();
+            return self.builder.push_pattern(PatternKind::Error, span);
+        }
+        if matches!(token.kind, TokenKind::Mut) {
+            match self.peek_kind() {
+                Some(TokenKind::Ident(_)) => return self.parse_pattern(),
+                _ => {
+                    self.bump();
+                    let next = self.current();
+                    let found = self.describe(next.kind);
+                    self.error(
+                        codes::E1005,
+                        next.span,
+                        format!("expected a binding name, found {found}"),
+                    )
+                    .help("identifiers start with a letter or `_`")
+                    .emit();
+                    return self.builder.push_pattern(PatternKind::Error, token.span);
+                }
+            }
+        }
+        if matches!(
+            token.kind,
+            TokenKind::Func
+                | TokenKind::Struct
+                | TokenKind::Enum
+                | TokenKind::Impl
+                | TokenKind::Trait
+                | TokenKind::Dyn
+                | TokenKind::For
+                | TokenKind::In
+                | TokenKind::If
+                | TokenKind::Else
+                | TokenKind::Let
+                | TokenKind::Move
+                | TokenKind::While
+                | TokenKind::Match
+                | TokenKind::Break
+                | TokenKind::Continue
+                | TokenKind::Return
+                | TokenKind::Where
+                | TokenKind::As
+                | TokenKind::Const
+                | TokenKind::Static
+                | TokenKind::Unsafe
+        ) {
+            let found = self.describe(token.kind);
+            let help = match token.kind.spelling() {
+                Some(keyword) => {
+                    format!("`{keyword}` is a reserved keyword; rename the identifier")
+                }
+                None => "identifiers start with a letter or `_`".to_owned(),
+            };
+            self.error(
+                codes::E1005,
+                token.span,
+                format!("expected a binding name, found {found}"),
+            )
+            .help(help)
+            .emit();
+            self.bump();
+            return self.builder.push_pattern(PatternKind::Error, token.span);
+        }
+        self.parse_pattern()
     }
 
     /// Parses a block-scope `const` declaration.

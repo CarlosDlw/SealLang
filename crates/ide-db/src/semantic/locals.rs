@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 
 use seal_def::{DefId, DefKind};
-use seal_hir::{ExprKind, Hir, Res, StmtKind};
+use seal_hir::{
+    Body as HirBody, BodyKind, ExprKind, Hir, HirPatternId, PatternKind, Res, StmtKind,
+};
 use seal_symbol::Interner;
 use seal_ty::RefKind;
 use seal_typeck::{BindingMode, CaptureStorage, TypeckResults};
@@ -50,6 +52,17 @@ pub enum LocalBindingMode {
     Exclusive,
 }
 
+impl LocalBindingMode {
+    /// Returns the display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Value => "by value",
+            Self::Shared => "by shared borrow",
+            Self::Exclusive => "by exclusive borrow",
+        }
+    }
+}
+
 /// How a closure environment stores one captured value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalCaptureStorage {
@@ -70,6 +83,15 @@ impl LocalCaptureStorage {
             Self::Exclusive => "by exclusive borrow",
         }
     }
+}
+
+/// One trailing type hint for an unannotated closure parameter pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatternHintFacts {
+    /// The parameter pattern whose end anchors the hint.
+    pub range: TextRange,
+    /// The checked type of the whole parameter.
+    pub ty: String,
 }
 
 /// One local binding and every source range that names it.
@@ -103,6 +125,8 @@ pub struct LocalFacts {
     pub capture_storage: Option<LocalCaptureStorage>,
     /// The layout of the checked type, when it is concrete.
     pub layout: Option<LayoutFacts>,
+    /// Whether this binding comes from a structural parameter pattern.
+    pub parameter_pattern: bool,
     /// Whether a macro expansion generated this binding.
     pub generated: bool,
 }
@@ -128,10 +152,14 @@ pub(crate) fn collect(
     file: FileId,
     keys: &DeclarationKeys,
     interner: &Interner,
-) -> Vec<LocalFacts> {
+) -> (Vec<LocalFacts>, Vec<PatternHintFacts>) {
     let mut locals: HashMap<DefId, LocalFacts> = HashMap::new();
+    let mut pattern_hints: Vec<PatternHintFacts> = Vec::new();
     for (def, data) in hir.definitions().iter_enumerated() {
         if data.file.is_none() {
+            continue;
+        }
+        if hir.is_synthetic_param(def) {
             continue;
         }
         if files.get(data.span.file()) != file {
@@ -168,6 +196,7 @@ pub(crate) fn collect(
                 binding_mode: results.binding_mode(def).map(binding_mode),
                 capture_storage: None,
                 layout: checked.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty)),
+                parameter_pattern: false,
                 generated: data.expansion.is_some(),
             },
         );
@@ -188,32 +217,68 @@ pub(crate) fn collect(
         };
         let body = hir.body(body_id);
         for param in &body.params {
+            let declared = rendered_ty(hir, interner, param.ty);
             if let Some(facts) = locals.get_mut(&param.def) {
-                let declared = rendered_ty(hir, interner, param.ty);
                 if facts.ty.is_none() {
                     facts.ty.clone_from(&declared);
                 }
                 facts.declared_ty = declared;
+                continue;
             }
+            let Some(pattern) = param.pattern else {
+                continue;
+            };
+            let mut definitions = Vec::new();
+            collect_pattern_bindings(body, pattern, &mut definitions);
+            for definition in &definitions {
+                if let Some(facts) = locals.get_mut(definition) {
+                    facts.parameter_pattern = true;
+                    if let Some(declared) = &declared {
+                        facts.declared_ty = Some(declared.clone());
+                    }
+                }
+            }
+            if declared.is_some() || body.kind != BodyKind::Closure || data.expansion.is_some() {
+                continue;
+            }
+            let span = body.pattern(pattern).span;
+            if files.get(span.file()) != file {
+                continue;
+            }
+            let Some(ty) = results
+                .local_ty(param.def)
+                .and_then(|ty| rendered_ty(hir, interner, ty))
+            else {
+                continue;
+            };
+            pattern_hints.push(PatternHintFacts {
+                range: span_range(span),
+                ty,
+            });
         }
         for stmt in body.stmts().iter() {
             if files.get(stmt.span.file()) != file {
                 continue;
             }
             match &stmt.kind {
-                StmtKind::Let { local, ty, init } => {
-                    let Some(facts) = locals.get_mut(local) else {
-                        continue;
-                    };
-                    if let Some(init) = init {
-                        facts.initializer = Some(span_range(body.expr(*init).span));
-                    }
-                    if let Some(ty) = ty {
-                        let declared = rendered_ty(hir, interner, *ty);
-                        if facts.ty.is_none() {
-                            facts.ty.clone_from(&declared);
+                StmtKind::Let {
+                    pattern, ty, init, ..
+                } => {
+                    let mut definitions = Vec::new();
+                    collect_pattern_bindings(body, *pattern, &mut definitions);
+                    let initializer = init.map(|init| span_range(body.expr(init).span));
+                    let declared = ty.and_then(|ty| rendered_ty(hir, interner, ty));
+                    for definition in definitions {
+                        let Some(facts) = locals.get_mut(&definition) else {
+                            continue;
+                        };
+                        facts.initializer.clone_from(&initializer);
+                        if ty.is_some() {
+                            if facts.ty.is_none() {
+                                facts.ty.clone_from(&declared);
+                            }
+                            facts.declared_ty.clone_from(&declared);
                         }
-                        facts.declared_ty = declared;
                     }
                 }
                 StmtKind::Const { def } | StmtKind::Static { def } => {
@@ -306,6 +371,7 @@ pub(crate) fn collect(
                             binding_mode: None,
                             capture_storage: storage,
                             layout: checked.and_then(|ty| layout_of_ty(hir.ty_ctxt(), ty)),
+                            parameter_pattern: false,
                             generated: hir.definitions().get(*closure).expansion.is_some(),
                         });
                     facts.uses.push(span_range(expr.span));
@@ -321,7 +387,47 @@ pub(crate) fn collect(
         local.uses.dedup();
     }
     facts.sort_by_key(|local| (local.range.start, local.range.end, local.name.clone()));
-    facts
+    pattern_hints.sort_by_key(|hint| (hint.range.start, hint.range.end));
+    (facts, pattern_hints)
+}
+
+/// Appends every binding definition introduced by a pattern.
+fn collect_pattern_bindings(body: &HirBody, pattern: HirPatternId, out: &mut Vec<DefId>) {
+    match &body.pattern(pattern).kind {
+        PatternKind::Binding { def, pattern, .. } => {
+            out.push(*def);
+            if let Some(pattern) = pattern {
+                collect_pattern_bindings(body, *pattern, out);
+            }
+        }
+        PatternKind::Reference { pattern, .. } => {
+            collect_pattern_bindings(body, *pattern, out);
+        }
+        PatternKind::Variant { fields, .. } | PatternKind::Struct { fields, .. } => {
+            for (_, field) in fields {
+                collect_pattern_bindings(body, *field, out);
+            }
+        }
+        PatternKind::Tuple(elements) => {
+            for element in elements {
+                collect_pattern_bindings(body, *element, out);
+            }
+        }
+        PatternKind::Array { prefix, suffix, .. } => {
+            for element in prefix.iter().chain(suffix) {
+                collect_pattern_bindings(body, *element, out);
+            }
+        }
+        PatternKind::Or(alternatives) => {
+            for alternative in alternatives {
+                collect_pattern_bindings(body, *alternative, out);
+            }
+        }
+        PatternKind::Wildcard
+        | PatternKind::Literal(_)
+        | PatternKind::Range { .. }
+        | PatternKind::Error => {}
+    }
 }
 
 /// Builds the facts of a block-scope constant or static.
@@ -364,6 +470,7 @@ fn block_value(
         binding_mode: None,
         capture_storage: None,
         layout,
+        parameter_pattern: false,
         generated: data.expansion.is_some(),
     })
 }

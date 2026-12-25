@@ -711,8 +711,11 @@ fn a_param_fragment_parses_self_and_ordinary_parameters() {
         let FragmentRoot::Param(id) = fragment.root else {
             panic!("{source} is a parameter");
         };
-        let param = fragment.ast.param(id);
-        assert_eq!(fixture.symbol(param.name), expected);
+        let binding = fragment
+            .ast
+            .param_binding(id)
+            .expect("the parameter fragment is a simple binding");
+        assert_eq!(fixture.symbol(binding.name), expected);
     }
 
     let (_, fragment) = fragment_with_fixture("*mut self", FragmentKind::Param);
@@ -730,7 +733,11 @@ fn a_param_fragment_parses_self_and_ordinary_parameters() {
     let seal_ast::TypeKind::Path(path) = &fragment.ast.ty(*pointee).kind else {
         panic!("the pointee is `Self`");
     };
-    assert_eq!(path.name_span, param.name_span);
+    let binding = fragment
+        .ast
+        .param_binding(id)
+        .expect("the shorthand parameter is a simple binding");
+    assert_eq!(path.name_span, binding.name_span);
 }
 
 #[test]
@@ -777,4 +784,92 @@ fn a_tt_hole_is_accepted_everywhere() {
         let (_, _, _, result) = validate(source, kind, &[("H", CaptureKind::Tt)]);
         assert!(result.is_ok(), "tt is accepted as {kind:?} in {source}");
     }
+}
+
+#[test]
+fn stmt_fragments_parse_pattern_bindings_and_let_else() {
+    let parsed = fragment(
+        "let Point { x, y } = value;",
+        FragmentKind::Capture(CaptureKind::Stmt),
+    );
+    let FragmentRoot::Stmt(statement) = parsed.root else {
+        panic!("expected a statement fragment");
+    };
+    assert!(matches!(
+        parsed.ast.stmt(statement).kind,
+        seal_ast::StmtKind::Let(_)
+    ));
+
+    let parsed = fragment(
+        "let Some(value) = option else { return; };",
+        FragmentKind::Capture(CaptureKind::Stmt),
+    );
+    let FragmentRoot::Stmt(statement) = parsed.root else {
+        panic!("expected a statement fragment");
+    };
+    let seal_ast::StmtKind::Let(binding) = &parsed.ast.stmt(statement).kind else {
+        panic!("expected a let statement");
+    };
+    assert!(binding.else_block.is_some());
+}
+
+#[test]
+fn param_fragments_parse_pattern_parameters() {
+    let parsed = fragment("Point { x, y }: Point", FragmentKind::Param);
+    let FragmentRoot::Param(id) = parsed.root else {
+        panic!("expected a parameter fragment");
+    };
+    let param = parsed.ast.param(id);
+    assert!(matches!(
+        parsed.ast.pattern(param.pattern).kind,
+        seal_ast::PatternKind::Struct { .. }
+    ));
+
+    let parsed = fragment("(left, right): (i32, i32)", FragmentKind::Param);
+    let FragmentRoot::Param(id) = parsed.root else {
+        panic!("expected a parameter fragment");
+    };
+    assert!(matches!(
+        parsed.ast.pattern(parsed.ast.param(id).pattern).kind,
+        seal_ast::PatternKind::Tuple(_)
+    ));
+}
+
+#[test]
+fn templates_accept_pat_holes_in_binding_positions() {
+    let (_, _, _, result) = validate("let H = 1 ;", MacroKind::Stmt, &[("H", CaptureKind::Pat)]);
+    assert!(
+        result.is_ok(),
+        "{:?}",
+        result.err().map(|error| error.message)
+    );
+
+    let (_, _, _, result) = validate(
+        "let H = option else { return ; } ;",
+        MacroKind::Stmt,
+        &[("H", CaptureKind::Pat)],
+    );
+    assert!(
+        result.is_ok(),
+        "{:?}",
+        result.err().map(|error| error.message)
+    );
+
+    let (_, _, _, result) = validate(
+        "func f ( H : i32 ) { }",
+        MacroKind::Item,
+        &[("H", CaptureKind::Pat)],
+    );
+    assert!(
+        result.is_ok(),
+        "{:?}",
+        result.err().map(|error| error.message)
+    );
+
+    let (_, _, _, result) = validate("| H | 0", MacroKind::Expr, &[("H", CaptureKind::Pat)]);
+    assert!(
+        result.is_ok(),
+        "{:?}",
+        result.err().map(|error| error.message)
+    );
 }

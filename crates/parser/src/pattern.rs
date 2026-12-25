@@ -94,7 +94,25 @@ impl Parser<'_> {
     }
 
     /// Parses one pattern, including top-level `|` alternatives.
+    pub(crate) fn parse_pattern(&mut self) -> PatternId {
+        self.parse_pattern_with_or(true)
+    }
+
+    /// Parses one pattern without top-level `|` alternatives.
+    ///
+    /// Used where `|` is a delimiter, as in a closure parameter list.
+    /// Parenthesized patterns suspend this restriction because they parse their
+    /// own contents through [`Parser::parse_pattern`].
+    pub(crate) fn parse_single_pattern(&mut self) -> PatternId {
+        self.parse_pattern_with_or(false)
+    }
+
+    /// Parses one match arm pattern, including top-level alternatives.
     pub(crate) fn parse_match_pattern(&mut self) -> PatternId {
+        self.parse_pattern_with_or(true)
+    }
+
+    fn parse_pattern_with_or(&mut self, allow_or: bool) -> PatternId {
         let start = self.current_span();
         if self.stopped() {
             let found = self.describe(self.current_kind());
@@ -118,7 +136,7 @@ impl Parser<'_> {
         self.depth += 1;
 
         let mut alternatives = vec![self.parse_primary_pattern()];
-        while !self.stopped() && self.eat(TokenKind::Pipe) {
+        while allow_or && !self.stopped() && self.eat(TokenKind::Pipe) {
             alternatives.push(self.parse_primary_pattern());
         }
         if self.at(TokenKind::Question) {
@@ -1030,6 +1048,10 @@ fn is_pattern_stop(kind: TokenKind) -> bool {
         kind,
         TokenKind::Eof
             | TokenKind::FatArrow
+            | TokenKind::Eq
+            | TokenKind::Colon
+            | TokenKind::Else
+            | TokenKind::Semicolon
             | TokenKind::Comma
             | TokenKind::RParen
             | TokenKind::RBracket
@@ -1037,7 +1059,7 @@ fn is_pattern_stop(kind: TokenKind) -> bool {
     )
 }
 
-fn can_start_pattern(kind: TokenKind) -> bool {
+pub(crate) fn can_start_pattern(kind: TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::Ident(_)

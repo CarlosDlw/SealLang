@@ -15,9 +15,10 @@ use seal_error_codes as codes;
 use seal_hash::{FxHashMap, FxHashSet};
 use seal_span::Span;
 use seal_symbol::Symbol;
-use seal_ty::VariantIdx;
+use seal_ty::{TyId, VariantIdx};
 
 use super::{Lowering, ValueRes};
+use crate::body::ParamData;
 use crate::id::HirPatternId;
 use crate::pattern::{Pattern, PatternKind};
 
@@ -134,6 +135,196 @@ impl Lowering<'_> {
         }
 
         self.instantiate_pattern(&raw, &mut context)
+    }
+
+    /// Lowers a binding-position pattern whose bindings become visible in the
+    /// current scope.
+    ///
+    /// Used by `let` statements (where shadowing an outer name is allowed) and
+    /// by structural parameter patterns (where a name already declared by an
+    /// earlier parameter is rejected with `E2001`).
+    pub(super) fn lower_scoped_pattern(
+        &mut self,
+        pattern: AstPatternId,
+        reject_duplicate_in_scope: bool,
+    ) -> HirPatternId {
+        seal_cancel::checkpoint();
+        let raw = match self.raw_bare_binding(pattern) {
+            Some(raw) => raw,
+            None => self.build_raw_pattern(pattern),
+        };
+        self.lower_scoped_raw_pattern(raw, reject_duplicate_in_scope)
+    }
+
+    fn lower_scoped_raw_pattern(
+        &mut self,
+        raw: RawPattern,
+        reject_duplicate_in_scope: bool,
+    ) -> HirPatternId {
+        let mut bindings = Vec::new();
+        let mut seen = FxHashSet::default();
+        self.collect_pattern_bindings(&raw, &mut bindings, &mut seen);
+
+        let mut context = ArmBindings::default();
+        for binding in bindings {
+            let definition = self.define(DefData::new(
+                DefKind::Binding,
+                binding.name,
+                binding.span,
+                raw.span,
+                self.function,
+                binding.mutable,
+            ));
+            if reject_duplicate_in_scope
+                && let Some(first) = self.scopes.current_in(binding.name, binding.ctx)
+            {
+                let first_span = self.hir.definitions().get(first).name_span;
+                self.error(
+                    codes::E2001,
+                    binding.span,
+                    format!(
+                        "the parameter `{}` is declared twice",
+                        self.interner.resolve(binding.name)
+                    ),
+                )
+                .secondary(first_span, "first declared here")
+                .help("rename one of the parameters")
+                .emit();
+            } else {
+                self.scopes.insert_in(binding.name, binding.ctx, definition);
+            }
+            context.visible.insert(binding.name, definition);
+        }
+
+        self.instantiate_pattern(&raw, &mut context)
+    }
+
+    /// Lowers one parameter pattern.
+    ///
+    /// A plain top-level binding keeps the parameter definition and stores no
+    /// pattern. Every other pattern gets a hidden synthetic parameter for the
+    /// ABI slot and ordinary binding definitions in the current scope.
+    pub(super) fn lower_parameter_pattern(
+        &mut self,
+        pattern: AstPatternId,
+        owner: DefId,
+        ty: TyId,
+        span: Span,
+    ) -> ParamData {
+        // A bare parameter name is always a binding declaration. Parameters
+        // accepted names such as `None` before pattern syntax existed, and a
+        // single-variant pattern in parameter position is written qualified
+        // (`Unit::Only`) or with fields (`Some(value)`).
+        let raw = {
+            let source = self.ast.pattern(pattern);
+            let source_span = source.span;
+            match &source.kind {
+                AstPatternKind::Path {
+                    name,
+                    name_span,
+                    ctx,
+                    fields: VariantPatternFields::Unit,
+                } => RawPattern {
+                    kind: RawPatternKind::Binding {
+                        name: *name,
+                        ctx: *ctx,
+                        span: *name_span,
+                        mutable: false,
+                        by_ref: None,
+                        pattern: None,
+                    },
+                    span: source_span,
+                },
+                _ => self.build_raw_pattern(pattern),
+            }
+        };
+        if let RawPatternKind::Binding {
+            name,
+            ctx,
+            span: name_span,
+            mutable,
+            by_ref: None,
+            pattern: None,
+        } = &raw.kind
+        {
+            return self.define_param(super::params::PlainParam {
+                owner,
+                name: *name,
+                name_span: *name_span,
+                ctx: *ctx,
+                span,
+                ty,
+                mutable: *mutable,
+            });
+        }
+        let pattern_span = raw.span;
+        let underscore = self.interner.intern("_");
+        let synthetic = self.define(DefData::new(
+            DefKind::Param,
+            underscore,
+            pattern_span,
+            span,
+            Some(owner),
+            false,
+        ));
+        self.hir_mut().mark_synthetic_param(synthetic);
+        let hir_pattern = self.lower_scoped_raw_pattern(raw, true);
+        ParamData {
+            def: synthetic,
+            ty,
+            pattern: Some(hir_pattern),
+        }
+    }
+
+    /// Reads a bare top-level name in a binding position as a binding.
+    ///
+    /// A binding position may introduce a name that an imported value variant
+    /// also uses; a fielded variant cannot be matched without its fields, so a
+    /// bare name there is the new binding. A fieldless variant keeps its
+    /// variant meaning so `let None = value else { ... };` still tests it.
+    fn raw_bare_binding(&mut self, pattern: AstPatternId) -> Option<RawPattern> {
+        let (span, kind) = {
+            let pattern = self.ast.pattern(pattern);
+            (pattern.span, pattern.kind.clone())
+        };
+        let AstPatternKind::Path {
+            name,
+            name_span,
+            ctx,
+            fields: VariantPatternFields::Unit,
+        } = kind
+        else {
+            return None;
+        };
+        let binding = || RawPatternKind::Binding {
+            name,
+            ctx,
+            span: name_span,
+            mutable: false,
+            by_ref: None,
+            pattern: None,
+        };
+        if self.local_defined(name, ctx) {
+            return Some(RawPattern {
+                kind: binding(),
+                span,
+            });
+        }
+        match self.variant_res(name, name_span, ctx) {
+            Some(ValueRes::Variant { adt, variant, .. }) => {
+                let fielded = self
+                    .variant_definition_at(adt, variant)
+                    .is_some_and(|variant| !variant.fields.is_empty());
+                fielded.then(|| RawPattern {
+                    kind: binding(),
+                    span,
+                })
+            }
+            _ => Some(RawPattern {
+                kind: binding(),
+                span,
+            }),
+        }
     }
 
     pub(super) fn build_raw_pattern(&mut self, pattern: AstPatternId) -> RawPattern {

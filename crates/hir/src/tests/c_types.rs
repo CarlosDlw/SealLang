@@ -19,14 +19,17 @@ fn annotation(fixture: &Fixture, hir: &Hir, name: &str) -> TyId {
     for statement in statements {
         let kind = body.stmt(statement).kind.clone();
         let StmtKind::Let {
-            local,
+            pattern,
             ty: Some(ty),
             ..
         } = kind
         else {
             continue;
         };
-        if fixture.symbol(hir.definitions().get(local).name) == name {
+        let crate::pattern::PatternKind::Binding { def, .. } = &body.pattern(pattern).kind else {
+            continue;
+        };
+        if fixture.symbol(hir.definitions().get(*def).name) == name {
             return ty;
         }
     }

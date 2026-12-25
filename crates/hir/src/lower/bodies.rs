@@ -229,7 +229,11 @@ impl Lowering<'_> {
             .map(|param| {
                 let declaration = self.ast.param(*param);
                 param_spans.push(declaration.span);
-                param_names.push(declaration.name);
+                param_names.push(
+                    self.ast
+                        .simple_binding(declaration.pattern)
+                        .map_or(seal_symbol::Symbol::EMPTY, |binding| binding.name),
+                );
                 self.lower_type(declaration.ty)
             })
             .collect();
@@ -421,20 +425,14 @@ impl Lowering<'_> {
         function: DefId,
         lowered: Option<TyId>,
     ) -> ParamData {
-        let (name, name_span, name_ctx, ty, span) = {
+        let (pattern, ty, span) = {
             let param = self.ast.param(param);
-            (
-                param.name,
-                param.name_span,
-                param.name_ctx,
-                param.ty,
-                param.span,
-            )
+            (param.pattern, param.ty, param.span)
         };
         let ty = match lowered {
             Some(ty) => ty,
             None => self.lower_type(ty),
         };
-        self.define_param(function, name, name_span, name_ctx, span, ty)
+        self.lower_parameter_pattern(pattern, function, ty, span)
     }
 }

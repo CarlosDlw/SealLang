@@ -2374,6 +2374,7 @@ public func use_it(user: *User) -> i32 { user.probe_USER() }\n";
                     crate::HoverFact::Value(_) => "value",
                     crate::HoverFact::Initializer(_) => "initializer",
                     crate::HoverFact::Mutability(_) => "mutability",
+                    crate::HoverFact::BindingMode(_) => "binding-mode",
                     crate::HoverFact::Visibility(_) => "visibility",
                     crate::HoverFact::Scope(_) => "scope",
                     crate::HoverFact::ItemCount(_) => "items",

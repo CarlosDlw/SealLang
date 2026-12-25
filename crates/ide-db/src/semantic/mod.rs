@@ -51,7 +51,7 @@ pub use diagnostics::{HeaderDiagnostics, LocatedDiagnostic};
 pub use expansions::{ExpansionFile, ExpansionFiles, GeneratedFrom, GeneratedToken, TokenOrigin};
 pub use expressions::{ExpressionCategory, ExpressionFacts};
 pub use facts::{Export, FileImports, HeaderFacts, Import, Imported, ModuleFacts, ModuleRef};
-pub use locals::{LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind};
+pub use locals::{LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind, PatternHintFacts};
 pub(crate) use package::{
     header_expansions_query, package_facts_query, package_header_diagnostics_query,
 };

@@ -703,6 +703,89 @@ public func answer() -> i32 { 42 }
 public func main() -> i32 { call_answer!() }
 ";
 
+/// A package whose derive adds a method with a destructuring `let` binding.
+const DESTRUCTURE_SOURCE: &str = "\
+use std::supermacro::DeriveInput;
+use std::supermacro::Expansion;
+use std::supermacro::ImplBuilder;
+use std::supermacro::Items;
+use std::supermacro::Outcome;
+use std::supermacro::failed;
+use std::supermacro::items;
+use std::supermacro::ok;
+
+@supermacro(form = derive, capabilities(emit))
+func make_USER(input: DeriveInput) -> Outcome<Items> {
+  let _ = input;
+  let builder = ImplBuilder::new(quote_text(\"User\"));
+  let _ = builder.self_type(quote_text(\"User\"));
+  let _ = builder.item(quote_text(\"func probe_USER(self: *User) -> i32 { let (left, right) = (1, true); left }\"));
+  let decl = match builder.build() {
+    Result::Ok(decl) => decl,
+    Result::Err(_) => { return failed(\"the impl builder refused the output\"); }
+  };
+  let list = items();
+  let _ = list.push(decl);
+  ok(Expansion::of(list.to_tokens()))
+}
+
+@derive(make_USER)
+public struct User { id: i32 }
+";
+
+#[test]
+fn destructuring_bindings_work_inside_generated_body_code() {
+    let (host, _main) = fixture("destructure-body", DESTRUCTURE_SOURCE);
+    let (expansion, text) = generated(&host, "let (");
+    let analysis = host.snapshot();
+    assert!(text.contains("left") && text.contains("right"), "{text}");
+
+    let last_left = u32::try_from(text.rfind("left").expect("the use is printed"))
+        .expect("the generated text is small");
+    let hover = analysis
+        .hover(expansion.file, last_left + 1, &CancellationToken::new())
+        .expect("analysis succeeds")
+        .expect("the generated binding is described");
+    assert!(
+        hover.facts.iter().any(|fact| matches!(
+            fact,
+            HoverFact::Type(ty) if ty == "i32"
+        )),
+        "{hover:?}"
+    );
+    assert!(
+        hover.facts.iter().any(|fact| matches!(
+            fact,
+            HoverFact::BindingMode(mode) if mode.label() == "by value"
+        )),
+        "{hover:?}"
+    );
+    assert!(
+        hover
+            .facts
+            .iter()
+            .any(|fact| matches!(fact, HoverFact::GeneratedIn(_))),
+        "{hover:?}"
+    );
+
+    let completions = analysis
+        .completion(
+            expansion.file,
+            last_left,
+            CompletionOptions::default(),
+            &CancellationToken::new(),
+        )
+        .expect("analysis succeeds")
+        .expect("the generated document has text");
+    let labels: Vec<&str> = completions
+        .items
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    assert!(labels.contains(&"left"), "{labels:?}");
+    assert!(labels.contains(&"right"), "{labels:?}");
+}
+
 #[test]
 fn a_body_macro_call_offers_the_document_it_produced() {
     let (host, main) = fixture("body-targets", BODY_SOURCE);

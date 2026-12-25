@@ -1,9 +1,25 @@
 //! Blocks, `let`, `return`, expression statements, and the tail expression.
 
-use seal_ast::{ExprKind, Literal, StmtKind};
+use seal_ast::{Ast, ExprKind, Literal, PatternId, PatternKind, StmtKind, VariantPatternFields};
 use seal_lexer::TokenKind;
 
 use crate::tests::support::{Fixture, assert_invariants, body, parse_clean, sole_function};
+
+fn simple_name(ast: &Ast, pattern: PatternId) -> seal_ast::BindingName {
+    ast.simple_binding(pattern)
+        .expect("the fixture writes a simple binding")
+}
+
+fn binding_is_mutable(ast: &Ast, pattern: PatternId) -> bool {
+    match &ast.pattern(pattern).kind {
+        PatternKind::Binding { mutable, .. } => *mutable,
+        PatternKind::Path {
+            fields: VariantPatternFields::Unit,
+            ..
+        } => false,
+        other => panic!("unexpected simple binding pattern {other:?}"),
+    }
+}
 
 #[test]
 fn let_bindings_cover_every_form() {
@@ -15,8 +31,8 @@ fn let_bindings_cover_every_form() {
 
     match &ast.stmt(block.statements[0]).kind {
         StmtKind::Let(binding) => {
-            assert_eq!(fixture.symbol(binding.name), "a");
-            assert!(!binding.mutable);
+            assert_eq!(fixture.symbol(simple_name(&ast, binding.pattern).name), "a");
+            assert!(!binding_is_mutable(&ast, binding.pattern));
             assert!(binding.ty.is_some());
             assert!(binding.init.is_some());
         }
@@ -24,8 +40,8 @@ fn let_bindings_cover_every_form() {
     }
     match &ast.stmt(block.statements[1]).kind {
         StmtKind::Let(binding) => {
-            assert_eq!(fixture.symbol(binding.name), "b");
-            assert!(binding.mutable);
+            assert_eq!(fixture.symbol(simple_name(&ast, binding.pattern).name), "b");
+            assert!(binding_is_mutable(&ast, binding.pattern));
             assert!(binding.ty.is_none());
             assert!(binding.init.is_some());
         }
@@ -33,8 +49,8 @@ fn let_bindings_cover_every_form() {
     }
     match &ast.stmt(block.statements[2]).kind {
         StmtKind::Let(binding) => {
-            assert_eq!(fixture.symbol(binding.name), "c");
-            assert!(binding.mutable);
+            assert_eq!(fixture.symbol(simple_name(&ast, binding.pattern).name), "c");
+            assert!(binding_is_mutable(&ast, binding.pattern));
             assert!(binding.ty.is_some());
             assert!(binding.init.is_none());
         }
@@ -52,15 +68,21 @@ fn bindings_are_immutable_unless_declared_mut() {
 
     match &ast.stmt(block.statements[0]).kind {
         StmtKind::Let(binding) => {
-            assert_eq!(fixture.symbol(binding.name), "fixed");
-            assert!(!binding.mutable);
+            assert_eq!(
+                fixture.symbol(simple_name(&ast, binding.pattern).name),
+                "fixed"
+            );
+            assert!(!binding_is_mutable(&ast, binding.pattern));
         }
         other => panic!("expected let, got {other:?}"),
     }
     match &ast.stmt(block.statements[1]).kind {
         StmtKind::Let(binding) => {
-            assert_eq!(fixture.symbol(binding.name), "changing");
-            assert!(binding.mutable);
+            assert_eq!(
+                fixture.symbol(simple_name(&ast, binding.pattern).name),
+                "changing"
+            );
+            assert!(binding_is_mutable(&ast, binding.pattern));
         }
         other => panic!("expected let, got {other:?}"),
     }
@@ -93,11 +115,16 @@ fn name_spans_point_at_the_names() {
     let (fixture, ast) = parse_clean("func main(param: i32) { let local = 1; }");
     let declaration = sole_function(&ast);
     assert_eq!(fixture.text(declaration.name_span), "main");
-    let param = ast.param(declaration.params[0]);
+    let param = ast
+        .param_binding(declaration.params[0])
+        .expect("the parameter is a simple binding");
     assert_eq!(fixture.text(param.name_span), "param");
     let block = body(&ast, declaration);
     match &ast.stmt(block.statements[0]).kind {
-        StmtKind::Let(binding) => assert_eq!(fixture.text(binding.name_span), "local"),
+        StmtKind::Let(binding) => assert_eq!(
+            fixture.text(simple_name(&ast, binding.pattern).name_span),
+            "local"
+        ),
         other => panic!("expected let, got {other:?}"),
     }
 }

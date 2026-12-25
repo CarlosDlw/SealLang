@@ -518,6 +518,41 @@ engine expects a name.\n\nClose the template before the line ends, and use it in
 Outside a template, write the name directly.",
 };
 
+/// A parameter pattern appears in a declaration with no body.
+pub const E1021: ErrorCode = ErrorCode {
+    code: "E1021",
+    title: "parameter pattern requires a function body",
+    explanation: "\
+A parameter pattern destructures the supplied argument into local bindings. A
+declaration without a body, such as a trait method signature ending in `;` or a
+host operation declaration, has no body where those bindings could be used, so
+only a single parameter name or `_` is accepted there.\n\nUse a single parameter name in the declaration and destructure it inside each
+body, or add a default body to the declaration.",
+};
+
+/// `let ... else` has no initializer expression.
+pub const E1022: ErrorCode = ErrorCode {
+    code: "E1022",
+    title: "`let ... else` requires an initializer",
+    explanation: "\
+The `else` block of a `let` binding handles the values for which the pattern
+does not match, so the binding must have a value to test. Writing `else`
+immediately after the pattern or type annotation leaves the pattern with
+nothing to match against.\n\nWrite `let pattern = value else { ... };`, or remove the `else` block and add a
+later assignment for a binding without an initializer.",
+};
+
+/// A closure parameter has an unparenthesized top-level or-pattern.
+pub const E1023: ErrorCode = ErrorCode {
+    code: "E1023",
+    title: "parenthesize an or-pattern in a closure parameter",
+    explanation: "\
+A closure parameter list uses `|` to close the list, so a top-level `|`
+alternative inside a parameter pattern cannot be told apart from the closing
+delimiter. Parentheses make the pattern boundary explicit and keep the closure
+parameter list unambiguous.\n\nWrite `|(A | B)|` (or another parenthesized form) instead of `|A | B|`.",
+};
+
 /// A definition is declared twice in the same scope.
 pub const E2001: ErrorCode = ErrorCode {
     code: "E2001",
@@ -2986,6 +3021,65 @@ checked. A constant expression written in the header would have to be evaluated
 before the declaration it belongs to exists, so generic const expressions are
 not allowed there.\n\nWrite a concrete constant or parameter in the header and use the expression
 inside the body or a type argument.",
+};
+
+/// A `let` binding pattern is refutable.
+pub const E3161: ErrorCode = ErrorCode {
+    code: "E3161",
+    title: "refutable pattern in `let` binding",
+    explanation: "\
+A `let` binding without `else` must accept every value of the initializer type.
+A pattern that can fail, such as an enum variant, a literal, or a struct pattern
+with a refutable field, would silently leave the bindings unset for the values
+it does not match.\n\nWrite an irrefutable pattern, or use `let pattern = value else { ... };`
+with an `else` block that handles the values the pattern does not match.",
+};
+
+/// A function parameter pattern is refutable.
+pub const E3162: ErrorCode = ErrorCode {
+    code: "E3162",
+    title: "refutable pattern in parameter",
+    explanation: "\
+A function parameter pattern must accept every value of its declared type. A
+pattern that can fail would leave the parameter bindings unset for some
+arguments.\n\nUse an irrefutable pattern such as a name, `_`, or a struct/tuple pattern
+whose fields are all irrefutable, or accept the whole value as a parameter and
+match it inside the body with `match` or `if let`.",
+};
+
+/// A closure parameter pattern is refutable.
+pub const E3163: ErrorCode = ErrorCode {
+    code: "E3163",
+    title: "refutable pattern in closure parameter",
+    explanation: "\
+A closure parameter pattern must accept every value of its parameter type. A
+pattern that can fail would leave the closure parameter bindings unset for some
+calls.\n\nUse an irrefutable pattern in the closure parameter list, or accept the whole
+value and match it inside the closure body.",
+};
+
+/// The `else` block of a `let` binding can complete normally.
+pub const E3164: ErrorCode = ErrorCode {
+    code: "E3164",
+    title: "the `else` block of a `let` binding must diverge",
+    explanation: "\
+When a `let ... else` pattern does not match, the `else` block handles that
+failure and must take control away so the bindings are never used without a
+value. A block that can fall through would continue after the `let` with no
+bindings initialized.\n\nEnd the `else` block with `return`, `break`, or `continue`, call
+`panic(...)`, or call a function that returns `never`.",
+};
+
+/// A `let` without an initializer uses a pattern that is not one binding.
+pub const E3165: ErrorCode = ErrorCode {
+    code: "E3165",
+    title: "`let` without an initializer must bind one name",
+    explanation: "\
+A `let` without `= value` declares one storage location whose value is
+initialized later by assignment. A structural pattern or `_` cannot be left
+uninitialized field by field, because there is no value to destructure and no
+single binding to assign.\n\nAdd an initializer such as `let pattern = value;`, or write one binding such as
+`let x: Type;` and assign to it later.",
 };
 
 /// Expression types do not match.
@@ -7032,47 +7126,48 @@ it found when the target is ambiguous.",
 pub static ALL: &[ErrorCode] = &[
     E0001, E0002, E0003, E0004, E0005, E0006, E0007, E0008, E0009, E0010, E0011, E0012, E0013,
     E1001, E1002, E1003, E1004, E1005, E1006, E1007, E1008, E1009, E1010, E1011, E1012, E1013,
-    E1014, E1015, E1016, E1017, E1018, E1019, E1020, E2001, E2002, E2003, E2004, E2005, E2006,
-    E2007, E2008, E2009, E2010, E2011, E2012, E2013, E2014, E2015, E2016, E2017, E2018, E2019,
-    E2020, E2021, E2022, E2023, E2024, E2025, E2026, E2027, E2028, E2029, E2030, E2031, E2032,
-    E2033, E2034, E2035, E2036, E2037, E2038, E2039, E2040, E2041, E2042, E2043, E2044, E2045,
-    E2046, E2047, E2048, E2049, E2050, E2051, E2052, E2053, E2054, E2055, E2056, E2057, E2058,
-    E2059, E2060, E2061, E2062, E2063, E2064, E2065, E2066, E2067, E2068, E2069, E2070, E2071,
-    E2072, E2073, E2074, E2075, E2076, E2077, E2078, E2079, E2080, E2081, E2082, E2083, E2084,
-    E2085, E2086, E2087, E2088, E2089, E2090, E2091, E2092, E2093, E2094, E2095, E2096, E2097,
-    E2098, E2099, E2100, E2101, E2102, E2103, E2104, E2105, E2106, E2107, E2108, E2109, E2110,
-    E2111, E2112, E2114, E2115, E2116, E2117, E2118, E2119, E2120, E2121, E2122, E2123, E2124,
-    E2125, E2126, E2127, E2128, E2200, E2201, E2202, E2203, E2204, E2205, E2206, E2207, E2208,
-    E2209, E2210, E2220, E2221, E2222, E2223, E2224, E2225, E2226, E2228, E2240, E2241, E2242,
-    E2243, E2300, E2301, E2302, E2303, E2307, E2308, E2309, E2311, E2312, E2314, E2315, E2316,
-    E2317, E2318, E2319, E2320, E2321, E2322, E2323, E2324, E2325, E2326, E2327, E2328, E2329,
-    E2330, E2331, E2332, E2333, E2334, E2335, E2340, E2341, E2342, E2350, E2351, E2360, E2361,
-    E2362, E3001, E3002, E3003, E3004, E3005, E3006, E3007, E3008, E3009, E3010, E3011, E3012,
-    E3013, E3014, E3015, E3016, E3017, E3018, E3019, E3020, E3021, E3022, E3023, E3024, E3025,
-    E3026, E3027, E3028, E3029, E3030, E3031, E3032, E3033, E3034, E3035, E3036, E3037, E3038,
-    E3039, E3040, E3041, E3042, E3043, E3044, E3045, E3046, E3047, E3048, E3049, E3050, E3051,
-    E3052, E3053, E3054, E3055, E3056, E3057, E3058, E3059, E3060, E3062, E3063, E3064, E3065,
-    E3066, E3067, E3068, E3069, E3070, E3071, E3072, E3073, E3074, E3075, E3076, E3077, E3078,
-    E3080, E3081, E3082, E3083, E3084, E3085, E3086, E3087, E3088, E3089, E3090, E3091, E3092,
-    E3093, E3094, E3095, E3096, E3097, E3098, E3099, E3100, E3101, E3102, E3103, E3104, E3105,
-    E3106, E3107, E3108, E3109, E3110, E3111, E3112, E3113, E3114, E3115, E3116, E3117, E3118,
-    E3119, E3120, E3121, E3122, E3123, E3124, E3125, E3126, E3127, E3128, E3129, E3130, E3131,
-    E3132, E3133, E3134, E3135, E3136, E3137, E3138, E3139, E3140, E3141, E3142, E3143, E3144,
-    E3145, E3146, E3147, E3148, E3149, E3150, E3151, E3152, E3153, E3154, E3155, E3156, E3157,
-    E3158, E3159, E3160, E4001, E4002, E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010,
-    E4011, E4012, E4013, E4014, E4015, E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023,
-    E4024, E4025, E4026, E4027, E4028, E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037,
-    E4038, E5001, E5002, E5003, E5004, E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012,
-    E5013, E5014, E5015, E5016, E5017, E5018, E5019, E5020, E5021, E5022, E6001, E6002, E6003,
-    E6004, E6005, E7001, E7002, E7003, E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002,
-    E8003, E8004, E8005, E8006, E8007, E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020,
-    E8021, E8022, E8023, E8024, E8025, E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033,
-    E8034, E8035, E8036, E8037, E8038, E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046,
-    E8047, E8060, E8061, E8062, E8070, E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087,
-    E8088, E8089, E8090, E8091, E8092, E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100,
-    E8101, E8102, E8103, E8104, E8105, E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120,
-    E8121, E8122, E8123, E8124, E8125, E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133,
-    E8134, E8135, E8136, E8137, E8138, E8139, E8140, E8141, E9001, E9002,
+    E1014, E1015, E1016, E1017, E1018, E1019, E1020, E1021, E1022, E1023, E2001, E2002, E2003,
+    E2004, E2005, E2006, E2007, E2008, E2009, E2010, E2011, E2012, E2013, E2014, E2015, E2016,
+    E2017, E2018, E2019, E2020, E2021, E2022, E2023, E2024, E2025, E2026, E2027, E2028, E2029,
+    E2030, E2031, E2032, E2033, E2034, E2035, E2036, E2037, E2038, E2039, E2040, E2041, E2042,
+    E2043, E2044, E2045, E2046, E2047, E2048, E2049, E2050, E2051, E2052, E2053, E2054, E2055,
+    E2056, E2057, E2058, E2059, E2060, E2061, E2062, E2063, E2064, E2065, E2066, E2067, E2068,
+    E2069, E2070, E2071, E2072, E2073, E2074, E2075, E2076, E2077, E2078, E2079, E2080, E2081,
+    E2082, E2083, E2084, E2085, E2086, E2087, E2088, E2089, E2090, E2091, E2092, E2093, E2094,
+    E2095, E2096, E2097, E2098, E2099, E2100, E2101, E2102, E2103, E2104, E2105, E2106, E2107,
+    E2108, E2109, E2110, E2111, E2112, E2114, E2115, E2116, E2117, E2118, E2119, E2120, E2121,
+    E2122, E2123, E2124, E2125, E2126, E2127, E2128, E2200, E2201, E2202, E2203, E2204, E2205,
+    E2206, E2207, E2208, E2209, E2210, E2220, E2221, E2222, E2223, E2224, E2225, E2226, E2228,
+    E2240, E2241, E2242, E2243, E2300, E2301, E2302, E2303, E2307, E2308, E2309, E2311, E2312,
+    E2314, E2315, E2316, E2317, E2318, E2319, E2320, E2321, E2322, E2323, E2324, E2325, E2326,
+    E2327, E2328, E2329, E2330, E2331, E2332, E2333, E2334, E2335, E2340, E2341, E2342, E2350,
+    E2351, E2360, E2361, E2362, E3001, E3002, E3003, E3004, E3005, E3006, E3007, E3008, E3009,
+    E3010, E3011, E3012, E3013, E3014, E3015, E3016, E3017, E3018, E3019, E3020, E3021, E3022,
+    E3023, E3024, E3025, E3026, E3027, E3028, E3029, E3030, E3031, E3032, E3033, E3034, E3035,
+    E3036, E3037, E3038, E3039, E3040, E3041, E3042, E3043, E3044, E3045, E3046, E3047, E3048,
+    E3049, E3050, E3051, E3052, E3053, E3054, E3055, E3056, E3057, E3058, E3059, E3060, E3062,
+    E3063, E3064, E3065, E3066, E3067, E3068, E3069, E3070, E3071, E3072, E3073, E3074, E3075,
+    E3076, E3077, E3078, E3080, E3081, E3082, E3083, E3084, E3085, E3086, E3087, E3088, E3089,
+    E3090, E3091, E3092, E3093, E3094, E3095, E3096, E3097, E3098, E3099, E3100, E3101, E3102,
+    E3103, E3104, E3105, E3106, E3107, E3108, E3109, E3110, E3111, E3112, E3113, E3114, E3115,
+    E3116, E3117, E3118, E3119, E3120, E3121, E3122, E3123, E3124, E3125, E3126, E3127, E3128,
+    E3129, E3130, E3131, E3132, E3133, E3134, E3135, E3136, E3137, E3138, E3139, E3140, E3141,
+    E3142, E3143, E3144, E3145, E3146, E3147, E3148, E3149, E3150, E3151, E3152, E3153, E3154,
+    E3155, E3156, E3157, E3158, E3159, E3160, E3161, E3162, E3163, E3164, E3165, E4001, E4002,
+    E4003, E4004, E4005, E4006, E4007, E4008, E4009, E4010, E4011, E4012, E4013, E4014, E4015,
+    E4016, E4017, E4018, E4019, E4020, E4021, E4022, E4023, E4024, E4025, E4026, E4027, E4028,
+    E4030, E4031, E4032, E4033, E4034, E4035, E4036, E4037, E4038, E5001, E5002, E5003, E5004,
+    E5005, E5006, E5007, E5008, E5009, E5010, E5011, E5012, E5013, E5014, E5015, E5016, E5017,
+    E5018, E5019, E5020, E5021, E5022, E6001, E6002, E6003, E6004, E6005, E7001, E7002, E7003,
+    E7004, E7005, E7006, E7007, E7008, E7009, E8001, E8002, E8003, E8004, E8005, E8006, E8007,
+    E8008, E8009, E8010, E8011, E8012, E8013, E8014, E8020, E8021, E8022, E8023, E8024, E8025,
+    E8026, E8027, E8028, E8029, E8030, E8031, E8032, E8033, E8034, E8035, E8036, E8037, E8038,
+    E8039, E8040, E8041, E8042, E8043, E8044, E8045, E8046, E8047, E8060, E8061, E8062, E8070,
+    E8080, E8081, E8082, E8083, E8084, E8085, E8086, E8087, E8088, E8089, E8090, E8091, E8092,
+    E8093, E8094, E8095, E8096, E8097, E8098, E8099, E8100, E8101, E8102, E8103, E8104, E8105,
+    E8106, E8107, E8108, E8109, E8110, E8111, E8112, E8120, E8121, E8122, E8123, E8124, E8125,
+    E8126, E8127, E8128, E8129, E8130, E8131, E8132, E8133, E8134, E8135, E8136, E8137, E8138,
+    E8139, E8140, E8141, E9001, E9002,
 ];
 
 /// Looks up a code by its text, for example `E0001`.
@@ -7440,7 +7535,7 @@ mod tests {
             [
                 "E1001", "E1002", "E1003", "E1004", "E1005", "E1006", "E1007", "E1008", "E1009",
                 "E1010", "E1011", "E1012", "E1013", "E1014", "E1015", "E1016", "E1017", "E1018",
-                "E1019", "E1020",
+                "E1019", "E1020", "E1021", "E1022", "E1023",
             ]
         );
         assert_eq!(E1001.code()[1..2].parse::<u8>().expect("digit"), 1);
@@ -7566,7 +7661,8 @@ mod tests {
                 "E3129", "E3130", "E3131", "E3132", "E3133", "E3134", "E3135", "E3136", "E3137",
                 "E3138", "E3139", "E3140", "E3141", "E3142", "E3143", "E3144", "E3145", "E3146",
                 "E3147", "E3148", "E3149", "E3150", "E3151", "E3152", "E3153", "E3154", "E3155",
-                "E3156", "E3157", "E3158", "E3159", "E3160",
+                "E3156", "E3157", "E3158", "E3159", "E3160", "E3161", "E3162", "E3163", "E3164",
+                "E3165",
             ]
         );
         // `E3061` stays unallocated: codes are never reused, so a gap is

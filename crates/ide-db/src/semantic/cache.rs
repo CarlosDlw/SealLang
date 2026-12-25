@@ -767,6 +767,11 @@ fn file_size(file: &FileSemantics) -> usize {
             .sum::<usize>()
         + file.calls().iter().map(call_size).sum::<usize>()
         + file.locals().iter().map(local_size).sum::<usize>()
+        + file
+            .pattern_hints()
+            .iter()
+            .map(|hint| std::mem::size_of::<super::PatternHintFacts>() + hint.ty.capacity())
+            .sum::<usize>()
         + file.returns().iter().map(return_size).sum::<usize>()
         + file
             .expressions()

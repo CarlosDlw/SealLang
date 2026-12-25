@@ -22,6 +22,7 @@ wins and the guide is corrected.
 | [`editions.md`](editions.md) | Package-scoped editions, `deprecated(...)` placement, use-site warnings, lint control, API/docs metadata, and removal policy |
 | [`attributes.md`](attributes.md) | Compiler-owned declaration attributes: `@test`, `@bench`, `@cfg`, `@deprecated`, `@track_caller`, and `@macro_helper`, their targets and argument rules, legacy aliases, diagnostics, and the expansion point reserved for `@derive` |
 | [`copy.md`](copy.md) | Opt-in `Copy` for structs, enums, and unions, generic bounds, fields and variants, `Drop`, references, patterns, loops, statics, and diagnostics |
+| [`destructuring.md`](destructuring.md) | Pattern bindings in `let`, `let ... else`, function/method/trait-default/closure parameters and `for`, binding modes, moves and drops, `Self`/alias/generic patterns, custom DST prefixes, editor support, and binding-position diagnostics |
 | [`unions.md`](unions.md) | Untagged unions: declaration and field rules, offset-zero layout, active-field analysis, safe and `unsafe` access, writes, moves, borrows, patterns, `Copy`/`Drop`, constants and statics, FFI, and diagnostics |
 | [`raw-pointers.md`](raw-pointers.md) | `*raw T` and `*raw mut T`, casts, arithmetic, thin and fat pointees, generic `?Sized` pointees, owned views, `NonNull`, `unsafe`, constants, provenance, diagnostics, and patterns |
 | [`sized-bounds.md`](sized-bounds.md) | Default `Sized`, the `?Sized` relaxation, per-instance pointer shapes, storage rules, casts, FFI boundaries, and diagnostics |

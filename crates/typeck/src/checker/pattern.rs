@@ -292,6 +292,15 @@ impl Checker<'_> {
                     BindingMode::Value => expected,
                     BindingMode::Ref(kind) => self.hir.ty_ctxt().ref_ty_with(kind, expected),
                 };
+                // A by-value binding owns its storage, so an unsized matched
+                // value is rejected here just as it is in a `let` annotation.
+                // Reference bindings produce a sized pointer and keep the
+                // unsized tail behind it.
+                let local_ty = if self.contains_infer(local_ty) {
+                    local_ty
+                } else {
+                    self.storage_ty(local_ty, span, "binding")
+                };
                 self.results.record_local(def, local_ty);
                 self.results.record_binding_mode(def, binding_mode);
                 if let Some(bindings) = self.pattern_guard_bindings.as_mut() {
@@ -711,7 +720,7 @@ impl Checker<'_> {
     /// value of another type reports one mismatch instead of becoming the
     /// error type, which would hide the mismatch and leave code generation to
     /// read a discriminant from an unrelated value.
-    fn pattern_adt_ty(&mut self, adt: AdtId) -> TyId {
+    pub(super) fn pattern_adt_ty(&mut self, adt: AdtId) -> TyId {
         let count = self.hir.ty_ctxt().adt_generic_count(adt);
         if count == 0 {
             return self.hir.ty_ctxt().adt_ty(adt);

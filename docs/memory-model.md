@@ -1241,9 +1241,8 @@ above and only waits for the surrounding features.
 
 - Visibility and `Drop` for aggregates — layers on the nominal struct, enum,
   and array foundation, not redesigns of it.
-- Pattern layers above v0.1 — ranges (`0..=9`), `@` bindings, and destructuring
-  a bare struct — extend the same pattern tree and the same usefulness check;
-  the tag and payload layout above does not change.
+- Future pattern layers extend the same pattern tree and the same usefulness
+  check; the tag and payload layout above does not change.
 - User-defined implementations, trait implementations, and intrinsic methods
   share the static lookup and receiver-borrow model that generics parameterize;
   trait objects add the dynamic path in D16 without changing that model.

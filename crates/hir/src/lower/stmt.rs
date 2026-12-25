@@ -1,7 +1,7 @@
 //! Statement lowering.
 
 use seal_ast::{ForSource as AstForSource, StmtId as AstStmtId, StmtKind as AstStmtKind};
-use seal_def::{DefData, DefKind};
+use seal_def::DefKind;
 use seal_error_codes as codes;
 use seal_span::Span;
 
@@ -21,19 +21,20 @@ impl Lowering<'_> {
         let kind = match kind {
             AstStmtKind::Let(binding) => {
                 let ty = binding.ty.map(|ty| self.lower_type(ty));
-                // The binding is declared after its initializer is lowered, so
-                // `let x = x;` reads the outer `x`.
+                // The initializer and the failure block resolve before any
+                // binding of the statement is installed. `let x = x;` reads
+                // the outer `x`, and `else` cannot see the new bindings.
                 let init = binding.init.map(|init| self.lower_expr(init));
-                let local = self.define(DefData::new(
-                    DefKind::Binding,
-                    binding.name,
-                    binding.name_span,
-                    span,
-                    self.function,
-                    binding.mutable,
-                ));
-                self.scopes.insert_in(binding.name, binding.ctx, local);
-                StmtKind::Let { local, ty, init }
+                let else_block = binding
+                    .else_block
+                    .map(|else_block| self.lower_block(else_block));
+                let pattern = self.lower_scoped_pattern(binding.pattern, false);
+                StmtKind::Let {
+                    pattern,
+                    ty,
+                    init,
+                    else_block,
+                }
             }
             AstStmtKind::Const(declaration) => {
                 let barrier = self.capture_context();

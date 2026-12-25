@@ -169,9 +169,18 @@ fn contains_synthetic_self(ast: &Ast, ty: TypeId, name_span: Span) -> bool {
     }
 }
 
+/// Returns the name span of a parameter's plain binding, if it has one.
+fn param_binding_span(ast: &Ast, parameter: &Param) -> Option<Span> {
+    ast.simple_binding(parameter.pattern)
+        .map(|binding| binding.name_span)
+}
+
 /// Returns whether `parameter` was written with the receiver shorthand.
 pub(crate) fn is_synthetic_self_param(ast: &Ast, parameter: &Param) -> bool {
-    contains_synthetic_self(ast, parameter.ty, parameter.name_span)
+    let Some(name_span) = param_binding_span(ast, parameter) else {
+        return false;
+    };
+    contains_synthetic_self(ast, parameter.ty, name_span)
 }
 
 /// Returns the name spans that hold a synthetic `Self` receiver type.
@@ -179,7 +188,7 @@ fn synthetic_self_spans(ast: &Ast) -> Vec<Span> {
     ast.param_arena()
         .iter()
         .filter(|parameter| is_synthetic_self_param(ast, parameter))
-        .map(|parameter| parameter.name_span)
+        .filter_map(|parameter| param_binding_span(ast, parameter))
         .collect()
 }
 

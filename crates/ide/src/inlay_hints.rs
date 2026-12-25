@@ -225,7 +225,7 @@ pub(crate) fn build(
     cancel: &CancellationToken,
 ) -> crate::Cancellable<InlayHints> {
     let mut hints = Vec::new();
-    hints.extend(types::hints(snapshot.file.locals(), cancel)?);
+    hints.extend(types::hints(snapshot.file.as_ref(), cancel)?);
     hints.extend(parameters::hints(snapshot, text, cancel)?);
     hints.extend(generics::hints(snapshot, cancel)?);
     hints.extend(returns::hints(snapshot.file.returns(), cancel)?);

@@ -8,8 +8,8 @@ use crate::attribute::Attribute;
 use crate::extern_item::{ExternBlockDecl, ExternFnDecl, ExternStaticDecl};
 use crate::generics::{GenericParams, TraitPath, WhereClause};
 use crate::id::{
-    BlockId, BoundId, CfgExprId, ExprId, FieldDeclId, ItemId, ParamId, TupleFieldDeclId, TypeId,
-    VariantDeclId,
+    BlockId, BoundId, CfgExprId, ExprId, FieldDeclId, ItemId, ParamId, PatternId, TupleFieldDeclId,
+    TypeId, VariantDeclId,
 };
 use crate::modifiers::{Modifiers, Visibility};
 use crate::module::{ModuleDecl, UseDecl};
@@ -469,14 +469,11 @@ pub struct StaticDecl {
 /// A function parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Param {
-    /// The parameter name.
-    pub name: Symbol,
-    /// The span of the name.
-    pub name_span: Span,
-    /// The syntax context of the name token; `ROOT` for source syntax.
-    pub name_ctx: SyntaxContextId,
+    /// The pattern the parameter binds; a receiver shorthand is a synthetic
+    /// binding pattern named `self`.
+    pub pattern: PatternId,
     /// The declared parameter type.
     pub ty: TypeId,
-    /// The span from the name through the type.
+    /// The span from the pattern through the type.
     pub span: Span,
 }

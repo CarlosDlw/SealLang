@@ -1000,6 +1000,7 @@ fn plain_fact(fact: &HoverFact) -> Option<(String, String)> {
         HoverFact::Value(value) => ("Value", value.clone()),
         HoverFact::Initializer(value) => ("Initializer", value.clone()),
         HoverFact::Mutability(value) => ("Mutability", value.label().to_owned()),
+        HoverFact::BindingMode(value) => ("Binding mode", value.label().to_owned()),
         HoverFact::Visibility(value) => ("Visibility", value.as_str().to_owned()),
         HoverFact::Scope(value) => ("Scope", value.clone()),
         HoverFact::ItemCount(value) => ("Items", value.to_string()),

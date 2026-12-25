@@ -25,7 +25,7 @@ use seal_vfs::{FileId, TextRange};
 use super::declaration::{DeclKey, MemberKind};
 use super::expressions::{self, ExpressionFacts};
 use super::facts::{SpanFiles, collect_keys};
-use super::locals::{self, LocalFacts};
+use super::locals::{self, LocalFacts, PatternHintFacts};
 use crate::Visibility;
 
 pub(super) const POINTER_WIDTH: u8 = 64;
@@ -485,6 +485,7 @@ pub struct FileSemantics {
     calls: Vec<CallFacts>,
     constants: Vec<ConstUseFacts>,
     locals: Vec<LocalFacts>,
+    pattern_hints: Vec<PatternHintFacts>,
     expressions: Vec<ExpressionFacts>,
     returns: Vec<ReturnFacts>,
     expansions: Vec<CallExpansionFacts>,
@@ -507,6 +508,7 @@ impl FileSemantics {
         self.calls.extend(other.calls);
         self.constants.extend(other.constants);
         self.locals.extend(other.locals);
+        self.pattern_hints.extend(other.pattern_hints);
         self.expressions.extend(other.expressions);
         self.returns.extend(other.returns);
         self.expansions.extend(other.expansions);
@@ -548,6 +550,9 @@ impl FileSemantics {
             if let Some(initializer) = &mut local.initializer {
                 range(initializer);
             }
+        }
+        for hint in &mut self.pattern_hints {
+            range(&mut hint.range);
         }
         for expression in &mut self.expressions {
             range(&mut expression.range);
@@ -644,6 +649,15 @@ impl FileSemantics {
             }
         }
         self.locals = locals;
+        let mut pattern_hints = Vec::new();
+        for fact in std::mem::take(&mut self.pattern_hints) {
+            if inside(fact.range) {
+                pattern_hints.push(fact);
+            } else {
+                outside.rest.pattern_hints.push(fact);
+            }
+        }
+        self.pattern_hints = pattern_hints;
         let mut expressions = Vec::new();
         for fact in std::mem::take(&mut self.expressions) {
             if inside(fact.range) {
@@ -739,6 +753,15 @@ impl FileSemantics {
                 )
             },
             absorb_local,
+        );
+        collapse_facts(
+            &mut self.pattern_hints,
+            |hint| (hint.range.start, hint.range.end, hint.ty.clone()),
+            |existing, other| {
+                if existing.ty.len() < other.ty.len() {
+                    *existing = other;
+                }
+            },
         );
         collapse_facts(
             &mut self.expressions,
@@ -875,6 +898,11 @@ impl FileSemantics {
     /// Returns every local declaration in source order.
     pub fn locals(&self) -> &[LocalFacts] {
         &self.locals
+    }
+
+    /// Returns every closure parameter pattern type hint in source order.
+    pub fn pattern_hints(&self) -> &[PatternHintFacts] {
+        &self.pattern_hints
     }
 
     /// Returns the smallest expression whose range covers `offset`.
@@ -2203,6 +2231,15 @@ fn member_facts(
     })
 }
 
+/// Returns a user-visible parameter name, hiding synthetic parameter slots.
+fn parameter_name(hir: &Hir, interner: &Interner, param: &seal_hir::ParamData) -> Option<String> {
+    if hir.is_synthetic_param(param.def) {
+        return None;
+    }
+    let name = hir_display_name(interner, hir.definitions().get(param.def).name);
+    (!name.is_empty()).then_some(name)
+}
+
 /// Returns whether a function takes an explicit receiver.
 ///
 /// Trait declarations keep their receiver in the semantic trait definition,
@@ -2214,7 +2251,7 @@ fn member_has_receiver(hir: &Hir, def: DefId, interner: &Interner) -> bool {
     }
     if let Some(body) = hir.body_of(def) {
         if let Some(param) = body.params.first() {
-            if hir_display_name(interner, hir.definitions().get(param.def).name) == "self" {
+            if parameter_name(hir, interner, param).as_deref() == Some("self") {
                 return true;
             }
         }
@@ -2252,11 +2289,12 @@ fn member_params(
         .map(|(index, ty)| MemberParamFacts {
             name: body
                 .and_then(|body| body.params.get(index))
-                .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+                .and_then(|param| parameter_name(hir, interner, param))
                 .or_else(|| {
                     declared
                         .and_then(|declared| declared.param_names.get(index))
                         .map(|name| hir_display_name(interner, *name))
+                        .filter(|name| !name.is_empty())
                 })
                 .unwrap_or_else(|| "arg".to_owned()),
             ty: display(interner, hir.ty_ctxt(), *ty),
@@ -2446,11 +2484,12 @@ fn callable_facts(
     for (index, ty) in signature.params.iter().enumerate() {
         let name = body
             .and_then(|body| body.params.get(index))
-            .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+            .and_then(|param| parameter_name(hir, interner, param))
             .or_else(|| {
                 declared
                     .and_then(|declared| declared.param_names.get(index))
                     .map(|name| hir_display_name(interner, *name))
+                    .filter(|name| !name.is_empty())
             });
         parameters.push(SignatureParameterFacts {
             name,
@@ -2536,11 +2575,12 @@ fn closure_callable(
         .map(|(index, ty)| SignatureParameterFacts {
             name: body
                 .and_then(|body| body.params.get(index))
-                .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+                .and_then(|param| parameter_name(hir, interner, param))
                 .or_else(|| {
                     declared
                         .and_then(|declared| declared.param_names.get(index))
                         .map(|name| hir_display_name(interner, *name))
+                        .filter(|name| !name.is_empty())
                 }),
             ty: display(interner, ctxt, *ty),
             receiver: false,
@@ -3090,7 +3130,7 @@ pub(super) fn build_file(
     calls.sort_by_key(|fact| (fact.range.start, fact.range.end));
     expansions.sort_by_key(|fact| (fact.range.start, fact.range.end));
     supermacro_calls.sort_by_key(|fact| (fact.range.start, fact.range.end));
-    let locals = locals::collect(hir, files, results, file, keys, interner);
+    let (locals, pattern_hints) = locals::collect(hir, files, results, file, keys, interner);
     let expressions = expressions::collect(hir, files, results, file, keys, interner);
     let returns = collect_returns(hir, files, results, file, keys, interner);
     FileSemantics {
@@ -3100,6 +3140,7 @@ pub(super) fn build_file(
         calls,
         constants,
         locals,
+        pattern_hints,
         expressions,
         returns,
         expansions,
@@ -3417,7 +3458,7 @@ fn parameter_names(hir: &Hir, interner: &Interner, def: DefId) -> Vec<String> {
             .params
             .iter()
             .skip(skip)
-            .map(|param| hir_display_name(interner, hir.definitions().get(param.def).name))
+            .map(|param| parameter_name(hir, interner, param).unwrap_or_default())
             .collect();
     }
     let Some(signature) = hir.declared_signature(def) else {
@@ -3750,6 +3791,7 @@ mod tests {
             binding_mode: None,
             capture_storage: None,
             layout: None,
+            parameter_pattern: false,
             generated: false,
         };
         let rich = FileSemantics {

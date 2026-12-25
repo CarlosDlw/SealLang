@@ -3,8 +3,9 @@
 use seal_ast::{
     AssocConstDecl, AssocTypeDecl, Ast, AstBuilder, Attribute, CaptureKind, ConstDecl, EnumDecl,
     ExprId, ExprKind, FieldDeclId, FnDecl, GenericParams, ImplDecl, ItemId, ItemKind, Literal,
-    Modifiers, ParamId, StaticDecl, TraitDecl, TraitMethodDecl, TupleFieldDeclId, TypeAliasDecl,
-    TypeId, TypeKind, TypePath, UnaryOp, UnionDecl, VariantDeclId, VariantFieldList,
+    Modifiers, ParamId, PatternKind, StaticDecl, TraitDecl, TraitMethodDecl, TupleFieldDeclId,
+    TypeAliasDecl, TypeId, TypeKind, TypePath, UnaryOp, UnionDecl, VariantDeclId, VariantFieldList,
+    VariantPatternFields,
 };
 use seal_diagnostics::{DiagCtxt, ErrorBuilder};
 use seal_error_codes as codes;
@@ -816,6 +817,9 @@ impl<'a> Parser<'a> {
             let span = self.current_span();
             Some(self.builder.push_block(span, Vec::new(), None))
         };
+        if body.is_none() {
+            self.check_bodyless_param_patterns(&params);
+        }
 
         let span = start.cover(self.previous_span());
         self.builder.push_item_with_modifiers(
@@ -847,11 +851,12 @@ impl<'a> Parser<'a> {
         if self.self_shorthand_ahead() {
             return self.parse_self_shorthand();
         }
-        let (name, name_span, name_ctx) = self.expect_name("a parameter name");
-        let _ = self.expect(TokenKind::Colon, "`:` after the parameter name");
+        let pattern = self.parse_pattern();
+        let pattern_span = self.builder.ast().pattern(pattern).span;
+        let _ = self.expect(TokenKind::Colon, "`:` after the parameter pattern");
         let ty = self.parse_type();
-        let span = name_span.cover(self.builder.ast().ty(ty).span);
-        self.builder.push_param(name, name_span, name_ctx, ty, span)
+        let span = pattern_span.cover(self.builder.ast().ty(ty).span);
+        self.builder.push_param(pattern, ty, span)
     }
 
     /// Returns whether the current parameter begins with a receiver shorthand.
@@ -916,8 +921,54 @@ impl<'a> Parser<'a> {
                 self.builder.push_type(kind, span)
             }
         };
+        let pattern = self.builder.push_pattern(
+            PatternKind::Binding {
+                name,
+                name_span,
+                ctx: name_ctx,
+                mutable: false,
+                by_ref: None,
+                pattern: None,
+            },
+            name_span,
+        );
         let span = name_span.cover(self.builder.ast().ty(ty).span);
-        self.builder.push_param(name, name_span, name_ctx, ty, span)
+        self.builder.push_param(pattern, ty, span)
+    }
+
+    /// Rejects a structural parameter pattern in a declaration that has no
+    /// body.
+    ///
+    /// Only a plain single binding or `_` can stand in a bodyless signature;
+    /// there are no local bindings where a destructuring pattern could be
+    /// used.
+    fn check_bodyless_param_patterns(&self, params: &[ParamId]) {
+        for id in params {
+            let pattern = self.builder.ast().param(*id).pattern;
+            let plain = matches!(
+                self.builder.ast().pattern(pattern).kind,
+                PatternKind::Wildcard
+                    | PatternKind::Binding {
+                        by_ref: None,
+                        pattern: None,
+                        ..
+                    }
+                    | PatternKind::Path {
+                        fields: VariantPatternFields::Unit,
+                        ..
+                    }
+            );
+            if !plain {
+                let span = self.builder.ast().pattern(pattern).span;
+                self.error(
+                    codes::E1021,
+                    span,
+                    "a parameter pattern needs a function body",
+                )
+                .help("use a single name or `_`, or add a body that destructures the parameter")
+                .emit();
+            }
+        }
     }
 
     /// Parses the name, parameters, and return type shared by every function
@@ -1524,6 +1575,9 @@ impl<'a> Parser<'a> {
             .emit();
             None
         };
+        if body.is_none() {
+            self.check_bodyless_param_patterns(&params);
+        }
 
         let span = start.cover(self.previous_span());
         self.builder.push_item_with_modifiers(

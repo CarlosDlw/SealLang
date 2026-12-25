@@ -30,21 +30,25 @@ impl Checker<'_> {
     pub(super) fn closure_params(&mut self, body: &Body, hint: Option<&ClosureHint>) -> Vec<TyId> {
         let mut params = Vec::with_capacity(body.params.len());
         for (index, param) in body.params.iter().enumerate() {
-            let span = self.hir.definitions().get(param.def).span;
+            let span = match param.pattern {
+                Some(pattern) => body.pattern(pattern).span,
+                None => self.hir.definitions().get(param.def).span,
+            };
             let ty = if self.is_error(param.ty) {
                 match hint.and_then(|hint| hint.params.get(index).copied()) {
                     Some(hinted) => self.storage_ty(hinted, span, "closure parameter"),
                     None => {
-                        let name = self.def_name(param.def).to_owned();
-                        self.error(
-                            codes::E3094,
-                            span,
-                            format!("cannot infer the type of the closure parameter `{name}`"),
-                        )
-                        .help(
-                            "annotate the parameter, or use the closure where a `func(...)` type or an `Fn` bound supplies the signature",
-                        )
-                        .emit();
+                        let message = if param.pattern.is_some() {
+                            "cannot infer the type of the closure parameter pattern".to_owned()
+                        } else {
+                            let name = self.def_name(param.def).to_owned();
+                            format!("cannot infer the type of the closure parameter `{name}`")
+                        };
+                        self.error(codes::E3094, span, message)
+                            .help(
+                                "annotate the parameter, or use the closure where a `func(...)` type or an `Fn` bound supplies the signature",
+                            )
+                            .emit();
                         self.error_ty()
                     }
                 }

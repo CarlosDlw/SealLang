@@ -455,6 +455,27 @@ fn a_call_to_a_rejected_host_declaration_still_has_a_signature() {
 }
 
 #[test]
+fn destructuring_let_and_let_else_get_binding_type_hints() {
+    let result = hints(
+        "enum Maybe { Some(i32), None }\n\
+struct Point { x: i32, y: bool }\n\
+func main(maybe: Maybe, point: Point) {\n\
+  let Point { x, y } = point;\n\
+  let Maybe::Some(value) = maybe else { return; };\n\
+  let _ = value;\n\
+}\n",
+    );
+    assert!(result.complete, "the fixture is complete");
+    assert!(has(&result.hints, InlayHintCategory::Type, ": i32"));
+    assert!(has(&result.hints, InlayHintCategory::Type, ": bool"));
+    assert!(
+        result.hints.iter().all(|hint| !hint.label.contains("_:")),
+        "no synthetic parameter name is hinted: {:?}",
+        result.hints
+    );
+}
+
+#[test]
 fn an_empty_file_has_no_result() {
     let (host, file) = host("");
     let result = host

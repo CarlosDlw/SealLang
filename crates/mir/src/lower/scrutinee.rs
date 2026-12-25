@@ -34,6 +34,26 @@ impl BodyLowering<'_> {
         expr: HirExprId,
         span: Span,
     ) -> ScrutineeSubject {
+        self.lower_scrutinee_place_with_owner(expr, span, true)
+    }
+
+    /// Lowers a `let` initializer, keeping a value temporary owned by the
+    /// statement so its drop runs at statement end unless a successful binding
+    /// promotes it to the enclosing scope.
+    pub(in crate::lower) fn lower_let_scrutinee_place(
+        &mut self,
+        expr: HirExprId,
+        span: Span,
+    ) -> ScrutineeSubject {
+        self.lower_scrutinee_place_with_owner(expr, span, false)
+    }
+
+    fn lower_scrutinee_place_with_owner(
+        &mut self,
+        expr: HirExprId,
+        span: Span,
+        detach: bool,
+    ) -> ScrutineeSubject {
         if let Some(place) = self.typeck.place(expr).cloned() {
             return ScrutineeSubject {
                 place: self.resolved_place(&place),
@@ -49,7 +69,7 @@ impl BodyLowering<'_> {
         let ty = self.expr_ty(expr);
         let temporary = self.new_temp(ty, span);
         let owned = temporary.local_id();
-        if let Some(local) = owned {
+        if detach && let Some(local) = owned {
             self.hand_over_temp(local);
         }
         self.lower_expr_into(expr, Some(temporary.clone()));

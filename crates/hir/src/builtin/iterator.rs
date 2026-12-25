@@ -27,6 +27,7 @@ use crate::Hir;
 use crate::body::{Block, Body, BodyKind, ParamData, Stmt, StmtKind};
 use crate::expr::{Expr, ExprKind};
 use crate::id::{HirBlockId, HirExprId, HirStmtId};
+use crate::pattern::{Pattern, PatternKind};
 use crate::res::Res;
 
 mod body;
@@ -587,11 +588,16 @@ fn finish_method(
     let receiver_param = ParamData {
         def: receiver_def,
         ty: receiver_ty,
+        pattern: None,
     };
     let mut param_data = Vec::with_capacity(parameters.len());
     for &(param_name, ty) in parameters {
         let param_def = define_local_param(hir, interner, def, param_name);
-        param_data.push(ParamData { def: param_def, ty });
+        param_data.push(ParamData {
+            def: param_def,
+            ty,
+            pattern: None,
+        });
     }
     Declaration {
         def,
@@ -823,11 +829,7 @@ impl<'a> BodyBuilder<'a> {
         let usize_ty = self.hir.ty_ctxt().uint_ty(UintTy::Usize);
         let count = self.local("count", true);
         let zero = self.lit_usize(0);
-        let init_stmt = self.stmt(StmtKind::Let {
-            local: count,
-            ty: Some(usize_ty),
-            init: Some(zero),
-        });
+        let init_stmt = self.let_stmt(count, Some(usize_ty), zero);
         self.root_statements.push(init_stmt);
         let loop_stmt = self.while_has_next(|builder| {
             let next = builder.next_call();
@@ -955,10 +957,24 @@ impl<'a> BodyBuilder<'a> {
     }
 
     fn let_stmt(&mut self, local: DefId, ty: Option<TyId>, init: HirExprId) -> HirStmtId {
+        let (name, span) = {
+            let definition = self.hir.definitions().get(local);
+            (definition.name, definition.span)
+        };
+        let pattern = self.body.push_pattern(Pattern {
+            kind: PatternKind::Binding {
+                name,
+                def: local,
+                by_ref: None,
+                pattern: None,
+            },
+            span,
+        });
         self.stmt(StmtKind::Let {
-            local,
+            pattern,
             ty,
             init: Some(init),
+            else_block: None,
         })
     }
 

@@ -215,9 +215,14 @@ struct Buffer { pointer: *raw mut i32 }
 func main(buffer: *mut Buffer) -> *mut i32 {
   unsafe { owned_view(*buffer, (*buffer).pointer) }
 }";
-    let (_fixture, _hir, mir) = lower_clean(source);
-    assert_eq!(mir.bodies().len(), 1);
-    let body = mir.bodies().iter().next().expect("one body");
+    let (_fixture, hir, mir) = lower_clean(source);
+    let user_bodies: Vec<_> = mir
+        .bodies()
+        .iter()
+        .filter(|body| !hir.is_builtin_def(body.owner))
+        .collect();
+    assert_eq!(user_bodies.len(), 1);
+    let body = *user_bodies.first().expect("one user body");
     let Some((Rvalue::OwnedView { source, .. }, _)) = owned_view(body) else {
         panic!("the body builds a view");
     };

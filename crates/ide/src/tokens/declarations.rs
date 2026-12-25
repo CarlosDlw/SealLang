@@ -451,6 +451,10 @@ impl Collector<'_> {
                 if let Some(init) = binding.init {
                     self.expr(ast, init, scope);
                 }
+                if let Some(else_block) = binding.else_block {
+                    self.block(ast, else_block, scope);
+                }
+                self.pattern(ast, binding.pattern, scope);
             }
             StmtKind::Const(constant) => {
                 self.ty(ast, constant.ty, scope);
@@ -753,6 +757,7 @@ impl Collector<'_> {
                 params, ret, body, ..
             } => {
                 for parameter in params {
+                    self.pattern(ast, parameter.pattern, scope);
                     if let Some(ty) = parameter.ty {
                         self.ty(ast, ty, scope);
                     }
@@ -1237,12 +1242,23 @@ impl Collector<'_> {
     fn params(&mut self, ast: &Ast, params: &[seal_ast::ParamId], scope: &HashSet<Symbol>) {
         for id in params {
             let parameter = ast.param(*id);
-            self.insert(
-                parameter.name_span,
-                SemanticTokenKind::Parameter,
-                TokenModifiers::DEFINITION | TokenModifiers::READONLY,
-            );
-            if !resolve::is_synthetic_self_param(ast, parameter) {
+            if let Some(binding) = ast.param_binding(*id) {
+                let mutable = matches!(
+                    ast.pattern(parameter.pattern).kind,
+                    seal_ast::PatternKind::Binding { mutable: true, .. }
+                );
+                let modifiers = TokenModifiers::DEFINITION
+                    | if mutable {
+                        TokenModifiers::NONE
+                    } else {
+                        TokenModifiers::READONLY
+                    };
+                self.insert(binding.name_span, SemanticTokenKind::Parameter, modifiers);
+                if !resolve::is_synthetic_self_param(ast, parameter) {
+                    self.ty(ast, parameter.ty, scope);
+                }
+            } else {
+                self.pattern(ast, parameter.pattern, scope);
                 self.ty(ast, parameter.ty, scope);
             }
         }

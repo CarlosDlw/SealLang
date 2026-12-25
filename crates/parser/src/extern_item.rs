@@ -6,7 +6,7 @@
 
 use seal_ast::{
     ExternBlockDecl, ExternFnDecl, ExternStaticDecl, FieldDeclId, ItemId, ItemKind, LinkDirective,
-    LinkName, Modifiers, OpaqueTypeDecl, ParamId, StructDecl, TypeId, Visibility,
+    LinkName, Modifiers, OpaqueTypeDecl, ParamId, PatternKind, StructDecl, TypeId, Visibility,
 };
 use seal_error_codes as codes;
 use seal_lexer::TokenKind;
@@ -559,10 +559,18 @@ impl Parser<'_> {
             let _ = self.expect(TokenKind::Colon, "`:` after the parameter name");
             let ty = self.parse_type();
             let span = param_name_span.cover(self.builder.ast().ty(ty).span);
-            params.push(
-                self.builder
-                    .push_param(param_name, param_name_span, param_ctx, ty, span),
+            let pattern = self.builder.push_pattern(
+                PatternKind::Binding {
+                    name: param_name,
+                    name_span: param_name_span,
+                    ctx: param_ctx,
+                    mutable: false,
+                    by_ref: None,
+                    pattern: None,
+                },
+                param_name_span,
             );
+            params.push(self.builder.push_param(pattern, ty, span));
 
             if self.eat(TokenKind::Comma) {
                 continue;

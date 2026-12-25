@@ -572,7 +572,10 @@ pub(crate) fn expr_statement(body: &Body, statement: HirStmtId) -> HirExprId {
 
 pub(crate) fn let_binding(body: &Body, statement: HirStmtId) -> DefId {
     match body.stmt(statement).kind.clone() {
-        StmtKind::Let { local, .. } => local,
+        StmtKind::Let { pattern, .. } => match &body.pattern(pattern).kind {
+            crate::pattern::PatternKind::Binding { def, .. } => *def,
+            other => panic!("expected a simple let binding, got {other:?}"),
+        },
         other => panic!("expected a let, got {other:?}"),
     }
 }
@@ -654,6 +657,7 @@ impl Reachability<'_> {
                 "body_of must agree with the arena"
             );
             self.owner = Some(body.owner);
+            self.body = Some(body);
             self.assert_span(owner.span);
             self.assert_span(owner.name_span);
             if let Some(ret) = body.ret {
@@ -663,12 +667,26 @@ impl Reachability<'_> {
                 let data = self.hir.definitions().get(param.def);
                 assert_eq!(data.kind, DefKind::Param);
                 assert_eq!(data.parent, Some(body.owner));
-                assert!(!data.mutable, "parameters are immutable");
                 self.assert_span(data.span);
                 self.assert_span(data.name_span);
                 self.check_type(param.ty);
+                match param.pattern {
+                    Some(pattern) => {
+                        assert!(
+                            self.hir.is_synthetic_param(param.def),
+                            "a structural parameter uses a synthetic parameter definition"
+                        );
+                        assert!(!data.mutable, "a synthetic parameter is immutable");
+                        self.check_pattern(pattern);
+                    }
+                    None => {
+                        assert!(
+                            !self.hir.is_synthetic_param(param.def),
+                            "a plain parameter is not synthetic"
+                        );
+                    }
+                }
             }
-            self.body = Some(body);
             // Blocks and statements are numbered per body, so the reachable
             // sets restart with each body and are compared against that body's
             // arenas.
@@ -872,17 +890,21 @@ impl Reachability<'_> {
                 self.assert_span(data.name_span);
                 self.assert_span(data.span);
             }
-            StmtKind::Let { local, ty, init } => {
-                let data = self.hir.definitions().get(local);
-                assert_eq!(data.kind, DefKind::Binding);
-                assert_eq!(data.parent, self.owner);
-                self.assert_span(data.span);
-                self.assert_span(data.name_span);
+            StmtKind::Let {
+                pattern,
+                ty,
+                init,
+                else_block,
+            } => {
+                self.check_pattern(pattern);
                 if let Some(ty) = ty {
                     self.check_type(ty);
                 }
                 if let Some(init) = init {
                     self.check_expr(init);
+                }
+                if let Some(else_block) = else_block {
+                    self.check_block(else_block);
                 }
             }
             StmtKind::Return(value) => {

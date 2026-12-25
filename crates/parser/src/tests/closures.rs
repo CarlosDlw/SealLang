@@ -48,13 +48,27 @@ fn closure_parameters_accept_optional_types() {
     assert!(!is_move);
     assert!(ret.is_none());
     assert_eq!(params.len(), 2);
-    assert_eq!(fixture.symbol(params[0].name), "x");
+    assert_eq!(
+        fixture.symbol(
+            ast.simple_binding(params[0].pattern)
+                .expect("the parameter is a simple binding")
+                .name
+        ),
+        "x"
+    );
     assert!(matches!(
         ast.ty(params[0].ty.expect("the first parameter is annotated"))
             .kind,
         TypeKind::Primitive(PrimitiveType::I32)
     ));
-    assert_eq!(fixture.symbol(params[1].name), "y");
+    assert_eq!(
+        fixture.symbol(
+            ast.simple_binding(params[1].pattern)
+                .expect("the parameter is a simple binding")
+                .name
+        ),
+        "y"
+    );
     assert!(params[1].ty.is_none());
     assert!(matches!(
         ast.expr(body).kind,
@@ -73,7 +87,14 @@ fn a_trailing_comma_is_allowed_in_the_parameter_list() {
     let declaration = sole_function(&ast);
     let (_, params, _, _) = tail_closure(&ast, declaration);
     assert_eq!(params.len(), 1);
-    assert_eq!(fixture.symbol(params[0].name), "x");
+    assert_eq!(
+        fixture.symbol(
+            ast.simple_binding(params[0].pattern)
+                .expect("the parameter is a simple binding")
+                .name
+        ),
+        "x"
+    );
 }
 
 #[test]
@@ -135,7 +156,11 @@ fn a_discarded_parameter_is_allowed() {
     let declaration = sole_function(&ast);
     let (_, params, _, _) = tail_closure(&ast, declaration);
     assert_eq!(params.len(), 1);
-    assert_eq!(fixture.symbol(params[0].name), "_");
+    assert!(matches!(
+        ast.pattern(params[0].pattern).kind,
+        seal_ast::PatternKind::Wildcard
+    ));
+    assert_eq!(fixture.text(ast.pattern(params[0].pattern).span), "_");
 }
 
 #[test]

@@ -147,6 +147,17 @@ borrow tuples; bit inspection; byte order and byte arrays; integer roots and
 logarithms; ASCII predicates and case conversion; and in-place ASCII mutation.
 It exits `42`.
 
+[`093_destructuring.sl`](093_destructuring.sl) is the destructuring bindings
+tour: `let` tuple, struct, and reference patterns; `let ... else` success and
+failure paths; function, closure, and trait-default parameter patterns;
+generic, alias, and `Self` patterns; and a custom DST prefix through a
+reference. It exits `42`.
+
+[`094_pattern_boundaries.sl`](094_pattern_boundaries.sl) is the pattern
+boundary tour: values with no structural pattern (`str`, `dyn Trait`, function
+pointers, closures, and raw pointers) bind as a whole, while a custom DST
+reference destructures its prefix and tail. It exits `42`.
+
 ```console
 $ cp -R examples/multi-module /tmp/multi-module
 $ seal run --project /tmp/multi-module

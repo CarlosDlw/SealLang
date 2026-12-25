@@ -46,12 +46,15 @@ fn a_captured_expression_is_lowered_at_the_call() {
 
     let (_, main) = function(&fixture, &hir, "main");
     let statement = first_let(main);
-    let StmtKind::Let { local, .. } = main.stmt(statement).kind else {
+    let StmtKind::Let { pattern, .. } = main.stmt(statement).kind else {
         panic!("the statement is a let");
+    };
+    let PatternKind::Binding { def, .. } = &main.pattern(pattern).kind else {
+        panic!("the let pattern is a simple binding");
     };
     assert!(matches!(
         path_res(main, tail(main)),
-        Res::Local(resolved) if resolved == local
+        Res::Local(resolved) if resolved == *def
     ));
 }
 

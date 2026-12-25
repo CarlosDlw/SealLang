@@ -460,7 +460,7 @@ impl Collector<'_> {
             param.span,
             false,
         );
-        self.annotate(Some(param.name_span), None, None, None);
+        self.walk_pattern(param.pattern);
         self.walk_type(param.ty);
     }
 
@@ -562,11 +562,15 @@ impl Collector<'_> {
         );
         match &stmt.kind {
             StmtKind::Let(binding) => {
+                self.walk_pattern(binding.pattern);
                 if let Some(ty) = binding.ty {
                     self.walk_type(ty);
                 }
                 if let Some(init) = binding.init {
                     self.walk_expr(init);
+                }
+                if let Some(else_block) = binding.else_block {
+                    self.walk_block(else_block);
                 }
             }
             StmtKind::Const(declaration) => {

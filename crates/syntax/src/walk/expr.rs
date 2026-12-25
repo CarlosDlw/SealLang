@@ -155,6 +155,7 @@ impl Collector<'_> {
                 params, ret, body, ..
             } => {
                 for param in params {
+                    self.walk_pattern(param.pattern);
                     if let Some(ty) = param.ty {
                         self.walk_type(ty);
                     }

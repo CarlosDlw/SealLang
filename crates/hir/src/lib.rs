@@ -351,6 +351,8 @@ pub struct Hir {
     /// indistinguishable from a source one, so tools that answer "is this the
     /// user's code" read this table instead of comparing spans.
     generated_defs: Vec<DefId>,
+    /// Hidden parameter definitions created for structural parameter patterns.
+    synthetic_params: FxHashSet<DefId>,
     api: module::ApiTable,
     primary_package: PackageId,
 }
@@ -1671,6 +1673,7 @@ impl Hir {
             imports: FxHashMap::default(),
             attributes: FxHashMap::default(),
             generated_defs: Vec::new(),
+            synthetic_params: FxHashSet::default(),
             api: module::ApiTable::default(),
             primary_package: PackageId::from_usize(0),
         };
@@ -1680,6 +1683,17 @@ impl Hir {
 
     pub(crate) fn define(&mut self, data: DefData) -> DefId {
         self.definitions.push(data)
+    }
+
+    /// Returns whether `def` is the hidden parameter definition created for a
+    /// structural parameter pattern.
+    pub fn is_synthetic_param(&self, def: DefId) -> bool {
+        self.synthetic_params.contains(&def)
+    }
+
+    /// Marks a definition as a hidden synthetic parameter.
+    pub(crate) fn mark_synthetic_param(&mut self, def: DefId) {
+        self.synthetic_params.insert(def);
     }
 
     /// Records the signature a function declaration promises.

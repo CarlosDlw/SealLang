@@ -59,6 +59,9 @@ pub(crate) fn collect(
                 collect_builtin_traits(db, &parse.ast, offset, &seen, push);
             }
         }
+        CursorContext::Pattern(position) if position.bindings => {
+            collect_locals(db, cache, file, parse, text, offset, push);
+        }
         _ => {}
     }
     cancel.check()?;

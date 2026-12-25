@@ -455,7 +455,9 @@ implement `Drop` at most once and only for a nominal aggregate. `Copy` and
 ## Patterns and `match`
 
 **S45. Pattern typing.** A pattern is checked against the scrutinee type. A
-binding introduces a new local; a `@` pattern binds the whole matched value and
+pattern appears in a `match` arm, `if let`, `while let`, `for`, `let` or
+`let ... else` binding, and function, method, trait-default, or closure
+parameter list. A binding introduces a new local; a `@` pattern binds the whole matched value and
 then applies the subpattern. Binding modifiers are `mut name`, `ref name`, and
 `ref mut name`; any other combination or placement is `E2125`. A literal
 pattern must have the scrutinee's type, or a reference to it, because literal
@@ -489,7 +491,13 @@ the target pointer width for `usize`/`isize`. Character ranges partition the
 valid Unicode scalar values and exclude surrogate code points. Or-patterns are
 evaluated as structured alternatives without a fixed Cartesian expansion
 limit. Floats need a catch-all. Slice patterns partition the runtime length
-domain. A guarded arm never contributes coverage.
+domain. A guarded arm never contributes coverage. The same coverage engine decides
+whether a binding pattern is irrefutable: a `let` without `else` rejects a
+refutable pattern with `E3161`, a function or trait-default parameter pattern
+with `E3162`, and a closure parameter pattern with `E3163`. A `let ... else`
+pattern may be refutable; its `else` block MUST diverge (`E3164`) and binds
+neither the pattern's names nor the initializer's bindings. An error type in the
+scrutinee or annotation suppresses cascading irrefutability diagnostics.
 
 **S47. Pattern bindings.** Each name is bound once in a pattern (`E2040`); every
 alternative of an or-pattern binds the same names with the same types, resolved
@@ -527,9 +535,26 @@ pointee. A `Drop` aggregate field
 cannot move out of the value (`E5014`). An active-field union fact propagates to
 a by-value binding and is cleared on a loop or merge that can change it.
 
+A `let` pattern binding is visible only after the initializer (and after the
+`else` block when present); the initializer and the `else` block observe the
+outer scope. A `let ... else` failure path drops an owned temporary subject
+before entering the `else` block while a place subject remains usable there;
+the success path binds the pattern names declared with their writability and
+binding mode, and the failure path never joins the success path. A `let` without
+an initializer accepts only one plain binding (`E3165`) and keeps definite
+initialization rules. A function or trait-default parameter pattern is checked
+against its parameter type and is an ordinary local binding in the body; a
+declaration without a body accepts only a single parameter name or `_`
+(`E1021`). A closure parameter pattern is checked after the parameter type is
+resolved by annotation, expected signature, or inference (`E3094`), and its
+bindings are local to the closure body; a closure parameter pattern cannot write
+an unparenthesized top-level or-pattern (`E1023`). Structured parameters keep
+one ABI argument per declared parameter; their bindings are not parameters in
+the callee's signature.
+
 **S48. Loop patterns.** A `for` pattern over a built-in range, array, or slice
 MUST be irrefutable (`E3034`), including its binding modifiers and reference
-patterns; a custom protocol loop may accept a refutable pattern and skip
+patterns, using the same coverage check as binding-position patterns; a custom protocol loop may accept a refutable pattern and skip
 non-matching items. A `while let` pattern is tested anew every iteration: a
 failed match leaves the scrutinee intact and drops a temporary subject once
 before exit, while a successful non-`Copy` binding moves only its bound path in

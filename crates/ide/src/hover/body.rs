@@ -86,6 +86,9 @@ fn local_model(text: &str, local: &LocalFacts, range: TextRange) -> Hover {
             Mutability::Immutable
         }));
     }
+    if let Some(mode) = local.binding_mode {
+        facts.push(HoverFact::BindingMode(mode));
+    }
     if !local.scope.is_empty() {
         facts.push(HoverFact::Scope(local.scope.clone()));
     }

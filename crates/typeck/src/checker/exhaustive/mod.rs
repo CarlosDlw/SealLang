@@ -69,35 +69,65 @@ impl Checker<'_> {
         let Some(missing) = witness.first() else {
             return false;
         };
-        let message = if self.slice_reference_element(scrutinee_ty).is_some() {
-            format!(
-                "non-exhaustive match: the slice {} is not covered",
-                self.slice_witness_text(missing)
-            )
-        } else {
-            format!(
-                "non-exhaustive match: the value `{}` is not covered",
-                self.cover_text(missing)
-            )
-        };
+        let message = format!(
+            "non-exhaustive match: {}",
+            self.witness_description(scrutinee_ty, missing)
+        );
         self.error(codes::E3032, span, message)
             .help("add an arm for it, or finish with `_ => ...`")
             .emit();
         false
     }
 
-    /// Returns whether `pattern` matches every value of `ty`.
+    /// Renders one uncovered value of `ty` for a diagnostic.
+    pub(super) fn witness_description(&self, ty: TyId, missing: &Cover) -> String {
+        if self.slice_reference_element(ty).is_some() {
+            format!(
+                "the slice {} is not covered",
+                self.slice_witness_text(missing)
+            )
+        } else {
+            format!("the value `{}` is not covered", self.cover_text(missing))
+        }
+    }
+
+    /// Answers whether `pattern` matches every value of `ty`.
     ///
-    /// A `for` loop repeats its body only when the element matches, so its
-    /// pattern must be irrefutable; proving that is the same usefulness
-    /// question as match exhaustiveness with one arm.
-    pub(super) fn for_pattern_is_irrefutable(&self, pattern: HirPatternId, ty: TyId) -> bool {
+    /// The same usefulness question proves `for` element patterns, `let`
+    /// patterns, and parameter patterns irrefutable. A refuted result carries
+    /// the rendered first witness when the coverage engine can supply one.
+    pub(super) fn pattern_irrefutability(
+        &self,
+        pattern: HirPatternId,
+        ty: TyId,
+    ) -> PatternIrrefutability {
+        if self.is_error(ty) {
+            // The pattern was already checked against an error type, so a
+            // refutability diagnostic would cascade from another error.
+            return PatternIrrefutability::Skipped;
+        }
         let cover = self.cover_pattern(pattern, ty);
         if cover_has_error(&cover) {
             // The pattern already produced a type diagnostic.
-            return true;
+            return PatternIrrefutability::Skipped;
         }
         let matrix = vec![vec![cover]];
-        witness(&matrix, &[ty], self.hir.ty_ctxt(), self.pointer_width).is_none()
+        let Some(witness) = witness(&matrix, &[ty], self.hir.ty_ctxt(), self.pointer_width) else {
+            return PatternIrrefutability::Irrefutable;
+        };
+        let description = witness
+            .first()
+            .map(|missing| self.witness_description(ty, missing));
+        PatternIrrefutability::Refutable(description)
     }
+}
+
+/// The result of asking whether one pattern covers its whole type.
+pub(super) enum PatternIrrefutability {
+    /// Every value of the type matches the pattern.
+    Irrefutable,
+    /// Some value does not match; carries its rendered description when known.
+    Refutable(Option<String>),
+    /// Type checking already reported an error, so no new diagnostic is due.
+    Skipped,
 }

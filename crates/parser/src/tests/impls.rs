@@ -153,7 +153,14 @@ fn impl_blocks_group_functions_under_a_type() {
         panic!("expected a function");
     };
     let receiver = ast.param(get.params[0]);
-    assert_eq!(fixture.symbol(receiver.name), "self");
+    assert_eq!(
+        fixture.symbol(
+            ast.param_binding(get.params[0])
+                .expect("the receiver is a simple binding")
+                .name
+        ),
+        "self"
+    );
     assert!(matches!(
         ast.ty(receiver.ty).kind,
         TypeKind::Pointer { mutable: false, .. }
@@ -388,14 +395,17 @@ fn receiver_shorthand_desugars_to_ordinary_self_parameters() {
         };
         assert_eq!(fixture.symbol(function.name), name);
         let param = ast.param(function.params[0]);
-        assert_eq!(fixture.symbol(param.name), "self");
+        let receiver = ast
+            .param_binding(function.params[0])
+            .expect("the receiver is a simple binding");
+        assert_eq!(fixture.symbol(receiver.name), "self");
         assert_eq!(fixture.text(param.span), spelling, "{name}");
-        assert_eq!(fixture.text(param.name_span), "self", "{name}");
+        assert_eq!(fixture.text(receiver.name_span), "self", "{name}");
         let mut ty = param.ty;
         match &ast.ty(ty).kind {
             TypeKind::Path(path) => {
                 assert_eq!(fixture.symbol(path.name), "Self");
-                assert_eq!(path.name_span, param.name_span);
+                assert_eq!(path.name_span, receiver.name_span);
             }
             TypeKind::Pointer {
                 pointee,
@@ -413,7 +423,7 @@ fn receiver_shorthand_desugars_to_ordinary_self_parameters() {
                     panic!("the shorthand pointee is `Self`");
                 };
                 assert_eq!(fixture.symbol(path.name), "Self");
-                assert_eq!(path.name_span, param.name_span);
+                assert_eq!(path.name_span, receiver.name_span);
             }
             TypeKind::RawPointer { pointee, mutable } => {
                 assert_eq!(*mutable, spelling.starts_with("*raw mut"));
@@ -422,7 +432,7 @@ fn receiver_shorthand_desugars_to_ordinary_self_parameters() {
                     panic!("the shorthand pointee is `Self`");
                 };
                 assert_eq!(fixture.symbol(path.name), "Self");
-                assert_eq!(path.name_span, param.name_span);
+                assert_eq!(path.name_span, receiver.name_span);
             }
             other => panic!("unexpected shorthand type {other:?}"),
         }
@@ -434,7 +444,14 @@ fn receiver_shorthand_desugars_to_ordinary_self_parameters() {
         panic!("expected a trait method");
     };
     let param = ast.param(read.params[0]);
-    assert_eq!(fixture.symbol(param.name), "self");
+    assert_eq!(
+        fixture.symbol(
+            ast.param_binding(read.params[0])
+                .expect("the receiver is a simple binding")
+                .name
+        ),
+        "self"
+    );
     let TypeKind::Path(path) = &ast.ty(param.ty).kind else {
         panic!("the shorthand trait receiver is `Self`");
     };

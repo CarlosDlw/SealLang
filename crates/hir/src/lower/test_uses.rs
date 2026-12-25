@@ -114,7 +114,11 @@ impl UseWalker<'_> {
         for param_id in &function.params {
             let param = self.ast.param(*param_id);
             self.ty(param.ty);
-            self.bind(param.name, param.name_ctx);
+            let mut bindings = Vec::new();
+            self.bind_pattern(param.pattern, &mut bindings);
+            for binding in bindings {
+                self.bind(binding, SyntaxContextId::ROOT);
+            }
         }
         if let Some(ret) = function.ret {
             self.ty(ret);
@@ -287,7 +291,14 @@ impl UseWalker<'_> {
                     if let Some(init) = let_stmt.init {
                         self.expr(init);
                     }
-                    self.bind(let_stmt.name, let_stmt.ctx);
+                    if let Some(else_block) = let_stmt.else_block {
+                        self.block(else_block);
+                    }
+                    let mut bindings = Vec::new();
+                    self.bind_pattern(let_stmt.pattern, &mut bindings);
+                    for binding in bindings {
+                        self.bind(binding, SyntaxContextId::ROOT);
+                    }
                 }
                 StmtKind::Const(constant) => {
                     self.ty(constant.ty);
@@ -521,7 +532,11 @@ impl UseWalker<'_> {
                     if let Some(ty) = param.ty {
                         self.ty(ty);
                     }
-                    self.bind(param.name, param.name_ctx);
+                    let mut bindings = Vec::new();
+                    self.bind_pattern(param.pattern, &mut bindings);
+                    for binding in bindings {
+                        self.bind(binding, SyntaxContextId::ROOT);
+                    }
                 }
                 self.expr(*body);
                 self.pop_scope();

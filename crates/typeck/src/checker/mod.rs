@@ -1,6 +1,7 @@
 //! The checker context and per-body driver.
 
 mod aggregate_regions;
+mod bindings;
 mod borrow;
 mod builtins;
 mod call;
@@ -609,6 +610,7 @@ impl<'a> Checker<'a> {
         for (param, ty) in body.params.iter().zip(&signature.params) {
             self.results.record_local(param.def, *ty);
             flow.assign(param.def, &[]);
+            self.check_parameter_pattern(param, *ty, &mut flow, false);
         }
         let _outcome = self.check_block(body.root, Some(self.ret), flow);
         self.const_expr_root = None;

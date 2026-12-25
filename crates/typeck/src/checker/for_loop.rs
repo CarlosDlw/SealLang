@@ -54,7 +54,9 @@ impl Checker<'_> {
         // no active-field fact can be proven for it.
         let moves = self.check_pattern(pattern, element_ty, &mut body_flow, None);
         self.apply_pattern_moves(&mut body_flow, &moves);
-        if !self.for_pattern_is_irrefutable(pattern, element_ty) {
+        if let super::exhaustive::PatternIrrefutability::Refutable(_) =
+            self.pattern_irrefutability(pattern, element_ty)
+        {
             let pattern_span = self.body().pattern(pattern).span;
             self.error(
                 codes::E3034,

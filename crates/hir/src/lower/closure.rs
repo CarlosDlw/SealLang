@@ -141,14 +141,8 @@ impl Lowering<'_> {
             Some(ty) => self.lower_type(ty),
             None => self.hir.ty_ctxt().error_ty(),
         };
-        self.define_param(
-            closure,
-            param.name,
-            param.name_span,
-            param.name_ctx,
-            param.name_span,
-            ty,
-        )
+        let span = self.ast.pattern(param.pattern).span;
+        self.lower_parameter_pattern(param.pattern, closure, ty, span)
     }
 
     /// Records `definition` as a capture of the innermost closure.

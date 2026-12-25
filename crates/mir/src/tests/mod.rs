@@ -11,6 +11,7 @@ mod coerce_unsized_dyn;
 mod control_flow;
 mod copy_optin;
 mod deref;
+mod destructuring;
 mod drop_elaboration;
 mod drop_statements;
 mod drops;

@@ -44,6 +44,9 @@ pub(crate) fn collect(
             if context.method {
                 push(keyword_candidate("self"));
             }
+            for spelling in ["_", "ref", "mut", "ref mut"] {
+                push(keyword_candidate(spelling));
+            }
             if options.snippets {
                 for snippet in PARAMETER_SNIPPETS {
                     if snippet_allowed(cursor.prefix, snippet.label) {

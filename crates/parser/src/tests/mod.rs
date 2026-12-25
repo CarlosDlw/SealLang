@@ -9,6 +9,7 @@ mod casts;
 mod cfg;
 mod closures;
 mod deprecated;
+mod destructuring;
 mod docs;
 mod dyn_types;
 mod enums;

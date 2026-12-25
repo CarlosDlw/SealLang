@@ -399,19 +399,24 @@ impl Builder<'_> {
     fn params(&mut self, params: &[seal_ast::ParamId]) {
         for id in params {
             let parameter = self.ast.param(*id);
-            let synthetic_self = resolve::is_synthetic_self_param(self.ast, parameter)
-                .then_some(parameter.name_span);
-            self.bind(
-                parameter.name,
-                parameter.name_span,
-                parameter.name_ctx,
-                SemanticTokenKind::Parameter,
-                TokenModifiers::READONLY,
-                false,
-                parameter.name_span.hi().to_u32(),
-                Some(parameter.ty),
-                synthetic_self,
-            );
+            if let Some(binding) = self.ast.param_binding(*id) {
+                let synthetic_self = resolve::is_synthetic_self_param(self.ast, parameter)
+                    .then_some(binding.name_span);
+                let mutable = self.binding_mutable(parameter.pattern);
+                self.bind(
+                    binding.name,
+                    binding.name_span,
+                    binding.ctx,
+                    SemanticTokenKind::Parameter,
+                    immutability(mutable),
+                    false,
+                    binding.name_span.hi().to_u32(),
+                    Some(parameter.ty),
+                    synthetic_self,
+                );
+            } else {
+                self.pattern_bindings(parameter.pattern, None, None);
+            }
         }
     }
 
@@ -435,22 +440,18 @@ impl Builder<'_> {
                 if let Some(init) = binding.init {
                     self.expr(init);
                 }
-                let visible_from = binding
-                    .init
-                    .map_or(binding.name_span.hi().to_u32(), |init| {
-                        self.ast.expr(init).span.hi().to_u32()
-                    });
-                self.bind(
-                    binding.name,
-                    binding.name_span,
-                    binding.ctx,
-                    SemanticTokenKind::Variable,
-                    immutability(binding.mutable),
-                    true,
-                    visible_from,
-                    binding.ty,
-                    None,
-                );
+                if let Some(else_block) = binding.else_block {
+                    self.block(else_block);
+                }
+                let pattern = self.ast.pattern(binding.pattern);
+                let visible_from = match binding.else_block {
+                    Some(else_block) => self.ast.block(else_block).span.hi().to_u32(),
+                    None => binding.init.map_or_else(
+                        || pattern.span.hi().to_u32(),
+                        |init| self.ast.expr(init).span.hi().to_u32(),
+                    ),
+                };
+                self.pattern_bindings(binding.pattern, Some(visible_from), binding.ty);
             }
             StmtKind::Const(constant) => {
                 self.expr(constant.init);
@@ -593,17 +594,22 @@ impl Builder<'_> {
             ExprKind::Closure { params, body, .. } => {
                 self.push_scope();
                 for parameter in params {
-                    self.bind(
-                        parameter.name,
-                        parameter.name_span,
-                        parameter.name_ctx,
-                        SemanticTokenKind::Parameter,
-                        TokenModifiers::READONLY,
-                        true,
-                        parameter.name_span.hi().to_u32(),
-                        parameter.ty,
-                        None,
-                    );
+                    if let Some(binding) = self.ast.simple_binding(parameter.pattern) {
+                        let mutable = self.binding_mutable(parameter.pattern);
+                        self.bind(
+                            binding.name,
+                            binding.name_span,
+                            binding.ctx,
+                            SemanticTokenKind::Parameter,
+                            immutability(mutable),
+                            true,
+                            binding.name_span.hi().to_u32(),
+                            parameter.ty,
+                            None,
+                        );
+                    } else {
+                        self.pattern_bindings(parameter.pattern, None, None);
+                    }
                 }
                 self.expr(*body);
                 let end = expression.span.hi().to_u32();
@@ -661,7 +667,23 @@ impl Builder<'_> {
     }
 
     fn pattern(&mut self, id: PatternId) {
+        self.pattern_bindings(id, None, None);
+    }
+
+    /// Records every binding a pattern introduces at the given visibility.
+    ///
+    /// A `let` statement fixes the visibility of every binding it introduces
+    /// after the initializer and the `else` block. A top-level binding
+    /// receives the statement's declared type; nested bindings receive none
+    /// because their types are inferred by the semantic layer.
+    fn pattern_bindings(
+        &mut self,
+        id: PatternId,
+        visible_from: Option<u32>,
+        top_declared: Option<TypeId>,
+    ) {
         let pattern = self.ast.pattern(id);
+        let from = visible_from.unwrap_or_else(|| pattern.span.hi().to_u32());
         match &pattern.kind {
             PatternKind::Wildcard
             | PatternKind::Literal(_)
@@ -676,27 +698,24 @@ impl Builder<'_> {
                 pattern: subpattern,
                 ..
             } => {
-                let modifiers = if *mutable {
-                    TokenModifiers::NONE
-                } else {
-                    TokenModifiers::READONLY
-                };
                 self.bind(
                     *name,
                     *name_span,
                     *ctx,
                     SemanticTokenKind::Variable,
-                    modifiers,
+                    immutability(*mutable),
                     true,
-                    pattern.span.hi().to_u32(),
-                    None,
+                    from,
+                    top_declared,
                     None,
                 );
                 if let Some(subpattern) = subpattern {
-                    self.pattern(*subpattern);
+                    self.pattern_bindings(*subpattern, Some(from), None);
                 }
             }
-            PatternKind::Reference { pattern, .. } => self.pattern(*pattern),
+            PatternKind::Reference { pattern, .. } => {
+                self.pattern_bindings(*pattern, Some(from), None);
+            }
             PatternKind::Path {
                 name,
                 name_span,
@@ -711,50 +730,58 @@ impl Builder<'_> {
                         SemanticTokenKind::Variable,
                         TokenModifiers::READONLY,
                         true,
-                        pattern.span.hi().to_u32(),
-                        None,
+                        from,
+                        top_declared,
                         None,
                     );
                 }
-                self.pattern_fields(fields);
+                self.pattern_fields(fields, from);
             }
-            PatternKind::Variant { fields, .. } => self.pattern_fields(fields),
+            PatternKind::Variant { fields, .. } => self.pattern_fields(fields, from),
             PatternKind::Tuple(fields) => {
                 for field in fields {
-                    self.pattern(*field);
+                    self.pattern_bindings(*field, Some(from), None);
                 }
             }
             PatternKind::Struct { fields, .. } => {
                 for field in fields {
-                    self.pattern(field.pattern);
+                    self.pattern_bindings(field.pattern, Some(from), None);
                 }
             }
             PatternKind::Array { prefix, suffix, .. } => {
-                for pattern in prefix.iter().chain(suffix) {
-                    self.pattern(*pattern);
+                for field in prefix.iter().chain(suffix) {
+                    self.pattern_bindings(*field, Some(from), None);
                 }
             }
             PatternKind::Or(alternatives) => {
                 for alternative in alternatives {
-                    self.pattern(*alternative);
+                    self.pattern_bindings(*alternative, Some(from), None);
                 }
             }
         }
     }
 
-    fn pattern_fields(&mut self, fields: &VariantPatternFields) {
+    fn pattern_fields(&mut self, fields: &VariantPatternFields, visible_from: u32) {
         match fields {
             VariantPatternFields::Unit => {}
             VariantPatternFields::Positional(fields) => {
                 for field in fields {
-                    self.pattern(*field);
+                    self.pattern_bindings(*field, Some(visible_from), None);
                 }
             }
             VariantPatternFields::Named { fields, .. } => {
                 for field in fields {
-                    self.pattern(field.pattern);
+                    self.pattern_bindings(field.pattern, Some(visible_from), None);
                 }
             }
+        }
+    }
+
+    /// Returns whether a pattern binding was declared mutable.
+    fn binding_mutable(&self, id: PatternId) -> bool {
+        match &self.ast.pattern(id).kind {
+            PatternKind::Binding { mutable, .. } => *mutable,
+            _ => false,
         }
     }
 

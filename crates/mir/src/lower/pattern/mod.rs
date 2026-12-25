@@ -19,6 +19,7 @@ mod bindings;
 mod expand;
 mod guards;
 mod lower;
+mod statement;
 
 use seal_ast::PatternLiteral;
 use seal_def::DefId;

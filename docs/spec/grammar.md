@@ -95,7 +95,7 @@ function-item = function-qualifiers "func" IDENT generic-params
                 "(" [ params ] ")" [ "->" type ] where-clause block
 function-qualifiers = [ "const" ] [ "unsafe" ] | [ "unsafe" ] [ "const" ]
 params        = param { "," param } [ "," ]
-param         = IDENT ":" type | receiver
+param         = pattern [ ":" type ] | receiver
 receiver      = "self" | "*" [ "raw" ] [ "mut" ] [ region ] "self"
 region        = "'" IDENT
 
@@ -181,7 +181,12 @@ ends with `;` (`E3081`). `extern struct` has C layout and cannot be generic
 
 **G14.** A function declaration accepts `const` and `unsafe` in either order,
 each at most once. `unsafe` without `func` is `E3071`. `static func` is
-`E1013`; a function inside a block is not an item (`E1014`).
+`E1013`; a function inside a block is not an item (`E1014`). A Seal function,
+method, trait default method, and closure takes each argument through a
+parameter pattern with an optional type; a receiver is a single parameter form
+of its own and cannot be combined with a pattern. A declaration without a body,
+such as a trait method signature or host operation, accepts only a single
+parameter name or `_`; any other parameter pattern is `E1021`.
 
 
 ## Generics and bounds
@@ -419,7 +424,7 @@ return-expression = "return" [ expression ]
 closure = [ "move" ] ( "||" | "|" [ closure-params ] "|" )
           [ "->" type ] ( block | expression )
 closure-params = closure-param { "," closure-param } [ "," ]
-closure-param  = IDENT [ ":" type ]
+closure-param  = pattern [ ":" type ]
 ```
 
 **G27.** A `match` may have zero arms. Syntax accepts an empty arm list; type
@@ -432,8 +437,11 @@ other body does. The parser accepts a trailing comma.
 bindings are scoped to the then block only.
 
 **G29.** A closure without parameters is written `||`; with parameters it is
-`|a, b|`. `move` is reserved and must precede the pipes. A closure with an
-explicit `-> Type` MUST have a block body (`E1002`).
+`|a, b|`. Each closure parameter is a pattern with an optional type, such as
+`|(left, right): (i32, i32)|`. A closure parameter list closes at the first
+unparenthesized `|`, so a top-level or-pattern in one parameter MUST be
+parenthesized (`E1023`). `move` is reserved and must precede the pipes. A
+closure with an explicit `-> Type` MUST have a block body (`E1002`).
 
 **G30.** `{}` is a block expression. `();` is the unit literal. `(e)` groups;
 `(e,)` is a one-element tuple.
@@ -463,7 +471,8 @@ statement = let-statement
           | expression ";"
           | block-expression-statement
 
-let-statement = "let" [ "mut" ] IDENT [ ":" type ] [ "=" expression ] ";"
+let-statement = "let" pattern [ ":" type ] [ "=" expression ] [ else-block ] ";"
+else-block = "else" block
 local-const = "const" IDENT ":" type "=" expression ";"
 local-static = "static" [ "mut" ] IDENT ":" type "=" expression ";"
 return-statement = "return" [ expression ] ";"
@@ -474,8 +483,14 @@ for-source = expression [ ( ".." | "..=" ) expression ]
 block-expression-statement = if-expression | match-expression | "unsafe" block
 ```
 
-**G33.** A `let` needs a type or an initializer (`E1007`); a `let` binding is not
-a pattern binding. A binding is immutable unless `mut` is written.
+**G33.** A `let` binds a pattern with an optional type annotation and optional
+initializer (`let pattern [: type] [= expression] [else block];`). A `let` with
+neither a type nor an initializer is `E1007`, and `let ... else` without an
+initializer is `E1022`; `else` without braces recovers as `E1002`. A simple
+binding is immutable unless `mut` is written, and binding modifiers and
+structural patterns follow the pattern grammar. A `let` without an initializer
+MUST bind exactly one plain name (`E3165`); a pattern with an initializer is
+irrefutable (`E3161`) unless it has an `else` block.
 
 **G34.** `return`, `break`, and `continue` are also primary expressions and may
 appear wherever a value expression is expected, including a `match` arm
@@ -548,11 +563,14 @@ value (`E2126`); `&&pattern` is two nested shared reference patterns. Static
 resolution and fallback are specified by S77 and S47.
 
 **G40.** An `if let` or `while let` pattern may be refutable, including
-reference patterns and binding modifiers. A `for` pattern over a built-in range,
-array, or slice MUST be irrefutable (`E3034`); binding modifiers and reference
-patterns in it obey the same rule. A `match` pattern may be refutable, and the
-whole match MUST be exhaustive (`E3032`). An empty match is exhaustive only for
-an uninhabited scrutinee type.
+reference patterns and binding modifiers. A `let` pattern without `else`, a
+function or trait-default parameter pattern, and a closure parameter pattern
+MUST be irrefutable (`E3161`, `E3162`, `E3163`); a `let ... else` pattern may be
+refutable and its `else` block MUST diverge (`E3164`). A `for` pattern over a
+built-in range, array, or slice MUST be irrefutable (`E3034`); binding modifiers
+and reference patterns in it obey the same rule. A `match` pattern may be
+refutable, and the whole match MUST be exhaustive (`E3032`). An empty match is
+exhaustive only for an uninhabited scrutinee type.
 
 ## `cfg` expressions
 
@@ -874,6 +892,9 @@ The stable syntax codes are:
 | `E1015` | `extern union` declaration |
 | `E1016` | `const func` in a trait implementation |
 | `E1017` | malformed declaration attribute |
+| `E1021` | parameter pattern in a declaration without a body |
+| `E1022` | `let ... else` without an initializer |
+| `E1023` | unparenthesized or-pattern in a closure parameter |
 | `E2069` | invalid module declaration position or duplicate |
 | `E2075` | reserved `root` in a module/import position |
 | `E2076` | retired; glob imports are supported |

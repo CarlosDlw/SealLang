@@ -174,9 +174,10 @@ fn a_closure_body_owns_the_patterns_it_lowers() {
     );
 
     let (_, main) = function(&fixture, &hir, "main");
-    assert!(
-        main.patterns().is_empty(),
-        "the match inside the closure belongs to the closure"
+    assert_eq!(
+        main.patterns().len(),
+        1,
+        "the binding pattern of `pick` belongs to main, not the closure"
     );
 
     let closure = hir

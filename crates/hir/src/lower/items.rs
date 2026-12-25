@@ -986,7 +986,7 @@ impl Lowering<'_> {
                 continue;
             }
             if index != 0 {
-                let span = self.ast.param(param).name_span;
+                let span = self.param_name_span(param);
                 self.error(codes::E2016, span, "`self` must be the first parameter")
                     .help("move `self` to the first position, or rename the parameter")
                     .emit();
@@ -2068,7 +2068,7 @@ impl Lowering<'_> {
                 return Some((name, definition));
             };
             if !self.is_self_parameter(receiver_param) {
-                let span = self.ast.param(receiver_param).name_span;
+                let span = self.param_name_span(receiver_param);
                 self.str_receiver_error(span, "a method on `str` must take `self: *str`");
                 return Some((name, definition));
             }
@@ -2108,7 +2108,7 @@ impl Lowering<'_> {
         } else {
             for &param in params.iter().skip(1) {
                 if self.is_self_parameter(param) {
-                    let span = self.ast.param(param).name_span;
+                    let span = self.param_name_span(param);
                     self.error(codes::E2016, span, "`self` must be the first parameter")
                         .help("move `self` to the first position, or rename the parameter")
                         .emit();
@@ -3162,7 +3162,18 @@ impl Lowering<'_> {
     }
 
     fn is_self_parameter(&self, param: ParamId) -> bool {
-        self.interner.resolve(self.ast.param(param).name) == "self"
+        self.ast
+            .param_binding(param)
+            .is_some_and(|binding| self.interner.resolve(binding.name) == "self")
+    }
+
+    /// Returns the source span of a parameter's own name, or the whole parameter
+    /// when the parameter writes a structural pattern.
+    fn param_name_span(&self, param: ParamId) -> Span {
+        let declaration = self.ast.param(param);
+        self.ast
+            .simple_binding(declaration.pattern)
+            .map_or(declaration.span, |binding| binding.name_span)
     }
 
     fn is_str_ty(&self, ty: TyId) -> bool {

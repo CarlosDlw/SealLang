@@ -10,6 +10,7 @@ mod constructed;
 mod copy_optin;
 mod deref;
 mod deref_loads;
+mod destructuring;
 mod drop_builtin;
 mod drop_rules;
 mod drops;

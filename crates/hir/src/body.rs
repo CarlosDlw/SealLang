@@ -285,9 +285,17 @@ impl Body {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParamData {
     /// The parameter's definition, which carries its name and spans.
+    ///
+    /// A plain single-binding parameter uses its own parameter definition. A
+    /// structural pattern has a hidden synthetic parameter definition here and
+    /// exposes its bindings through `pattern`.
     pub def: DefId,
     /// The lowered declared type.
     pub ty: TyId,
+    /// The lowered parameter pattern for a structural or binding-mode pattern.
+    ///
+    /// `None` for a plain top-level single binding, including a receiver.
+    pub pattern: Option<HirPatternId>,
 }
 
 /// A lowered block.
@@ -334,12 +342,14 @@ pub enum StmtKind {
     /// The binding is not in scope in its own initializer, so `let x = x;`
     /// reads an outer `x`, exactly as written.
     Let {
-        /// The binding's definition.
-        local: DefId,
+        /// The lowered binding pattern.
+        pattern: HirPatternId,
         /// The lowered type annotation, if any.
         ty: Option<TyId>,
         /// The initializer, if any.
         init: Option<HirExprId>,
+        /// The failure block of `let ... else`, if any.
+        else_block: Option<HirBlockId>,
     },
     /// A block-scope constant declaration.
     ///

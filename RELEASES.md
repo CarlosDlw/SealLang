@@ -21,6 +21,14 @@
 
 ### Language evolution
 
+- Patterns now bind values in `let`, `let ... else`, function, method,
+  trait-default, and closure parameters, and `for`. Structural `let` patterns
+  are irrefutable (`E3161`); `let ... else` handles refutable patterns with a
+  diverging failure block (`E3164`) and binds names only after the initializer
+  or failure block (`E1022`, `E3165`). Parameter and closure patterns share the
+  same engine (`E3162`, `E3163`, `E1021`, `E1023`), including binding modifiers,
+  moves and drops, `Self`/alias/generic substitution, and custom DST prefixes
+  and tails. See [`docs/language/destructuring.md`](docs/language/destructuring.md).
 - Declaration attributes use `@name` or `@name(args)` in a declaration prefix.
   `@test`, `@bench`, `@cfg(...)`, `@deprecated(...)`, and `@track_caller` are
   built in. The legacy `test func`, `bench func`, `cfg(...)`, and

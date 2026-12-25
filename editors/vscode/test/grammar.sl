@@ -160,3 +160,10 @@ bench func parse_document() -> i32 {
   let value = unsafe { abs(-41) };
   0
 }
+
+func destructures((left, right): (i32, i32)) -> i32 {
+  let (first, ref second) = (left, right);
+  let Some(value) = Some(*second) else { return first; };
+  let closure = |(a, ref mut b): (i32, i32)| a + *b;
+  first + value + closure((left, right))
+}

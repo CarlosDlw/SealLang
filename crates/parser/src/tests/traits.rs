@@ -78,7 +78,14 @@ fn traits_group_signatures_and_reify_self() {
     assert!(area.body.is_none());
     assert_eq!(area.params.len(), 1);
     let receiver = ast.param(area.params[0]);
-    assert_eq!(fixture.symbol(receiver.name), "self");
+    assert_eq!(
+        fixture.symbol(
+            ast.param_binding(area.params[0])
+                .expect("the receiver is a simple binding")
+                .name
+        ),
+        "self"
+    );
     let TypeKind::Pointer {
         pointee, mutable, ..
     } = ast.ty(receiver.ty).kind

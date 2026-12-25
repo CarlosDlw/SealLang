@@ -204,12 +204,8 @@ pub enum Literal {
 /// error when neither exists.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClosureParam {
-    /// The parameter name, or `_` when the source discards the value.
-    pub name: Symbol,
-    /// The span of the name.
-    pub name_span: Span,
-    /// The syntax context of the name token; `ROOT` for source syntax.
-    pub name_ctx: SyntaxContextId,
+    /// The pattern the parameter binds.
+    pub pattern: crate::id::PatternId,
     /// The declared type, or `None` when the source omits it.
     pub ty: Option<TypeId>,
 }

@@ -48,6 +48,7 @@ pub(crate) fn collect(
     push_keyword("_", push);
     push_keyword("true", push);
     push_keyword("false", push);
+    push_binding_forms(push);
     let Some(info) = info else {
         return Ok(());
     };
@@ -184,4 +185,11 @@ fn push_keyword(label: &str, push: &mut impl FnMut(Candidate)) {
         )
         .with_scope("pattern-keyword"),
     );
+}
+
+/// Adds the binding-modifier forms legal in a pattern.
+fn push_binding_forms(push: &mut impl FnMut(Candidate)) {
+    for spelling in ["ref", "mut", "ref mut"] {
+        push_keyword(spelling, push);
+    }
 }

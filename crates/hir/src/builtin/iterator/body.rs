@@ -72,11 +72,7 @@ impl<'a> BodyBuilder<'a> {
         let usize_ty = self.hir.ty_ctxt().uint_ty(UintTy::Usize);
         let index = self.local("index", true);
         let zero = self.lit_usize(0);
-        let index_stmt = self.stmt(StmtKind::Let {
-            local: index,
-            ty: Some(usize_ty),
-            init: Some(zero),
-        });
+        let index_stmt = self.let_stmt(index, Some(usize_ty), zero);
         self.root_statements.push(index_stmt);
         let loop_stmt = self.while_has_next(|builder| {
             let next = builder.next_call();

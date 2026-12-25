@@ -5,7 +5,7 @@
 //! parse: a token scan supplies the context for unfinished imports, attributes,
 //! item prefixes, and broken expressions.
 
-use seal_ast::{Ast, ExprKind, ItemKind, PatternKind, VariantPatternFields};
+use seal_ast::{Ast, ExprKind, ForSource, ItemKind, PatternKind, VariantPatternFields};
 use seal_ide_db::{Namespace, Parse, RootDatabase};
 use seal_lexer::{Lexed, Token, TokenKind};
 use seal_span::Span;
@@ -79,7 +79,7 @@ pub(crate) struct TypePosition {
 pub(crate) struct PatternPosition {
     /// Whether the pattern is a `match` arm.
     pub(crate) match_arm: bool,
-    /// The scrutinee or initializer expression, when the pattern has one.
+    /// The scrutinee, initializer, or declared type when the position has one.
     pub(crate) scrutinee: Option<TextRange>,
     /// Whether the caret is at a named field of a struct or variant pattern.
     pub(crate) fields: bool,
@@ -87,6 +87,9 @@ pub(crate) struct PatternPosition {
     pub(crate) written: Vec<String>,
     /// The variant written before the field list, when there is one.
     pub(crate) variant: Option<String>,
+    /// Whether the pattern introduces bindings in a `let`, parameter, or
+    /// closure-parameter position.
+    pub(crate) bindings: bool,
 }
 
 /// The namespaces a path position accepts.
@@ -527,6 +530,16 @@ pub(crate) fn classify<'a>(
             replace,
         };
     }
+    if closure_parameter_at(ast, lexed, offset) {
+        return Cursor {
+            context: CursorContext::Pattern(PatternPosition {
+                bindings: true,
+                ..PatternPosition::default()
+            }),
+            prefix,
+            replace,
+        };
+    }
     if let Some(field) = struct_field(ast, lexed, offset, previous, text) {
         return Cursor {
             context: CursorContext::StructField(field),
@@ -889,6 +902,7 @@ fn pattern_context(
     let mut position = PatternPosition {
         match_arm,
         scrutinee,
+        bindings: binding_pattern_position(ast, lexed, offset),
         ..PatternPosition::default()
     };
     let Some(pattern) = pattern else {
@@ -966,12 +980,17 @@ fn token_match_scrutinee(lexed: &Lexed, text: &str, brace_index: usize) -> Optio
 /// Returns whether the pattern is a match arm and its scrutinee.
 fn pattern_scrutinee(ast: &Ast, offset: u32) -> (bool, Option<TextRange>) {
     let mut best: Option<(u32, bool, TextRange)> = None;
+    let mut consider = |len: u32, match_arm: bool, scrutinee: TextRange| {
+        if best.is_none_or(|(best, _, _)| len < best) {
+            best = Some((len, match_arm, scrutinee));
+        }
+    };
     for expression in ast.expr_arena().iter() {
         let (applicable, match_arm, scrutinee) = match &expression.kind {
             ExprKind::Match { scrutinee, arms } => (
                 contains(expression.span, offset),
                 arms.iter().any(|arm| contains(arm.span, offset)),
-                *scrutinee,
+                range(ast.expr(*scrutinee).span),
             ),
             ExprKind::IfLet {
                 pattern,
@@ -983,37 +1002,149 @@ fn pattern_scrutinee(ast: &Ast, offset: u32) -> (bool, Option<TextRange>) {
                     || (contains(expression.span, offset)
                         && offset < ast.block(*then_branch).span.lo().to_u32()),
                 false,
-                *scrutinee,
+                range(ast.expr(*scrutinee).span),
             ),
+            ExprKind::Closure { params, .. } => {
+                let found = params.iter().find_map(|param| {
+                    (contains(ast.pattern(param.pattern).span, offset))
+                        .then_some(param.ty)
+                        .flatten()
+                        .map(|ty| range(ast.ty(ty).span))
+                });
+                match found {
+                    Some(scrutinee) => (true, false, scrutinee),
+                    None => continue,
+                }
+            }
             _ => continue,
         };
-        if !applicable {
-            continue;
-        }
-        let len = expression.span.len();
-        if best.is_none_or(|(best, _, _)| len < best) {
-            best = Some((len, match_arm, range(ast.expr(scrutinee).span)));
+        if applicable {
+            consider(expression.span.len(), match_arm, scrutinee);
         }
     }
     for statement in ast.stmt_arena().iter() {
-        if let seal_ast::StmtKind::WhileLet {
-            pattern,
-            scrutinee,
-            body,
-        } = &statement.kind
-        {
-            let applicable = contains(ast.pattern(*pattern).span, offset)
-                || (contains(statement.span, offset)
-                    && offset < ast.block(*body).span.lo().to_u32());
-            if applicable {
-                let len = statement.span.len();
-                if best.is_none_or(|(best, _, _)| len < best) {
-                    best = Some((len, false, range(ast.expr(*scrutinee).span)));
-                }
+        let scrutinee = match &statement.kind {
+            seal_ast::StmtKind::WhileLet {
+                pattern,
+                scrutinee,
+                body,
+            } => {
+                let applicable = contains(ast.pattern(*pattern).span, offset)
+                    || (contains(statement.span, offset)
+                        && offset < ast.block(*body).span.lo().to_u32());
+                applicable.then(|| range(ast.expr(*scrutinee).span))
             }
+            seal_ast::StmtKind::Let(binding) => {
+                let applicable = contains(statement.span, offset)
+                    && binding
+                        .init
+                        .is_none_or(|init| offset < ast.expr(init).span.lo().to_u32());
+                applicable
+                    .then(|| {
+                        binding
+                            .ty
+                            .map(|ty| range(ast.ty(ty).span))
+                            .or_else(|| binding.init.map(|init| range(ast.expr(init).span)))
+                    })
+                    .flatten()
+            }
+            seal_ast::StmtKind::For {
+                pattern,
+                source: ForSource::Expr(source),
+                body,
+            } => {
+                let applicable = contains(ast.pattern(*pattern).span, offset)
+                    || (contains(statement.span, offset)
+                        && offset < ast.block(*body).span.lo().to_u32());
+                applicable.then(|| range(ast.expr(*source).span))
+            }
+            _ => None,
+        };
+        if let Some(scrutinee) = scrutinee {
+            consider(statement.span.len(), false, scrutinee);
+        }
+    }
+    for parameter in ast.param_arena().iter() {
+        if contains(ast.pattern(parameter.pattern).span, offset) {
+            consider(
+                parameter.span.len(),
+                false,
+                range(ast.ty(parameter.ty).span),
+            );
         }
     }
     best.map_or((false, None), |(_, arm, scrutinee)| (arm, Some(scrutinee)))
+}
+
+/// Returns whether the caret is inside a `let`, parameter, or closure-parameter
+/// pattern rather than a match, `if let`, `while let`, or `for` pattern.
+fn binding_pattern_position(ast: &Ast, lexed: &Lexed, offset: u32) -> bool {
+    for statement in ast.stmt_arena().iter() {
+        if let seal_ast::StmtKind::Let(binding) = &statement.kind {
+            if contains(statement.span, offset)
+                && binding
+                    .init
+                    .is_none_or(|init| offset < ast.expr(init).span.lo().to_u32())
+            {
+                return true;
+            }
+        }
+    }
+    for parameter in ast.param_arena().iter() {
+        if !contains(parameter.span, offset) {
+            continue;
+        }
+        if contains(ast.pattern(parameter.pattern).span, offset)
+            || offset < ast.ty(parameter.ty).span.lo().to_u32()
+        {
+            return true;
+        }
+    }
+    for expression in ast.expr_arena().iter() {
+        let ExprKind::Closure { params, .. } = &expression.kind else {
+            continue;
+        };
+        if params.iter().any(|param| {
+            contains(ast.pattern(param.pattern).span, offset)
+                || param
+                    .ty
+                    .is_some_and(|ty| offset < ast.ty(ty).span.lo().to_u32())
+                    && contains(expression.span, offset)
+        }) {
+            return true;
+        }
+    }
+    closure_parameter_at(ast, lexed, offset)
+}
+
+/// Returns whether the caret is inside an open closure parameter list.
+fn closure_parameter_at(ast: &Ast, lexed: &Lexed, offset: u32) -> bool {
+    for expression in ast.expr_arena().iter() {
+        let ExprKind::Closure { body, .. } = &expression.kind else {
+            continue;
+        };
+        let start = expression.span.lo().to_u32();
+        let body_start = ast.expr(*body).span.lo().to_u32();
+        if !(start < offset && offset < body_start) {
+            continue;
+        }
+        let mut pipes = lexed.tokens.iter().filter(|token| {
+            token.kind == TokenKind::Pipe
+                && token.span.lo().to_u32() >= start
+                && token.span.lo().to_u32() < body_start
+        });
+        let Some(open) = pipes.next() else {
+            continue;
+        };
+        if offset <= open.span.hi().to_u32() {
+            continue;
+        }
+        let close = pipes.next();
+        if close.is_none_or(|close| offset <= close.span.lo().to_u32()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Returns the struct-literal field position when the caret starts a field.
@@ -1761,6 +1892,9 @@ fn path_wanted(
         return PathWanted::TYPES;
     }
     if pattern_context(ast, lexed, previous_index, offset, previous, text).is_some() {
+        return PathWanted::PATTERN;
+    }
+    if parameter_at(ast, lexed, offset).is_some() || closure_parameter_at(ast, lexed, offset) {
         return PathWanted::PATTERN;
     }
     PathWanted::VALUES

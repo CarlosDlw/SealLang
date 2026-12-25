@@ -20,6 +20,7 @@ use crate::item::{
 use crate::modifiers::{Modifiers, Visibility};
 use crate::module::{ModuleDecl, UseDecl};
 use crate::pattern::Pattern;
+use crate::pattern::{PatternKind, VariantPatternFields};
 use crate::ty::{Type, TypeKind};
 
 /// The items of one source file, in source order.
@@ -118,6 +119,39 @@ impl Ast {
     #[inline]
     pub fn param(&self, id: ParamId) -> &Param {
         &self.params[id]
+    }
+
+    /// Returns the binding name of a plain single binding pattern.
+    ///
+    /// Returns `None` for `_`, a reference or `@` pattern, a binding with
+    /// `ref`/`ref mut`, or a structural pattern.
+    pub fn simple_binding(&self, pattern: PatternId) -> Option<BindingName> {
+        match self.pattern(pattern).kind {
+            PatternKind::Binding {
+                name,
+                name_span,
+                ctx,
+                by_ref: None,
+                pattern: None,
+                ..
+            }
+            | PatternKind::Path {
+                name,
+                name_span,
+                ctx,
+                fields: VariantPatternFields::Unit,
+            } => Some(BindingName {
+                name,
+                name_span,
+                ctx,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Returns the binding name of a plain parameter pattern.
+    pub fn param_binding(&self, id: ParamId) -> Option<BindingName> {
+        self.simple_binding(self.param(id).pattern)
     }
 
     /// Returns a struct field declaration.
@@ -457,21 +491,8 @@ impl AstBuilder {
     }
 
     /// Adds a parameter and returns its ID.
-    pub fn push_param(
-        &mut self,
-        name: Symbol,
-        name_span: Span,
-        name_ctx: seal_symbol::SyntaxContextId,
-        ty: TypeId,
-        span: Span,
-    ) -> ParamId {
-        self.ast.params.push(Param {
-            name,
-            name_span,
-            name_ctx,
-            ty,
-            span,
-        })
+    pub fn push_param(&mut self, pattern: PatternId, ty: TypeId, span: Span) -> ParamId {
+        self.ast.params.push(Param { pattern, ty, span })
     }
 
     /// Adds a struct field declaration and returns its ID.
@@ -618,31 +639,20 @@ impl AstBuilder {
     }
 
     /// Adds a `let` statement and returns its ID.
-    /// Pushes a `let` statement.
-    ///
-    /// `name` carries the bound name with its span and context, because a
-    /// binding introduced by an expansion lives in the definition's context.
     pub fn push_let(
         &mut self,
         span: Span,
-        name: BindingName,
-        mutable: bool,
+        pattern: PatternId,
         ty: Option<TypeId>,
         init: Option<ExprId>,
+        else_block: Option<BlockId>,
     ) -> StmtId {
-        let BindingName {
-            name,
-            name_span,
-            ctx,
-        } = name;
         self.ast.stmts.push(Stmt {
             kind: StmtKind::Let(LetStmt {
-                name,
-                name_span,
-                ctx,
-                mutable,
+                pattern,
                 ty,
                 init,
+                else_block,
             }),
             span,
         })

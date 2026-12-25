@@ -4366,3 +4366,21 @@ public func main() {{\n  format!(\"{{<|>}}\", 1, count = 2, name = 3)\n}}\n"
         "only the written fields are offered: {names:?}"
     );
 }
+
+#[test]
+fn destructuring_patterns_offer_variants_and_destructured_locals() {
+    let variants_result = at(
+        "enum Shape { Circle, Empty }\nfunc main(shape: Shape) {\n  let <|> = shape else { return; };\n}\n",
+    );
+    let variants = labels(&variants_result);
+    assert!(variants.contains(&"Circle"), "{variants:?}");
+    assert!(variants.contains(&"Empty"), "{variants:?}");
+
+    let locals_result = at(
+        "enum Maybe { Some(i32), None }\nfunc main(maybe: Maybe) {\n  let Maybe::Some(value) = maybe else { return; };\n  let Point { left, right } = point;\n  <|>\n}\n",
+    );
+    let locals = labels(&locals_result);
+    assert!(locals.contains(&"value"), "{locals:?}");
+    assert!(locals.contains(&"left"), "{locals:?}");
+    assert!(locals.contains(&"right"), "{locals:?}");
+}

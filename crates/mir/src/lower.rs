@@ -424,9 +424,14 @@ impl<'a> BodyLowering<'a> {
         }
         for (param, ty) in body.params.iter().zip(&param_types) {
             let definition = hir.definitions().get(param.def);
+            let name = if hir.is_synthetic_param(param.def) {
+                None
+            } else {
+                Some(definition.name)
+            };
             let local = lowering.push_local(LocalDecl {
                 ty: *ty,
-                name: Some(definition.name),
+                name,
                 kind: LocalKind::Arg,
                 span: definition.span,
             });
@@ -448,6 +453,7 @@ impl<'a> BodyLowering<'a> {
             .block(body.root)
             .tail
             .map(|tail| self.body.expr(tail).span);
+        self.lower_parameter_prologues();
         self.lower_block(body.root, Some(self.return_place()));
         if self.current.is_some() {
             let span = return_span.unwrap_or_else(|| body.block(body.root).span);
@@ -744,23 +750,12 @@ impl<'a> BodyLowering<'a> {
 
     fn lower_stmt_kind(&mut self, span: Span, kind: StmtKind) {
         match kind {
-            StmtKind::Let { local, init, .. } => {
-                let ty = self.expr_or_local_ty(local);
-                let name = Some(self.hir.definitions().name(local));
-                let mir_local = self.push_local(LocalDecl {
-                    ty,
-                    name,
-                    kind: LocalKind::Binding,
-                    span,
-                });
-                self.local_of.insert(local, mir_local);
-                if let Some(init) = init {
-                    self.lower_expr_into(init, Some(Place::local(mir_local)));
-                }
-                // Registered after the initializer, so its temporaries are
-                // dropped before the binding they fed.
-                self.register_local(mir_local);
-            }
+            StmtKind::Let {
+                pattern,
+                init,
+                else_block,
+                ..
+            } => self.lower_let_pattern(pattern, init, else_block, span),
             StmtKind::Return(value) => self.lower_return(value, span),
             StmtKind::While { condition, body } => self.lower_while(condition, body, span),
             StmtKind::WhileLet {

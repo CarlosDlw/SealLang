@@ -1461,6 +1461,10 @@
           "match": "\\bmove\\b"
         },
         {
+          "name": "storage.modifier.ref.seal",
+          "match": "\\bref\\b"
+        },
+        {
           "name": "storage.modifier.mut.seal",
           "match": "\\bmut\\b"
         },

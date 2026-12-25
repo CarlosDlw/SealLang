@@ -51,9 +51,12 @@ pub(crate) fn signature(db: &RootDatabase, key: &DeclKey) -> Option<SyntacticSig
         return None;
     };
     let params = params_of(item)?;
-    let receiver = params
-        .first()
-        .is_some_and(|id| db.symbol_name(parse.ast.param(*id).name) == "self");
+    let receiver = params.first().is_some_and(|id| {
+        parse
+            .ast
+            .param_binding(*id)
+            .is_some_and(|binding| db.symbol_name(binding.name) == "self")
+    });
     let header = header_range(item, &parse, text)?;
     let partial = incomplete(&parse, text, header);
     let source = declaration::item_signature(db, &parse, text, item);

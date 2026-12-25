@@ -18,13 +18,27 @@ fn functions_can_take_parameters_and_return_a_type() {
     assert_eq!(fixture.symbol(declaration.name), "add");
     assert_eq!(declaration.params.len(), 2);
     let first = ast.param(declaration.params[0]);
-    assert_eq!(fixture.symbol(first.name), "a");
+    assert_eq!(
+        fixture.symbol(
+            ast.param_binding(declaration.params[0])
+                .expect("the parameter is a simple binding")
+                .name
+        ),
+        "a"
+    );
     assert!(matches!(
         ast.ty(first.ty).kind,
         TypeKind::Primitive(PrimitiveType::I32)
     ));
     let second = ast.param(declaration.params[1]);
-    assert_eq!(fixture.symbol(second.name), "b");
+    assert_eq!(
+        fixture.symbol(
+            ast.param_binding(declaration.params[1])
+                .expect("the parameter is a simple binding")
+                .name
+        ),
+        "b"
+    );
     match &ast.ty(second.ty).kind {
         TypeKind::Pointer {
             pointee, mutable, ..
@@ -109,8 +123,14 @@ fn raw_pointers_nest_and_stay_distinct_from_references() {
 fn raw_is_still_an_ordinary_identifier() {
     let (fixture, ast) = parse_clean("func f(raw: i32) {}");
     let declaration = sole_function(&ast);
-    let param = ast.param(declaration.params[0]);
-    assert_eq!(fixture.symbol(param.name), "raw");
+    assert_eq!(
+        fixture.symbol(
+            ast.param_binding(declaration.params[0])
+                .expect("the parameter is a simple binding")
+                .name
+        ),
+        "raw"
+    );
 }
 
 #[test]

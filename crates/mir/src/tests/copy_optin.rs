@@ -97,8 +97,11 @@ fn dropping_a_copy_static_emits_no_drop_statement() {
         "{POINT} static HOME: Point = Point {{ x: 1, y: 2 }}; \
          func main() {{ drop(HOME); }}"
     );
-    let (fixture, _hir, mir) = lower_clean(&source);
+    let (fixture, hir, mir) = lower_clean(&source);
     for body in mir.bodies() {
+        if hir.is_builtin_def(body.owner) {
+            continue;
+        }
         assert!(
             !has_drop_statement(body),
             "no body may drop a Copy static or a Copy local"

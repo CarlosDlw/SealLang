@@ -5,7 +5,7 @@
 //! dispatches it into the host. The tests here check the shape of that rvalue and
 //! the invariant that keeps it inside a macro body.
 
-use seal_def::DefId;
+use seal_def::{DefId, DefKind};
 
 use crate::rvalue::Rvalue;
 use crate::statement::StatementKind;
@@ -49,7 +49,10 @@ fn a_host_call_lowers_to_a_host_rvalue() {
     let body = hir
         .bodies()
         .iter()
-        .find(|body| fixture.symbol(hir.definitions().name(body.owner)) == "count")
+        .find(|body| {
+            hir.definitions().kind(body.owner) == DefKind::Function
+                && fixture.symbol(hir.definitions().name(body.owner)) == "count"
+        })
         .expect("the macro body was lowered");
     let lowered = mir.body_of(body.owner).expect("the macro body has MIR");
 

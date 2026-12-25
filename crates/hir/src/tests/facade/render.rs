@@ -33,7 +33,15 @@ impl<'a> Rendering<'a> {
         let params = body
             .params
             .iter()
-            .map(|param| format!("{}: {}", self.def(param.def), self.ty(param.ty)))
+            .map(|param| match param.pattern {
+                Some(pattern) => format!(
+                    "{}: {} pat={}",
+                    self.def(param.def),
+                    self.ty(param.ty),
+                    self.pattern(body, pattern)
+                ),
+                None => format!("{}: {}", self.def(param.def), self.ty(param.ty)),
+            })
             .collect::<Vec<_>>()
             .join(", ");
         format!(
@@ -61,11 +69,18 @@ impl<'a> Rendering<'a> {
     fn statement(&self, body: &Body, id: HirStmtId) -> String {
         let statement = body.stmt(id);
         let kind = match &statement.kind {
-            StmtKind::Let { local, ty, init } => format!(
-                "Let local={} ty={} init={}",
-                self.def(*local),
+            StmtKind::Let {
+                pattern,
+                ty,
+                init,
+                else_block,
+            } => format!(
+                "Let pattern={} ty={} init={} else={}",
+                self.pattern(body, *pattern),
                 ty.map_or_else(|| "-".to_owned(), |ty| self.ty(ty)),
                 self.optional_expr(body, *init),
+                else_block
+                    .map_or_else(|| "-".to_owned(), |else_block| self.block(body, else_block),),
             ),
             StmtKind::Const { def } => format!("Const def={}", self.def(*def)),
             StmtKind::Static { def } => format!("Static def={}", self.def(*def)),

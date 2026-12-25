@@ -107,8 +107,9 @@ pub use semantic::{
     ItemFacts, ItemKey, LayoutFacts, LocalBindingMode, LocalCaptureStorage, LocalFacts, LocalKind,
     LocatedDiagnostic, MacroFacts, MacroParameterFacts, MacroSignatureFacts, MemberFacts,
     MemberKind, MemberParamFacts, MethodFacts, ModuleFacts, ModuleRef, ModuleScope, Namespace,
-    Origin, PackageSemantics, ParameterBrackets, ProducedFacts, RenderedSignature, ReturnFacts,
-    ReturnKind, SemanticCache, SemanticCacheStats, SemanticSnapshot, SignatureFacts,
-    SignatureParameterFacts, SupermacroCallFacts, TokenOrigin, VariantFacts,
+    Origin, PackageSemantics, ParameterBrackets, PatternHintFacts, ProducedFacts,
+    RenderedSignature, ReturnFacts, ReturnKind, SemanticCache, SemanticCacheStats,
+    SemanticSnapshot, SignatureFacts, SignatureParameterFacts, SupermacroCallFacts, TokenOrigin,
+    VariantFacts,
 };
 pub use workspace::{FileData, workspace_files_from_vfs};
